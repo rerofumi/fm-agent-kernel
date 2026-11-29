@@ -117,9 +117,68 @@ class CleanPageSourceMeta {
       readOpId: readOpId ?? this.readOpId,
     );
   }
+
+  /// Serializes this Clean Page source metadata for persistent Suspend / Resume ([D-817]).
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'sourceKind': sourceKind.name,
+        'syscallName': syscallName,
+        'replayArgs': replayArgs,
+        'virtualPath': virtualPath,
+        'startLine': startLine,
+        'endLine': endLine,
+        'readSha256': readSha256,
+        'readModifiedUtc': readModifiedUtc?.toUtc().toIso8601String(),
+        'readByteLength': readByteLength,
+        'readChangeId': readChangeId,
+        'readCommitId': readCommitId,
+        'readOpId': readOpId,
+      };
+
+  /// Deserializes [CleanPageSourceMeta] from a snapshot JSON map ([D-817]).
+  factory CleanPageSourceMeta.fromJson(Map<String, dynamic> json) {
+    final rawKind = json['sourceKind'];
+    final sourceKind = CleanSourceKind.values.cast<CleanSourceKind?>().firstWhere(
+          (k) => k?.name == rawKind,
+          orElse: () => null,
+        );
+    if (sourceKind == null) {
+      throw FormatException('Unknown CleanSourceKind "$rawKind".');
+    }
+    final syscallName = json['syscallName'];
+    if (syscallName is! String || syscallName.isEmpty) {
+      throw const FormatException(
+        'CleanPageSourceMeta.syscallName must be a non-empty string.',
+      );
+    }
+    final rawReplay = json['replayArgs'];
+    final replayArgs = rawReplay is Map
+        ? rawReplay.map<String, dynamic>(
+            (Object? k, Object? v) => MapEntry<String, dynamic>(k.toString(), v),
+          )
+        : const <String, dynamic>{};
+    final rawMod = json['readModifiedUtc'];
+    final readModifiedUtc = rawMod is String && rawMod.trim().isNotEmpty
+        ? DateTime.parse(rawMod).toUtc()
+        : null;
+
+    return CleanPageSourceMeta(
+      sourceKind: sourceKind,
+      syscallName: syscallName,
+      replayArgs: replayArgs,
+      virtualPath: json['virtualPath'] as String?,
+      startLine: (json['startLine'] as num?)?.toInt(),
+      endLine: (json['endLine'] as num?)?.toInt(),
+      readSha256: json['readSha256'] as String?,
+      readModifiedUtc: readModifiedUtc,
+      readByteLength: (json['readByteLength'] as num?)?.toInt(),
+      readChangeId: json['readChangeId'] as String?,
+      readCommitId: json['readCommitId'] as String?,
+      readOpId: json['readOpId'] as String?,
+    );
+  }
 }
 
-/// Page Table Entry (PTE) representing a single context element in Segment 0 or 1 ([D-206]).
+/// Page Table Entry (PTE) representing a single context element in Segment 0 or 1 ([D-206], [D-817]).
 class ContextPage {
   ContextPage({
     required this.pageId,
@@ -128,6 +187,7 @@ class ContextPage {
     this.historyTurnIndex,
     required this.createdAtTurn,
     required this.lastReferencedTurn,
+    this.referenceCount = 1,
     required this.dirty,
     this.pinned = false,
     this.resident = true,
@@ -137,6 +197,74 @@ class ContextPage {
     this.freshness = PageFreshnessStatus.fresh,
     this.swapMeta,
   });
+
+  factory ContextPage.fromJson(Map<String, dynamic> json) {
+    final pageId = json['pageId'];
+    if (pageId is! String || pageId.isEmpty) {
+      throw const FormatException('ContextPage.pageId must be a non-empty string.');
+    }
+    final rawKind = json['kind'];
+    final kind = PageKind.values.cast<PageKind?>().firstWhere(
+          (k) => k?.name == rawKind,
+          orElse: () => null,
+        );
+    if (kind == null) {
+      throw FormatException('Unknown PageKind "$rawKind".');
+    }
+    final rawFreshness = json['freshness'];
+    final freshness =
+        PageFreshnessStatus.values.cast<PageFreshnessStatus?>().firstWhere(
+              (f) => f?.name == rawFreshness,
+              orElse: () => null,
+            ) ??
+            PageFreshnessStatus.fresh;
+
+    final rawClean = json['cleanSource'];
+    final cleanSource = rawClean is Map
+        ? CleanPageSourceMeta.fromJson(
+            rawClean.map<String, dynamic>(
+              (Object? k, Object? v) =>
+                  MapEntry<String, dynamic>(k.toString(), v),
+            ),
+          )
+        : null;
+
+    final rawSwap = json['swapMeta'];
+    DirtySwapMeta? swapMeta;
+    if (rawSwap is Map) {
+      final swapBatchId = rawSwap['swapBatchId'];
+      final summaryPageId = rawSwap['summaryPageId'];
+      final pid = rawSwap['pid'];
+      if (swapBatchId is! String || summaryPageId is! String || pid is! num) {
+        throw const FormatException(
+          'DirtySwapMeta requires swapBatchId, summaryPageId, and pid.',
+        );
+      }
+      swapMeta = DirtySwapMeta(
+        swapBatchId: swapBatchId,
+        summaryPageId: summaryPageId,
+        pid: pid.toInt(),
+      );
+    }
+
+    return ContextPage(
+      pageId: pageId,
+      kind: kind,
+      segmentIndex: (json['segmentIndex'] as num).toInt(),
+      historyTurnIndex: (json['historyTurnIndex'] as num?)?.toInt(),
+      createdAtTurn: (json['createdAtTurn'] as num).toInt(),
+      lastReferencedTurn: (json['lastReferencedTurn'] as num).toInt(),
+      referenceCount: (json['referenceCount'] as num?)?.toInt() ?? 1,
+      dirty: json['dirty'] as bool,
+      pinned: (json['pinned'] as bool?) ?? false,
+      resident: (json['resident'] as bool?) ?? true,
+      estimatedTokens: (json['estimatedTokens'] as num).toInt(),
+      originalTokens: (json['originalTokens'] as num?)?.toInt(),
+      cleanSource: cleanSource,
+      freshness: freshness,
+      swapMeta: swapMeta,
+    );
+  }
 
   /// Deterministic page identifier: `"pg_0000"` for Segment 0, `"pg_0001"`+ for Segment 1.
   final String pageId;
@@ -149,7 +277,7 @@ class ContextPage {
   int? historyTurnIndex;
   final int createdAtTurn;
   int lastReferencedTurn;
-  int referenceCount = 1;
+  int referenceCount;
   final bool dirty;
   bool pinned;
 
@@ -172,9 +300,28 @@ class ContextPage {
       !pinned &&
       cleanSource != null &&
       historyTurnIndex != null;
+
+  /// Serializes this Page Table Entry for persistent Suspend / Resume ([D-817]).
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'pageId': pageId,
+        'kind': kind.name,
+        'segmentIndex': segmentIndex,
+        'historyTurnIndex': historyTurnIndex,
+        'createdAtTurn': createdAtTurn,
+        'lastReferencedTurn': lastReferencedTurn,
+        'referenceCount': referenceCount,
+        'dirty': dirty,
+        'pinned': pinned,
+        'resident': resident,
+        'estimatedTokens': estimatedTokens,
+        'originalTokens': originalTokens,
+        'cleanSource': cleanSource?.toJson(),
+        'freshness': freshness.name,
+        'swapMeta': swapMeta?.toJson(),
+      };
 }
 
-/// Tracks all Segment 0 and Segment 1 pages for a [VirtualContextMemory] ([D-206]).
+/// Tracks all Segment 0 and Segment 1 pages for a [VirtualContextMemory] ([D-206], [D-817]).
 class PageTable {
   final List<ContextPage> _pages = <ContextPage>[];
   final Map<String, ContextPage> _byId = <String, ContextPage>{};
@@ -183,8 +330,81 @@ class PageTable {
   int _nextSwapSeq = 1;
   int _swappedDirtyPagesTotal = 0;
 
+  /// Next monotonic history page sequence number (`pg_XXXX`) ([D-817]).
+  int get nextHistorySeq => _nextHistorySeq;
+
+  /// Next monotonic Dirty Swap batch sequence number (`swap_XXXX`) ([D-817]).
+  int get nextSwapSeq => _nextSwapSeq;
+
   /// Cumulative count of Dirty Pages evicted to Swap Store in this session ([D-305]).
   int get swappedDirtyPagesTotal => _swappedDirtyPagesTotal;
+
+  /// Serializes Segment 1 pages (excluding `pg_0000`) and monotonic counters ([D-817]).
+  Map<String, dynamic> toSnapshotJson() => <String, dynamic>{
+        'nextHistorySeq': _nextHistorySeq,
+        'nextSwapSeq': _nextSwapSeq,
+        'swappedDirtyPagesTotal': _swappedDirtyPagesTotal,
+        'pages': _pages
+            .where((p) => p.pageId != 'pg_0000')
+            .map((p) => p.toJson())
+            .toList(growable: false),
+      };
+
+  /// Restores Segment 1 pages and monotonic counters while preserving `pg_0000` ([D-817]).
+  void restoreHistorySnapshot({
+    required Iterable<ContextPage> pages,
+    required int nextHistorySeq,
+    required int nextSwapSeq,
+    required int swappedDirtyPagesTotal,
+  }) {
+    if (nextHistorySeq < 1) {
+      throw ArgumentError.value(
+        nextHistorySeq,
+        'nextHistorySeq',
+        'PageTable.nextHistorySeq must be >= 1.',
+      );
+    }
+    if (nextSwapSeq < 1) {
+      throw ArgumentError.value(
+        nextSwapSeq,
+        'nextSwapSeq',
+        'PageTable.nextSwapSeq must be >= 1.',
+      );
+    }
+    if (swappedDirtyPagesTotal < 0) {
+      throw ArgumentError.value(
+        swappedDirtyPagesTotal,
+        'swappedDirtyPagesTotal',
+        'PageTable.swappedDirtyPagesTotal must be >= 0.',
+      );
+    }
+
+    final systemPage = _byId['pg_0000'];
+    _pages.clear();
+    _byId.clear();
+    _byHistoryIndex.clear();
+
+    if (systemPage != null) {
+      _pages.add(systemPage);
+      _byId[systemPage.pageId] = systemPage;
+    }
+
+    for (final page in pages) {
+      if (page.pageId == 'pg_0000') {
+        continue;
+      }
+      _pages.add(page);
+      _byId[page.pageId] = page;
+      final idx = page.historyTurnIndex;
+      if (page.segmentIndex == 1 && idx != null) {
+        _byHistoryIndex[idx] = page;
+      }
+    }
+
+    _nextHistorySeq = nextHistorySeq;
+    _nextSwapSeq = nextSwapSeq;
+    _swappedDirtyPagesTotal = swappedDirtyPagesTotal;
+  }
 
   /// Allocates the next monotonically increasing history page ID (`pg_XXXX`).
   String allocateNextPageId() {

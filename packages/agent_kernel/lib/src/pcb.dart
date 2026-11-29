@@ -2,6 +2,7 @@ import 'dart:collection';
 
 import 'capability.dart';
 import 'context_memory.dart';
+import 'execution_priority.dart';
 import 'mailbox.dart';
 import 'process_profile.dart';
 import 'quota.dart';
@@ -106,9 +107,65 @@ class JjTxContext {
       this.workingChangeId = workingChangeId;
     }
   }
+
+  /// Serializes this transaction context for persistent Suspend / Resume ([D-817]).
+  Map<String, dynamic> toJson() {
+    return <String, dynamic>{
+      'state': state.name,
+      'baseOpId': baseOpId,
+      'parentChangeId': parentChangeId,
+      'workingChangeId': workingChangeId,
+      'currentOpId': currentOpId,
+      'anchorWorkingChangeId': anchorWorkingChangeId,
+      'pendingWorkerChangeIds': pendingWorkerChangeIds.toList(growable: false),
+      'allowedCheckpointOpIds': _allowedCheckpointOpIds.toList(growable: false),
+    };
+  }
+
+  /// Restores transaction context fields in-place from a snapshot JSON map ([D-817]).
+  void restoreFromJson(Map<String, dynamic> json) {
+    final rawState = (json['state'] as String?)?.trim().toLowerCase();
+    state = switch (rawState) {
+      'active' => TxState.active,
+      'readonly' || 'read_only' || null => TxState.readOnly,
+      _ => throw FormatException('Unknown JjTxContext.state "$rawState".'),
+    };
+    baseOpId = json['baseOpId'] as String?;
+    parentChangeId = json['parentChangeId'] as String?;
+    workingChangeId = json['workingChangeId'] as String?;
+    currentOpId = json['currentOpId'] as String?;
+    anchorWorkingChangeId = json['anchorWorkingChangeId'] as String?;
+
+    pendingWorkerChangeIds.clear();
+    final rawPending = json['pendingWorkerChangeIds'];
+    if (rawPending is List) {
+      for (final item in rawPending) {
+        if (item is String && item.isNotEmpty) {
+          pendingWorkerChangeIds.add(item);
+        }
+      }
+    }
+
+    _allowedCheckpointOpIds.clear();
+    final rawAllowed = json['allowedCheckpointOpIds'];
+    if (rawAllowed is List) {
+      for (final item in rawAllowed) {
+        if (item is String && item.isNotEmpty) {
+          _allowedCheckpointOpIds.add(item);
+        }
+      }
+    }
+  }
+
+  /// Constructs a [JjTxContext] from a snapshot JSON map ([D-817]).
+  factory JjTxContext.fromJson(Map<String, dynamic> json) {
+    final ctx = JjTxContext();
+    ctx.restoreFromJson(json);
+    return ctx;
+  }
 }
 
-/// Kernel Process Control Block holding isolation, capability, quota, mailbox, and context state ([D-005], [D-211], [D-212]).
+/// Kernel Process Control Block holding isolation, capability, quota, mailbox, and context state ([D-005], [D-211], [D-212], [D-816]).
 class ProcessControlBlock {
   ProcessControlBlock({
     required this.pid,
@@ -128,6 +185,7 @@ class ProcessControlBlock {
     this.jjWorkspaceRoot,
     this.logicalTaskId,
     ProcessSuspendController? suspendController,
+    this.executionPriority = ExecutionPriority.normal,
   })  : quotaUsage = quotaUsage ?? QuotaConsumption(),
         jjContext = jjContext ?? JjTxContext(),
         mailbox = mailbox ?? BoundedMailbox(),
@@ -150,6 +208,9 @@ class ProcessControlBlock {
   String? jjWorkspaceRoot;
   final String? logicalTaskId;
   final ProcessSuspendController suspendController;
+
+  /// Scheduling priority propagated to `ProviderExecutionQueue` on `sys_llm_chat` ([D-816]).
+  ExecutionPriority executionPriority;
 
   /// Whether this process is backed by an isolated `.agent_os/ws/<pid>` Jujutsu workspace ([D-306]).
   bool get hasIsolatedJjWorkspace =>

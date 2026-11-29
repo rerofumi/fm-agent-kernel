@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 
+import 'jj_repository_lock_registry.dart';
 import 'jj_workspace_ops.dart';
 
 /// Strict FIFO asynchronous mutex serializing Jujutsu operations ([D-014]).
@@ -50,19 +51,26 @@ class JjDriver {
     JjTxContext? txContext,
     this.jjExecutable = 'jj',
     this.stackedTaskRegistry,
-  }) : txContext = txContext ?? JjTxContext();
+    AsyncMutex? sharedMutex,
+  })  : txContext = txContext ?? JjTxContext(),
+        _mutex = sharedMutex ?? AsyncMutex();
 
   factory JjDriver.forWorkspace(
     String workspaceHostRoot, {
     JjTxContext? txContext,
     String jjExecutable = 'jj',
     StackedTaskRegistry? stackedTaskRegistry,
+    AsyncMutex? sharedMutex,
+    JjRepositoryLockRegistry? lockRegistry,
   }) {
+    final resolvedMutex =
+        sharedMutex ?? lockRegistry?.mutexForWorkspace(workspaceHostRoot);
     return JjDriver(
       namespace: VfsNamespace(workspaceHostRoot: workspaceHostRoot),
       txContext: txContext,
       jjExecutable: jjExecutable,
       stackedTaskRegistry: stackedTaskRegistry,
+      sharedMutex: resolvedMutex,
     );
   }
 
@@ -70,7 +78,7 @@ class JjDriver {
   final JjTxContext txContext;
   final String jjExecutable;
   StackedTaskRegistry? stackedTaskRegistry;
-  final AsyncMutex _mutex = AsyncMutex();
+  final AsyncMutex _mutex;
 
   String get workspaceHostRoot => namespace.workspaceHostRoot!;
 
@@ -857,9 +865,10 @@ class JjDriver {
     );
   }
 
-  /// Allocates an isolated `--no-colocate` `jj workspace` at `.agent_os/ws/<pid>` ([D-307]).
+  /// Allocates an isolated `--no-colocate` `jj workspace` at `.agent_os/ws/<pid>` or `.agent_os/ws/<sessionShortId>_p<pid>` ([D-307], [D-813]).
   Future<SyscallResult<AllocatedWorkspace>> allocateWorkerWorkspace({
     required Pid pid,
+    String? sessionShortId,
     String? baseChangeId,
     String? description,
   }) {
@@ -923,8 +932,15 @@ class JjDriver {
         effectiveBase = txContext.workingChangeId!;
       }
 
-      final wsName = JjWorkspaceOps.workspaceNameForPid(pid);
-      final wsRoot = JjWorkspaceOps.workspaceRootForPid(workspaceHostRoot, pid);
+      final wsName = JjWorkspaceOps.workspaceNameForPid(
+        pid,
+        sessionShortId: sessionShortId,
+      );
+      final wsRoot = JjWorkspaceOps.workspaceRootForPid(
+        workspaceHostRoot,
+        pid,
+        sessionShortId: sessionShortId,
+      );
       final wsParent = Directory(p.dirname(wsRoot));
       if (!wsParent.existsSync()) {
         wsParent.createSync(recursive: true);

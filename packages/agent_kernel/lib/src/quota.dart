@@ -197,6 +197,61 @@ class QuotaConsumption {
     totalTokensUsed += tokens;
     costMicroUsdUsed += costMicroUsd;
   }
+
+  /// Serializes cumulative quota consumption for persistent Suspend / Resume ([D-817]).
+  Map<String, dynamic> toJson() {
+    return <String, dynamic>{
+      'totalSyscallsExecuted': totalSyscallsExecuted,
+      'totalTokensUsed': totalTokensUsed,
+      'costMicroUsdUsed': costMicroUsdUsed,
+      if (startedAtUtc != null)
+        'startedAtUtc': startedAtUtc!.toUtc().toIso8601String(),
+    };
+  }
+
+  /// Restores cumulative quota consumption in-place from a snapshot JSON map ([D-817]).
+  ///
+  /// Transient per-turn and active-child reservation counters are reset to `0`.
+  void restoreFromJson(Map<String, dynamic> json) {
+    int readNonNegativeInt(String key) {
+      final raw = json[key];
+      if (raw == null) {
+        return 0;
+      }
+      if (raw is! num || raw.toInt() < 0) {
+        throw FormatException(
+          'QuotaConsumption.$key must be a non-negative integer.',
+        );
+      }
+      return raw.toInt();
+    }
+
+    totalSyscallsExecuted = readNonNegativeInt('totalSyscallsExecuted');
+    totalTokensUsed = readNonNegativeInt('totalTokensUsed');
+    costMicroUsdUsed = readNonNegativeInt('costMicroUsdUsed');
+    syscallCountInTurn = 0;
+    activeChildProcesses = 0;
+    donatedTokensOut = 0;
+    donatedCostMicroUsdOut = 0;
+
+    final rawStarted = json['startedAtUtc'];
+    if (rawStarted is String && rawStarted.trim().isNotEmpty) {
+      startedAtUtc = DateTime.parse(rawStarted).toUtc();
+    } else if (rawStarted == null) {
+      startedAtUtc = null;
+    } else {
+      throw const FormatException(
+        'QuotaConsumption.startedAtUtc must be an ISO-8601 string or null.',
+      );
+    }
+  }
+
+  /// Constructs a [QuotaConsumption] from a snapshot JSON map ([D-817]).
+  factory QuotaConsumption.fromJson(Map<String, dynamic> json) {
+    final usage = QuotaConsumption();
+    usage.restoreFromJson(json);
+    return usage;
+  }
 }
 
 /// Record of an active quota reservation donated from a parent to a child ([D-214]).

@@ -4,9 +4,16 @@ Windows 上で動作する、**防波堤カーネル内蔵・Jujutsu (`jj`) ネ�
 
 ### 主な機能
 
-- **保護リング・権限分離・隔離実行**: 保護リング（Ring 0 / Ring 2 / Ring 3）、Capability（`CapRight.requestApproval` によるカーネル承認要求権管理含む） / Quota 会計、VFS（`/workspace`・`/skills`）と SHA-256 CAS 付きファイル編集、Win32 Job Object による外部コマンド隔離実行、セッション単位の `.agent_os/exec_policy.json` 直接実行許可・サブプロセス承認オプトイン設定（Ring 3 既定オフ、`workspace_worker`/`conflict_resolver` 限定オプトイン、明示的 `sys_request_approval`＋Stage 4 暗黙承認の両立、`allow_always` 当該 PID 内限定、並列承認 FIFO 直列化、共通ハードガード維持）、Pre/Post Hook。
+- **保護リング・権限分離・隔離実行**: 保護リング（Ring 0 / Ring 2 / Ring 3）、Capability（`CapRight.requestApproval` によるカーネル承認要求権管理・`CapRight.skillGrow` による内省専用スキル/記憶成長権分離含む） / Quota 会計、VFS（`/workspace`・`/skills`）多層 Path ACL（`deniedSubpaths` / `readOnlySubpaths`、`withSkillsMount` / `withWorkspaceHostRoot` / `boundTask` 単調継承、シンボリックリンク・NTFS ジャンクション迂回遮断）と SHA-256 CAS 付きファイル編集、Win32 Job Object による外部コマンド隔離実行、セッション単位の `.agent_os/exec_policy.json` 直接実行許可・サブプロセス承認オプトイン設定（Ring 3 既定オフ、`workspace_worker`/`conflict_resolver` 限定オプトイン、明示的 `sys_request_approval`＋Stage 4 暗黙承認の両立、`allow_always` 当該 PID 内限定、並列承認 FIFO 直列化、共通ハードガード維持）、Pre/Post Hook。
+- **マルチペルソナ・3 運用モード・5 階層スキル・コンテキスト合成・`context inspect` 診断**:
+  - モード A（`--bot-home` 未指定の従来単体コーディングエージェント、100% 後方互換）、モード B（代表 Bot：`--bot-home <dir>`）、モード C（サブ Bot：`--bot-home <dir> --persona <id>`）の 3 運用モードを提供。`.jj/repo` 実体同一性判定により Bot ホーム派生ワークスペースでの代表 `AGENTS.md` 誤読を防止。
+  - `PersonaManifest` 抽出＋6 スロット `ContextAssembler`（前処理・トランケート・Segment 2 劣化通知・キャッシュ世代管理）、5 階層スキル探索（First-Win・CSpace 権限フィルタ一貫適用・Run 内本文スナップショット固定・利用追跡）、`ModelResolver` 6 段階優先順＋`ModelPolicy` 強制、LLM 通信ゼロのオフライン `acp_cli_client context inspect`（および ACP `_fm_agent_os/context_inspect` / REPL `/context`）診断に対応。
+- **自律成長（永続バックグラウンド内省）・Bootstrap 誕生モード**:
+  - 親ターン終了（`PARENT_TURN_ENDED`）から独立した永続バックグラウンドジョブキュー（`.agent_os/jobs/`）、決定論的 `TrajectoryDistiller`（摩擦抽出・秘密マスク）、`CapRight.skillGrow` 限定の 7 種スキル/記憶システムコール＋Kernel Validator（CSpace 昇格禁止・サイズ上限・類似度乱立ガード・統計自動保護）、隔離 `ws-retro-<jobId>` での `RetrospectiveRunner` と `[growth:<personaId>]` 自動統合・`tentative -> verified` 自動昇格、および未初期化 Bot ホーム（`SOUL.md` 不在）の Bootstrap（誕生）モード（`sys_persona_bootstrap_commit` → `[genesis:default]` 確定・通常モード自動遷移）を実装。
+- **常駐アクター・プロバイダ別優先度実行キュー・構造化停止＆再起動またぎ永続 Resume**:
+  - `SessionKey(personaId, contextId)` による `ActorSessionManager`、プロバイダ別並列度セマフォ＋`sys_llm_chat` ステップ境界優先割り込み（`ProviderExecutionQueue`：ローカル/互換既定 `1`・クラウド既定 `4`）、構造化停止（`StopReason.needsInput` / `blocked` / `replanRequired`、`sys_request_input` / `sys_report_blocked`）と `agent_os_daemon.exe` プロセス再起動をまたぐ永続 Suspend / Resume（`.agent_os/sessions/` JSONL・暗号署名非破壊マスク）を実装。
 - **`jj` ネイティブトランザクション・並列ワークスペース・Stacked Changes**:
-  - `jj` Copy-on-Write トランザクションと `WorkspaceWorker` による独立 `jj workspace`（`.agent_os/ws/<pid>`・無名 `Change ID`・Pub Workspaces オフライン解決・終了時自動クリーンアップ）、ホスト単一 `JjDriver` ミューテックス直列化による `jj op log` 一本道維持。
+  - `jj` Copy-on-Write トランザクションと `WorkspaceWorker` による独立 `jj workspace`（セッション横断一意命名 `ws-<sessionShort>-p<pid>` / `ws-retro-<jobId>` 等・無名 `Change ID`・Pub Workspaces オフライン解決・終了時自動クリーンアップ）、`.jj/repo` 実体単位の共有ロック `JjRepositoryLockRegistry`＋単一 `JjDriver._mutex` 直列化による `jj op log` 一本道維持、同一ペルソナ内省直列化および手編集競合時 `conflict_pending` 安全保留。
   - 多親マージ（`sys_jj_merge`）・機械可読な競合検査（`sys_jj_conflicts`）・未解消誤 `squash` 防止（`ECONFLICT` ガード）・専任 `ConflictResolver` 子ワーカーによる非停止解消＆単一親平坦化（`sys_jj_integrate`）。
   - Stacked Changes（`sys_task_stack`）によるタスク積層（`c_A -> c_B`）＆親タスク修正時の自動リベース・`workspace update-stale` 自動追従。
 - **マルチプロセス制御・Heartbeat・Supervisor 自動回復**:
@@ -18,7 +25,7 @@ Windows 上で動作する、**防波堤カーネル内蔵・Jujutsu (`jj`) ネ�
   - 計 7 LLM プロバイダ対応とプロンプトキャッシュ自動最適化：OpenRouter / Nous Portal 向けトップレベル `cache_control: {"type": "ephemeral"}` 自動付与・Sticky Routing（`x-session-id` / `session_id`）・SSE `delta.reasoning_details` 正規化マージ、OpenAI `prompt_cache_key` 付与、Gemini `v1beta/cachedContents` 明示的 Context Caching（Segment 0 自動キャッシュ・TTL 延長・終了時 `DELETE`・透過フォールバック）、`LeadAgent` ターン集計（`turnSummary`）の全ステップキャッシュ合算・`dynamicContextSummary` Prefix 維持・子プロセス固有 `sessionUuid` 引き回し。
 - **外部連携・無菌室 Web 調査・ACP サーバー / CLI / ローカル Web カンバン GUI**:
   - 無菌室 `WebResearcher`（SSRF 完全遮断）、外部 `SKILL.md` `/skills` マウント、`stdio` MCP クライアント（ACP `mcpServers` / CLI `--mcp-server` 対応、Segment 0 固定スキーマによる Prefix キャッシュ保護、Ring 2 承認ゲート連携・資格情報秘匿・終了時回収）。
-  - ACP v1 `stdio` サーバー（`agent_os_daemon.exe`、サブプロセス承認 `_meta` 識別・`_fm_agent_os/permission_cancelled` 通知対応）、対話 CLI（`acp_cli_client.exe`）、`127.0.0.1` 限定・外部 CDN ゼロ・同一オリジン CSRF 保護付きの単一 `.exe` ローカル Web カンバン GUI（`acp_kanban_app.exe`、承認 3 選択肢対応）を同梱。
+  - ACP v1 `stdio` サーバー（`agent_os_daemon.exe`、サブプロセス承認 `_meta` 識別・`_fm_agent_os/permission_cancelled`・`_fm_agent_os/growth_event` 通知、および `_fm_agent_os/{context_inspect,context_reload,reflect,skills_list,growth_timeline,session_resume}` 6 新規 RPC 含む拡張対応）、対話 CLI（`acp_cli_client.exe`）、`127.0.0.1` 限定・外部 CDN ゼロ・同一オリジン CSRF 保護付きの単一 `.exe` ローカル Web カンバン GUI（`acp_kanban_app.exe`、承認 3 選択肢対応）を同梱（※カンバンカード永続化・職務分掌・ペルソナ間連携・3 ペイン統合 Web UI 等の Phase 4 機能は未実装・後続移管）。
 
 ---
 
@@ -28,22 +35,25 @@ Pub Workspaces（ルート [pubspec.yaml](./pubspec.yaml)）により以下の 4
 
 | パッケージ | 責務 | 主なコンポーネント |
 | :--- | :--- | :--- |
-| [`packages/agent_kernel`](./packages/agent_kernel/pubspec.yaml) | Ring 0 TCB カーネルコア（外部通信・FFI・HTML/YAML・UI 依存なし） | `SyscallGate`、`ApprovalGate`、`ProcessControlBlock` / `ProtectionRing`（Ring 0/2/3）・`ProcessProfile` / `SpawnSpec` / `ChildHeartbeatSnapshot`（`WorkspaceWorker` / `ConflictResolver` / `Explorer` / `WebResearcher`）、Capability / `QuotaLedger`、`VfsNamespace`（`/workspace`・`/skills`）、`ContextPager` / `PageTable` / `DirtyPageSwapper`、`BoundedMailbox`、`SkillRegistry`、`SyscallHook` / `LlmHook` / `TxHook`、Canonical IR、`IoPayloadCapper`、`AuditLogger` / `SecretRedactor` |
-| [`packages/agent_drivers`](./packages/agent_drivers/pubspec.yaml) | OS・VCS・LLM・Web・MCP・Skill・Hook の具体ドライバ | `HostFsDriver`（探索＋SHA-256 CAS 編集）、`JjDriver`（単一ミューテックス直列化・`--ignore-working-copy` / `--at-op` 読取・`workspace add/forget/update-stale`・多親マージ・First-Class Conflicts・`squash` / `op restore`）、`OllamaDriver` / `OpenRouterDriver` / `OpenAiDriver` / `GeminiDriver` / `NousPortalDriver` / `OpenAiCompatDriver` / `LlmRouter` / `LlmEnvLoader` / `ModelCatalogService` / `ModelsConfigLoader`、`ContextWindowResolver`、`WorkspacePageFreshnessChecker`、`ExecPolicyConfigLoader` / `SysExecClassifier` / `Win32JobExecDriver`、`OllamaWebSearchBackend` / `WebFetchDriver`（`SsrfGuard` + `HtmlMarkdownExtractor`）、`McpStdioClient`、`SkillDirectoryLoader`、`AntiGitHabitGuardHook` |
-| [`packages/agent_runtime`](./packages/agent_runtime/pubspec.yaml) | ユーザー空間ランタイムとコンパイル時配線 | `LeadAgent`（ReAct ループ）、`IsolateWorkerHost` / `ChildIsolateBootstrap` / `SubAgentWorker`、`ProcessSupervisor`（自動回復・クオータ会計）、`StackedTaskManager`（`sys_task_stack`）、`GreenTaskProcessRunner`、`KernelBootstrap`、`AgentPrompts`（[`agent_prompts.dart`](./packages/agent_runtime/lib/src/prompts/agent_prompts.dart)） |
-| [`packages/agent_acp`](./packages/agent_acp/pubspec.yaml) | ACP v1（JSON-RPC 2.0 over `stdio`）サーバー・CLI・ローカル Web カンバン GUI | `AcpServer`（`_fm_agent_os/*` 拡張含む） / `AcpApprovalHandler` / `AcpEventMapper` / `JsonRpcPeer`（`stdout` 単一所有）、`agent_os_daemon`、`acp_cli_client`（`AcpCliRunner`）、`acp_kanban_app`（`KanbanServer` / `KanbanAcpBridge` / `KanbanCliRunner`） |
+| [`packages/agent_kernel`](./packages/agent_kernel/pubspec.yaml) | Ring 0 TCB カーネルコア（外部通信・FFI・HTML/YAML・UI 依存なし） | `SyscallGate`、`ApprovalGate`、`ProcessControlBlock` / `ProtectionRing`（Ring 0/2/3）・`ProcessProfile` / `SpawnSpec` / `ChildHeartbeatSnapshot`（`WorkspaceWorker` / `ConflictResolver` / `Explorer` / `WebResearcher`）、Capability（`CapRight.skillGrow` 含む） / `QuotaLedger`、`VfsNamespace`（多層 Path ACL・`/workspace`・`/skills`）、`ExecutionRoots` / `PersonaManifest` / `ContextAssembler` / `ModelResolver`、`SessionKey` / `ExecutionPriority` / `StopReason`、`ContextPager` / `PageTable` / `DirtyPageSwapper`、`BoundedMailbox`、`SkillRegistry`（5 階層スナップショット）、`SyscallHook` / `LlmHook` / `TxHook`、Canonical IR、`IoPayloadCapper`、`AuditLogger` / `SecretRedactor` |
+| [`packages/agent_drivers`](./packages/agent_drivers/pubspec.yaml) | OS・VCS・LLM・Web・MCP・Skill・Hook・永続ストアの具体ドライバ | `HostFsDriver`（探索＋SHA-256 CAS 編集）、`JjDriver`（単一 `_mutex` 直列化・`JjRepositoryIdentity` / `JjRepositoryLockRegistry`・一意ワークスペース命名・`--ignore-working-copy` / `--at-op` 読取・多親マージ・First-Class Conflicts・`squash` / `op restore`）、`OllamaDriver` / `OpenRouterDriver` / `OpenAiDriver` / `GeminiDriver` / `NousPortalDriver` / `OpenAiCompatDriver` / `LlmRouter` / `ProviderExecutionQueue` / `LlmEnvLoader` / `ModelCatalogService` / `ModelsConfigLoader`、`PersonaContextLoader`、`ContextWindowResolver`、`WorkspacePageFreshnessChecker`、`ExecPolicyConfigLoader` / `SysExecClassifier` / `Win32JobExecDriver`、`OllamaWebSearchBackend` / `WebFetchDriver`（`SsrfGuard` + `HtmlMarkdownExtractor`）、`McpStdioClient`、`SkillDirectoryLoader` / `SkillMutationDriver`、`BackgroundJobStore` / `SessionSnapshotStore`、`AntiGitHabitGuardHook` |
+| [`packages/agent_runtime`](./packages/agent_runtime/pubspec.yaml) | ユーザー空間ランタイムとコンパイル時配線 | `LeadAgent`（ReAct ループ・構造化停止）、`ActorSessionManager`、`TrajectoryDistiller` / `RetrospectiveRunner` / `BackgroundJobScheduler`、`IsolateWorkerHost` / `ChildIsolateBootstrap` / `SubAgentWorker`、`ProcessSupervisor`（自動回復・クオータ会計）、`StackedTaskManager`（`sys_task_stack`）、`GreenTaskProcessRunner`、`KernelBootstrap`、`AgentPrompts`（[`agent_prompts.dart`](./packages/agent_runtime/lib/src/prompts/agent_prompts.dart)） |
+| [`packages/agent_acp`](./packages/agent_acp/pubspec.yaml) | ACP v1（JSON-RPC 2.0 over `stdio`）サーバー・CLI・ローカル Web カンバン GUI | `AcpServer`（`_fm_agent_os/*` 拡張・単一 `JjRepositoryLockRegistry` / `ProviderExecutionQueue` / `ActorSessionManager` / `BackgroundJobScheduler` 配線） / `AcpApprovalHandler` / `AcpEventMapper` / `JsonRpcPeer`（`stdout` 単一所有）、`agent_os_daemon`、`acp_cli_client`（`AcpCliRunner`・`context inspect` 診断）、`acp_kanban_app`（`KanbanServer` / `KanbanAcpBridge` / `KanbanCliRunner`） |
 
-### 実装済みシステムコール（全 32 種）
+### 実装済みシステムコール（全 42 種）
 
 - **Read-Only 探索（6 種）**: `sys_glob`, `sys_grep`, `sys_read_lines`, `sys_jj_status`, `sys_jj_log`, `sys_jj_diff`
 - **CAS 編集・`jj` トランザクション・多親マージ／競合統合（10 種）**: `sys_edit_block`, `sys_write_file`, `sys_tx_begin`, `sys_tx_describe`, `sys_tx_squash`, `sys_tx_rollback`, `sys_jj_merge`, `sys_jj_conflicts`, `sys_jj_integrate`, `sys_task_stack`
 - **隔離コマンド実行（1 種）**: `sys_exec`（Win32 Job Object 内で実行）
-- **LLM 推論（1 種）**: `sys_llm_chat`（実効コンテキスト窓解決・ページング・Dirty Page Swap・Pre/Post `LlmHook` 統合）
-- **仮想コンテキストメモリ（1 種）**: `sys_mem_pagein`（退避済み Clean Page / Dirty Swap の再展開）
+- **LLM 推論（1 種）**: `sys_llm_chat`（実効コンテキスト窓解決・プロバイダ別優先度実行キュー・ページング・Dirty Page Swap・Pre/Post `LlmHook` 統合）
+- **仮想コンテキストメモリ（1 種）**: `sys_mem_pagein`（退避済み Clean Page / Dirty Swap / `sys_skill_read` の再展開）
 - **マルチプロセス・有界 IPC・シグナル制御（6 種）**: `sys_spawn`, `sys_wait`, `sys_exit`, `sys_send`, `sys_recv`, `sys_kill`
 - **ユーザー承認要求（1 種）**: `sys_request_approval`（`CapRight.requestApproval` 保持プロセス向け事前検証＋ワンタイム承認チケット発行）
+- **構造化停止（2 種・永続 Suspend 対応）**: `sys_request_input`, `sys_report_blocked`
 - **外部 Web 読取（2 種・無菌室 `WebResearcher` 専用）**: `sys_web_search`, `sys_web_fetch`
 - **外部スキル参照（2 種・Read-Only `/skills`）**: `sys_skill_list`, `sys_skill_read`
+- **スキル・記憶成長（7 種・`CapRight.skillGrow` 保持の内省フェーズ専用）**: `sys_skill_noop`, `sys_skill_create`, `sys_skill_patch`, `sys_skill_consolidate`, `sys_skill_propose_shared`, `sys_memory_journal_append`, `sys_memory_consolidate`
+- **ペルソナ誕生（1 種・未初期化 Bot ホーム Bootstrap モード専用）**: `sys_persona_bootstrap_commit`
 - **`stdio` MCP クライアント連携（2 種・Ring 2 専用）**: `sys_mcp_list_tools`, `sys_mcp_call`
 
 ---
@@ -54,7 +64,7 @@ Pub Workspaces（ルート [pubspec.yaml](./pubspec.yaml)）により以下の 4
 
 - **OS**: Windows 11 (64-bit) — `sys_exec` が Win32 Job Object FFI（`kernel32.dll`）を使用
 - **`mise` + Dart SDK**: `3.14.1`（[mise.toml](./mise.toml) で `dart = "3.14.1"` を指定、パッケージ要件 `^3.10.0`）
-- **Jujutsu (`jj`)**: `0.46.0`（colocated リポジトリ・`--ignore-working-copy` / `--at-op` / `workspace add --no-colocate` / `update-stale` 対応）
+- **Jujutsu (`jj`)**: `0.47.1`（`0.46.0` 互換・colocated リポジトリ・`--ignore-working-copy` / `--at-op` / `workspace add --no-colocate` / `update-stale` 対応）
 
 ### LLM 接続先・Web 検索 API キー・外部スキル設定
 
@@ -74,7 +84,7 @@ Pub Workspaces（ルート [pubspec.yaml](./pubspec.yaml)）により以下の 4
      OPENAI_COMPAT_API_KEY=<optional_compat_api_key> # 任意
      ```
    - `OLLAMA_API_KEY` は Ollama Cloud および `sys_web_search` の標準バックエンド（`https://ollama.com/api/web_search`）で共用されます。`sys_web_fetch` は API キー不要です。
-   - `LlmEnvLoader` は **1. プロセス環境変数 → 2. `<sessionCwd>/.agent_os/.env` → 3. `<Directory.current>/.agent_os/.env`** の優先順で読み込み、登録された秘密値は `AuditLogger` / `SecretRedactor` により出力・ログ上で `<REDACTED>` へ自動マスクされます。また `sys_exec` 子プロセスおよび外部 MCP サーバー環境からは秘密環境変数が除去されます。
+   - `LlmEnvLoader` は **1. プロセス環境変数 → 2. `<sessionCwd>/.agent_os/.env` → 3. `<botHome>/.agent_os/.env`（モード B/C 時） → 4. `<Directory.current>/.agent_os/.env`** の優先順で読み込み、登録された秘密値は `AuditLogger` / `SecretRedactor` により出力・ログ上で `<REDACTED>` へ自動マスクされます。また `sys_exec` 子プロセスおよび外部 MCP サーバー環境からは秘密環境変数が除去されます。
    - `.agent_os/.gitignore`（`*`）はセッション初期化時に自動生成され、`.env`・監査ログ・退避ファイル・一時ワークスペース（`.agent_os/ws/`）・Swap（`.agent_os/swap/`）を VCS 追跡対象から除外します。
    - **プロンプトキャッシュ自動最適化と関連環境変数**:
      - **OpenRouter / Nous Portal**: 全モデルで `x-session-id` ヘッダおよび `session_id` ボディによる Sticky Routing を送信し、`anthropic/` 系および Qwen 明示キャッシュ対象モデル（`qwen/qwen3-coder-flash`, `qwen/qwen3.7`, `qwen/qwen3.5`, `qwen/qwen3-max`, `qwen/qwen-plus`, `qwen/qwen-turbo`）にはトップレベル `cache_control: {"type": "ephemeral"}` を自動付与します。推論モデルの SSE `delta.reasoning_details` は `(index, type, id, format)` 単位で正規化マージしてエコーバックします。
@@ -87,7 +97,7 @@ Pub Workspaces（ルート [pubspec.yaml](./pubspec.yaml)）により以下の 4
      - **マルチステップ集計・Prefix 保護**: `LeadAgent` のマルチステップターン結果（`AgentTurnResult.usage` / ACP `turnSummary`）は全ステップの `cachedTokens`・`cacheWriteTokens` を合算して `cacheHitRate` を算出します。また `dynamicContextSummary` を Step 1 と同一表現で履歴コミットして Prefix 一致を維持し、Ring 3 子プロセス（`SubAgentWorker`）は子固有の `sessionUuid` を引き回します。
 3. **モデル一覧の自動取得と `.agent_os/models.json` による制御（任意）**
    - 起動時に 1 回のみ、有効なプロバイダから並列にチャット対応モデル一覧を自動取得してメモリキャッシュします（埋め込み・音声・画像等の非チャットモデルは自動除外され、一部プロバイダが未到達・タイムアウトしても他プロバイダの起動は継続します）。
-   - `<sessionCwd>/.agent_os/models.json`（不在時は `<Directory.current>/.agent_os/models.json`）でプロバイダごとの有効化・自動取得抑止・手動許可モデル・`baseUrl` を制御できます（`.agent_os/` 配下のため VFS 保護によりエージェントのファイルツールからは遮断されます）。
+   - `<sessionCwd>/.agent_os/models.json`（不在時は `<botHome>/.agent_os/models.json` → `<Directory.current>/.agent_os/models.json`）でプロバイダごとの有効化・自動取得抑止・手動許可モデル・`baseUrl`・最大同時リクエスト数（`maxConcurrentRequests`、省略時はローカル/互換 `1`・クラウド `4`）を制御できます（`.agent_os/` 配下のため VFS 保護によりエージェントのファイルツールからは遮断されます）。
      ```json
      {
        "providers": {
@@ -99,8 +109,9 @@ Pub Workspaces（ルート [pubspec.yaml](./pubspec.yaml)）により以下の 4
      ```
    - `enable: false` で当該プロバイダを無効化、`autoFetch: false` で起動時 API 呼び出しを抑止して `models` リストのみ許可します（リスト外モデルは `EINVAL` で拒否）。
    - 既定モデル（`local-ollama/gemma4:12b`）が無効またはリスト外になった場合は他モデルへ自動フォールバックせずエラー停止するため、`--model <providerId>/<modelName>` の明示指定が必須です。
-4. **外部 `SKILL.md` ディレクトリ（任意）**
-   - 起動時に **1. `--skills-dir <path>`（複数指定可・指定順） → 2. 環境変数 `AGENT_OS_SKILLS_DIR`（Windows は `;` 区切り） → 3. `<cwd>/.agent_os/skills`** の優先順で `<skill>/SKILL.md` をスキャンし、Read-Only の `/skills` へマウントします（同名スキルは先指定優先）。
+4. **外部 `SKILL.md` ディレクトリと 5 階層スキル探索（任意）**
+   - モード A（`--bot-home` 未指定）では **1. `--skills-dir <path>`（複数指定可・指定順） → 2. 環境変数 `AGENT_OS_SKILLS_DIR`（Windows は `;` 区切り） → 3. `<cwd>/.agent_os/skills`** の優先順で `<skill>/SKILL.md` をスキャンし、Read-Only の `/skills` へマウントします（同名スキルは先指定優先）。
+   - モード B / C（`--bot-home` 指定）では、ペルソナ固有スキル → 共有スキル（`<botHome>/shared/skills`）→ 外部プロジェクトスキル（`<cwd>/.agents/skills` / `<cwd>/.agent_os/skills`）→ `--skills-dir` → `AGENT_OS_SKILLS_DIR` の 5 階層 First-Win 探索・CSpace 権限フィルタ・Run 内本文スナップショット固定を自動適用します。
    - `required_capabilities` を省略した一般的な既存 `SKILL.md` も、追加特権なし・権限昇格ゼロでそのままマウント可能です。
 5. **`.agent_os/exec_policy.json` による `sys_exec` 直接実行許可・サブプロセス承認オプトイン設定（任意）**
    - ビルトイン既定の `dart test` / `dart analyze` / `dart format --output=none` に加え、任意の直接実行コマンドを承認なしで即時実行できるよう設定できます。あわせて、既定オフの Ring 3 サブプロセスユーザー承認権（`CapRight.requestApproval`）のセッションオプトインも構成できます。
@@ -145,7 +156,7 @@ mise exec -- dart pub get
 # 2. 静的解析
 mise exec -- dart analyze
 
-# 3. 全パッケージ自動テスト（57 テストファイル・計 383 件）
+# 3. 全パッケージ自動テスト（76 テストファイル・計 470 件）
 mise exec -- dart test packages/agent_kernel/test packages/agent_drivers/test packages/agent_runtime/test packages/agent_acp/test
 
 # 4. ネイティブ実行ファイル（AOT .exe 全 3 本）ビルド
@@ -161,16 +172,34 @@ mise exec -- dart compile exe packages/agent_acp/bin/acp_kanban_app.dart -o buil
 
 ## 4. 最小実行例と操作ガイド
 
-### 対話 REPL（CLI クライアント）の起動
+### 対話 REPL（CLI クライアント）の起動と 3 運用モード
 
 対象となる `jj` リポジトリ（`.jj` ディレクトリが存在するリポジトリ）を指定して起動します。
 
 ```powershell
+# モード A（従来単体コーディングエージェント：--bot-home 未指定、100% 後方互換）
 build\acp_cli_client.exe --daemon build\agent_os_daemon.exe --cwd <jj_repo> --model local-ollama/qwen3.8:27b --skills-dir C:\path\to\skills
+
+# モード B（代表 Bot：未初期化時は SOUL.md 不在を自動検知して Bootstrap 誕生モードで起動）
+build\acp_cli_client.exe --daemon build\agent_os_daemon.exe --bot-home <bot_home_jj_repo> --cwd <target_jj_repo> --context-id chat:main --default-model local-ollama/gemma4:12b
+
+# モード C（サブ Bot：--bot-home 配下の profiles/<id> ペルソナを指定）
+build\acp_cli_client.exe --daemon build\agent_os_daemon.exe --bot-home <bot_home_jj_repo> --persona reviewer --cwd <target_jj_repo> --context-id review:pr-1
+
+# 中断・サスペンド済みセッションの再起動後 Resume
+build\acp_cli_client.exe --daemon build\agent_os_daemon.exe --bot-home <bot_home_jj_repo> --cwd <target_jj_repo> --resume-session <sessionId>
+```
+
+### オフライン診断（`context inspect`・LLM 通信ゼロ）
+
+起動前にコンテキスト 6 スロット・`.jj/repo` 同一性判定・5 階層スキル解決結果・`ModelResolver` 6 段階選択結果を、LLM / 外部 HTTP 通信を一切行わずに検査できます。
+
+```powershell
+build\acp_cli_client.exe context inspect --bot-home <bot_home_jj_repo> --persona reviewer --cwd <target_jj_repo> --json
 ```
 
 - `--daemon` を省略した場合、`acp_cli_client.exe` と同ディレクトリの `agent_os_daemon.exe` または `build\agent_os_daemon.exe` を自動探索します。
-- `agent_os_daemon.exe` 単体を Zed 等の ACP v1 クライアントから直接起動する場合も `--skills-dir <path>` / `--mcp-server <spec>` / `--max-context-tokens <n>` / `--model` / `--ollama-url` / `--max-steps` / `--system-file` を指定できます。
+- `agent_os_daemon.exe` 単体を Zed 等の ACP v1 クライアントから直接起動する場合も `--bot-home <path>` / `--default-model <provider>/<model>` / `--skills-dir <path>` / `--mcp-server <spec>` / `--max-context-tokens <n>` / `--model` / `--ollama-url` / `--max-steps` / `--max-syscalls` / `--system-file` を指定できます。
 - モデルは `<provider>/<model>` 形式で指定します（例：`local-ollama/gemma4:12b`, `openrouter/openai/gpt-4o-mini`, `ollama-cloud/gpt-oss:120b`, `openai/gpt-4o-mini`, `gemini/gemini-2.5-flash`, `nous-portal/Hermes-3-Llama-3.1-70B`, `openai-compat/<model>`）。
 
 ### ローカル Web カンバン GUI（`acp_kanban_app.exe`）の起動
@@ -199,6 +228,12 @@ build\acp_kanban_app.exe --daemon build\agent_os_daemon.exe --cwd <jj_repo> --po
 | `/kill [pid]` | 指定 `pid`（省略時は全稼働子ワーカー）へ `SIGKILL` を送信し、プロセスツリーと一時 `jj workspace` を一括回収 |
 | `/stack list` / `create` / `edit` / `sync` | Stacked Changes タスクツリーの一覧・作成・編集・`workspace update-stale` 自動リベース同期を実行 |
 | `/diff [revOrTaskId]` | 指定リビジョンまたはタスクの `jj diff` を表示 |
+| `/context [--json]` | 現行セッションのコンテキスト 6 スロット・スキル解決・モデル選択結果を診断表示（ACP `_fm_agent_os/context_inspect` 連携） |
+| `/reload` | ペルソナ定義・5 階層スキルを再読込してコンテキスト世代を更新（ACP `_fm_agent_os/context_reload` 連携） |
+| `/skills` | 現在のセッションで利用可能な 5 階層スキル一覧・成熟度（`tentative` / `verified`）・権限状態を表示（ACP `_fm_agent_os/skills_list` 連携） |
+| `/growth` | ペルソナの成長履歴（`[growth:<personaId>]` / `[genesis:*]` コミット・内省ジョブ状態）を表示（ACP `_fm_agent_os/growth_timeline` 連携） |
+| `/reflect [wait]` | 現在のペルソナに対するバックグラウンド事後内省を手動起動（`wait` 指定時は完了まで同期待機。ACP `_fm_agent_os/reflect` 連携） |
+| `/answer <text>` | 構造化停止（`needs_input` 等）でサスペンド中のセッションへ回答を投入して再開（ACP `_fm_agent_os/session_resume` 連携） |
 | `/permission <policy>` | 承認ポリシーを動的変更（例: `interactive`, `allow_once`, `allow_always`, `reject_once`） |
 | `/help` | コマンド一覧を表示 |
 | `/quit`（または `/exit`） | `stdin` を閉じてデーモンをクリーン終了 |
@@ -207,9 +242,14 @@ build\acp_kanban_app.exe --daemon build\agent_os_daemon.exe --cwd <jj_repo> --po
 
 - **共通・エージェント制御**:
   - `--cwd <path>` (`-c`): 対象 `jj` リポジトリパス（既定: カレントディレクトリ）
+  - `--bot-home <path>`: Bot ホーム（`.jj` リポジトリ）パス。指定時はモード B（代表 Bot）、`--persona` 併記時はモード C（サブ Bot）で起動
+  - `--persona <id>`: `<bot-home>/profiles/<id>` 配下のサブペルソナ ID（モード C、`acp_cli_client.exe`）
+  - `--context-id <id>`: `SessionKey(personaId, contextId)` による永続セッション識別用論理コンテキスト ID（`acp_cli_client.exe`）
+  - `--resume-session <sessionId>`: ディスク上の永続スナップショット（`.agent_os/sessions/`）からサスペンド済みセッションを起動時に復元（`acp_cli_client.exe`）
   - `--daemon <path>`: `agent_os_daemon.exe` の明示パス
-  - `--model <provider>/<model>` (`-m`): 初期モデル指定
-  - `--ollama-url <url>` / `--max-steps <n>` / `--skills-dir <path>`（複数指定可、先指定優先）
+  - `--model <provider>/<model>` (`-m`): 初期モデル指定（最優先レイヤー）
+  - `--default-model <provider>/<model>`: ペルソナ・CLI 明示指定がない場合のフォールバック既定モデル
+  - `--ollama-url <url>` / `--max-steps <n>` / `--max-syscalls <n>` / `--skills-dir <path>`（複数指定可、先指定優先）
   - `--max-context-tokens <n>`: セッション共通の実効コンテキスト窓上限（Dirty Page Swap / Clean Page 退避閾値のテストや長尺制御に使用）
   - `--mcp-server <spec>`: `stdio` MCP サーバーを登録（複数指定可。JSON オブジェクトまたは `"name=command [args...]"` 形式）
   - `--permission-policy <policy>`: `interactive`（既定） / `allow_once` / `allow_always` / `reject_once` / カンマ区切りシーケンス / ルール指定（例: `squash=reject_once,exec=allow_once`）
@@ -221,14 +261,16 @@ build\acp_kanban_app.exe --daemon build\agent_os_daemon.exe --cwd <jj_repo> --po
   - `--port <n>`: ループバック HTTP ポート（既定 `8765`、`0` で空きポート自動割当）
   - `--no-open-browser`: 起動時の自動ブラウザ起動を抑止
 
-### 監査ログ・出力退避・Swap 先
+### 監査ログ・出力退避・Swap・永続ジョブ／セッション保存先
 
-セッションごとにターゲットリポジトリ（`<cwd>`）配下へ記録されます。
+セッションごとにターゲットリポジトリ（`<cwd>`）または Bot ホーム（`<botHome>`）の `.agent_os/` 配下へ記録されます。
 
 - `<cwd>/.agent_os/logs/<sessionId>/syscalls.jsonl`: 全システムコールのプロセス帰属（`pid`, `parentPid`, `ring`）・引数要約・承認判定（`ALLOWED` / `APPROVED_BY_USER` / `DENIED_BY_USER` / `HOOK_BLOCKED`）・`jjOpId`・所要時間の監査ログ
 - `<cwd>/.agent_os/logs/<sessionId>/llm_io.jsonl`: 各 LLM 呼び出しのプロセス帰属・トークン数・`cachedTokens`・`cacheHitRate`・ページング／Swap 統計（`effectiveWindowTokens`, `evictedPagesInStep`, `swappedDirtyPagesInStep`, `residentCleanPages`, `stalePagesCount`）・`costMicroUsd`・`ttftMs` 等のテレメトリ
 - `<cwd>/.agent_os/io_spill/<sessionId>/`: `IoPayloadCapper`（既定 200 行 / 16,384 UTF-8 bytes）超過時の全文退避ファイル
 - `<cwd>/.agent_os/swap/<sessionId>/`: Dirty Page Swap 退避ファイル（秘密マスク済み全文）
+- `<botHome>/.agent_os/jobs/`: 親ターン終了から独立して実行・再起動回復される永続バックグラウンド内省ジョブキュー
+- `<root>/.agent_os/sessions/`: 構造化停止およびデーモン再起動をまたぐ永続 Suspend / Resume 用セッションスナップショット（JSONL・暗号署名非破壊の選択的秘密マスク適用）
 
 ---
 
@@ -244,8 +286,16 @@ build\acp_kanban_app.exe --daemon build\agent_os_daemon.exe --cwd <jj_repo> --po
 - **Workspace ⊕ Net 隔離と `sys_web_fetch` 制約**:
   - `/workspace` 権限を持つ `LeadAgent` / `WorkspaceWorker` から `sys_web_search` / `sys_web_fetch` を直接実行することはできません（無菌室 `WebResearcher` 子プロセスへの委譲が必須）。
   - `sys_web_fetch` は本番バイナリに SSRF 緩和・バイパスオプションを持たず、公開 IP のテキスト系 MIME（ストリーミング受信上限 `2 MiB`）のみ取得します（ヘッドレスブラウザ非同梱のため JS 描画専用 SPA は対象外）。
+- **マルチペルソナ権限境界・内省隔離・Bootstrap・永続 Resume**:
+  - 通常タスク実行中の `LeadAgent` および Ring 3 子プロセス（全 4 プロファイル）には `CapRight.skillGrow` は付与されません（`sys_skill_*` / `sys_memory_*` の 7 種成長システムコールは隔離 `ws-retro-<jobId>` 上の `RetrospectiveRunner` のみに限定され、非保持時は `EPERM` 拒否）。
+  - Bot ホーム内タスクフェーズでは他ペルソナの記憶・日誌（`profiles/<other>/MEMORY.md`, `profiles/<other>/journal`）が `deniedSubpaths`、人格・記憶・スキル資産（`WORKSPACE.md`, `SOUL.md`, `AGENTS.md`, `MEMORY.md`, `skills`, `shared/skills`, `profiles`）が `readOnlySubpaths` として強制され、シンボリックリンク・NTFS ジャンクションや `boundTask`（`stack_*`）ワークスペース切替・スキル再マウントを通じても迂回・脱落しません。
+  - 未初期化 Bot ホーム（`SOUL.md` 不在）での Bootstrap（誕生）モードと `sys_persona_bootstrap_commit` は初回初期化限定であり、初期化済み Bot ホームに対する再実行は `EPERM` で拒否されます。
+  - 同一ペルソナの事後内省は直列化され、ユーザーの手編集と競合した場合は自動強制上書きせず `conflict_pending` として安全保留されます。
+  - プロバイダ別並列度（`ProviderExecutionQueue`）の既定上限はローカル/互換 2 プロバイダ（`local-ollama`, `openai-compat`）が `1`、クラウド 5 プロバイダ（`openrouter`, `openai`, `gemini`, `ollama-cloud`, `nous-portal`）が `4` です（`.agent_os/models.json` の `maxConcurrentRequests` で上書き可能）。
+- **後続移管（Phase 4 未実装範囲）**:
+  - カンバンカード永続化（`board/cards/<cardId>/card.md`）と `StackedTaskManager` の終了時ワークスペース保持・再起動復元、職務分掌ガード（`SEGREGATION_OF_DUTIES_VIOLATION`）、カード予算と代表 Bot 調整予算の二階層分離会計、ペルソナ間連携システムコール（`sys_ask_persona` / `sys_dispatch_card` / `sys_board_transition`）、および 3 ペイン統合 Web ワークベンチ UI は現行版では未実装であり、後続プランへ移管しています。
 - **外部スキルマウントのタイミング**:
-  - 外部 `SKILL.md` のマウントはデーモン起動時に確定します（セッション実行中の動的ホストパス追加マウントは対象外）。
+  - 外部 `--skills-dir` のルート構成はデーモン起動時に確定します（モード B/C の Bot ホーム内スキルやペルソナ定義の更新は `/reload` または次セッション起動時に反映され、実行中 Run 内の `SKILL.md` 本文スナップショットは不変保持されます）。
 - **`--cwd <別repo>` 指定時の `.env` 参照仕様**:
   `acp_cli_client.exe` / `acp_kanban_app.exe` で `--cwd <target_repo>` を指定すると、子プロセス `agent_os_daemon.exe` は `<target_repo>` を作業ディレクトリ（`workingDirectory: cwd`）として起動されます。そのため、別リポジトリを対象として OpenRouter / Ollama Cloud / Ollama Web Search を利用する場合は、**親プロセスの環境変数に `OPENROUTER_API_KEY` / `OLLAMA_API_KEY` を設定する**か、**`<target_repo>/.agent_os/.env` にキーを配置**してください。
 - **OS 依存性**: `sys_exec` のプロセス隔離およびタイムアウト時子孫プロセス一括強制終了は Windows（Win32 Job Object FFI）専用です。単発コマンドの実行タイムアウト上限は `600,000`ms（10 分）です。
@@ -274,4 +324,5 @@ build\acp_kanban_app.exe --daemon build\agent_os_daemon.exe --cwd <jj_repo> --po
 - Web 調査・SSRF 完全遮断・`SKILL.md` 実測知見: [docs/cheatsheet/web_research_ssrf_and_skills.md](./docs/cheatsheet/web_research_ssrf_and_skills.md)
 - Jujutsu 並列ワークスペース・多親マージ・Stacked Changes 実測知見: [docs/cheatsheet/jj_workspace_merge_and_stacked.md](./docs/cheatsheet/jj_workspace_merge_and_stacked.md)
 - MCP クライアント・シグナル・Supervisor・Dirty Swap 実測知見: [docs/cheatsheet/mcp_and_supervisor_signals.md](./docs/cheatsheet/mcp_and_supervisor_signals.md)
+- Jujutsu `.jj/repo` 同一性解決・セッション JSONL 永続 Resume・`E3` 純粋性境界実測知見: [docs/cheatsheet/personas_skills_and_session_resume.md](./docs/cheatsheet/personas_skills_and_session_resume.md)
 - プラン一覧: [docs/plan_index.md](./docs/plan_index.md)

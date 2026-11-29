@@ -277,3 +277,26 @@ Evidence class / Evidence:
 
 - **2026-11-29 (`PT-06` 初回レビュー / `r1`)**: `fm-dev-reviewer` により計画 `r1` 全 13 文書・`env_manifest.md`・実コード 4 パッケージを独立照合。`Critical: 0`、`Must-fix: 3`（`RV-001`〜`RV-003`）、`Suggest: 3`（`RV-004`〜`RV-006`）を記録し、`Must-fix` 3 件解消後の差分再確認を条件として Lv.2 `plan` leader へ返却（初回版 `50_review_notes.md` SHA-256: `EFD1018DB57FA50F55BD827E6F5EF81A1E70BB4CEA5D1879B686275F5FBCE4E0`）。
 - **2026-11-29 (`PT-09` 差分再レビュー / `r1`)**: `PT-07`（`fm-dev-architect` による `42_spec_context_and_skills.md`・`42_spec_actor_queue_and_resume.md` 改訂）および `PT-08`（`fm-dev-taskplanner` による `41_work_packages.md` 改訂）、ならびに `90_status.md`・`60_review_packet.md`・`env_manifest.md` 更新版を実コード（`llm_driver.dart`, `models_config.dart`, `llm_router.dart`, `vfs_namespace.dart`, `acp_server.dart`, `context_memory.dart`, `context_pager.dart`, `dirty_swap.dart`, `quota.dart`）と独立再照合。`RV-001`・`RV-002`・`RV-003` 全 3 件の完全解消、行頭設計定義 `D-801`〜`D-818`（18 件）一意維持、`WP-2 ∩ WP-3 = ∅` 維持、`packages/*` 未変更（`0` 件）、および `env_manifest.md` 全 13 文書 SHA-256 完全一致を確認。未解消 `Critical: 0`・未解消 `Must-fix: 0`（`Suggest: 3` は `通常` モードに基づき記録保持）により **`ready`（`WP-1` から実装進行可能）** と判定して Lv.2 `plan` leader へ返却。
+- **2026-11-29 (`ACC-01` 独立受け入れ判定 / `r1`)**: `fm-dev-acceptance`（`conversation://34dd38b4-53e5-44c3-b629-84db32aea96c`）により `REQ-01`〜`REQ-13` 全 13 件 `pass`（`Critical: 0`, `Must-fix: 0`, `Suggest: 1` [`ACC-S1`]）。`通常` モードのため `ACC-S1` を以下のとおり見送り記録として保存（判定阻害なし）。
+
+---
+
+## 8. 独立受け入れ時見送り `Suggest`（`ACC-01` 記録）
+
+### `ACC-S1`: `stage3_architecture_and_purity_test.dart` の `stdout` 増分監視における 64KB パイプ境界改行待ち堅牢化（見送り）
+
+```text
+所見ID: ACC-S1
+指摘レベル: Suggest（通常モードのため判定阻害なし・見送り記録）
+分類 / 対象版 / 対象箇所:
+  Suggest（任意改善・見送り） / 受け入れ対象版（HEAD 90e64b458d1318ff2e45654059387f6f2d6e9e1f ＋ WP-1..6 ＋ AOT 3 .exe） /
+  - packages/agent_acp/test/stage3_architecture_and_purity_test.dart (L738–745)
+関連 REQ: REQ-13（Stage 3 E1 AOT NDJSON Purity テスト）
+Evidence class / Evidence:
+  E3 /
+  - packages/agent_acp/test/stage3_architecture_and_purity_test.dart:"Timer.periodic(const Duration(milliseconds: 30), (timer) {"
+  - packages/agent_acp/test/stage3_architecture_and_purity_test.dart:"final lines = const LineSplitter().convert(text);"
+内容・見送り理由:
+  当該テストの 30ms ポーリング監視ループでは `rawStdoutBytes` 全体を `LineSplitter().convert(text)` で分割し全行へ `jsonDecode` を実行している。将来 64KB パイプ境界をまたぐ途中チャンクが到着したタイミングで発火した場合でも誤検知しないよう、末尾改行（`\n`）到達済みの完全行のみをデコードする堅牢化が推奨される。
+  現行の 76 ファイル・470 件（`stage3_architecture_and_purity_test.dart` 含む）は全件通過しており、合意済み要件・維持条件への不一致はないため、`通常` モードに基づき任意改善として本節に記録し見送りとした。
+```

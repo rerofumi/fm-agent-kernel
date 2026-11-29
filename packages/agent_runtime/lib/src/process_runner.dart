@@ -5,39 +5,104 @@ import 'dart:math';
 import 'package:agent_kernel/agent_kernel.dart';
 
 import 'prompts/agent_prompts.dart';
+import 'structured_stop_syscalls.dart';
 
 /// Pure callback validating a resolved [ModelIdentifier] against an external policy ([D-005], [D-407]).
 typedef ModelPolicyValidator = SyscallError? Function(ModelIdentifier model);
 
-/// Resolves `<providerId>/<modelName>` according to `[D-002]` §2.1(2) precedence:
+/// Precedence layer that supplied the effective model in [ModelResolver] ([D-807] §6.1).
+enum ModelResolutionLayer {
+  turnOverride('turn_override'),
+  sessionSelected('session_selected'),
+  cliExplicitModel('cli_explicit_model'),
+  personaPreferredModel('persona_preferred_model'),
+  personaFallbackModel('persona_fallback_model'),
+  startupFallbackModel('startup_fallback_model'),
+  defaultModel('default_model');
+
+  const ModelResolutionLayer(this.wireValue);
+
+  final String wireValue;
+}
+
+/// Detailed model resolution outcome pairing the validated [ModelIdentifier] with its [ModelResolutionLayer] ([D-807]).
+class ModelResolutionDetail {
+  const ModelResolutionDetail({
+    required this.model,
+    required this.layer,
+  });
+
+  final ModelIdentifier model;
+  final ModelResolutionLayer layer;
+}
+
+/// Resolves `<providerId>/<modelName>` according to 6-stage `[D-807]` precedence:
 /// 1. `turnOverride` (per-turn only, never mutates session selection)
 /// 2. `sessionSelected` (`/model` or `session/set_config_option`)
-/// 3. `startupModel` (CLI `--model` / engine startup option)
-/// 4. [defaultModelId] (`local-ollama/gemma4:12b`)
+/// 3. `cliExplicitModel` (CLI `--model`; legacy alias: `startupModel`)
+/// 4. `personaPreferredModel` (if policy-rejected, ONLY explicit `personaFallbackModel` may substitute; otherwise `EINVAL: MODEL_NOT_ALLOWED_BY_POLICY`)
+/// 5. `startupFallbackModel` (daemon `--default-model`)
+/// 6. [defaultModelId] (`local-ollama/gemma4:12b`)
 class ModelResolver {
   ModelResolver({
     String? startupModel,
+    String? cliExplicitModel,
     String? sessionSelectedModel,
+    String? personaPreferredModel,
+    String? personaFallbackModel,
+    String? startupFallbackModel,
     this.defaultModelId = stage1DefaultModelId,
     this.modelValidator,
-  })  : _startupModel = _normalizeOptional(startupModel),
-        _sessionSelectedModel = _normalizeOptional(sessionSelectedModel);
+  })  : _cliExplicitModel = _normalizeOptional(cliExplicitModel) ??
+            _normalizeOptional(startupModel),
+        _sessionSelectedModel = _normalizeOptional(sessionSelectedModel),
+        _personaPreferredModel = _normalizeOptional(personaPreferredModel),
+        _personaFallbackModel = _normalizeOptional(personaFallbackModel),
+        _startupFallbackModel = _normalizeOptional(startupFallbackModel);
 
   static const String stage1DefaultModelId = 'local-ollama/gemma4:12b';
 
   final String defaultModelId;
   final ModelPolicyValidator? modelValidator;
-  String? _startupModel;
+  String? _cliExplicitModel;
   String? _sessionSelectedModel;
+  String? _personaPreferredModel;
+  String? _personaFallbackModel;
+  final String? _startupFallbackModel;
 
-  /// Initial model passed at startup/session creation (Priority 3).
-  String? get startupModel => _startupModel;
+  /// Legacy alias for Priority 3 (`cliExplicitModel`).
+  String? get startupModel => _cliExplicitModel;
+
+  /// Explicit CLI `--model` passed at startup/session creation (Priority 3).
+  String? get cliExplicitModel => _cliExplicitModel;
 
   /// Currently persisted session model (Priority 2), if explicitly selected.
   String? get sessionSelectedModel => _sessionSelectedModel;
 
+  /// Persona's preferred model from `PersonaManifest` (Priority 4).
+  String? get personaPreferredModel => _personaPreferredModel;
+
+  /// Persona's explicit fallback model from `PersonaManifest` (Priority 4 fallback).
+  String? get personaFallbackModel => _personaFallbackModel;
+
+  /// Daemon-level `--default-model` fallback (Priority 5).
+  String? get startupFallbackModel => _startupFallbackModel;
+
+  /// Updates persona model preferences after `/reload` or Bootstrap transition ([D-805], [D-812]).
+  void updatePersonaModels({
+    String? preferredModel,
+    String? fallbackModel,
+  }) {
+    _personaPreferredModel = _normalizeOptional(preferredModel);
+    _personaFallbackModel = _normalizeOptional(fallbackModel);
+  }
+
   /// Returns the effective raw model string for the given optional [turnOverride] without mutating state.
   String effectiveModelString({String? turnOverride}) {
+    final detailed = resolveDetailed(turnOverride: turnOverride);
+    if (detailed.ok) {
+      return detailed.value!.model.canonicalId;
+    }
     final override = _normalizeOptional(turnOverride);
     if (override != null) {
       return override;
@@ -45,16 +110,109 @@ class ModelResolver {
     if (_sessionSelectedModel != null) {
       return _sessionSelectedModel!;
     }
-    if (_startupModel != null) {
-      return _startupModel!;
+    if (_cliExplicitModel != null) {
+      return _cliExplicitModel!;
+    }
+    if (_personaPreferredModel != null) {
+      return _personaPreferredModel!;
+    }
+    if (_startupFallbackModel != null) {
+      return _startupFallbackModel;
     }
     return defaultModelId;
   }
 
-  /// Resolves and validates the model for a user input turn boundary ([D-002], [D-407]).
+  /// Resolves and validates the model with full 6-stage layer attribution ([D-807] §6.1).
+  SyscallResult<ModelResolutionDetail> resolveDetailed({String? turnOverride}) {
+    final override = _normalizeOptional(turnOverride);
+    if (override != null) {
+      return _resolveSingleLayer(override, ModelResolutionLayer.turnOverride);
+    }
+    if (_sessionSelectedModel != null) {
+      return _resolveSingleLayer(
+        _sessionSelectedModel!,
+        ModelResolutionLayer.sessionSelected,
+      );
+    }
+    if (_cliExplicitModel != null) {
+      return _resolveSingleLayer(
+        _cliExplicitModel!,
+        ModelResolutionLayer.cliExplicitModel,
+      );
+    }
+    if (_personaPreferredModel != null) {
+      final preferredRes = _parseAndValidate(_personaPreferredModel!);
+      if (preferredRes.ok) {
+        return SyscallResult<ModelResolutionDetail>.success(
+          ModelResolutionDetail(
+            model: preferredRes.value!,
+            layer: ModelResolutionLayer.personaPreferredModel,
+          ),
+        );
+      }
+      // Policy-rejected personaPreferredModel MUST NOT silently downgrade to startup/default ([D-807] §6.1).
+      if (_personaFallbackModel != null) {
+        final fallbackRes = _parseAndValidate(_personaFallbackModel!);
+        if (fallbackRes.ok) {
+          return SyscallResult<ModelResolutionDetail>.success(
+            ModelResolutionDetail(
+              model: fallbackRes.value!,
+              layer: ModelResolutionLayer.personaFallbackModel,
+            ),
+          );
+        }
+        return SyscallResult<ModelResolutionDetail>.failure(
+          SyscallError(
+            code: SyscallErrorCode.einval,
+            reason: 'MODEL_NOT_ALLOWED_BY_POLICY',
+            message:
+                'Persona preferredModel "$_personaPreferredModel" (${preferredRes.error!.message}) '
+                'and fallbackModel "$_personaFallbackModel" (${fallbackRes.error!.message}) '
+                'are not allowed by the active model policy.',
+            recoverable: true,
+            details: <String, dynamic>{
+              'preferredModel': _personaPreferredModel,
+              'preferredError': preferredRes.error!.reason,
+              'fallbackModel': _personaFallbackModel,
+              'fallbackError': fallbackRes.error!.reason,
+            },
+          ),
+        );
+      }
+      return SyscallResult<ModelResolutionDetail>.failure(
+        SyscallError(
+          code: SyscallErrorCode.einval,
+          reason: 'MODEL_NOT_ALLOWED_BY_POLICY',
+          message:
+              'Persona preferredModel "$_personaPreferredModel" is not allowed by the active model policy '
+              '(${preferredRes.error!.message}), and no valid fallbackModel is configured.',
+          recoverable: true,
+          details: <String, dynamic>{
+            'preferredModel': _personaPreferredModel,
+            'preferredError': preferredRes.error!.reason,
+          },
+        ),
+      );
+    }
+    if (_startupFallbackModel != null) {
+      return _resolveSingleLayer(
+        _startupFallbackModel,
+        ModelResolutionLayer.startupFallbackModel,
+      );
+    }
+    return _resolveSingleLayer(
+      defaultModelId,
+      ModelResolutionLayer.defaultModel,
+    );
+  }
+
+  /// Resolves and validates the model for a user input turn boundary ([D-002], [D-407], [D-807]).
   SyscallResult<ModelIdentifier> resolveForTurn({String? turnOverride}) {
-    final raw = effectiveModelString(turnOverride: turnOverride);
-    return _parseAndValidate(raw);
+    final detailed = resolveDetailed(turnOverride: turnOverride);
+    if (!detailed.ok) {
+      return SyscallResult<ModelIdentifier>.failure(detailed.error!);
+    }
+    return SyscallResult<ModelIdentifier>.success(detailed.value!.model);
   }
 
   /// Validates and persists Priority 2 (`sessionSelected`) model for subsequent turns ([D-407]).
@@ -66,13 +224,26 @@ class ModelResolver {
     return parsed;
   }
 
-  /// Updates Priority 3 (`startupModel`) if valid ([D-407]).
+  /// Updates Priority 3 (`cliExplicitModel` / legacy `startupModel`) if valid ([D-407]).
   SyscallResult<ModelIdentifier> setStartupModel(String rawModel) {
     final parsed = _parseAndValidate(rawModel);
     if (parsed.ok) {
-      _startupModel = parsed.value!.canonicalId;
+      _cliExplicitModel = parsed.value!.canonicalId;
     }
     return parsed;
+  }
+
+  SyscallResult<ModelResolutionDetail> _resolveSingleLayer(
+    String rawModel,
+    ModelResolutionLayer layer,
+  ) {
+    final parsed = _parseAndValidate(rawModel);
+    if (!parsed.ok) {
+      return SyscallResult<ModelResolutionDetail>.failure(parsed.error!);
+    }
+    return SyscallResult<ModelResolutionDetail>.success(
+      ModelResolutionDetail(model: parsed.value!, layer: layer),
+    );
   }
 
   SyscallResult<ModelIdentifier> _parseAndValidate(String rawModel) {
@@ -182,6 +353,9 @@ class AgentTurnCompletedEvent extends AgentLoopEvent {
     required this.toolCallsExecuted,
     this.usage,
     this.pagingSummary,
+    this.stopReason = StopReason.endTurn,
+    this.pendingInput,
+    this.blockReport,
   });
 
   final ModelIdentifier model;
@@ -190,6 +364,9 @@ class AgentTurnCompletedEvent extends AgentLoopEvent {
   final int toolCallsExecuted;
   final LlmUsageTelemetry? usage;
   final Map<String, dynamic>? pagingSummary;
+  final StopReason stopReason;
+  final PendingInputRequest? pendingInput;
+  final BlockReport? blockReport;
 }
 
 class AgentTurnFailedEvent extends AgentLoopEvent {
@@ -204,7 +381,7 @@ class AgentTurnFailedEvent extends AgentLoopEvent {
   final SyscallError error;
 }
 
-/// Outcome of a single [LeadAgent] user input turn ([D-005]).
+/// Outcome of a single [LeadAgent] user input turn ([D-005], [D-817]).
 class AgentTurnResult {
   const AgentTurnResult._({
     required this.ok,
@@ -217,6 +394,9 @@ class AgentTurnResult {
     this.usage,
     this.pagingSummary,
     this.error,
+    this.stopReason = StopReason.endTurn,
+    this.pendingInput,
+    this.blockReport,
   });
 
   const AgentTurnResult.success({
@@ -228,6 +408,9 @@ class AgentTurnResult {
     required int toolCallsExecuted,
     LlmUsageTelemetry? usage,
     Map<String, dynamic>? pagingSummary,
+    StopReason stopReason = StopReason.endTurn,
+    PendingInputRequest? pendingInput,
+    BlockReport? blockReport,
   }) : this._(
           ok: true,
           turnIndex: turnIndex,
@@ -238,6 +421,9 @@ class AgentTurnResult {
           toolCallsExecuted: toolCallsExecuted,
           usage: usage,
           pagingSummary: pagingSummary,
+          stopReason: stopReason,
+          pendingInput: pendingInput,
+          blockReport: blockReport,
         );
 
   const AgentTurnResult.failure({
@@ -247,6 +433,7 @@ class AgentTurnResult {
     int steps = 0,
     int toolCallsExecuted = 0,
     Map<String, dynamic>? pagingSummary,
+    StopReason? stopReason,
   }) : this._(
           ok: false,
           turnIndex: turnIndex,
@@ -255,6 +442,7 @@ class AgentTurnResult {
           toolCallsExecuted: toolCallsExecuted,
           pagingSummary: pagingSummary,
           error: error,
+          stopReason: stopReason ?? StopReason.endTurn,
         );
 
   final bool ok;
@@ -267,6 +455,12 @@ class AgentTurnResult {
   final LlmUsageTelemetry? usage;
   final Map<String, dynamic>? pagingSummary;
   final SyscallError? error;
+  final StopReason stopReason;
+  final PendingInputRequest? pendingInput;
+  final BlockReport? blockReport;
+
+  /// True when the turn suspended cleanly via `sys_request_input` or `sys_report_blocked` ([D-817]).
+  bool get isSuspended => stopReason.isSuspended;
 }
 
 /// Ring 2 ReAct agent loop communicating strictly through [SyscallGate.invoke] ([D-005]).
@@ -281,6 +475,9 @@ class LeadAgent {
     String? sessionUuid,
     this.maxStepsPerTurn = 64,
     this.onTurnExitCleanup,
+    this.onBeforeTurnStart,
+    this.dynamicContextNoticeProvider,
+    this.onTurnCompleted,
   }) : sessionUuid = sessionUuid ?? _generateUuidV4();
 
   final ProcessControlBlock pcb;
@@ -294,12 +491,46 @@ class LeadAgent {
   /// (e.g., force-reaping active child processes and settling quotas before turn return; [D-204], [D-210]).
   final Future<void> Function()? onTurnExitCleanup;
 
+  /// Optional turn-start boundary callback (Bootstrap transition / idle generation reload; [D-805], [D-812]).
+  final Future<void> Function()? onBeforeTurnStart;
+
+  /// Optional provider returning one-shot Segment 2 notices (`[Context Truncation Notice]`, `[Growth Notice]`; [D-805]).
+  final String? Function()? dynamicContextNoticeProvider;
+
+  /// Optional callback notified after a turn completes (used to update `lastTurnEndedAt`; [D-805]).
+  final void Function(AgentTurnResult result)? onTurnCompleted;
+
   final StreamController<AgentLoopEvent> _eventController =
       StreamController<AgentLoopEvent>.broadcast(sync: true);
 
   int _turnCounter = 0;
   int _canonicalCallSeq = 0;
   ModelIdentifier? _activeTurnModel;
+
+  /// Current monotonic turn counter ([D-817]).
+  int get turnCounter => _turnCounter;
+
+  /// Current monotonic canonical tool call sequence counter ([D-817]).
+  int get canonicalCallSeq => _canonicalCallSeq;
+
+  /// Restores monotonic counters after persistent Suspend / Resume ([D-817] §5.3).
+  void restoreCounters({
+    required int turnCounter,
+    required int canonicalCallSeq,
+  }) {
+    if (turnCounter < 0) {
+      throw ArgumentError.value(turnCounter, 'turnCounter', 'Must be >= 0.');
+    }
+    if (canonicalCallSeq < 0) {
+      throw ArgumentError.value(
+        canonicalCallSeq,
+        'canonicalCallSeq',
+        'Must be >= 0.',
+      );
+    }
+    _turnCounter = turnCounter;
+    _canonicalCallSeq = canonicalCallSeq;
+  }
 
   /// Model fixed at the current turn boundary, or `null` when idle ([D-203] §3.1(1)).
   ModelIdentifier? get activeTurnModel => _activeTurnModel;
@@ -343,6 +574,7 @@ class LeadAgent {
     CancellationToken? cancelToken,
     double? temperature,
     int? maxTokens,
+    ExecutionPriority? executionPriority,
   }) async {
     final turnIndex = ++_turnCounter;
     final sessionId = pcb.memory.sessionId;
@@ -361,10 +593,21 @@ class LeadAgent {
           error: err,
         ),
       );
-      return AgentTurnResult.failure(turnIndex: turnIndex, error: err);
+      final res = AgentTurnResult.failure(
+        turnIndex: turnIndex,
+        error: err,
+        stopReason: StopReason.cancelled,
+      );
+      onTurnCompleted?.call(res);
+      return res;
     }
 
-    // Resolve model once at user input turn boundary ([D-002] §2.1(2)).
+    // Apply turn-start boundary transitions (Bootstrap -> Mode B or idle generation reload; [D-805], [D-812]).
+    if (onBeforeTurnStart != null) {
+      await onBeforeTurnStart!();
+    }
+
+    // Resolve model once at user input turn boundary ([D-002] §2.1(2), [D-807]).
     final modelRes = modelResolver.resolveForTurn(turnOverride: modelOverride);
     if (!modelRes.ok) {
       _emit(
@@ -374,10 +617,12 @@ class LeadAgent {
           error: modelRes.error!,
         ),
       );
-      return AgentTurnResult.failure(
+      final res = AgentTurnResult.failure(
         turnIndex: turnIndex,
         error: modelRes.error!,
       );
+      onTurnCompleted?.call(res);
+      return res;
     }
     final resolvedModel = modelRes.value!;
     _activeTurnModel = resolvedModel;
@@ -386,8 +631,19 @@ class LeadAgent {
     pcb.quotaUsage.resetTurn();
     pcb.state = ProcessState.running;
 
+    // Combine caller dynamicContextSummary with one-shot kernel notices (truncation / growth; [D-805]).
+    final extraNotices = dynamicContextNoticeProvider?.call()?.trim();
+    final callerSummary = dynamicContextSummary?.trim();
+    final combinedSummaryParts = <String>[
+      if (extraNotices != null && extraNotices.isNotEmpty) extraNotices,
+      if (callerSummary != null && callerSummary.isNotEmpty) callerSummary,
+    ];
+    final effectiveDynamicSummary = combinedSummaryParts.isEmpty
+        ? null
+        : combinedSummaryParts.join('\n\n');
+
     // Place current prompt and dynamic context in Segment 2 (ephemeral tail) for Step 1.
-    pcb.memory.ephemeralSegment.dynamicContextSummary = dynamicContextSummary;
+    pcb.memory.ephemeralSegment.dynamicContextSummary = effectiveDynamicSummary;
     pcb.memory.ephemeralSegment.currentUserInput = userInput;
 
     _emit(
@@ -404,6 +660,7 @@ class LeadAgent {
       capHandle: capHandle,
       sessionId: sessionId,
       cancelToken: cancelToken,
+      executionPriority: executionPriority,
     );
 
     var steps = 0;
@@ -676,7 +933,7 @@ class LeadAgent {
               pagingSummary: lastPagingSummary,
             ),
           );
-          return AgentTurnResult.success(
+          final turnResult = AgentTurnResult.success(
             turnIndex: turnIndex,
             model: resolvedModel,
             finalText: content,
@@ -686,6 +943,8 @@ class LeadAgent {
             usage: telemetry,
             pagingSummary: lastPagingSummary,
           );
+          onTurnCompleted?.call(turnResult);
+          return turnResult;
         }
 
         // Execute each requested tool syscall sequentially through SyscallGate.
@@ -707,13 +966,16 @@ class LeadAgent {
                 error: err,
               ),
             );
-            return AgentTurnResult.failure(
+            final cancelledRes = AgentTurnResult.failure(
               turnIndex: turnIndex,
               model: resolvedModel,
               error: err,
               steps: steps,
               toolCallsExecuted: toolCallsExecuted,
+              stopReason: StopReason.cancelled,
             );
+            onTurnCompleted?.call(cancelledRes);
+            return cancelledRes;
           }
 
           _emit(
@@ -763,6 +1025,89 @@ class LeadAgent {
             ),
             cleanSource: cleanSource,
           );
+
+          // Structured turn suspension (`sys_request_input` / `sys_report_blocked`) with 100% orphan tool_call_id closure ([D-817] §5.2).
+          if (toolRes.ok &&
+              toolRes.value != null &&
+              structuredStopSyscallNames.contains(tc.name)) {
+            if (i + 1 < canonicalCalls.length) {
+              const suspendSkipError = SyscallError(
+                code: SyscallErrorCode.ecancelled,
+                reason: 'SKIPPED_DUE_TO_TURN_SUSPEND',
+                message:
+                    'Skipped because earlier tool call in the same step suspended the turn.',
+                recoverable: true,
+              );
+              final skippedJson = jsonEncode(<String, dynamic>{
+                'ok': false,
+                'error': suspendSkipError.toJson(),
+              });
+              for (final remaining in canonicalCalls.sublist(i + 1)) {
+                pcb.memory.appendToolResultTurn(
+                  CanonicalToolResultTurn(
+                    canonicalCallId: remaining.canonicalCallId,
+                    toolName: remaining.name,
+                    content: skippedJson,
+                    isError: true,
+                  ),
+                );
+              }
+            }
+
+            final val = toolRes.value!;
+            final StopReason stopReason;
+            PendingInputRequest? pendingInput;
+            BlockReport? blockReport;
+            if (tc.name == sysRequestInputName) {
+              stopReason = StopReason.needsInput;
+              pendingInput = PendingInputRequest.fromJson(val);
+            } else {
+              blockReport = BlockReport.fromJson(val);
+              stopReason = blockReport.blockerType == 'replan_required'
+                  ? StopReason.replanRequired
+                  : StopReason.blocked;
+            }
+
+            final telemetry = LlmUsageTelemetry(
+              promptTokens: promptAgg,
+              completionTokens: completionAgg,
+              cachedTokens: hasAnyCached ? cachedAgg : null,
+              cacheWriteTokens: hasAnyCacheWrite ? cacheWriteAgg : null,
+              costMicroUsd: hasAnyCost ? costAgg : null,
+              ttftMs: lastTtftMs,
+              durationMs: durationAgg,
+            );
+            _emit(
+              AgentTurnCompletedEvent(
+                sessionId: sessionId,
+                turnIndex: turnIndex,
+                model: resolvedModel,
+                finalText: content,
+                steps: steps,
+                toolCallsExecuted: toolCallsExecuted,
+                usage: telemetry,
+                pagingSummary: lastPagingSummary,
+                stopReason: stopReason,
+                pendingInput: pendingInput,
+                blockReport: blockReport,
+              ),
+            );
+            final suspendedRes = AgentTurnResult.success(
+              turnIndex: turnIndex,
+              model: resolvedModel,
+              finalText: content,
+              thoughtText: thoughtText,
+              steps: steps,
+              toolCallsExecuted: toolCallsExecuted,
+              usage: telemetry,
+              pagingSummary: lastPagingSummary,
+              stopReason: stopReason,
+              pendingInput: pendingInput,
+              blockReport: blockReport,
+            );
+            onTurnCompleted?.call(suspendedRes);
+            return suspendedRes;
+          }
 
           if (!toolRes.ok) {
             final err = toolRes.error!;
@@ -974,6 +1319,7 @@ abstract interface class ProcessRunner {
     String? modelOverride,
     double? temperature,
     int? maxTokens,
+    ExecutionPriority? executionPriority,
   });
 
   SyscallResult<ModelIdentifier> setSessionModel(String rawModel);
@@ -1010,6 +1356,7 @@ class GreenTaskProcessRunner implements ProcessRunner {
     String? modelOverride,
     double? temperature,
     int? maxTokens,
+    ExecutionPriority? executionPriority,
   }) {
     if (_disposed) {
       return Future<AgentTurnResult>.value(
@@ -1050,6 +1397,7 @@ class GreenTaskProcessRunner implements ProcessRunner {
           cancelToken: cancelSource.token,
           temperature: temperature,
           maxTokens: maxTokens,
+          executionPriority: executionPriority,
         );
         completer.complete(result);
       } catch (e) {

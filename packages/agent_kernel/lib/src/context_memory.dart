@@ -61,21 +61,77 @@ class CanonicalToolCall {
     required Map<String, dynamic> arguments,
   }) : arguments = Map<String, dynamic>.unmodifiable(arguments);
 
+  factory CanonicalToolCall.fromJson(Map<String, dynamic> json) {
+    final canonicalCallId = json['canonicalCallId'];
+    final name = json['name'];
+    if (canonicalCallId is! String || name is! String) {
+      throw const FormatException(
+        'CanonicalToolCall requires string canonicalCallId and name.',
+      );
+    }
+    final rawArgs = json['arguments'];
+    final args = rawArgs is Map
+        ? rawArgs.map<String, dynamic>(
+            (Object? k, Object? v) => MapEntry<String, dynamic>(k.toString(), v),
+          )
+        : const <String, dynamic>{};
+    return CanonicalToolCall(
+      canonicalCallId: canonicalCallId,
+      name: name,
+      arguments: args,
+    );
+  }
+
   final String canonicalCallId;
   final String name;
   final Map<String, dynamic> arguments;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'canonicalCallId': canonicalCallId,
+        'name': name,
+        'arguments': arguments,
+      };
 }
 
-/// Base class for append-only conversation turns in Segment 1 ([D-007]).
+/// Base class for append-only conversation turns in Segment 1 ([D-007], [D-817]).
 sealed class CanonicalTurn {
   const CanonicalTurn();
+
+  /// Serializes this turn with its discriminant `turnType` tag (`user`, `assistant`, `tool_result`, `summary`).
+  Map<String, dynamic> toJson();
+
+  /// Deserializes any of the 4 [CanonicalTurn] subclasses from a snapshot JSON map ([D-817]).
+  static CanonicalTurn fromJson(Map<String, dynamic> json) {
+    final turnType = json['turnType'];
+    return switch (turnType) {
+      'user' => CanonicalUserTurn.fromJson(json),
+      'assistant' => CanonicalAssistantTurn.fromJson(json),
+      'tool_result' => CanonicalToolResultTurn.fromJson(json),
+      'summary' => CanonicalSummaryTurn.fromJson(json),
+      _ => throw FormatException('Unknown CanonicalTurn.turnType "$turnType".'),
+    };
+  }
 }
 
 /// User prompt turn recorded in Segment 1.
 class CanonicalUserTurn extends CanonicalTurn {
   const CanonicalUserTurn({required this.text});
 
+  factory CanonicalUserTurn.fromJson(Map<String, dynamic> json) {
+    final text = json['text'];
+    if (text is! String) {
+      throw const FormatException('CanonicalUserTurn.text must be a string.');
+    }
+    return CanonicalUserTurn(text: text);
+  }
+
   final String text;
+
+  @override
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'turnType': 'user',
+        'text': text,
+      };
 }
 
 /// Assistant response turn recorded in Segment 1 with origin metadata for State Spill prevention ([D-007]).
@@ -90,6 +146,38 @@ class CanonicalAssistantTurn extends CanonicalTurn {
   })  : content = content ?? '',
         toolCalls = List<CanonicalToolCall>.unmodifiable(toolCalls);
 
+  factory CanonicalAssistantTurn.fromJson(Map<String, dynamic> json) {
+    final originProvider = json['originProvider'];
+    final originModel = json['originModel'];
+    if (originProvider is! String || originModel is! String) {
+      throw const FormatException(
+        'CanonicalAssistantTurn requires string originProvider and originModel.',
+      );
+    }
+    final rawCalls = json['toolCalls'];
+    final calls = rawCalls is List
+        ? rawCalls
+            .whereType<Map<dynamic, dynamic>>()
+            .map(
+              (m) => CanonicalToolCall.fromJson(
+                m.map<String, dynamic>(
+                  (Object? k, Object? v) =>
+                      MapEntry<String, dynamic>(k.toString(), v),
+                ),
+              ),
+            )
+            .toList(growable: false)
+        : const <CanonicalToolCall>[];
+    return CanonicalAssistantTurn(
+      originProvider: originProvider,
+      originModel: originModel,
+      content: json['content'] as String?,
+      thoughtText: json['thoughtText'] as String?,
+      rawReasoningDetails: json['rawReasoningDetails'],
+      toolCalls: calls,
+    );
+  }
+
   final String originProvider;
   final String originModel;
 
@@ -100,6 +188,17 @@ class CanonicalAssistantTurn extends CanonicalTurn {
   /// Provider-specific encrypted reasoning signatures (`reasoning_details` / `thought_signature`).
   final Object? rawReasoningDetails;
   final List<CanonicalToolCall> toolCalls;
+
+  @override
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'turnType': 'assistant',
+        'originProvider': originProvider,
+        'originModel': originModel,
+        'content': content,
+        'thoughtText': thoughtText,
+        'rawReasoningDetails': rawReasoningDetails,
+        'toolCalls': toolCalls.map((c) => c.toJson()).toList(growable: false),
+      };
 }
 
 /// Syscall tool execution result turn recorded in Segment 1.
@@ -111,10 +210,38 @@ class CanonicalToolResultTurn extends CanonicalTurn {
     this.isError = false,
   });
 
+  factory CanonicalToolResultTurn.fromJson(Map<String, dynamic> json) {
+    final canonicalCallId = json['canonicalCallId'];
+    final toolName = json['toolName'];
+    final content = json['content'];
+    if (canonicalCallId is! String ||
+        toolName is! String ||
+        content is! String) {
+      throw const FormatException(
+        'CanonicalToolResultTurn requires string canonicalCallId, toolName, and content.',
+      );
+    }
+    return CanonicalToolResultTurn(
+      canonicalCallId: canonicalCallId,
+      toolName: toolName,
+      content: content,
+      isError: (json['isError'] as bool?) ?? false,
+    );
+  }
+
   final String canonicalCallId;
   final String toolName;
   final String content;
   final bool isError;
+
+  @override
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'turnType': 'tool_result',
+        'canonicalCallId': canonicalCallId,
+        'toolName': toolName,
+        'content': content,
+        'isError': isError,
+      };
 }
 
 /// Deterministic structured summary turn replacing swapped-out Dirty Page Turn Groups ([D-317]).
@@ -125,9 +252,35 @@ class CanonicalSummaryTurn extends CanonicalTurn {
     required this.text,
   });
 
+  factory CanonicalSummaryTurn.fromJson(Map<String, dynamic> json) {
+    final summaryPageId = json['summaryPageId'];
+    final swapBatchId = json['swapBatchId'];
+    final text = json['text'];
+    if (summaryPageId is! String ||
+        swapBatchId is! String ||
+        text is! String) {
+      throw const FormatException(
+        'CanonicalSummaryTurn requires string summaryPageId, swapBatchId, and text.',
+      );
+    }
+    return CanonicalSummaryTurn(
+      summaryPageId: summaryPageId,
+      swapBatchId: swapBatchId,
+      text: text,
+    );
+  }
+
   final String summaryPageId;
   final String swapBatchId;
   final String text;
+
+  @override
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'turnType': 'summary',
+        'summaryPageId': summaryPageId,
+        'swapBatchId': swapBatchId,
+        'text': text,
+      };
 }
 
 /// Segment 1 of [VirtualContextMemory]: strictly append-only turn log with in-place Clean Page stub replacement ([D-007], [D-207]).
@@ -182,6 +335,13 @@ class AppendOnlyHistorySegment {
       <CanonicalTurn>[summaryTurn],
     );
   }
+
+  /// Replaces all turns when restoring a persisted session snapshot ([D-817]).
+  void replaceAllTurns(Iterable<CanonicalTurn> turns) {
+    _turns
+      ..clear()
+      ..addAll(turns);
+  }
 }
 
 /// Segment 2 of [VirtualContextMemory]: per-turn dynamic tail context ([D-007], [D-208]).
@@ -219,13 +379,13 @@ class EphemeralTailSegment {
   }
 }
 
-/// Prefix-preserving 3-segment Canonical IR context store with [PageTable] and token anchor ([D-007], [D-204], [D-206]).
+/// Prefix-preserving 3-segment Canonical IR context store with [PageTable] and token anchor ([D-007], [D-204], [D-206], [D-805], [D-817]).
 class VirtualContextMemory {
   VirtualContextMemory({
     required this.sessionId,
     required PinnedSystemInstruction systemInstruction,
     TokenEstimator estimator = const TokenEstimator(),
-  })  : systemSegment = SystemPinnedSegment(pinned: systemInstruction),
+  })  : _systemSegment = SystemPinnedSegment(pinned: systemInstruction),
         historySegment = AppendOnlyHistorySegment(),
         ephemeralSegment = EphemeralTailSegment(),
         pageTable = PageTable(),
@@ -236,11 +396,56 @@ class VirtualContextMemory {
   }
 
   final String sessionId;
-  final SystemPinnedSegment systemSegment;
+  SystemPinnedSegment _systemSegment;
   final AppendOnlyHistorySegment historySegment;
   final EphemeralTailSegment ephemeralSegment;
   final PageTable pageTable;
   final TokenEstimator _estimator;
+
+  /// Segment 0 pinned system instruction (only updated at explicit generation boundaries).
+  SystemPinnedSegment get systemSegment => _systemSegment;
+
+  /// Updates Segment 0 at a turn/generation boundary (`/reload`, Bootstrap transition, or idle reload) ([D-805]).
+  ///
+  /// Recalculates `pg_0000` estimated tokens and invalidates the prompt token anchor.
+  void updateSystemInstructionAtGenerationBoundary(
+    PinnedSystemInstruction nextInstruction,
+  ) {
+    _systemSegment = SystemPinnedSegment(pinned: nextInstruction);
+    pageTable.registerSystemPinnedPage(
+      estimatedTokens: _estimator.estimateSystemSegmentTokens(nextInstruction),
+    );
+    invalidateTokenAnchor();
+  }
+
+  /// Restores Segment 1 turns, [PageTable] history entries, and monotonic counters from a snapshot ([D-817]).
+  ///
+  /// Segment 0 (`pg_0000`) is preserved from this memory's current `systemSegment`.
+  void restoreFromSnapshot({
+    required int currentTurnNumber,
+    required Iterable<CanonicalTurn> turns,
+    required Iterable<ContextPage> historyPages,
+    required int nextHistorySeq,
+    required int nextSwapSeq,
+    required int swappedDirtyPagesTotal,
+  }) {
+    if (currentTurnNumber < 0) {
+      throw ArgumentError.value(
+        currentTurnNumber,
+        'currentTurnNumber',
+        'VirtualContextMemory.currentTurnNumber must be non-negative.',
+      );
+    }
+    _currentTurnNumber = currentTurnNumber;
+    historySegment.replaceAllTurns(turns);
+    pageTable.restoreHistorySnapshot(
+      pages: historyPages,
+      nextHistorySeq: nextHistorySeq,
+      nextSwapSeq: nextSwapSeq,
+      swappedDirtyPagesTotal: swappedDirtyPagesTotal,
+    );
+    invalidateTokenAnchor();
+  }
 
   int _currentTurnNumber = 0;
   ModelIdentifier? _lastAnchoredModel;

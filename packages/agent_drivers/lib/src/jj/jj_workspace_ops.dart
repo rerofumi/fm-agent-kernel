@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:agent_kernel/agent_kernel.dart';
+import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
 /// Metadata for an isolated Jujutsu workspace allocated for a Ring 3 child process ([D-307]).
@@ -131,18 +132,94 @@ final class JjWorkspaceOps {
     return normalized;
   }
 
-  static String workspaceNameForPid(Pid pid) => 'ws-$pid';
+  /// Sanitizes an arbitrary identifier token for safe use in `jj` workspace names and host paths ([D-813]).
+  static String sanitizeIdToken(String raw) {
+    final sanitized = raw
+        .trim()
+        .replaceAll(RegExp(r'[^a-zA-Z0-9_-]+'), '_')
+        .replaceAll(RegExp(r'^_+|_+$'), '');
+    if (sanitized.isEmpty) {
+      return 'id';
+    }
+    return sanitized.length > 64 ? sanitized.substring(0, 64) : sanitized;
+  }
 
-  static String workspaceRootForPid(String mainWorkspaceRoot, Pid pid) =>
-      p.normalize(
-        p.absolute(p.join(mainWorkspaceRoot, '.agent_os', 'ws', '$pid')),
-      );
+  /// Derives a deterministic, filesystem- and jj-safe 8-char identifier (`[a-z0-9]{8}`) from [sessionId] ([D-813]).
+  static String sessionShortId(String sessionId) {
+    final alnum = sessionId.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
+    final digest = sha256.convert(utf8.encode(sessionId)).toString();
+    final prefixLen = alnum.length >= 4 ? 4 : alnum.length;
+    final prefix = alnum.substring(0, prefixLen);
+    final suffix = digest.substring(0, 8 - prefixLen);
+    return '$prefix$suffix';
+  }
+
+  /// Worker workspace name ([D-307], [D-813]):
+  /// - When [sessionShortId] is provided: `'ws-$sessionShortId-p$pid'`.
+  /// - When [sessionShortId] is omitted/empty: `'ws-$pid'` (legacy Stage 3 compatibility).
+  static String workspaceNameForPid(
+    Pid pid, {
+    String? sessionShortId,
+  }) =>
+      (sessionShortId != null && sessionShortId.trim().isNotEmpty)
+          ? 'ws-${sessionShortId.trim()}-p$pid'
+          : 'ws-$pid';
+
+  /// Worker workspace host directory ([D-307], [D-813]):
+  /// - With [sessionShortId]: `<mainWorkspaceRoot>/.agent_os/ws/<sessionShortId>_p<pid>`.
+  /// - Without [sessionShortId]: `<mainWorkspaceRoot>/.agent_os/ws/<pid>`.
+  static String workspaceRootForPid(
+    String mainWorkspaceRoot,
+    Pid pid, {
+    String? sessionShortId,
+  }) {
+    final leaf = (sessionShortId != null && sessionShortId.trim().isNotEmpty)
+        ? '${sessionShortId.trim()}_p$pid'
+        : '$pid';
+    return p.normalize(
+      p.absolute(p.join(mainWorkspaceRoot, '.agent_os', 'ws', leaf)),
+    );
+  }
 
   static String taskWorkspaceName(String taskId) => 'ws-task-$taskId';
 
   static String taskWorkspaceRoot(String mainWorkspaceRoot, String taskId) =>
       p.normalize(
         p.absolute(p.join(mainWorkspaceRoot, '.agent_os', 'ws', 'task_$taskId')),
+      );
+
+  /// Retrospective runner workspace name (`[D-811]`, `[D-813]`): `'ws-retro-<sanitizedJobId>'`.
+  static String retroWorkspaceName(String jobId) =>
+      'ws-retro-${sanitizeIdToken(jobId)}';
+
+  /// Retrospective runner workspace host directory (`[D-811]`, `[D-813]`).
+  static String retroWorkspaceRoot(String agentHomeDir, String jobId) =>
+      p.normalize(
+        p.absolute(
+          p.join(
+            agentHomeDir,
+            '.agent_os',
+            'ws',
+            'retro_${sanitizeIdToken(jobId)}',
+          ),
+        ),
+      );
+
+  /// Phase 4 forward-compatible card workspace name (`[D-813]`): `'ws-card-<sanitizedCardId>'`.
+  static String cardWorkspaceName(String cardId) =>
+      'ws-card-${sanitizeIdToken(cardId)}';
+
+  /// Phase 4 forward-compatible card workspace host directory (`[D-813]`).
+  static String cardWorkspaceRoot(String mainWorkspaceRoot, String cardId) =>
+      p.normalize(
+        p.absolute(
+          p.join(
+            mainWorkspaceRoot,
+            '.agent_os',
+            'ws',
+            'card_${sanitizeIdToken(cardId)}',
+          ),
+        ),
       );
 
   static List<String> buildWorkspaceAddArgs({

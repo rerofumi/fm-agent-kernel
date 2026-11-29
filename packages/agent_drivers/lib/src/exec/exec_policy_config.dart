@@ -559,34 +559,54 @@ class ExecPolicyLoadResult {
   bool get loadedFromFile => sourcePath != null;
 }
 
-/// Loads `.agent_os/exec_policy.json` in precedence order ([D-506]):
-/// 1. `<sessionCwd>/.agent_os/exec_policy.json`
-/// 2. `<Directory.current>/.agent_os/exec_policy.json`
-/// 3. Built-in defaults when absent.
+/// Loads `.agent_os/exec_policy.json` in precedence order ([D-506], [D-803]):
+/// - Mode A (`agentHomeDir == null`):
+///   1. `<sessionCwd>/.agent_os/exec_policy.json`
+///   2. `<Directory.current>/.agent_os/exec_policy.json`
+///   3. Built-in defaults when absent.
+/// - Bot mode working on external repository (`agentHomeDir != null && !isTargetDerivedFromAgentHome`):
+///   1. `<sessionCwd>/.agent_os/exec_policy.json`
+///   2. Built-in defaults when absent (NEVER inherits `<agentHomeDir>/.agent_os/exec_policy.json`).
+/// - Bot mode working inside Bot Home or its derived workspace (`agentHomeDir != null && isTargetDerivedFromAgentHome`):
+///   1. `<sessionCwd>/.agent_os/exec_policy.json`
+///   2. `<agentHomeDir>/.agent_os/exec_policy.json`
+///   3. Built-in defaults when absent.
 class ExecPolicyConfigLoader {
   ExecPolicyConfigLoader({
     this.sessionCwd,
+    this.agentHomeDir,
+    this.isTargetDerivedFromAgentHome = false,
     String? currentDirectoryPath,
   }) : _currentDirectoryPath = currentDirectoryPath ?? Directory.current.path;
 
   final String? sessionCwd;
+  final String? agentHomeDir;
+  final bool isTargetDerivedFromAgentHome;
   final String _currentDirectoryPath;
 
   /// Resolves and parses `.agent_os/exec_policy.json` without throwing on missing or invalid files.
   ExecPolicyLoadResult load() {
     final candidates = <String>[];
-    if (sessionCwd != null && sessionCwd!.trim().isNotEmpty) {
-      candidates.add(
-        p.normalize(
-          p.join(sessionCwd!.trim(), '.agent_os', 'exec_policy.json'),
-        ),
+    void addCandidate(String? root) {
+      if (root == null || root.trim().isEmpty) {
+        return;
+      }
+      final candidate = p.normalize(
+        p.join(root.trim(), '.agent_os', 'exec_policy.json'),
       );
+      if (!candidates.any((existing) => _pathsEqual(existing, candidate))) {
+        candidates.add(candidate);
+      }
     }
-    final cwdCandidate = p.normalize(
-      p.join(_currentDirectoryPath, '.agent_os', 'exec_policy.json'),
-    );
-    if (candidates.isEmpty || !_pathsEqual(candidates.first, cwdCandidate)) {
-      candidates.add(cwdCandidate);
+
+    final hasAgentHome = agentHomeDir != null && agentHomeDir!.trim().isNotEmpty;
+    addCandidate(sessionCwd);
+    if (hasAgentHome) {
+      if (isTargetDerivedFromAgentHome) {
+        addCandidate(agentHomeDir);
+      }
+    } else {
+      addCandidate(_currentDirectoryPath);
     }
 
     for (final candidate in candidates) {

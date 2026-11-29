@@ -3,12 +3,14 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:agent_kernel/agent_kernel.dart';
+import 'package:agent_runtime/agent_runtime.dart';
 import 'package:args/args.dart';
 import 'package:path/path.dart' as p;
 
 import '../json_rpc_peer.dart';
 import '../wire/wire_command_splitter.dart';
 import '../wire/wire_redactor.dart';
+import 'context_inspect_formatter.dart';
 
 /// Parsed permission policy supporting interactive prompts, fixed decisions,
 /// ordered sequences (`reject_once,allow_once`), and per-operation rules
@@ -126,20 +128,38 @@ class AcpCliRunner {
     bool? stdinHasTerminal,
   })  : _out = out ?? stdout,
         _err = err ?? stderr,
-        _stdinStream = stdinStream ?? stdin,
-        _useAnsiColor = useAnsiColor ?? stdout.supportsAnsiEscapes,
-        _stdinHasTerminal = stdinHasTerminal ?? stdin.hasTerminal;
+        _stdinStream = stdinStream,
+        _useAnsiColor = useAnsiColor ?? _safeStdoutSupportsAnsi(),
+        _stdinHasTerminal = stdinHasTerminal ?? _safeStdinHasTerminal();
 
   final StringSink _out;
   final StringSink _err;
-  final Stream<List<int>> _stdinStream;
+  final Stream<List<int>>? _stdinStream;
   final bool _useAnsiColor;
   final bool _stdinHasTerminal;
+
+  static bool _safeStdoutSupportsAnsi() {
+    try {
+      return stdout.supportsAnsiEscapes;
+    } on Object {
+      return false;
+    }
+  }
+
+  static bool _safeStdinHasTerminal() {
+    try {
+      return stdin.hasTerminal;
+    } on Object {
+      return false;
+    }
+  }
 
   /// Resolves the daemon executable path (`--daemon`, sibling `.exe`, `build/`, or dev `dart run`).
   static DaemonLaunchSpec? resolveDaemonLaunch({
     String? explicitDaemonPath,
     String? model,
+    String? defaultModel,
+    String? botHome,
     String? ollamaUrl,
     int? maxSteps,
     int? maxSyscalls,
@@ -151,6 +171,14 @@ class AcpCliRunner {
       if (model != null && model.trim().isNotEmpty) ...<String>[
         '--model',
         model.trim(),
+      ],
+      if (defaultModel != null && defaultModel.trim().isNotEmpty) ...<String>[
+        '--default-model',
+        defaultModel.trim(),
+      ],
+      if (botHome != null && botHome.trim().isNotEmpty) ...<String>[
+        '--bot-home',
+        botHome.trim(),
       ],
       if (ollamaUrl != null && ollamaUrl.trim().isNotEmpty) ...<String>[
         '--ollama-url',
@@ -228,6 +256,28 @@ class AcpCliRunner {
         help: 'Initial model in <provider>/<model> format.',
       )
       ..addOption(
+        'default-model',
+        help:
+            'Fallback default model in <provider>/<model> format when persona/CLI model is omitted.',
+      )
+      ..addOption(
+        'bot-home',
+        help: 'Bot Home (.jj) directory for persona sessions (Mode B/C).',
+      )
+      ..addOption(
+        'persona',
+        help: 'Sub-persona ID under <bot-home>/profiles/<id> (Mode C).',
+      )
+      ..addOption(
+        'context-id',
+        help:
+            'Logical context ID for persistent SessionKey(personaId, contextId).',
+      )
+      ..addOption(
+        'resume-session',
+        help: 'Resume a suspended session ID from disk on startup.',
+      )
+      ..addOption(
         'ollama-url',
         help: 'Override Local Ollama base URL passed to the daemon.',
       )
@@ -295,6 +345,16 @@ class AcpCliRunner {
 
   /// Runs `acp_cli_client` with [args] and returns the process exit code.
   Future<int> run(List<String> args) async {
+    if (args.isNotEmpty && args[0] == 'context') {
+      if (args.length >= 2 && args[1] == 'inspect') {
+        return _runContextInspectSubcommand(args.sublist(2));
+      }
+      _err.writeln(
+        'Usage: acp_cli_client context inspect [--cwd <dir>] [--bot-home <dir>] [--persona <id>] [--model <id>] [--json]',
+      );
+      return 64;
+    }
+
     final parser = buildArgParser();
     final ArgResults parsed;
     try {
@@ -307,14 +367,35 @@ class AcpCliRunner {
 
     if (parsed.flag('help')) {
       _out.writeln('FM Agent OS — ACP v1 CLI Client (acp_cli_client)');
+      _out.writeln(
+        'Subcommands:\n  context inspect [--cwd <dir>] [--bot-home <dir>] [--persona <id>] [--model <id>] [--json]\n',
+      );
       _out.writeln(parser.usage);
       return 0;
     }
 
+    final rawBotHome = parsed.option('bot-home');
+    final botHome = (rawBotHome != null && rawBotHome.trim().isNotEmpty)
+        ? p.normalize(p.absolute(rawBotHome.trim()))
+        : null;
+    final rawPersona = parsed.option('persona');
+    final personaId = (rawPersona != null && rawPersona.trim().isNotEmpty)
+        ? rawPersona.trim()
+        : null;
+    final rawContextId = parsed.option('context-id');
+    final contextId = (rawContextId != null && rawContextId.trim().isNotEmpty)
+        ? rawContextId.trim()
+        : null;
+    final rawResumeSession = parsed.option('resume-session');
+    final resumeSessionId =
+        (rawResumeSession != null && rawResumeSession.trim().isNotEmpty)
+            ? rawResumeSession.trim()
+            : null;
+
     final rawCwd = parsed.option('cwd');
     final cwd = rawCwd != null && rawCwd.trim().isNotEmpty
         ? p.normalize(p.absolute(rawCwd.trim()))
-        : p.normalize(Directory.current.path);
+        : (botHome ?? p.normalize(Directory.current.path));
     if (!Directory(cwd).existsSync()) {
       _err.writeln('Target cwd does not exist: $cwd');
       return 64;
@@ -325,6 +406,17 @@ class AcpCliRunner {
       final check = ModelIdentifier.parse(startupModel);
       if (!check.ok) {
         _err.writeln('Invalid --model "$startupModel": ${check.error!.message}');
+        return 64;
+      }
+    }
+
+    final defaultModel = parsed.option('default-model');
+    if (defaultModel != null && defaultModel.trim().isNotEmpty) {
+      final check = ModelIdentifier.parse(defaultModel);
+      if (!check.ok) {
+        _err.writeln(
+          'Invalid --default-model "$defaultModel": ${check.error!.message}',
+        );
         return 64;
       }
     }
@@ -419,6 +511,8 @@ class AcpCliRunner {
     final launchSpec = resolveDaemonLaunch(
       explicitDaemonPath: parsed.option('daemon'),
       model: startupModel,
+      defaultModel: defaultModel,
+      botHome: botHome,
       ollamaUrl: ollamaUrl,
       maxSteps: maxSteps,
       maxSyscalls: maxSyscalls,
@@ -477,7 +571,8 @@ class AcpCliRunner {
 
     final needStdinReader =
         batchInputs.isEmpty || permissionPolicy.isInteractive;
-    final stdinRouter = needStdinReader ? _StdinLineRouter(_stdinStream) : null;
+    final stdinRouter =
+        needStdinReader ? _StdinLineRouter(_stdinStream ?? stdin) : null;
 
     final state = _CliSessionState(
       out: _out,
@@ -486,6 +581,10 @@ class AcpCliRunner {
       verbose: verbose,
       permissionPolicy: permissionPolicy,
       stdinRouter: stdinRouter,
+      cwd: cwd,
+      agentHomeDir: botHome,
+      personaId: personaId,
+      contextId: contextId,
     );
 
     peer.onNotification = (method, params) {
@@ -493,6 +592,8 @@ class AcpCliRunner {
         state.handleSessionUpdate(params);
       } else if (method == '_fm_agent_os/permission_cancelled') {
         state.handlePermissionCancelled(params);
+      } else if (method == '_fm_agent_os/growth_event') {
+        state.handleGrowthEvent(params);
       }
     };
     peer.onRequest = (method, params) async {
@@ -537,31 +638,40 @@ class AcpCliRunner {
       final initMap = _asStringMap(initRaw);
       final agentInfo = _asStringMap(initMap['agentInfo']);
 
-      // 2. ACP session/new
-      final newRaw = await peer.sendRequest('session/new', <String, dynamic>{
-        'cwd': cwd,
-        'mcpServers': mcpServers.map((s) => s.toJson()).toList(growable: false),
-        if (maxContextTokens != null)
-          '_meta': <String, dynamic>{
-            'fm_agent_os/maxContextTokens': maxContextTokens,
-          },
-      });
-      final newMap = _asStringMap(newRaw);
-      state.sessionId = newMap['sessionId'] as String?;
-      state.updateConfigOptions(newMap['configOptions']);
-      state.updateJjMeta(_asStringMap(_asStringMap(newMap['_meta'])['fm_agent_os/jj']));
+      // 2. ACP session/new (or attach existing suspended session via --resume-session)
+      if (resumeSessionId != null) {
+        state.sessionId = resumeSessionId;
+      } else {
+        final newMeta = <String, dynamic>{
+          'fm_agent_os/maxContextTokens': ?maxContextTokens,
+          'fm_agent_os/agentHomeDir': ?botHome,
+          'fm_agent_os/personaId': ?personaId,
+          'fm_agent_os/contextId': ?contextId,
+        };
+        final newRaw = await peer.sendRequest('session/new', <String, dynamic>{
+          'cwd': cwd,
+          'mcpServers':
+              mcpServers.map((s) => s.toJson()).toList(growable: false),
+          if (newMeta.isNotEmpty) '_meta': newMeta,
+        });
+        final newMap = _asStringMap(newRaw);
+        state.sessionId = newMap['sessionId'] as String?;
+        state.updateConfigOptions(newMap['configOptions']);
+        final respMeta = _asStringMap(newMap['_meta']);
+        state.updateJjMeta(_asStringMap(respMeta['fm_agent_os/jj']));
 
-      if (startupModel != null && startupModel.trim().isNotEmpty) {
-        final cfgRaw = await peer.sendRequest(
-          'session/set_config_option',
-          <String, dynamic>{
-            'sessionId': state.sessionId,
-            'configId': 'model',
-            'value': startupModel.trim(),
-          },
-        );
-        final cfgMap = _asStringMap(cfgRaw);
-        state.updateConfigOptions(cfgMap['configOptions']);
+        if (startupModel != null && startupModel.trim().isNotEmpty) {
+          final cfgRaw = await peer.sendRequest(
+            'session/set_config_option',
+            <String, dynamic>{
+              'sessionId': state.sessionId,
+              'configId': 'model',
+              'value': startupModel.trim(),
+            },
+          );
+          final cfgMap = _asStringMap(cfgRaw);
+          state.updateConfigOptions(cfgMap['configOptions']);
+        }
       }
 
       _printBanner(
@@ -695,7 +805,8 @@ class AcpCliRunner {
     if (trimmed == '/help') {
       _out.writeln(
         'Commands: /model [<provider>/<model>] | /models | /rollback [opId] | '
-        '/status | /cancel | /pause | /resume [msg] | /kill [pid] | /ps | '
+        '/status | /context [--json] | /reload | /skills | /growth | /reflect [--no-wait] | '
+        '/answer <text> | /cancel | /pause | /resume [msg] | /kill [pid] | /ps | '
         '/stack list|create|edit|sync | /diff [revOrTaskId] | /permission <policy> | /quit',
       );
       return const _LineAction();
@@ -841,6 +952,30 @@ class AcpCliRunner {
       return _handleDiffCommand(trimmed, peer: peer, state: state);
     }
 
+    if (trimmed == '/context' || trimmed.startsWith('/context ')) {
+      return _handleContextCommand(trimmed, peer: peer, state: state);
+    }
+
+    if (trimmed == '/reload') {
+      return _handleReloadCommand(peer: peer, state: state);
+    }
+
+    if (trimmed == '/skills') {
+      return _handleSkillsCommand(peer: peer, state: state);
+    }
+
+    if (trimmed == '/growth') {
+      return _handleGrowthCommand(peer: peer, state: state);
+    }
+
+    if (trimmed == '/reflect' || trimmed.startsWith('/reflect ')) {
+      return _handleReflectCommand(trimmed, peer: peer, state: state);
+    }
+
+    if (trimmed == '/answer' || trimmed.startsWith('/answer ')) {
+      return _handleAnswerCommand(trimmed, peer: peer, state: state);
+    }
+
     // Send prompt turn
     state.resetTurnDisplay();
     state.turnActive = true;
@@ -884,6 +1019,9 @@ class AcpCliRunner {
         state.txState = (summary['txState'] as String?) ?? state.txState;
         state.totalTokensUsed =
             (summary['totalTokensUsed'] as num?)?.toInt() ?? state.totalTokensUsed;
+      }
+      if (summary['suspended'] == true) {
+        _writeSuspendedSummary(summary);
       }
       if (stopReason != 'end_turn') {
         writeTurnEndedSummary(stopReason, summary);
@@ -1207,6 +1345,329 @@ class AcpCliRunner {
       return const _LineAction(failed: true);
     }
   }
+
+  /// Offline `acp_cli_client context inspect` subcommand with strictly ZERO HTTP calls (`TA-05`, `E3-5`).
+  Future<int> _runContextInspectSubcommand(List<String> subArgs) async {
+    final parser = ArgParser()
+      ..addOption(
+        'cwd',
+        abbr: 'c',
+        help: 'Target Jujutsu (.jj) repository directory.',
+      )
+      ..addOption(
+        'bot-home',
+        help: 'Bot Home (.jj) directory (Mode B/C).',
+      )
+      ..addOption(
+        'persona',
+        help: 'Sub-persona ID under <bot-home>/profiles/<id> (Mode C).',
+      )
+      ..addOption(
+        'model',
+        abbr: 'm',
+        help: 'Explicit CLI model override in <provider>/<model> format.',
+      )
+      ..addOption(
+        'default-model',
+        help: 'Fallback default model in <provider>/<model> format.',
+      )
+      ..addMultiOption(
+        'skills-dir',
+        splitCommas: false,
+        help: 'External skill directory (repeatable; earlier entries win).',
+      )
+      ..addFlag(
+        'json',
+        negatable: false,
+        help: 'Emit structured JSON instead of human-readable text.',
+      )
+      ..addFlag(
+        'help',
+        abbr: 'h',
+        negatable: false,
+        help: 'Show usage for context inspect.',
+      );
+
+    final ArgResults parsed;
+    try {
+      parsed = parser.parse(subArgs);
+    } on FormatException catch (e) {
+      _err.writeln('Argument error: ${e.message}');
+      _err.writeln(parser.usage);
+      return 64;
+    }
+
+    if (parsed.flag('help')) {
+      _out.writeln(
+        'Usage: acp_cli_client context inspect [--cwd <dir>] [--bot-home <dir>] [--persona <id>] [--model <id>] [--json]',
+      );
+      _out.writeln(parser.usage);
+      return 0;
+    }
+
+    final rawCwd = parsed.option('cwd');
+    final rawBotHome = parsed.option('bot-home');
+    final rawPersona = parsed.option('persona');
+    final rawModel = parsed.option('model');
+    final rawDefaultModel = parsed.option('default-model');
+    final skillsDirs = parsed
+        .multiOption('skills-dir')
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList(growable: false);
+
+    final hasCwd = rawCwd != null && rawCwd.trim().isNotEmpty;
+    final hasBotHome = rawBotHome != null && rawBotHome.trim().isNotEmpty;
+    final cwd = hasCwd
+        ? rawCwd.trim()
+        : (hasBotHome ? null : p.normalize(Directory.current.path));
+
+    final req = ContextInspectionRequest(
+      cwd: cwd,
+      agentHomeDir: hasBotHome ? rawBotHome.trim() : null,
+      personaId: (rawPersona != null && rawPersona.trim().isNotEmpty)
+          ? rawPersona.trim()
+          : null,
+      cliExplicitModel: (rawModel != null && rawModel.trim().isNotEmpty)
+          ? rawModel.trim()
+          : null,
+      startupFallbackModel:
+          (rawDefaultModel != null && rawDefaultModel.trim().isNotEmpty)
+              ? rawDefaultModel.trim()
+              : null,
+      skillsDirs: skillsDirs,
+      skillsDirEnv: Platform.environment['AGENT_OS_SKILLS_DIR'],
+    );
+
+    final res = const ContextInspectionService().inspect(req);
+    if (!res.ok) {
+      final err = res.error!;
+      _err.writeln('[Context Inspect Error] (${err.code.codeName}: ${err.reason}) ${err.message}');
+      return err.code == SyscallErrorCode.einval ||
+              err.code == SyscallErrorCode.enoent
+          ? 64
+          : 1;
+    }
+
+    final jsonMap = res.value!.toJson();
+    if (parsed.flag('json')) {
+      _out.writeln(ContextInspectFormatter.formatJson(jsonMap));
+    } else {
+      _out.writeln(ContextInspectFormatter.formatText(jsonMap));
+    }
+    return 0;
+  }
+
+  Future<_LineAction> _handleContextCommand(
+    String trimmed, {
+    required JsonRpcPeer peer,
+    required _CliSessionState state,
+  }) async {
+    final arg = trimmed == '/context'
+        ? ''
+        : trimmed.substring('/context '.length).trim();
+    final asJson = arg == '--json';
+    try {
+      final raw = await peer.sendRequest(
+        '_fm_agent_os/context_inspect',
+        <String, dynamic>{
+          if (state.sessionId != null) 'sessionId': state.sessionId,
+          if (state.sessionId == null) 'cwd': state.cwd,
+          if (state.sessionId == null && state.agentHomeDir != null)
+            'agentHomeDir': state.agentHomeDir,
+          if (state.sessionId == null && state.personaId != null)
+            'personaId': state.personaId,
+        },
+      );
+      final map = _asStringMap(raw);
+      if (asJson) {
+        _out.writeln(ContextInspectFormatter.formatJson(map));
+      } else {
+        _out.writeln(ContextInspectFormatter.formatText(map));
+      }
+      return const _LineAction();
+    } on JsonRpcException catch (e) {
+      _out.writeln('[Context Error] (${e.code}) ${e.message}');
+      return const _LineAction(failed: true);
+    }
+  }
+
+  Future<_LineAction> _handleReloadCommand({
+    required JsonRpcPeer peer,
+    required _CliSessionState state,
+  }) async {
+    try {
+      final raw = await peer.sendRequest(
+        '_fm_agent_os/context_reload',
+        <String, dynamic>{'sessionId': state.sessionId},
+      );
+      final map = _asStringMap(raw);
+      _out.writeln(
+        '[Reload] generation=${map['snapshotGeneration']} '
+        'phase=${map['runPhase']} '
+        'skills=${map['accessibleSkillCount']}',
+      );
+      return const _LineAction();
+    } on JsonRpcException catch (e) {
+      _out.writeln('[Reload Error] (${e.code}) ${e.message}');
+      return const _LineAction(failed: true);
+    }
+  }
+
+  Future<_LineAction> _handleSkillsCommand({
+    required JsonRpcPeer peer,
+    required _CliSessionState state,
+  }) async {
+    try {
+      final raw = await peer.sendRequest(
+        '_fm_agent_os/skills_list',
+        <String, dynamic>{
+          if (state.sessionId != null) 'sessionId': state.sessionId,
+        },
+      );
+      _out.writeln(ContextInspectFormatter.formatSkillsList(_asStringMap(raw)));
+      return const _LineAction();
+    } on JsonRpcException catch (e) {
+      _out.writeln('[Skills Error] (${e.code}) ${e.message}');
+      return const _LineAction(failed: true);
+    }
+  }
+
+  Future<_LineAction> _handleGrowthCommand({
+    required JsonRpcPeer peer,
+    required _CliSessionState state,
+  }) async {
+    try {
+      final raw = await peer.sendRequest(
+        '_fm_agent_os/growth_timeline',
+        <String, dynamic>{
+          if (state.sessionId != null) 'sessionId': state.sessionId,
+          if (state.agentHomeDir != null) 'agentHomeDir': state.agentHomeDir,
+        },
+      );
+      _out.writeln(
+        ContextInspectFormatter.formatGrowthTimeline(_asStringMap(raw)),
+      );
+      return const _LineAction();
+    } on JsonRpcException catch (e) {
+      _out.writeln('[Growth Error] (${e.code}) ${e.message}');
+      return const _LineAction(failed: true);
+    }
+  }
+
+  Future<_LineAction> _handleReflectCommand(
+    String trimmed, {
+    required JsonRpcPeer peer,
+    required _CliSessionState state,
+  }) async {
+    final arg = trimmed == '/reflect'
+        ? ''
+        : trimmed.substring('/reflect '.length).trim();
+    final wait = arg != '--no-wait';
+    try {
+      final raw = await peer.sendRequest(
+        '_fm_agent_os/reflect',
+        <String, dynamic>{
+          'sessionId': state.sessionId,
+          'wait': wait,
+        },
+      );
+      final map = _asStringMap(raw);
+      _out.writeln(
+        '[Reflect] jobId=${map['jobId']} status=${map['status']} '
+        'action=${map['action'] ?? 'none'} '
+        'skills=${map['mutatedSkills'] ?? const <Object>[]} '
+        'change=${map['integratedChangeId'] ?? map['conflictedChangeId'] ?? '(none)'} '
+        'cleanedUp=${map['workspaceCleanedUp']}',
+      );
+      return const _LineAction();
+    } on JsonRpcException catch (e) {
+      _out.writeln('[Reflect Error] (${e.code}) ${e.message}');
+      return const _LineAction(failed: true);
+    }
+  }
+
+  Future<_LineAction> _handleAnswerCommand(
+    String trimmed, {
+    required JsonRpcPeer peer,
+    required _CliSessionState state,
+  }) async {
+    final answerText = trimmed == '/answer'
+        ? ''
+        : trimmed.substring('/answer '.length).trim();
+    if (answerText.isEmpty) {
+      _out.writeln('[Answer Error] Usage: /answer <response text>');
+      return const _LineAction(failed: true);
+    }
+    state.resetTurnDisplay();
+    state.turnActive = true;
+    try {
+      final raw = await peer.sendRequest(
+        '_fm_agent_os/session_resume',
+        <String, dynamic>{
+          if (state.cwd != null) 'cwd': state.cwd,
+          if (state.agentHomeDir != null) 'agentHomeDir': state.agentHomeDir,
+          if (state.sessionId != null) 'sessionId': state.sessionId,
+          if (state.personaId != null) 'personaId': state.personaId,
+          if (state.contextId != null) 'contextId': state.contextId,
+          'answerText': answerText,
+        },
+      );
+      state.finishTurnDisplay();
+      final map = _asStringMap(raw);
+      if (map['sessionId'] is String) {
+        state.sessionId = map['sessionId'] as String;
+      }
+      final stopReason = (map['stopReason'] as String?) ?? 'end_turn';
+      final meta = _asStringMap(map['_meta']);
+      final summary = _asStringMap(meta['fm_agent_os/turnSummary']);
+      if (summary.isNotEmpty) {
+        state.jjChangeId = (summary['jjChangeId'] as String?) ?? state.jjChangeId;
+        state.jjOpId = (summary['jjOpId'] as String?) ?? state.jjOpId;
+        state.txState = (summary['txState'] as String?) ?? state.txState;
+        state.totalTokensUsed =
+            (summary['totalTokensUsed'] as num?)?.toInt() ?? state.totalTokensUsed;
+      }
+      if (summary['suspended'] == true) {
+        _writeSuspendedSummary(summary);
+      }
+      if (stopReason != 'end_turn') {
+        writeTurnEndedSummary(stopReason, summary);
+      }
+      final ok = (summary['ok'] as bool?) ?? (stopReason == 'end_turn');
+      return _LineAction(failed: !ok);
+    } on JsonRpcException catch (e) {
+      state.finishTurnDisplay();
+      _out.writeln('[Answer Error ${e.code}] ${e.message}');
+      return const _LineAction(failed: true);
+    } finally {
+      state.turnActive = false;
+    }
+  }
+
+  void _writeSuspendedSummary(Map<String, dynamic> summary) {
+    final detail = summary['stopReasonDetail'] ?? 'suspended';
+    _out.writeln('[Session Suspended: $detail]');
+    final pending = _asStringMap(summary['pendingInput']);
+    if (pending.isNotEmpty) {
+      _out.writeln('  question: ${pending['question']}');
+      final options = pending['options'];
+      if (options is List && options.isNotEmpty) {
+        _out.writeln('  options : ${options.join(' | ')}');
+      }
+      if (pending['contextSummary'] != null) {
+        _out.writeln('  context : ${pending['contextSummary']}');
+      }
+      _out.writeln('  Use /answer <your response> to resume.');
+    }
+    final block = _asStringMap(summary['blockReport']);
+    if (block.isNotEmpty) {
+      _out.writeln('  blocker : ${block['blockerType']} - ${block['reason']}');
+      if (block['details'] != null) {
+        _out.writeln('  details : ${block['details']}');
+      }
+    }
+  }
 }
 
 class _LineAction {
@@ -1227,6 +1688,10 @@ class _CliSessionState {
     required this.verbose,
     required this.permissionPolicy,
     this.stdinRouter,
+    this.cwd,
+    this.agentHomeDir,
+    this.personaId,
+    this.contextId,
   });
 
   final StringSink out;
@@ -1235,6 +1700,10 @@ class _CliSessionState {
   final bool verbose;
   CliPermissionPolicy permissionPolicy;
   final _StdinLineRouter? stdinRouter;
+  final String? cwd;
+  final String? agentHomeDir;
+  final String? personaId;
+  final String? contextId;
 
   String? sessionId;
   String? currentModel;
@@ -1277,6 +1746,21 @@ class _CliSessionState {
     stdinRouter?.cancelPermissionWait();
     out.writeln('');
     out.writeln('[Approval cancelled]');
+  }
+
+  /// Displays a `_fm_agent_os/growth_event` notification from the daemon ([D-811]).
+  void handleGrowthEvent(Map<String, dynamic> params) {
+    final kind = params['kind'] ?? 'growth';
+    final persona = params['personaId'] ?? 'default';
+    final skills = params['skills'] is List
+        ? (params['skills'] as List).join(', ')
+        : '';
+    final changeId = params['jjChangeId'] ?? '';
+    out.writeln(
+      '[Growth] kind=$kind persona=$persona'
+      '${skills.isNotEmpty ? ' skills=[$skills]' : ''}'
+      '${changeId.toString().isNotEmpty ? ' change=$changeId' : ''}',
+    );
   }
 
   void resetTurnDisplay() {

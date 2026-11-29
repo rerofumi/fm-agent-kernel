@@ -11,7 +11,9 @@ export 'src/exec/exec_policy_config.dart';
 export 'src/exec/sys_exec_classifier.dart';
 export 'src/exec/win32_job_exec_driver.dart';
 export 'src/hooks/anti_git_habit_guard_hook.dart';
+export 'src/jobs/background_job_store.dart';
 export 'src/memory/workspace_page_freshness_checker.dart';
+export 'src/session/session_snapshot_store.dart';
 export 'web_drivers.dart';
 
 /// Placeholder marker confirming workspace linkage to [agent_kernel].

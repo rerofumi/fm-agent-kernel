@@ -7,7 +7,7 @@ import 'package:path/path.dart' as p;
 
 import 'llm_env_loader.dart';
 
-/// Per-provider configuration loaded from `.agent_os/models.json` ([D-406], [D-407]).
+/// Per-provider configuration loaded from `.agent_os/models.json` ([D-406], [D-407], [D-816]).
 class ProviderModelsConfig {
   ProviderModelsConfig({
     required this.provider,
@@ -15,6 +15,7 @@ class ProviderModelsConfig {
     this.autoFetch = true,
     List<String> models = const <String>[],
     String? baseUrl,
+    this.maxConcurrentRequests,
   })  : models = List<String>.unmodifiable(models),
         baseUrl = _normalizeOptionalString(baseUrl);
 
@@ -23,11 +24,35 @@ class ProviderModelsConfig {
     return ProviderModelsConfig(provider: provider);
   }
 
+  /// Default concurrency limit for [provider] when `maxConcurrentRequests` is omitted ([D-816] §4.2).
+  ///
+  /// Local/compatible providers default to `1`; cloud providers default to `4`.
+  static int defaultMaxConcurrentRequests(LlmProviderId provider) {
+    return switch (provider) {
+      LlmProviderId.localOllama || LlmProviderId.openaiCompat => 1,
+      LlmProviderId.ollamaCloud ||
+      LlmProviderId.openRouter ||
+      LlmProviderId.openai ||
+      LlmProviderId.gemini ||
+      LlmProviderId.nousPortal =>
+        4,
+    };
+  }
+
   final LlmProviderId provider;
   final bool enable;
   final bool autoFetch;
   final List<String> models;
   final String? baseUrl;
+
+  /// Optional explicit positive integer concurrency limit for `ProviderExecutionQueue` ([D-816]).
+  final int? maxConcurrentRequests;
+
+  /// Effective concurrency limit (configured positive integer or provider default).
+  int get effectiveMaxConcurrentRequests =>
+      (maxConcurrentRequests != null && maxConcurrentRequests! > 0)
+          ? maxConcurrentRequests!
+          : defaultMaxConcurrentRequests(provider);
 
   /// Normalizes a manual model entry by stripping a leading `<provider.id>/` prefix if present ([D-406]).
   static String normalizeModelName(LlmProviderId provider, String raw) {
@@ -218,12 +243,27 @@ class ModelsConfig {
         }
       }
 
+      int? maxConcurrentRequests;
+      final rawMaxConc = rawCfg['maxConcurrentRequests'];
+      if (rawMaxConc != null) {
+        if (rawMaxConc is int && rawMaxConc > 0) {
+          maxConcurrentRequests = rawMaxConc;
+        } else {
+          final fallback =
+              ProviderModelsConfig.defaultMaxConcurrentRequests(providerId);
+          warnings.add(
+            'INVALID_MAX_CONCURRENT_REQUESTS: Field "providers.$rawKey.maxConcurrentRequests" ($rawMaxConc) must be a positive integer; falling back to default $fallback.',
+          );
+        }
+      }
+
       parsedProviders[providerId] = ProviderModelsConfig(
         provider: providerId,
         enable: enable,
         autoFetch: autoFetch,
         models: normalizedModels,
         baseUrl: baseUrl,
+        maxConcurrentRequests: maxConcurrentRequests,
       );
     }
 
@@ -251,33 +291,40 @@ class ModelsConfigLoadResult {
   bool get loadedFromFile => sourcePath != null;
 }
 
-/// Loads `.agent_os/models.json` in precedence order ([D-406]):
+/// Loads `.agent_os/models.json` in precedence order ([D-406], [D-803]):
 /// 1. `<sessionCwd>/.agent_os/models.json`
-/// 2. `<Directory.current>/.agent_os/models.json`
-/// 3. Built-in defaults when absent.
+/// 2. `<agentHomeDir>/.agent_os/models.json` (when [agentHomeDir] is provided)
+/// 3. `<Directory.current>/.agent_os/models.json`
+/// 4. Built-in defaults when absent.
 class ModelsConfigLoader {
   ModelsConfigLoader({
     this.sessionCwd,
+    this.agentHomeDir,
     String? currentDirectoryPath,
   }) : _currentDirectoryPath = currentDirectoryPath ?? Directory.current.path;
 
   final String? sessionCwd;
+  final String? agentHomeDir;
   final String _currentDirectoryPath;
 
   /// Resolves and parses `.agent_os/models.json` without throwing on missing or invalid files.
   ModelsConfigLoadResult load() {
     final candidates = <String>[];
-    if (sessionCwd != null && sessionCwd!.trim().isNotEmpty) {
-      candidates.add(
-        p.normalize(p.join(sessionCwd!.trim(), '.agent_os', 'models.json')),
+    void addCandidate(String? root) {
+      if (root == null || root.trim().isEmpty) {
+        return;
+      }
+      final candidate = p.normalize(
+        p.join(root.trim(), '.agent_os', 'models.json'),
       );
+      if (!candidates.any((existing) => _pathsEqual(existing, candidate))) {
+        candidates.add(candidate);
+      }
     }
-    final cwdCandidate = p.normalize(
-      p.join(_currentDirectoryPath, '.agent_os', 'models.json'),
-    );
-    if (candidates.isEmpty || !_pathsEqual(candidates.first, cwdCandidate)) {
-      candidates.add(cwdCandidate);
-    }
+
+    addCandidate(sessionCwd);
+    addCandidate(agentHomeDir);
+    addCandidate(_currentDirectoryPath);
 
     for (final candidate in candidates) {
       final file = File(candidate);
@@ -323,22 +370,25 @@ class ModelPolicy {
           explicitOpenAiCompatBaseUrl,
         );
 
-  /// Convenience factory loading `.agent_os/models.json` and `.env` for [sessionCwd].
+  /// Convenience factory loading `.agent_os/models.json` and `.env` for [sessionCwd] and optional [agentHomeDir].
   factory ModelPolicy.fromEnvironment({
     ModelsConfig? config,
     LlmEnvLoader? envLoader,
     String? sessionCwd,
+    String? agentHomeDir,
     String? currentDirectoryPath,
     String? explicitOpenAiCompatBaseUrl,
   }) {
     final effectiveConfig = config ??
         ModelsConfigLoader(
           sessionCwd: sessionCwd,
+          agentHomeDir: agentHomeDir,
           currentDirectoryPath: currentDirectoryPath,
         ).load().config;
     final effectiveEnv = envLoader ??
         LlmEnvLoader(
           sessionCwd: sessionCwd,
+          agentHomeDir: agentHomeDir,
           currentDirectoryPath: currentDirectoryPath,
         );
     return ModelPolicy(

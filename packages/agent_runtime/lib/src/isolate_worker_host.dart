@@ -320,6 +320,7 @@ class IsolateWorkerHost {
     if (spec.profile.requiresIsolatedJjWorkspace && jjDriver != null) {
       final allocRes = await jjDriver!.allocateWorkerWorkspace(
         pid: childPid,
+        sessionShortId: JjWorkspaceOps.sessionShortId(task.sessionId),
         baseChangeId: baseChangeIdOverride ??
             task.effectiveBaseChangeId ??
             (parent.hasIsolatedJjWorkspace
@@ -383,9 +384,8 @@ class IsolateWorkerHost {
         }
       }
 
-      final isolatedBaseNs = VfsNamespace(
-        workspaceHostRoot: allocatedWs.workspaceRoot,
-        skillsMount: parent.namespace.skillsMount,
+      final isolatedBaseNs = parent.namespace.withWorkspaceHostRoot(
+        allocatedWs.workspaceRoot,
       );
       final nsRes = isolatedBaseNs.deriveForChild(
         allowedSubpaths: spec.allowedSubpaths,
@@ -428,8 +428,12 @@ class IsolateWorkerHost {
 
     final canRequestApproval =
         childCspace.hasAnyRight(CapRight.requestApproval);
+    // Ring 3 child priority: inherit `low` from low-priority parent, else `normal` ([D-816] §4.1).
+    final childPriority = parent.executionPriority == ExecutionPriority.low
+        ? ExecutionPriority.low
+        : ExecutionPriority.normal;
 
-    // Construct child PCB with CSpace-filtered tool schemas ([D-213] §4.2, [D-711]).
+    // Construct child PCB with CSpace-filtered tool schemas ([D-213] §4.2, [D-711], [D-816]).
     final childPcb = ProcessControlBlock(
       pid: childPid,
       parentPid: parent.pid,
@@ -456,6 +460,7 @@ class IsolateWorkerHost {
       jjWorkspaceName: allocatedWs?.workspaceName,
       jjWorkspaceRoot: allocatedWs?.workspaceRoot,
       logicalTaskId: task.logicalTaskId,
+      executionPriority: childPriority,
     );
 
     final filteredTools = toolSchemaProvider(childPcb);
@@ -487,6 +492,7 @@ class IsolateWorkerHost {
       jjWorkspaceName: allocatedWs?.workspaceName,
       jjWorkspaceRoot: allocatedWs?.workspaceRoot,
       logicalTaskId: task.logicalTaskId,
+      executionPriority: childPriority,
     );
 
     final regRes = processTable.registerProcess(initializedPcb);
@@ -1468,6 +1474,7 @@ class IsolateWorkerHost {
       capHandle: child.capHandle,
       sessionId: child.sessionId,
       cancelToken: child.cancelSource.token,
+      executionPriority: child.pcb.executionPriority,
     );
 
     var effectiveArgs = args;

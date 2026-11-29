@@ -4,17 +4,31 @@ import 'dart:io';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
-import 'package:yaml/yaml.dart';
+
+import 'skill_frontmatter_codec.dart';
 
 /// Warning callback invoked when a malformed or shadowed skill entry is skipped.
 typedef SkillLoaderWarningCallback = void Function(String message);
 
-/// Scans external skill directories and builds a read-only [SkillRegistry] ([D-203], [D-204], [D-219]).
+/// A prioritized skill search directory paired with its discovery tier [SkillScope] ([D-806]).
+class ScopedSkillRoot {
+  const ScopedSkillRoot({
+    required this.rootPath,
+    required this.scope,
+  });
+
+  final String rootPath;
+  final SkillScope scope;
+}
+
+/// Scans external skill directories and builds a read-only [SkillRegistry] ([D-203], [D-204], [D-219], [D-806]).
 ///
-/// Priority order (First-Win by lowercased skill name, `[D-203]` §3.1(3)):
-/// 1. CLI `--skills-dir <path>` arguments (in specification order)
-/// 2. Environment variable `AGENT_OS_SKILLS_DIR` (`;` delimited on Windows, `:` on POSIX)
-/// 3. Repository default `<workspaceHostRoot>/.agent_os/skills`
+/// 5-tier priority order in [loadForExecutionRoots] (First-Win by lowercased skill name, `[D-806]`):
+/// 1. CLI `--skills-dir <path>` arguments (`SkillScope.override`)
+/// 2. Environment variable `AGENT_OS_SKILLS_DIR` (`SkillScope.override`)
+/// 3. `<personaDir>/skills` (`SkillScope.persona`; sub-personas never inherit root `./skills`)
+/// 4. `<agentHomeDir>/shared/skills` (`SkillScope.shared`)
+/// 5. Mode A or `!isTargetDerivedFromAgentHome`: `<targetWorkspaceDir>/.agents/skills` -> `.agent_os/skills` (`SkillScope.project`)
 class SkillDirectoryLoader {
   const SkillDirectoryLoader({
     this.onWarning,
@@ -98,13 +112,125 @@ class SkillDirectoryLoader {
     return List<String>.unmodifiable(ordered);
   }
 
+  /// Resolves 5-tier prioritized skill roots for [executionRoots] ([D-806] §5.2).
+  static List<ScopedSkillRoot> resolveSearchRootsForExecutionRoots({
+    required ExecutionRoots executionRoots,
+    List<String> cliSkillsDirs = const <String>[],
+    String? envSkillsDir,
+    Map<String, String>? environment,
+    bool? isWindows,
+  }) {
+    final effectiveWindows = isWindows ?? Platform.isWindows;
+    final rawCandidates = <ScopedSkillRoot>[];
+
+    // Tier 1: CLI --skills-dir (in specification order).
+    for (final dir in cliSkillsDirs) {
+      final trimmed = dir.trim();
+      if (trimmed.isNotEmpty) {
+        rawCandidates.add(
+          ScopedSkillRoot(rootPath: trimmed, scope: SkillScope.override),
+        );
+      }
+    }
+
+    // Tier 2: AGENT_OS_SKILLS_DIR environment variable.
+    final effectiveEnvRaw =
+        envSkillsDir ?? (environment ?? Platform.environment)[envVarName];
+    for (final envDir
+        in parseSkillsDirEnv(effectiveEnvRaw, isWindows: effectiveWindows)) {
+      rawCandidates.add(
+        ScopedSkillRoot(rootPath: envDir, scope: SkillScope.override),
+      );
+    }
+
+    // Tier 3: <personaDir>/skills (Mode B: <agentHomeDir>/skills; Mode C: profiles/<id>/skills).
+    final personaDir = executionRoots.personaDir?.trim();
+    if (personaDir != null && personaDir.isNotEmpty) {
+      rawCandidates.add(
+        ScopedSkillRoot(
+          rootPath: p.join(personaDir, 'skills'),
+          scope: SkillScope.persona,
+        ),
+      );
+    }
+
+    // Tier 4: <agentHomeDir>/shared/skills (Mode B / C).
+    final agentHomeDir = executionRoots.agentHomeDir?.trim();
+    if (agentHomeDir != null && agentHomeDir.isNotEmpty) {
+      rawCandidates.add(
+        ScopedSkillRoot(
+          rootPath: p.join(agentHomeDir, 'shared', 'skills'),
+          scope: SkillScope.shared,
+        ),
+      );
+    }
+
+    // Tier 5: Target workspace skills (ONLY in Mode A or external repository !isTargetDerivedFromAgentHome).
+    if (executionRoots.mode == ExecutionMode.modeA ||
+        !executionRoots.isTargetDerivedFromAgentHome) {
+      final targetDir = executionRoots.targetWorkspaceDir.trim();
+      if (targetDir.isNotEmpty) {
+        rawCandidates.add(
+          ScopedSkillRoot(
+            rootPath: p.join(targetDir, '.agents', 'skills'),
+            scope: SkillScope.project,
+          ),
+        );
+        rawCandidates.add(
+          ScopedSkillRoot(
+            rootPath: p.join(targetDir, '.agent_os', 'skills'),
+            scope: SkillScope.project,
+          ),
+        );
+      }
+    }
+
+    final seenKeys = <String>{};
+    final ordered = <ScopedSkillRoot>[];
+    for (final candidate in rawCandidates) {
+      final normalized = p.normalize(p.absolute(candidate.rootPath));
+      final key = effectiveWindows ? normalized.toLowerCase() : normalized;
+      if (seenKeys.add(key)) {
+        ordered.add(
+          ScopedSkillRoot(rootPath: normalized, scope: candidate.scope),
+        );
+      }
+    }
+    return List<ScopedSkillRoot>.unmodifiable(ordered);
+  }
+
+  /// Scans all 5-tier roots for [executionRoots] with Run-local snapshot capture enabled by default ([D-806]).
+  SkillRegistry loadForExecutionRoots({
+    required ExecutionRoots executionRoots,
+    List<String> cliSkillsDirs = const <String>[],
+    String? envSkillsDir,
+    Map<String, String>? environment,
+    bool? isWindows,
+    bool captureSnapshot = true,
+  }) {
+    final scopedRoots = resolveSearchRootsForExecutionRoots(
+      executionRoots: executionRoots,
+      cliSkillsDirs: cliSkillsDirs,
+      envSkillsDir: envSkillsDir,
+      environment: environment,
+      isWindows: isWindows,
+    );
+    return loadFromScopedRoots(
+      scopedRoots,
+      captureSnapshot: captureSnapshot,
+    );
+  }
+
   /// Scans all prioritized roots and returns an immutable [SkillRegistry].
+  ///
+  /// Preserves legacy `captureSnapshot = false` default for Stage 2 compatibility ([D-806] §5.2).
   SkillRegistry load({
     List<String> cliSkillsDirs = const <String>[],
     String? envSkillsDir,
     Map<String, String>? environment,
     String? workspaceHostRoot,
     bool? isWindows,
+    bool captureSnapshot = false,
   }) {
     final roots = resolveSearchRoots(
       cliSkillsDirs: cliSkillsDirs,
@@ -113,17 +239,32 @@ class SkillDirectoryLoader {
       workspaceHostRoot: workspaceHostRoot,
       isWindows: isWindows,
     );
-    return loadFromRoots(roots);
+    return loadFromRoots(roots, captureSnapshot: captureSnapshot);
   }
 
   /// Scans [rootDirectories] in priority order (First-Win) and builds a [SkillRegistry].
-  SkillRegistry loadFromRoots(Iterable<String> rootDirectories) {
+  SkillRegistry loadFromRoots(
+    Iterable<String> rootDirectories, {
+    bool captureSnapshot = false,
+    SkillScope defaultScope = SkillScope.project,
+  }) {
+    final scoped = rootDirectories
+        .map((r) => ScopedSkillRoot(rootPath: r, scope: defaultScope))
+        .toList(growable: false);
+    return loadFromScopedRoots(scoped, captureSnapshot: captureSnapshot);
+  }
+
+  /// Scans [scopedRoots] in priority order (First-Win) and builds a [SkillRegistry].
+  SkillRegistry loadFromScopedRoots(
+    Iterable<ScopedSkillRoot> scopedRoots, {
+    bool captureSnapshot = true,
+  }) {
     final manifests = <SkillManifest>[];
     final skipped = <SkillLoadSkip>[];
     final seenLowerNames = <String>{};
 
-    for (final rawRoot in rootDirectories) {
-      final trimmedRoot = rawRoot.trim();
+    for (final scopedRoot in scopedRoots) {
+      final trimmedRoot = scopedRoot.rootPath.trim();
       if (trimmedRoot.isEmpty) {
         continue;
       }
@@ -169,6 +310,8 @@ class SkillDirectoryLoader {
         _scanCandidateEntry(
           entity: entity,
           canonicalRoot: canonicalRoot,
+          scope: scopedRoot.scope,
+          captureSnapshot: captureSnapshot,
           manifests: manifests,
           skipped: skipped,
           seenLowerNames: seenLowerNames,
@@ -182,6 +325,8 @@ class SkillDirectoryLoader {
   void _scanCandidateEntry({
     required FileSystemEntity entity,
     required String canonicalRoot,
+    required SkillScope scope,
+    required bool captureSnapshot,
     required List<SkillManifest> manifests,
     required List<SkillLoadSkip> skipped,
     required Set<String> seenLowerNames,
@@ -281,8 +426,11 @@ class SkillDirectoryLoader {
     }
 
     final List<int> bytes;
+    final FileStat? stat;
     try {
-      bytes = File(canonicalSkillFile).readAsBytesSync();
+      final file = File(canonicalSkillFile);
+      stat = captureSnapshot ? file.statSync() : null;
+      bytes = file.readAsBytesSync();
     } on FileSystemException catch (e) {
       _recordSkip(
         skipped,
@@ -316,7 +464,7 @@ class SkillDirectoryLoader {
       return;
     }
 
-    final parsedFrontmatter = _parseFrontmatter(content);
+    final parsedFrontmatter = SkillFrontmatterCodec.parse(content);
     if (!parsedFrontmatter.ok) {
       _recordSkip(
         skipped,
@@ -327,7 +475,8 @@ class SkillDirectoryLoader {
       return;
     }
 
-    final metadata = parsedFrontmatter.metadata!;
+    final doc = parsedFrontmatter.document!;
+    final metadata = doc.metadata;
     final rawName = metadata['name'];
     final String skillName;
     if (rawName == null) {
@@ -387,6 +536,9 @@ class SkillDirectoryLoader {
       return;
     }
 
+    final snapshotSha =
+        captureSnapshot ? sha256.convert(bytes).toString() : null;
+
     manifests.add(
       SkillManifest(
         name: skillName,
@@ -397,6 +549,14 @@ class SkillDirectoryLoader {
         sourceRootPath: canonicalRoot,
         requiredCapabilities: capsResult.capabilities!,
         metadata: metadata,
+        maturity: doc.maturity,
+        scope: scope,
+        version: doc.version,
+        stats: doc.stats,
+        snapshotContent: captureSnapshot ? content : null,
+        snapshotSha256: snapshotSha,
+        snapshotModifiedUtc: stat?.modified.toUtc(),
+        snapshotByteLength: captureSnapshot ? bytes.length : null,
       ),
     );
   }
@@ -423,92 +583,10 @@ class SkillDirectoryLoader {
     }
   }
 
-  static _FrontmatterParseResult _parseFrontmatter(String rawContent) {
-    var text = rawContent;
-    if (text.startsWith('\uFEFF')) {
-      text = text.substring(1);
-    }
-
-    // Check if document starts with a YAML frontmatter fence `---`.
-    final lines = const LineSplitter().convert(text);
-    if (lines.isEmpty || lines.first.trimRight() != '---') {
-      // Frontmatter is optional per [D-219] §4.2.
-      return const _FrontmatterParseResult.success(<String, dynamic>{});
-    }
-
-    var closingIndex = -1;
-    for (var i = 1; i < lines.length; i++) {
-      final line = lines[i].trimRight();
-      if (line == '---' || line == '...') {
-        closingIndex = i;
-        break;
-      }
-    }
-    if (closingIndex < 0) {
-      return const _FrontmatterParseResult.failure(
-        'Unterminated YAML frontmatter block (missing closing "---").',
-      );
-    }
-
-    final yamlSource = lines.sublist(1, closingIndex).join('\n');
-    if (yamlSource.trim().isEmpty) {
-      return const _FrontmatterParseResult.success(<String, dynamic>{});
-    }
-
-    final dynamic parsed;
-    try {
-      parsed = loadYaml(yamlSource);
-    } on YamlException catch (e) {
-      return _FrontmatterParseResult.failure(
-        'Invalid YAML frontmatter: ${e.message}',
-      );
-    } on Object catch (e) {
-      return _FrontmatterParseResult.failure(
-        'Failed to parse YAML frontmatter: $e',
-      );
-    }
-
-    if (parsed == null) {
-      return const _FrontmatterParseResult.success(<String, dynamic>{});
-    }
-
-    final unwrapped = unwrapYamlValue(parsed);
-    if (unwrapped is! Map<String, dynamic>) {
-      return const _FrontmatterParseResult.failure(
-        'YAML frontmatter root must be a mapping/object.',
-      );
-    }
-    return _FrontmatterParseResult.success(unwrapped);
-  }
-
   /// Recursively unwraps `package:yaml` [YamlMap] / [YamlList] nodes into plain
   /// Dart `Map<String, dynamic>` / `List<dynamic>` safe for JSON & Isolate transfer ([D-219]).
-  static dynamic unwrapYamlValue(dynamic value) {
-    if (value is YamlMap) {
-      final out = <String, dynamic>{};
-      for (final entry in value.entries) {
-        out[entry.key.toString()] = unwrapYamlValue(entry.value);
-      }
-      return out;
-    }
-    if (value is Map) {
-      final out = <String, dynamic>{};
-      for (final entry in value.entries) {
-        out[entry.key.toString()] = unwrapYamlValue(entry.value);
-      }
-      return out;
-    }
-    if (value is YamlList) {
-      return value.map<dynamic>(unwrapYamlValue).toList(growable: false);
-    }
-    if (value is List) {
-      return value.map<dynamic>(unwrapYamlValue).toList(growable: false);
-    }
-    if (value == null || value is String || value is num || value is bool) {
-      return value;
-    }
-    return value.toString();
-  }
+  static dynamic unwrapYamlValue(dynamic value) =>
+      SkillFrontmatterCodec.unwrapYamlValue(value);
 
   static _CapabilitiesParseResult _parseRequiredCapabilities(dynamic raw) {
     if (raw == null) {
@@ -652,6 +730,31 @@ class SkillSyscallDriver {
       return SyscallResult<Map<String, dynamic>>.failure(accessErr);
     }
 
+    final sortedCaps = manifest.requiredCapabilities.map((r) => r.name).toList()
+      ..sort();
+
+    // Run-local snapshot consistency ([D-806] §5.3): return load-time snapshot
+    // even if host SKILL.md was edited or deleted mid-run.
+    if (manifest.snapshotContent != null && manifest.snapshotSha256 != null) {
+      return SyscallResult<Map<String, dynamic>>.success(<String, dynamic>{
+        'name': manifest.name,
+        'description': manifest.description,
+        'virtualPath': manifest.virtualPath,
+        'maturity': manifest.maturity.wireValue,
+        'scope': manifest.scope.wireValue,
+        'version': manifest.version,
+        'sha256': manifest.snapshotSha256!,
+        'modifiedUtc':
+            (manifest.snapshotModifiedUtc ?? DateTime.fromMillisecondsSinceEpoch(0, isUtc: true))
+                .toUtc()
+                .toIso8601String(),
+        'byteLength': manifest.snapshotByteLength ??
+            utf8.encode(manifest.snapshotContent!).length,
+        'requiredCapabilities': sortedCaps,
+        'content': manifest.snapshotContent!,
+      });
+    }
+
     // Re-verify real-path & symlink boundary at read time ([D-204] §3.2(2)).
     final resolvedResult = namespace.resolveVirtualPath(
       manifest.virtualPath,
@@ -732,13 +835,14 @@ class SkillSyscallDriver {
     }
 
     final fileSha256 = sha256.convert(bytes).toString();
-    final sortedCaps = manifest.requiredCapabilities.map((r) => r.name).toList()
-      ..sort();
 
     return SyscallResult<Map<String, dynamic>>.success(<String, dynamic>{
       'name': manifest.name,
       'description': manifest.description,
       'virtualPath': manifest.virtualPath,
+      'maturity': manifest.maturity.wireValue,
+      'scope': manifest.scope.wireValue,
+      'version': manifest.version,
       'sha256': fileSha256,
       'modifiedUtc': stat.modified.toUtc().toIso8601String(),
       'byteLength': bytes.length,
@@ -870,20 +974,6 @@ class SkillSyscallDriver {
     }
     return null;
   }
-}
-
-class _FrontmatterParseResult {
-  const _FrontmatterParseResult.success(Map<String, dynamic> this.metadata)
-      : ok = true,
-        errorMessage = null;
-
-  const _FrontmatterParseResult.failure(String this.errorMessage)
-      : ok = false,
-        metadata = null;
-
-  final bool ok;
-  final Map<String, dynamic>? metadata;
-  final String? errorMessage;
 }
 
 class _CapabilitiesParseResult {

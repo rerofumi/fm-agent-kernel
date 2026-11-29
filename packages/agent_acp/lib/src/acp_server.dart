@@ -38,10 +38,12 @@ class AcpModelOption {
   }
 }
 
-/// Configuration options for [AcpServer] ([D-018], [D-022], [D-219]).
+/// Configuration options for [AcpServer] ([D-018], [D-022], [D-219], [D-801]..[D-818]).
 class AcpServerConfig {
   const AcpServerConfig({
     this.startupModel,
+    this.startupFallbackModel,
+    this.defaultAgentHomeDir,
     this.systemInstruction,
     this.localOllamaBaseUrl,
     this.ollamaCloudBaseUrl,
@@ -61,9 +63,23 @@ class AcpServerConfig {
     this.maxContextTokens,
     this.mcpServers = const <McpServerSpec>[],
     this.bootstrapFactory,
+    this.clock,
+    this.sessionIdleEvictThreshold = const Duration(minutes: 30),
+    this.snapshotIdleReloadThreshold = const Duration(minutes: 15),
+    this.retrospectiveIdleDelay = const Duration(minutes: 3),
+    this.retrospectiveExecutor,
+    this.providerExecutionQueue,
+    this.repoLockRegistry,
   });
 
   final String? startupModel;
+
+  /// Daemon-level fallback default model (`--default-model`, Priority 5 in [ModelResolver]; [D-807]).
+  final String? startupFallbackModel;
+
+  /// Optional default Bot Home directory (`--bot-home`; [D-802]).
+  final String? defaultAgentHomeDir;
+
   final String? systemInstruction;
   final String? localOllamaBaseUrl;
   final String? ollamaCloudBaseUrl;
@@ -99,9 +115,30 @@ class AcpServerConfig {
   final List<McpServerSpec> mcpServers;
 
   final AcpBootstrapFactory? bootstrapFactory;
+
+  /// Injectable clock for idle eviction, context reload, and retrospective scheduling (`TA-03`).
+  final DateTime Function()? clock;
+
+  /// Idle threshold before [ActorSessionManager.sweepIdleSessions] evicts a session to disk.
+  final Duration sessionIdleEvictThreshold;
+
+  /// Idle threshold before pending context updates trigger a Segment 0 reload.
+  final Duration snapshotIdleReloadThreshold;
+
+  /// Idle delay after a substantive Bot turn before triggering retrospective distillation.
+  final Duration retrospectiveIdleDelay;
+
+  /// Optional custom [RetrospectiveJobExecutor] override (primarily for tests).
+  final RetrospectiveJobExecutor? retrospectiveExecutor;
+
+  /// Optional shared [ProviderExecutionQueue] (defaults to a single daemon-wide instance, `TA-01`).
+  final ProviderExecutionQueue? providerExecutionQueue;
+
+  /// Optional shared [JjRepositoryLockRegistry] (defaults to a single daemon-wide instance, [D-813]).
+  final JjRepositoryLockRegistry? repoLockRegistry;
 }
 
-/// ACP v1 JSON-RPC 2.0 `stdio` server hosting `KernelBootstrap` sessions ([D-018]..[D-020]).
+/// ACP v1 JSON-RPC 2.0 `stdio` server hosting `KernelBootstrap` sessions ([D-018]..[D-020], [D-801]..[D-818]).
 class AcpServer {
   AcpServer({
     required JsonRpcPeer peer,
@@ -123,6 +160,70 @@ class AcpServer {
       );
       _ownsModelCatalogService = true;
     }
+
+    // Daemon-wide singletons shared across all sessions, workers, and retrospective jobs (`TA-01`, [D-813]).
+    providerQueue = config.providerExecutionQueue ??
+        ProviderExecutionQueue(clock: config.clock);
+    repoLockRegistry = config.repoLockRegistry ?? JjRepositoryLockRegistry();
+
+    final retroExecutor = config.retrospectiveExecutor ??
+        RetrospectiveRunner(
+          repoLockRegistry: repoLockRegistry,
+          providerQueue: providerQueue,
+          modelPolicy: config.modelPolicy,
+          startupModel: config.startupModel,
+          startupFallbackModel: config.startupFallbackModel,
+          localOllamaBaseUrl: config.localOllamaBaseUrl,
+          ollamaCloudBaseUrl: config.ollamaCloudBaseUrl,
+          openRouterBaseUrl: config.openRouterBaseUrl,
+          openAiBaseUrl: config.openAiBaseUrl,
+          geminiBaseUrl: config.geminiBaseUrl,
+          nousPortalBaseUrl: config.nousPortalBaseUrl,
+          openAiCompatBaseUrl: config.openAiCompatBaseUrl,
+          jjExecutable: config.jjExecutable,
+          clock: config.clock,
+        );
+
+    jobScheduler = BackgroundJobScheduler(
+      repoLockRegistry: repoLockRegistry,
+      providerQueue: providerQueue,
+      executor: retroExecutor,
+      retrospectiveIdleDelay: config.retrospectiveIdleDelay,
+      jjExecutable: config.jjExecutable,
+      clock: config.clock,
+      onGrowthEvent: (event) {
+        if (!_disposed) {
+          _peer.sendNotification('_fm_agent_os/growth_event', event.toJson());
+        }
+      },
+      onSkillsLearned: (homeDir, personaId, learnedSkills, {growthNotice}) {
+        actorManager.applyLearnedSkillsToActiveSessions(
+          homeDir,
+          personaId,
+          learnedSkills,
+          growthNotice: growthNotice,
+        );
+      },
+    );
+
+    actorManager = ActorSessionManager(
+      providerQueue: providerQueue,
+      repoLockRegistry: repoLockRegistry,
+      jobScheduler: jobScheduler,
+      clock: config.clock,
+      sessionIdleEvictThreshold: config.sessionIdleEvictThreshold,
+      snapshotIdleReloadThreshold: config.snapshotIdleReloadThreshold,
+      bootstrapFactory: _createManagedBootstrap,
+      jjExecutable: config.jjExecutable,
+    );
+
+    if (config.defaultAgentHomeDir != null &&
+        config.defaultAgentHomeDir!.trim().isNotEmpty) {
+      _knownAgentHomeDirs.add(
+        p.normalize(p.absolute(config.defaultAgentHomeDir!.trim())),
+      );
+    }
+
     _peer.onRequest = _handleRequest;
     _peer.onNotification = _handleNotification;
   }
@@ -167,8 +268,22 @@ class AcpServer {
   late final ModelCatalogService _modelCatalogService;
   late final bool _ownsModelCatalogService;
 
+  /// Daemon-wide single [ProviderExecutionQueue] shared across all sessions & workers (`TA-01`).
+  late final ProviderExecutionQueue providerQueue;
+
+  /// Daemon-wide single [JjRepositoryLockRegistry] shared across all sessions & workers ([D-813]).
+  late final JjRepositoryLockRegistry repoLockRegistry;
+
+  /// Daemon-wide persistent [BackgroundJobScheduler] independent of parent turns ([D-808]).
+  late final BackgroundJobScheduler jobScheduler;
+
+  /// Daemon-wide [ActorSessionManager] managing concurrent `SessionKey` sessions ([D-815]).
+  late final ActorSessionManager actorManager;
+
   final Map<String, _AcpSession> _sessions = <String, _AcpSession>{};
-  int _sessionCounter = 0;
+  final Map<String, _AcpEventBinding> _pendingBindingsBySessionId =
+      <String, _AcpEventBinding>{};
+  final Set<String> _knownAgentHomeDirs = <String>{};
   bool _disposed = false;
 
   /// Active session IDs currently registered in this server.
@@ -177,24 +292,57 @@ class AcpServer {
   /// Requests cooperative cancellation of any currently active turns across sessions.
   void cancelActiveTurns([String reason = 'Server shutting down']) {
     for (final session in _sessions.values) {
+      actorManager.cancelPrompt(session.sessionId, reason);
       session.bootstrap.processRunner.cancelActiveTurn(reason);
     }
   }
 
-  /// Cancels any active turns, disposes all sessions, and flushes audit logs.
+  /// Cancels active turns, cleanly stops background jobs (`TA-03`), persists & disposes
+  /// all actor sessions, and flushes audit logs.
   Future<void> dispose() async {
     if (_disposed) {
       return;
     }
     _disposed = true;
+    cancelActiveTurns('AcpServer.dispose');
+    await jobScheduler.dispose();
     final sessions = _sessions.values.toList(growable: false);
     _sessions.clear();
     for (final session in sessions) {
-      await session.dispose();
+      await session.eventSubscription.cancel();
     }
+    await actorManager.dispose();
     if (_ownsModelCatalogService) {
       _modelCatalogService.close();
     }
+  }
+
+  KernelBootstrap _createManagedBootstrap(KernelBootstrapConfig cfg) {
+    final bootstrap = config.bootstrapFactory != null
+        ? config.bootstrapFactory!(cfg)
+        : KernelBootstrap.create(cfg);
+
+    final binding = _pendingBindingsBySessionId.remove(bootstrap.sessionId) ??
+        (cfg.sessionId != null
+            ? _pendingBindingsBySessionId.remove(cfg.sessionId!)
+            : null);
+    if (binding != null) {
+      final mapper = AcpEventMapper(
+        sessionId: bootstrap.sessionId,
+        peer: _peer,
+        namespace: bootstrap.namespace,
+        jjContext: bootstrap.pcb.jjContext,
+        redactor: bootstrap.redactor,
+        contextWindowSize: cfg.maxContextTokens ??
+            bootstrap.pcb.quota.maxTotalTokens ??
+            32768,
+      );
+      binding.mapper = mapper;
+      bootstrap.approvalGate.onGrantConsumed = mapper.recordGrantConsumed;
+      binding.eventSubscription =
+          bootstrap.processRunner.events.listen(mapper.onAgentLoopEvent);
+    }
+    return bootstrap;
   }
 
   Future<Object?> _handleRequest(
@@ -218,6 +366,12 @@ class AcpServer {
       '_fm_agent_os/stack_sync' => _onStackSync(params),
       '_fm_agent_os/jj_diff' => _onJjDiff(params),
       '_fm_agent_os/tx_squash' => _onTxSquash(params),
+      '_fm_agent_os/context_inspect' => _onContextInspect(params),
+      '_fm_agent_os/context_reload' => _onContextReload(params),
+      '_fm_agent_os/reflect' => _onReflect(params),
+      '_fm_agent_os/skills_list' => _onSkillsList(params),
+      '_fm_agent_os/growth_timeline' => _onGrowthTimeline(params),
+      '_fm_agent_os/session_resume' => _onSessionResume(params),
       _ => throw JsonRpcException(
           JsonRpcErrorCodes.methodNotFound,
           'Method not found: $method',
@@ -233,6 +387,7 @@ class AcpServer {
       case 'session/cancel':
         final sessionId = params['sessionId'];
         if (sessionId is String) {
+          actorManager.cancelPrompt(sessionId, 'ACP session/cancel');
           final session = _sessions[sessionId];
           session?.bootstrap.processRunner.cancelActiveTurn('ACP session/cancel');
         }
@@ -271,7 +426,7 @@ class AcpServer {
     Map<String, dynamic> params,
   ) async {
     final rawCwd = params['cwd'];
-    if (rawCwd is! String || rawCwd.trim().isEmpty) {
+    if (rawCwd != null && rawCwd is! String) {
       throw const JsonRpcException(
         JsonRpcErrorCodes.invalidParams,
         'Invalid params: cwd must be a non-empty absolute path.',
@@ -292,6 +447,10 @@ class AcpServer {
     );
 
     int? sessionMaxContextTokens;
+    String? metaAgentHomeDir;
+    String? metaPersonaId;
+    String? metaContextId;
+    var resumeExisting = true;
     final rawNewMeta = params['_meta'];
     if (rawNewMeta != null) {
       if (rawNewMeta is! Map) {
@@ -310,44 +469,96 @@ class AcpServer {
         }
         sessionMaxContextTokens = rawCap;
       }
+      final rawHome = rawNewMeta['fm_agent_os/agentHomeDir'];
+      if (rawHome != null) {
+        if (rawHome is! String || rawHome.trim().isEmpty) {
+          throw const JsonRpcException(
+            JsonRpcErrorCodes.invalidParams,
+            'Invalid params: _meta["fm_agent_os/agentHomeDir"] must be a non-empty string.',
+          );
+        }
+        metaAgentHomeDir = rawHome.trim();
+      }
+      final rawPersona = rawNewMeta['fm_agent_os/personaId'];
+      if (rawPersona != null) {
+        if (rawPersona is! String || rawPersona.trim().isEmpty) {
+          throw const JsonRpcException(
+            JsonRpcErrorCodes.invalidParams,
+            'Invalid params: _meta["fm_agent_os/personaId"] must be a non-empty string.',
+          );
+        }
+        metaPersonaId = rawPersona.trim();
+      }
+      final rawContextId = rawNewMeta['fm_agent_os/contextId'];
+      if (rawContextId != null) {
+        if (rawContextId is! String || rawContextId.trim().isEmpty) {
+          throw const JsonRpcException(
+            JsonRpcErrorCodes.invalidParams,
+            'Invalid params: _meta["fm_agent_os/contextId"] must be a non-empty string.',
+          );
+        }
+        metaContextId = rawContextId.trim();
+      }
+      final rawResume = rawNewMeta['fm_agent_os/resume'];
+      if (rawResume != null) {
+        if (rawResume is! bool) {
+          throw const JsonRpcException(
+            JsonRpcErrorCodes.invalidParams,
+            'Invalid params: _meta["fm_agent_os/resume"] must be a boolean.',
+          );
+        }
+        resumeExisting = rawResume;
+      }
     }
+
     final effectiveMaxContextTokens =
         sessionMaxContextTokens ?? config.maxContextTokens;
+    final effectiveAgentHomeDir = metaAgentHomeDir ??
+        (config.defaultAgentHomeDir != null &&
+                config.defaultAgentHomeDir!.trim().isNotEmpty
+            ? config.defaultAgentHomeDir!.trim()
+            : null);
 
-    final trimmedCwd = rawCwd.trim();
-    if (!p.isAbsolute(trimmedCwd)) {
-      throw JsonRpcException(
+    final trimmedCwd = (rawCwd as String?)?.trim() ?? '';
+    if (trimmedCwd.isEmpty && effectiveAgentHomeDir == null) {
+      throw const JsonRpcException(
         JsonRpcErrorCodes.invalidParams,
-        'Invalid params: cwd "$trimmedCwd" must be an absolute path.',
+        'Invalid params: cwd must be a non-empty absolute path.',
       );
     }
 
-    final normalizedCwd = p.normalize(trimmedCwd);
-    if (!Directory(normalizedCwd).existsSync()) {
-      throw JsonRpcException(
-        JsonRpcErrorCodes.invalidParams,
-        'Invalid params: cwd directory does not exist: $normalizedCwd',
-      );
+    final rootsRes = ExecutionRootsResolver.resolve(
+      cwd: trimmedCwd.isEmpty ? null : trimmedCwd,
+      agentHomeDir: effectiveAgentHomeDir,
+      personaId: metaPersonaId,
+    );
+    if (!rootsRes.ok) {
+      _throwMappedSyscallError(rootsRes.error!);
     }
-
-    if (!Directory(p.join(normalizedCwd, '.jj')).existsSync()) {
-      throw JsonRpcException(
-        JsonRpcErrorCodes.invalidParams,
-        'Invalid params: cwd is not a Jujutsu (.jj) repository: $normalizedCwd',
-      );
+    final roots = rootsRes.value!;
+    final normalizedCwd = roots.targetWorkspaceDir;
+    if (roots.agentHomeDir != null) {
+      _knownAgentHomeDirs.add(roots.agentHomeDir!);
     }
 
     final ModelPolicy effectivePolicy;
     if (config.modelPolicy != null) {
       effectivePolicy = config.modelPolicy!;
     } else {
-      final loadResult = ModelsConfigLoader(sessionCwd: normalizedCwd).load();
+      final loadResult = ModelsConfigLoader(
+        sessionCwd: normalizedCwd,
+        agentHomeDir: roots.agentHomeDir,
+      ).load();
       for (final warning in loadResult.warnings) {
         stderr.writeln('[models_config] $warning');
       }
+      providerQueue.applyModelsConfig(loadResult.config);
       effectivePolicy = ModelPolicy(
         config: loadResult.config,
-        envLoader: LlmEnvLoader(sessionCwd: normalizedCwd),
+        envLoader: LlmEnvLoader(
+          sessionCwd: normalizedCwd,
+          agentHomeDir: roots.agentHomeDir,
+        ),
         explicitOpenAiCompatBaseUrl: config.openAiCompatBaseUrl,
       );
     }
@@ -355,28 +566,35 @@ class AcpServer {
     final rawStartupModel = config.startupModel?.trim();
     final hasStartupModel =
         rawStartupModel != null && rawStartupModel.isNotEmpty;
-    final targetModelStr =
-        hasStartupModel ? rawStartupModel : ModelResolver.stage1DefaultModelId;
-    final parsedTarget = ModelIdentifier.parse(targetModelStr);
-    if (!parsedTarget.ok) {
-      throw JsonRpcException(
-        JsonRpcErrorCodes.invalidParams,
-        parsedTarget.error!.message,
-        data: parsedTarget.error!.toJson(),
-      );
-    }
-    final startupPolicyErr = effectivePolicy.validateModel(parsedTarget.value!);
-    if (startupPolicyErr != null) {
-      final message = hasStartupModel
-          ? startupPolicyErr.message
-          : 'Default startup model "${ModelResolver.stage1DefaultModelId}" is disabled or excluded by .agent_os/models.json. Specify an allowed model via --model <providerId>/<modelName>.';
-      throw JsonRpcException(
-        JsonRpcErrorCodes.invalidParams,
-        message,
-        data: startupPolicyErr.toJson(),
-      );
+    if (hasStartupModel || !roots.isBotMode) {
+      final targetModelStr = hasStartupModel
+          ? rawStartupModel
+          : (config.startupFallbackModel?.trim().isNotEmpty == true
+              ? config.startupFallbackModel!.trim()
+              : ModelResolver.stage1DefaultModelId);
+      final parsedTarget = ModelIdentifier.parse(targetModelStr);
+      if (!parsedTarget.ok) {
+        throw JsonRpcException(
+          JsonRpcErrorCodes.invalidParams,
+          parsedTarget.error!.message,
+          data: parsedTarget.error!.toJson(),
+        );
+      }
+      final startupPolicyErr =
+          effectivePolicy.validateModel(parsedTarget.value!);
+      if (startupPolicyErr != null) {
+        final message = hasStartupModel
+            ? startupPolicyErr.message
+            : 'Default startup model "$targetModelStr" is disabled or excluded by .agent_os/models.json. Specify an allowed model via --model <providerId>/<modelName>.';
+        throw JsonRpcException(
+          JsonRpcErrorCodes.invalidParams,
+          message,
+          data: startupPolicyErr.toJson(),
+        );
+      }
     }
 
+    // Lazy catalog resolution on first session/new (`TA-05`: never called during daemon startup or context inspect).
     final catalogEntries =
         await _modelCatalogService.resolveOptions(effectivePolicy);
     final dynamicCatalog = catalogEntries
@@ -389,18 +607,127 @@ class AcpServer {
         )
         .toList(growable: false);
 
-    final sessionId = _generateSessionId();
-    late final AcpEventMapper mapper;
-    late final KernelBootstrap bootstrap;
+    final binding = _AcpEventBinding();
+    final openRes = await _openOrRestoreWithAcpWiring(
+      cwd: normalizedCwd,
+      agentHomeDir: roots.agentHomeDir,
+      personaId: roots.personaId,
+      contextId: metaContextId,
+      resume: resumeExisting,
+      effectivePolicy: effectivePolicy,
+      effectiveMaxContextTokens: effectiveMaxContextTokens,
+      mergedMcpServers: mergedMcpServers,
+      binding: binding,
+    );
+
+    if (!openRes.ok) {
+      _throwMappedSyscallError(openRes.error!);
+    }
+
+    final opened = openRes.value!;
+    final managed = opened.session;
+    final bootstrap = managed.bootstrap;
+
+    if (!opened.restored && mergedMcpServers.isNotEmpty) {
+      final mcpConnRes = await bootstrap.connectMcpServers(mergedMcpServers);
+      if (!mcpConnRes.ok) {
+        final err = mcpConnRes.error!;
+        final rpcCode = err.code == SyscallErrorCode.einval
+            ? JsonRpcErrorCodes.invalidParams
+            : JsonRpcErrorCodes.serverError;
+        throw JsonRpcException(
+          rpcCode,
+          bootstrap.redactor.redactString(err.message),
+          data: bootstrap.redactor.redactJson(err.toJson()),
+        );
+      }
+    }
+
+    final session = _ensureAcpSession(
+      managed,
+      binding: binding,
+      initialCatalog: dynamicCatalog,
+      modelPolicy: effectivePolicy,
+    );
+    session.ensureModelInOptions(bootstrap.modelResolver.effectiveModelString());
+
+    final jjInfo = await bootstrap.jjDriver.getAuditInfo();
+
+    return <String, dynamic>{
+      'sessionId': session.sessionId,
+      'configOptions': session.buildConfigOptions(),
+      '_meta': <String, dynamic>{
+        'fm_agent_os/jj': <String, dynamic>{
+          'jjChangeId': jjInfo.jjChangeId,
+          'jjOpId': jjInfo.jjOpId,
+          'txState': bootstrap.pcb.jjContext.state.name,
+        },
+        'fm_agent_os/executionRoots': bootstrap.executionRoots.toJson(),
+        'fm_agent_os/sessionKey': managed.sessionKey.toJson(),
+        'fm_agent_os/runPhase': bootstrap.runPhase.wireValue,
+        'fm_agent_os/restored': opened.restored,
+        'fm_agent_os/pendingInput': managed.pendingInput?.toJson(),
+      },
+    };
+  }
+
+  Future<SyscallResult<OpenActorSessionResult>> _openOrRestoreWithAcpWiring({
+    required String cwd,
+    String? agentHomeDir,
+    String? personaId,
+    String? contextId,
+    required bool resume,
+    required ModelPolicy effectivePolicy,
+    required int? effectiveMaxContextTokens,
+    required List<McpServerSpec> mergedMcpServers,
+    required _AcpEventBinding binding,
+  }) async {
+    try {
+      return await actorManager.openOrRestoreSession(
+        cwd: cwd,
+        agentHomeDir: agentHomeDir,
+        personaId: personaId,
+        contextId: contextId,
+        resume: resume,
+        modeId: 'default',
+        customizeConfig: (base) => _customizeBootstrapConfig(
+          base: base,
+          effectivePolicy: effectivePolicy,
+          effectiveMaxContextTokens: effectiveMaxContextTokens,
+          mergedMcpServers: mergedMcpServers,
+          binding: binding,
+        ),
+      );
+    } on ArgumentError catch (e) {
+      throw JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        e.message?.toString() ?? 'Invalid session configuration.',
+        data: const <String, dynamic>{
+          'code': 'EINVAL',
+          'reason': 'MAX_CONTEXT_TOKENS_TOO_SMALL',
+        },
+      );
+    }
+  }
+
+  KernelBootstrapConfig _customizeBootstrapConfig({
+    required KernelBootstrapConfig base,
+    required ModelPolicy effectivePolicy,
+    required int? effectiveMaxContextTokens,
+    required List<McpServerSpec> mergedMcpServers,
+    required _AcpEventBinding binding,
+  }) {
+    if (base.sessionId != null) {
+      _pendingBindingsBySessionId[base.sessionId!] = binding;
+    }
 
     final approvalHandler = AcpApprovalHandler(
       peer: _peer,
-      activeToolCallIdProvider: () => mapper.activeToolCallId,
+      activeToolCallIdProvider: () => binding.mapper?.activeToolCallId,
       onDecision: (req, decision) =>
-          mapper.recordApprovalResolution(req, decision),
+          binding.mapper?.recordApprovalResolution(req, decision),
     );
-
-    final observerHook = _DeferredAcpObserverHook(() => mapper);
+    final observerHook = _DeferredAcpObserverHook(() => binding.mapper);
     final effectiveMaxSyscalls =
         config.maxSyscallsPerTurn ?? max(256, config.maxStepsPerTurn * 8);
     final leadQuota = ResourceQuota(
@@ -408,13 +735,20 @@ class AcpServer {
       maxSyscallCountPerTurn: effectiveMaxSyscalls,
     );
 
-    final bootstrapConfig = KernelBootstrapConfig(
-      workspaceHostRoot: normalizedCwd,
-      sessionId: sessionId,
-      startupModel: config.startupModel,
+    return KernelBootstrapConfig(
+      workspaceHostRoot: base.workspaceHostRoot,
+      agentHomeDir: base.agentHomeDir,
+      personaId: base.personaId,
+      executionRoots: base.executionRoots,
+      runPhaseOverride: base.runPhaseOverride,
+      sessionId: base.sessionId,
+      sessionUuid: base.sessionUuid,
+      startupModel: base.startupModel ?? config.startupModel,
+      startupFallbackModel:
+          base.startupFallbackModel ?? config.startupFallbackModel,
       systemInstruction: config.systemInstruction,
       approvalHandler: approvalHandler,
-      hooks: <SyscallHook>[observerHook],
+      hooks: <SyscallHook>[...base.hooks, observerHook],
       localOllamaBaseUrl: config.localOllamaBaseUrl,
       ollamaCloudBaseUrl: config.ollamaCloudBaseUrl,
       openRouterBaseUrl: config.openRouterBaseUrl,
@@ -433,86 +767,57 @@ class AcpServer {
       jjExecutable: config.jjExecutable,
       skillsDirs: config.skillsDirs,
       skillsDirEnv: config.skillsDirEnv,
+      repoLockRegistry: base.repoLockRegistry ?? repoLockRegistry,
+      providerExecutionQueue: base.providerExecutionQueue ?? providerQueue,
+      clock: base.clock ?? config.clock,
+      contextReloadIdleThreshold: base.contextReloadIdleThreshold,
       onPagingReport: (report, {Pid pid = 1}) {
         if (pid == 1) {
-          mapper.recordPagingReport(report);
+          binding.mapper?.recordPagingReport(report);
         }
       },
       onLlmStreamEvent: (sid, turnIndex, event) {
-        mapper.onLlmStreamEvent(sid, turnIndex, event, pid: 1);
+        binding.mapper?.onLlmStreamEvent(sid, turnIndex, event, pid: 1);
       },
     );
+  }
 
-    try {
-      bootstrap = config.bootstrapFactory != null
-          ? config.bootstrapFactory!(bootstrapConfig)
-          : KernelBootstrap.create(bootstrapConfig);
-    } on ArgumentError catch (e) {
-      throw JsonRpcException(
-        JsonRpcErrorCodes.invalidParams,
-        e.message?.toString() ?? 'Invalid session configuration.',
-        data: <String, dynamic>{
-          'code': 'EINVAL',
-          'reason': 'MAX_CONTEXT_TOKENS_TOO_SMALL',
-        },
-      );
+  _AcpSession _ensureAcpSession(
+    ManagedActorSession managed, {
+    required _AcpEventBinding binding,
+    List<AcpModelOption> initialCatalog = const <AcpModelOption>[],
+    ModelPolicy? modelPolicy,
+  }) {
+    final existing = _sessions[managed.sessionId];
+    if (existing != null && identical(existing.managed, managed)) {
+      return existing;
     }
 
-    if (mergedMcpServers.isNotEmpty) {
-      final mcpConnRes = await bootstrap.connectMcpServers(mergedMcpServers);
-      if (!mcpConnRes.ok) {
-        await bootstrap.dispose();
-        final err = mcpConnRes.error!;
-        final rpcCode = err.code == SyscallErrorCode.einval
-            ? JsonRpcErrorCodes.invalidParams
-            : JsonRpcErrorCodes.serverError;
-        throw JsonRpcException(
-          rpcCode,
-          bootstrap.redactor.redactString(err.message),
-          data: bootstrap.redactor.redactJson(err.toJson()),
+    final bootstrap = managed.bootstrap;
+    final mapper = binding.mapper ??
+        AcpEventMapper(
+          sessionId: managed.sessionId,
+          peer: _peer,
+          namespace: bootstrap.namespace,
+          jjContext: bootstrap.pcb.jjContext,
+          redactor: bootstrap.redactor,
+          contextWindowSize: config.maxContextTokens ??
+              bootstrap.pcb.quota.maxTotalTokens ??
+              32768,
         );
-      }
-    }
-
-    mapper = AcpEventMapper(
-      sessionId: sessionId,
-      peer: _peer,
-      namespace: bootstrap.namespace,
-      jjContext: bootstrap.pcb.jjContext,
-      redactor: bootstrap.redactor,
-      contextWindowSize: effectiveMaxContextTokens ??
-          bootstrap.pcb.quota.maxTotalTokens ??
-          32768,
-    );
+    final eventSubscription = binding.eventSubscription ??
+        bootstrap.processRunner.events.listen(mapper.onAgentLoopEvent);
     bootstrap.approvalGate.onGrantConsumed = mapper.recordGrantConsumed;
 
-    final eventSubscription =
-        bootstrap.processRunner.events.listen(mapper.onAgentLoopEvent);
-
     final session = _AcpSession(
-      sessionId: sessionId,
-      bootstrap: bootstrap,
+      managed: managed,
       mapper: mapper,
       eventSubscription: eventSubscription,
-      initialCatalog: dynamicCatalog,
-      modelPolicy: effectivePolicy,
+      initialCatalog: initialCatalog,
+      modelPolicy: modelPolicy ?? bootstrap.modelPolicy,
     );
-    session.ensureModelInOptions(bootstrap.modelResolver.effectiveModelString());
-    _sessions[sessionId] = session;
-
-    final jjInfo = await bootstrap.jjDriver.getAuditInfo();
-
-    return <String, dynamic>{
-      'sessionId': sessionId,
-      'configOptions': session.buildConfigOptions(),
-      '_meta': <String, dynamic>{
-        'fm_agent_os/jj': <String, dynamic>{
-          'jjChangeId': jjInfo.jjChangeId,
-          'jjOpId': jjInfo.jjOpId,
-          'txState': bootstrap.pcb.jjContext.state.name,
-        },
-      },
-    };
+    _sessions[managed.sessionId] = session;
+    return session;
   }
 
   Map<String, dynamic> _onSetConfigOption(Map<String, dynamic> params) {
@@ -564,11 +869,15 @@ class AcpServer {
   Future<Map<String, dynamic>> _onSessionPrompt(
     Map<String, dynamic> params,
   ) async {
-    final session = _requireSession(params);
+    final session = await _requireOrReloadSession(params);
     if (session.isPromptActive) {
       throw JsonRpcException(
         JsonRpcErrorCodes.serverError,
         'A prompt turn is already active for session "${session.sessionId}".',
+        data: const <String, dynamic>{
+          'code': 'ECONFLICT',
+          'reason': 'PROMPT_ALREADY_ACTIVE',
+        },
       );
     }
 
@@ -590,6 +899,7 @@ class AcpServer {
 
     String? modelOverride;
     String? taskId;
+    ExecutionPriority? explicitPriority;
     var executionMode = 'single';
     final rawMeta = params['_meta'];
     if (rawMeta != null) {
@@ -623,6 +933,23 @@ class AcpServer {
           );
         }
         modelOverride = check.value!.canonicalId;
+      }
+
+      final rawPriority = rawMeta['fm_agent_os/priority'];
+      if (rawPriority != null) {
+        if (rawPriority is! String) {
+          throw const JsonRpcException(
+            JsonRpcErrorCodes.invalidParams,
+            'Invalid params: _meta["fm_agent_os/priority"] must be "high", "normal", or "low".',
+          );
+        }
+        explicitPriority = ExecutionPriority.tryParse(rawPriority);
+        if (explicitPriority == null) {
+          throw JsonRpcException(
+            JsonRpcErrorCodes.invalidParams,
+            'Invalid params: unsupported _meta["fm_agent_os/priority"] "$rawPriority". Expected "high", "normal", or "low".',
+          );
+        }
       }
 
       final rawTaskId = rawMeta['fm_agent_os/taskId'];
@@ -699,9 +1026,9 @@ class AcpServer {
     if (boundTask != null) {
       boundTask.state = StackedTaskState.running;
       boundTask.activePid = 1;
-      session.bootstrap.pcb.namespace = VfsNamespace(
-        workspaceHostRoot: boundTask.workspaceRoot,
-        skillsMount: origNamespace.skillsMount,
+      // Preserve multi-layer ACL (`deniedSubpaths`, `readOnlySubpaths`, `allowedWorkspaceSubpaths`) ([D-804]).
+      session.bootstrap.pcb.namespace = origNamespace.withWorkspaceHostRoot(
+        boundTask.workspaceRoot,
       );
       session.bootstrap.pcb.jjWorkspaceName = boundTask.workspaceName;
       session.bootstrap.pcb.jjWorkspaceRoot = boundTask.workspaceRoot;
@@ -713,16 +1040,24 @@ class AcpServer {
       });
     }
 
-    session.isPromptActive = true;
     AgentTurnResult? result;
     try {
-      result = await session.bootstrap.processRunner.submitPrompt(
+      final execRes = await actorManager.runPrompt(
+        sessionId: session.sessionId,
         userInput: userInput,
-        dynamicContextSummary: dynamicContextSummary,
+        explicitPriority: explicitPriority,
+        hasBoundTask: boundTask != null,
         modelOverride: modelOverride,
+        dynamicContextSummary: dynamicContextSummary,
       );
+      if (!execRes.ok) {
+        _throwMappedSyscallError(
+          execRes.error!,
+          redactor: session.bootstrap.redactor,
+        );
+      }
+      result = execRes.value!.turnResult;
     } finally {
-      session.isPromptActive = false;
       if (boundTask != null) {
         session.bootstrap.pcb.namespace = origNamespace;
         session.bootstrap.pcb.jjWorkspaceName = origWsName;
@@ -749,13 +1084,29 @@ class AcpServer {
       }
     }
 
+    return _buildTurnRpcResponse(session: session, result: result);
+  }
+
+  Future<Map<String, dynamic>> _buildTurnRpcResponse({
+    required _AcpSession session,
+    required AgentTurnResult result,
+    bool includeRootSessionId = false,
+  }) async {
     final jjInfo = await session.bootstrap.jjDriver.getAuditInfo();
     final redactor = session.bootstrap.redactor;
 
     final turnSummary = <String, dynamic>{
       'sessionId': session.sessionId,
+      'sessionKey': session.managed.sessionKey.toJson(),
       'turnIndex': result.turnIndex,
       'ok': result.ok,
+      'stopReasonDetail': result.stopReason.wireName,
+      'suspended': result.isSuspended,
+      'pendingInput': result.pendingInput?.toJson(),
+      'blockReport': result.blockReport?.toJson(),
+      'runPhase': session.bootstrap.runPhase.wireValue,
+      'snapshotGeneration': session.bootstrap.snapshotGeneration,
+      'activePages': session.bootstrap.pcb.memory.pageTable.pages.length,
       'model': result.model?.canonicalId,
       'steps': result.steps,
       'toolCallsExecuted': result.toolCallsExecuted,
@@ -788,7 +1139,8 @@ class AcpServer {
 
     if (result.ok) {
       return <String, dynamic>{
-        'stopReason': 'end_turn',
+        'stopReason': result.stopReason.acpStopReason,
+        if (includeRootSessionId) 'sessionId': session.sessionId,
         '_meta': <String, dynamic>{
           'fm_agent_os/turnSummary': turnSummary,
         },
@@ -800,6 +1152,7 @@ class AcpServer {
       case SyscallErrorCode.ecancelled:
         return <String, dynamic>{
           'stopReason': 'cancelled',
+          if (includeRootSessionId) 'sessionId': session.sessionId,
           '_meta': <String, dynamic>{
             'fm_agent_os/turnSummary': turnSummary,
           },
@@ -807,6 +1160,7 @@ class AcpServer {
       case SyscallErrorCode.edquot:
         return <String, dynamic>{
           'stopReason': 'max_tokens',
+          if (includeRootSessionId) 'sessionId': session.sessionId,
           '_meta': <String, dynamic>{
             'fm_agent_os/turnSummary': turnSummary,
           },
@@ -815,6 +1169,7 @@ class AcpServer {
       case SyscallErrorCode.eacces:
         return <String, dynamic>{
           'stopReason': 'refusal',
+          if (includeRootSessionId) 'sessionId': session.sessionId,
           '_meta': <String, dynamic>{
             'fm_agent_os/turnSummary': turnSummary,
           },
@@ -837,7 +1192,7 @@ class AcpServer {
   Future<Map<String, dynamic>> _onTxRollback(
     Map<String, dynamic> params,
   ) async {
-    final session = _requireSession(params);
+    final session = await _requireOrReloadSession(params);
     final rawTarget = params['targetOpId'];
     if (rawTarget != null && rawTarget is! String) {
       throw const JsonRpcException(
@@ -874,6 +1229,15 @@ class AcpServer {
       );
     }
 
+    final roots = session.bootstrap.executionRoots;
+    if (roots.isBotMode && roots.agentHomeDir != null) {
+      await jobScheduler.onRollbackTriggered(
+        agentHomeDir: roots.agentHomeDir,
+        personaId: roots.personaId ?? 'default',
+        sessionId: session.sessionId,
+      );
+    }
+
     final value = res.value!;
     return <String, dynamic>{
       'restoredOpId': value['restoredToOpId'],
@@ -884,11 +1248,47 @@ class AcpServer {
   }
 
   Future<Map<String, dynamic>> _onStatus(Map<String, dynamic> params) async {
-    final session = _requireSession(params);
+    final queueStatus = <String, dynamic>{
+      for (final entry in providerQueue.snapshotStatus().entries)
+        entry.key: entry.value.toJson(),
+    };
+
+    // Daemon-wide diagnostics when `sessionId` is omitted (`TA-02`, [D-816] §4.4).
+    if (!params.containsKey('sessionId') || params['sessionId'] == null) {
+      var pending = 0;
+      var running = 0;
+      var conflictPending = 0;
+      for (final home in _knownAgentHomeDirs) {
+        final counts = await jobScheduler.statusCountsForAgentHome(home);
+        pending += counts['pending'] ?? 0;
+        running += counts['running'] ?? 0;
+        conflictPending += counts['conflictPending'] ?? 0;
+      }
+      return <String, dynamic>{
+        'daemonPid': pid,
+        'activeSessionCount': actorManager.activeSessionCount,
+        'evictedSessionCount': actorManager.evictedSessionCount,
+        'providerQueue': queueStatus,
+        'backgroundJobs': <String, int>{
+          'pending': pending,
+          'running': running,
+          'conflictPending': conflictPending,
+        },
+      };
+    }
+
+    final session = await _requireOrReloadSession(params);
     final jjInfo = await session.bootstrap.jjDriver.getAuditInfo();
     final tx = session.bootstrap.pcb.jjContext;
     return <String, dynamic>{
       'sessionId': session.sessionId,
+      'executionRoots': session.bootstrap.executionRoots.toJson(),
+      'sessionKey': session.managed.sessionKey.toJson(),
+      'runPhase': session.bootstrap.runPhase.wireValue,
+      'snapshotGeneration': session.bootstrap.snapshotGeneration,
+      'suspended': session.managed.isSuspended,
+      'pendingInput': session.managed.pendingInput?.toJson(),
+      'blockReport': session.managed.blockReport?.toJson(),
       'model': session.bootstrap.modelResolver.effectiveModelString(),
       'modeId': session.modeId,
       'jjChangeId': jjInfo.jjChangeId,
@@ -904,6 +1304,7 @@ class AcpServer {
       ...session.mapper.buildTurnSummaryPagingMeta(
         session.bootstrap.pcb.memory,
       ),
+      'providerQueue': queueStatus,
     };
   }
 
@@ -971,19 +1372,11 @@ class AcpServer {
             taskNode.state = StackedTaskState.paused;
           }
         case ProcessSignalKind.sigcont:
-          rootPcb.suspendController.requestContinue(
-            constraintMessage:
-                (constraintMessage != null && constraintMessage.isNotEmpty)
-                    ? constraintMessage
-                    : null,
-          );
-          if (rootPcb.state == ProcessState.stopped) {
-            rootPcb.state = ProcessState.running;
-          }
           if (taskNode != null && taskNode.state == StackedTaskState.paused) {
             taskNode.state = StackedTaskState.running;
           }
         case ProcessSignalKind.sigkill:
+          actorManager.cancelPrompt(session.sessionId, 'ACP SIGKILL');
           await session.bootstrap.processRunner
               .killActiveTurnAndTree('ACP SIGKILL');
           if (taskNode != null) {
@@ -1017,9 +1410,17 @@ class AcpServer {
       if (signalKind == ProcessSignalKind.sigstop &&
           rootPcb.suspendController.isSuspended) {
         rootPcb.state = ProcessState.stopped;
-      } else if (signalKind == ProcessSignalKind.sigcont &&
-          rootPcb.state == ProcessState.stopped) {
-        rootPcb.state = ProcessState.running;
+      } else if (signalKind == ProcessSignalKind.sigcont) {
+        rootPcb.suspendController.requestContinue(
+          constraintMessage:
+              (constraintMessage != null && constraintMessage.isNotEmpty)
+                  ? constraintMessage
+                  : null,
+        );
+        if (rootPcb.state == ProcessState.stopped ||
+            rootPcb.state == ProcessState.waitingSyscall) {
+          rootPcb.state = ProcessState.running;
+        }
       }
     } else {
       if (workerHost == null) {
@@ -1389,6 +1790,498 @@ class AcpServer {
     };
   }
 
+  /// Offline context & model resolution inspection with strictly ZERO HTTP calls ([D-807], `TA-05`).
+  Future<Map<String, dynamic>> _onContextInspect(
+    Map<String, dynamic> params,
+  ) async {
+    final rawSessionId = params['sessionId'];
+    final rawCwd = params['cwd'];
+    final rawAgentHomeDir = params['agentHomeDir'];
+    final rawPersonaId = params['personaId'];
+    final rawModelOverride = params['modelOverride'];
+
+    if (rawSessionId != null && rawSessionId is! String) {
+      throw const JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'Invalid params: sessionId must be a string.',
+      );
+    }
+    if (rawCwd != null && rawCwd is! String) {
+      throw const JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'Invalid params: cwd must be a string.',
+      );
+    }
+    if (rawAgentHomeDir != null && rawAgentHomeDir is! String) {
+      throw const JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'Invalid params: agentHomeDir must be a string.',
+      );
+    }
+    if (rawPersonaId != null && rawPersonaId is! String) {
+      throw const JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'Invalid params: personaId must be a string.',
+      );
+    }
+    if (rawModelOverride != null && rawModelOverride is! String) {
+      throw const JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'Invalid params: modelOverride must be a string.',
+      );
+    }
+
+    final ContextInspectionRequest req;
+    final sessionIdStr = (rawSessionId as String?)?.trim() ?? '';
+    if (sessionIdStr.isNotEmpty) {
+      final session = await _requireOrReloadSession(
+        <String, dynamic>{'sessionId': sessionIdStr},
+      );
+      final b = session.bootstrap;
+      req = ContextInspectionRequest(
+        cwd: b.executionRoots.targetWorkspaceDir,
+        agentHomeDir: b.executionRoots.agentHomeDir,
+        personaId: b.executionRoots.personaId,
+        modelOverride: (rawModelOverride as String?)?.trim().isNotEmpty == true
+            ? rawModelOverride!.trim()
+            : null,
+        cliExplicitModel: b.modelResolver.cliExplicitModel,
+        sessionSelectedModel: b.modelResolver.sessionSelectedModel,
+        startupFallbackModel: b.modelResolver.startupFallbackModel,
+        skillsDirs: config.skillsDirs,
+        skillsDirEnv: config.skillsDirEnv,
+        snapshotGeneration: b.snapshotGeneration,
+        leadCspace: b.pcb.cspace,
+        explicitOpenAiCompatBaseUrl: config.openAiCompatBaseUrl,
+      );
+    } else {
+      final agentHome = (rawAgentHomeDir as String?)?.trim().isNotEmpty == true
+          ? rawAgentHomeDir!.trim()
+          : config.defaultAgentHomeDir;
+      req = ContextInspectionRequest(
+        cwd: (rawCwd as String?)?.trim().isNotEmpty == true
+            ? rawCwd!.trim()
+            : null,
+        agentHomeDir: agentHome,
+        personaId: (rawPersonaId as String?)?.trim().isNotEmpty == true
+            ? rawPersonaId!.trim()
+            : null,
+        modelOverride: (rawModelOverride as String?)?.trim().isNotEmpty == true
+            ? rawModelOverride!.trim()
+            : null,
+        cliExplicitModel: config.startupModel,
+        startupFallbackModel: config.startupFallbackModel,
+        skillsDirs: config.skillsDirs,
+        skillsDirEnv: config.skillsDirEnv,
+        explicitOpenAiCompatBaseUrl: config.openAiCompatBaseUrl,
+      );
+    }
+
+    final res = const ContextInspectionService().inspect(req);
+    if (!res.ok) {
+      _throwMappedSyscallError(res.error!);
+    }
+    return res.value!.toJson();
+  }
+
+  /// Recompiles Segment 0 and `/skills` from disk and advances `snapshotGeneration` ([D-805]).
+  Future<Map<String, dynamic>> _onContextReload(
+    Map<String, dynamic> params,
+  ) async {
+    final session = await _requireOrReloadSession(params);
+    final res = session.bootstrap.reloadContext();
+    if (!res.ok) {
+      _throwSyscallRpcError(session, res.error!);
+    }
+    final snapshot = res.value!;
+    final accessibleCount = session.bootstrap.skillRegistry
+        .listAccessibleBy(
+          session.bootstrap.pcb.cspace,
+          session.bootstrap.namespace,
+        )
+        .length;
+    return <String, dynamic>{
+      'sessionId': session.sessionId,
+      'snapshotGeneration': snapshot.generation,
+      'runPhase': session.bootstrap.runPhase.wireValue,
+      'accessibleSkillCount': accessibleCount,
+      'truncationNotice': snapshot.truncationNotice,
+    };
+  }
+
+  /// Manually triggers a retrospective job; defaults to `wait: true` (`TA-03`, [D-808], [D-811]).
+  Future<Map<String, dynamic>> _onReflect(Map<String, dynamic> params) async {
+    final session = await _requireOrReloadSession(params);
+    final rawWait = params['wait'];
+    if (rawWait != null && rawWait is! bool) {
+      throw const JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'Invalid params: wait must be a boolean.',
+      );
+    }
+    final wait = (rawWait as bool?) ?? true;
+    final roots = session.bootstrap.executionRoots;
+    if (!roots.isBotMode || roots.agentHomeDir == null) {
+      throw const JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'EINVAL: REFLECT_REQUIRES_BOT_MODE: /reflect requires a Bot Home session (Mode B/C).',
+        data: <String, dynamic>{
+          'code': 'EINVAL',
+          'reason': 'REFLECT_REQUIRES_BOT_MODE',
+        },
+      );
+    }
+
+    final job = await jobScheduler.triggerReflectNow(
+      agentHomeDir: roots.agentHomeDir!,
+      personaId: roots.personaId ?? 'default',
+      originSessionId: session.sessionId,
+      wait: wait,
+    );
+    final wsRoot = JjWorkspaceOps.retroWorkspaceRoot(
+      roots.agentHomeDir!,
+      job.jobId,
+    );
+    return <String, dynamic>{
+      'jobId': job.jobId,
+      'status': job.status.wireValue,
+      'action': job.result.action,
+      'mutatedSkills': job.result.mutatedSkills,
+      'journalAppended': job.result.journalAppended,
+      'integratedChangeId': job.result.integratedChangeId,
+      'conflictedChangeId': job.result.conflictedChangeId,
+      'conflictedFiles': job.result.conflictedFiles,
+      'noopReason': job.result.noopReason,
+      'errorMessage': job.result.errorMessage,
+      'workspaceCleanedUp': !Directory(wsRoot).existsSync(),
+    };
+  }
+
+  /// Returns accessible skills, maturity/telemetry stats, hidden & skipped diagnostics ([D-806], [D-811]).
+  Future<Map<String, dynamic>> _onSkillsList(
+    Map<String, dynamic> params,
+  ) async {
+    final rawSessionId = params['sessionId'];
+    if (rawSessionId != null && rawSessionId is! String) {
+      throw const JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'Invalid params: sessionId must be a string.',
+      );
+    }
+    final sessionIdStr = (rawSessionId as String?)?.trim() ?? '';
+    if (sessionIdStr.isNotEmpty) {
+      final session = await _requireOrReloadSession(
+        <String, dynamic>{'sessionId': sessionIdStr},
+      );
+      final b = session.bootstrap;
+      final registry = b.skillRegistry;
+      final accessible = registry.listAccessibleBy(b.pcb.cspace, b.namespace);
+      final accessibleNames =
+          accessible.map((s) => s.name.toLowerCase()).toSet();
+
+      final accessibleJson = accessible
+          .map(
+            (s) => <String, dynamic>{
+              'name': s.name,
+              'description': s.description,
+              'maturity': s.maturity.wireValue,
+              'scope': s.scope.wireValue,
+              'version': s.version,
+              'stats': s.stats.toJson(),
+              'sourcePath': s.hostFilePath,
+              'snapshotSha256': s.snapshotSha256,
+              'requiredCapabilities':
+                  s.requiredCapabilities.map((c) => c.name).toList(),
+            },
+          )
+          .toList(growable: false);
+
+      final hiddenByCap = <Map<String, dynamic>>[];
+      for (final s in registry.allSkills) {
+        if (!accessibleNames.contains(s.name.toLowerCase())) {
+          hiddenByCap.add(<String, dynamic>{
+            'name': s.name,
+            'sourcePath': s.hostFilePath,
+            'requiredCapabilities':
+                s.requiredCapabilities.map((c) => c.name).toList(),
+          });
+        }
+      }
+
+      final skippedJson = registry.skipped
+          .map(
+            (d) => <String, dynamic>{
+              'sourcePath': d.sourcePath,
+              'reason': d.reason,
+              'message': d.message,
+            },
+          )
+          .toList(growable: false);
+
+      return <String, dynamic>{
+        'sessionId': session.sessionId,
+        'accessible': accessibleJson,
+        'hiddenByCapabilities': hiddenByCap,
+        'skipped': skippedJson,
+      };
+    }
+
+    // Fallback: inspect via cwd / agentHomeDir / personaId.
+    final inspectMap = await _onContextInspect(params);
+    final skillsMap = inspectMap['skills'] is Map
+        ? Map<String, dynamic>.from(inspectMap['skills'] as Map)
+        : const <String, dynamic>{};
+    return <String, dynamic>{
+      'accessible': skillsMap['accessible'] ?? const <Object>[],
+      'hiddenByCapabilities':
+          skillsMap['hiddenByCapabilities'] ?? const <Object>[],
+      'skipped': skillsMap['skipped'] ?? const <Object>[],
+    };
+  }
+
+  /// Returns non-destructive `[growth:*]` / `[genesis:*]` commit history and `conflict_pending` jobs ([D-811], [D-814]).
+  Future<Map<String, dynamic>> _onGrowthTimeline(
+    Map<String, dynamic> params,
+  ) async {
+    String? agentHomeDir;
+    final rawSessionId = params['sessionId'];
+    if (rawSessionId != null) {
+      if (rawSessionId is! String || rawSessionId.trim().isEmpty) {
+        throw const JsonRpcException(
+          JsonRpcErrorCodes.invalidParams,
+          'Invalid params: sessionId must be a non-empty string.',
+        );
+      }
+      final session = await _requireOrReloadSession(
+        <String, dynamic>{'sessionId': rawSessionId.trim()},
+      );
+      agentHomeDir = session.bootstrap.executionRoots.agentHomeDir;
+    }
+
+    final rawHome = params['agentHomeDir'];
+    if (agentHomeDir == null && rawHome != null) {
+      if (rawHome is! String || rawHome.trim().isEmpty) {
+        throw const JsonRpcException(
+          JsonRpcErrorCodes.invalidParams,
+          'Invalid params: agentHomeDir must be a non-empty string.',
+        );
+      }
+      agentHomeDir = rawHome.trim();
+    }
+    agentHomeDir ??= config.defaultAgentHomeDir;
+
+    if (agentHomeDir == null || agentHomeDir.trim().isEmpty) {
+      throw const JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'EINVAL: GROWTH_TIMELINE_REQUIRES_BOT_HOME: agentHomeDir or Bot sessionId is required.',
+      );
+    }
+
+    final timeline = await jobScheduler.growthTimeline(agentHomeDir.trim());
+    return timeline.toJson();
+  }
+
+  /// Restores a suspended session (including across daemon restarts) and resumes the turn ([D-817] §5.4, `TA-04`).
+  Future<Map<String, dynamic>> _onSessionResume(
+    Map<String, dynamic> params,
+  ) async {
+    final rawCwd = params['cwd'];
+    final rawAgentHomeDir = params['agentHomeDir'];
+    final rawSessionId = params['sessionId'];
+    final rawPersonaId = params['personaId'];
+    final rawContextId = params['contextId'];
+    final rawAnswerText = params['answerText'];
+    final rawSelectedOption = params['selectedOption'];
+    final rawPriority = params['priority'];
+
+    if (rawCwd != null && rawCwd is! String) {
+      throw const JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'Invalid params: cwd must be a string.',
+      );
+    }
+    if (rawAgentHomeDir != null && rawAgentHomeDir is! String) {
+      throw const JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'Invalid params: agentHomeDir must be a string.',
+      );
+    }
+    if (rawSessionId != null && rawSessionId is! String) {
+      throw const JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'Invalid params: sessionId must be a string.',
+      );
+    }
+    if (rawPersonaId != null && rawPersonaId is! String) {
+      throw const JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'Invalid params: personaId must be a string.',
+      );
+    }
+    if (rawContextId != null && rawContextId is! String) {
+      throw const JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'Invalid params: contextId must be a string.',
+      );
+    }
+    if (rawAnswerText != null && rawAnswerText is! String) {
+      throw const JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'Invalid params: answerText must be a string.',
+      );
+    }
+    if (rawSelectedOption != null && rawSelectedOption is! String) {
+      throw const JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'Invalid params: selectedOption must be a string.',
+      );
+    }
+
+    ExecutionPriority? explicitPriority;
+    if (rawPriority != null) {
+      if (rawPriority is! String) {
+        throw const JsonRpcException(
+          JsonRpcErrorCodes.invalidParams,
+          'Invalid params: priority must be "high", "normal", or "low".',
+        );
+      }
+      explicitPriority = ExecutionPriority.tryParse(rawPriority);
+      if (explicitPriority == null) {
+        throw JsonRpcException(
+          JsonRpcErrorCodes.invalidParams,
+          'Invalid params: unsupported priority "$rawPriority".',
+        );
+      }
+    }
+
+    final effectiveAgentHomeDir =
+        (rawAgentHomeDir as String?)?.trim().isNotEmpty == true
+            ? rawAgentHomeDir!.trim()
+            : config.defaultAgentHomeDir;
+    if (effectiveAgentHomeDir != null && effectiveAgentHomeDir.isNotEmpty) {
+      _knownAgentHomeDirs.add(p.normalize(p.absolute(effectiveAgentHomeDir)));
+    }
+
+    final binding = _AcpEventBinding();
+    final resumeRes = await actorManager.resumeSession(
+      cwd: (rawCwd as String?)?.trim(),
+      agentHomeDir: effectiveAgentHomeDir,
+      sessionId: (rawSessionId as String?)?.trim(),
+      personaId: (rawPersonaId as String?)?.trim(),
+      contextId: (rawContextId as String?)?.trim(),
+      answerText: (rawAnswerText as String?) ?? '',
+      selectedOption: (rawSelectedOption as String?)?.trim(),
+      explicitPriority: explicitPriority,
+      customizeConfig: (base) {
+        final effectivePolicy = _resolvePolicyForConfig(base);
+        return _customizeBootstrapConfig(
+          base: base,
+          effectivePolicy: effectivePolicy,
+          effectiveMaxContextTokens: config.maxContextTokens,
+          mergedMcpServers: config.mcpServers,
+          binding: binding,
+        );
+      },
+    );
+
+    if (!resumeRes.ok) {
+      _throwMappedSyscallError(resumeRes.error!);
+    }
+
+    final execRes = resumeRes.value!;
+    final session = _ensureAcpSession(
+      execRes.session,
+      binding: binding,
+      modelPolicy: execRes.session.bootstrap.modelPolicy,
+    );
+    return _buildTurnRpcResponse(
+      session: session,
+      result: execRes.turnResult,
+      includeRootSessionId: true,
+    );
+  }
+
+  ModelPolicy _resolvePolicyForConfig(KernelBootstrapConfig base) {
+    if (config.modelPolicy != null) {
+      return config.modelPolicy!;
+    }
+    final loadResult = ModelsConfigLoader(
+      sessionCwd: base.workspaceHostRoot,
+      agentHomeDir: base.agentHomeDir,
+    ).load();
+    providerQueue.applyModelsConfig(loadResult.config);
+    return ModelPolicy(
+      config: loadResult.config,
+      envLoader: LlmEnvLoader(
+        sessionCwd: base.workspaceHostRoot,
+        agentHomeDir: base.agentHomeDir,
+      ),
+      explicitOpenAiCompatBaseUrl: config.openAiCompatBaseUrl,
+    );
+  }
+
+  Future<_AcpSession> _requireOrReloadSession(
+    Map<String, dynamic> params,
+  ) async {
+    final sessionId = params['sessionId'];
+    if (sessionId is! String || sessionId.trim().isEmpty) {
+      throw const JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'Invalid params: sessionId is required.',
+      );
+    }
+    final trimmed = sessionId.trim();
+    final existing = _sessions[trimmed];
+    if (existing != null && actorManager.getActiveById(trimmed) != null) {
+      return existing;
+    }
+
+    final binding = _AcpEventBinding();
+    final reloadRes = await actorManager.getOrReloadBySessionId(
+      trimmed,
+      customizeConfig: (base) {
+        final effectivePolicy = _resolvePolicyForConfig(base);
+        return _customizeBootstrapConfig(
+          base: base,
+          effectivePolicy: effectivePolicy,
+          effectiveMaxContextTokens: config.maxContextTokens,
+          mergedMcpServers: config.mcpServers,
+          binding: binding,
+        );
+      },
+    );
+    if (!reloadRes.ok) {
+      throw JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'Unknown sessionId: "$trimmed".',
+        data: reloadRes.error!.toJson(),
+      );
+    }
+    final managed = reloadRes.value!;
+    return _ensureAcpSession(
+      managed,
+      binding: binding,
+      modelPolicy: managed.bootstrap.modelPolicy,
+    );
+  }
+
+  Never _throwMappedSyscallError(
+    SyscallError err, {
+    SecretRedactor? redactor,
+  }) {
+    final isInvalidParams = err.code == SyscallErrorCode.einval ||
+        (err.code == SyscallErrorCode.enoent &&
+            err.reason != 'WORKSPACE_MISSING_ON_RESUME');
+    final rpcCode = isInvalidParams
+        ? JsonRpcErrorCodes.invalidParams
+        : JsonRpcErrorCodes.serverError;
+    final msg =
+        redactor != null ? redactor.redactString(err.message) : err.message;
+    final data =
+        redactor != null ? redactor.redactJson(err.toJson()) : err.toJson();
+    throw JsonRpcException(rpcCode, msg, data: data);
+  }
+
   StackedTaskManager _requireStackedTaskManager(_AcpSession session) {
     final mgr = session.bootstrap.stackedTaskManager;
     if (mgr == null) {
@@ -1577,21 +2470,17 @@ class AcpServer {
     }
     return parts.join('\n').trim();
   }
+}
 
-  String _generateSessionId() {
-    final seq = ++_sessionCounter;
-    final rand = Random.secure()
-        .nextInt(0xFFFF)
-        .toRadixString(16)
-        .padLeft(4, '0');
-    return 'sess_${seq.toString().padLeft(2, '0')}_$rand';
-  }
+class _AcpEventBinding {
+  AcpEventMapper? mapper;
+  StreamSubscription<AgentLoopEvent>? eventSubscription;
 }
 
 class _DeferredAcpObserverHook extends BaseSyscallHook {
   _DeferredAcpObserverHook(this._mapperProvider);
 
-  final AcpEventMapper Function() _mapperProvider;
+  final AcpEventMapper? Function() _mapperProvider;
 
   @override
   String get name => 'acp_syscall_observer';
@@ -1601,7 +2490,7 @@ class _DeferredAcpObserverHook extends BaseSyscallHook {
     if (!context.isApprovalPrecheck &&
         context.pid == 1 &&
         context.syscallName != 'sys_llm_chat') {
-      _mapperProvider().recordBeforeSyscall(context);
+      _mapperProvider()?.recordBeforeSyscall(context);
     }
     return const HookAllow();
   }
@@ -1614,30 +2503,31 @@ class _DeferredAcpObserverHook extends BaseSyscallHook {
     if (!context.isApprovalPrecheck &&
         context.pid == 1 &&
         context.syscallName != 'sys_llm_chat') {
-      _mapperProvider().recordAfterSyscall(context, result);
+      _mapperProvider()?.recordAfterSyscall(context, result);
     }
   }
 }
 
 class _AcpSession {
   _AcpSession({
-    required this.sessionId,
-    required this.bootstrap,
+    required this.managed,
     required this.mapper,
     required this.eventSubscription,
     required List<AcpModelOption> initialCatalog,
     required this.modelPolicy,
   }) : _modelOptions = List<AcpModelOption>.from(initialCatalog);
 
-  final String sessionId;
-  final KernelBootstrap bootstrap;
+  final ManagedActorSession managed;
   final AcpEventMapper mapper;
   final StreamSubscription<AgentLoopEvent> eventSubscription;
   final ModelPolicy modelPolicy;
   final List<AcpModelOption> _modelOptions;
 
-  String modeId = 'default';
-  bool isPromptActive = false;
+  String get sessionId => managed.sessionId;
+  KernelBootstrap get bootstrap => managed.bootstrap;
+  String get modeId => managed.modeId;
+  set modeId(String value) => managed.modeId = value;
+  bool get isPromptActive => managed.isPromptActive;
 
   void ensureModelInOptions(String canonicalModelId) {
     final parsed = ModelIdentifier.parse(canonicalModelId);
@@ -1670,10 +2560,5 @@ class _AcpSession {
         'options': _modelOptions.map((o) => o.toJson()).toList(growable: false),
       },
     ];
-  }
-
-  Future<void> dispose() async {
-    await eventSubscription.cancel();
-    await bootstrap.dispose();
   }
 }

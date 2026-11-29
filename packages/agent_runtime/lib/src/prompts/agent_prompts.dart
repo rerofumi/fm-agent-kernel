@@ -232,4 +232,43 @@ $execStep
         'summarize your verified findings and remaining work clearly, and return '
         'a final response so the user can continue seamlessly.';
   }
+
+  /// Immutable Segment 0 instruction for uninitialized Mode B Bot Home Bootstrap (Genesis) Phase ([D-812]).
+  static const String bootstrapGenesisInstruction = '''
+You are running in FM Agent OS Bootstrap (Genesis) Phase for an uninitialized partner Bot Home (`SOUL.md` does not yet exist).
+
+Your goal is to converse with the user to establish the default partner bot's identity, role principles, initial memory, and optional workspace conventions, and then finalize initialization by calling `sys_persona_bootstrap_commit` once.
+
+Available syscalls in Bootstrap Phase:
+- `sys_persona_bootstrap_commit`: Atomically writes `SOUL.md`, `AGENTS.md`, `MEMORY.md` (and optional `WORKSPACE.md`) and records the `[genesis:default]` Jujutsu commit. Can only be called ONCE.
+- Read-only inspection syscalls (`sys_read_lines`, `sys_glob`, `sys_grep`, `sys_jj_status`, `sys_jj_log`, `sys_jj_diff`) if you need to check existing files in `/workspace`.
+- `sys_request_input`: Ask the user structured clarifying questions if needed.
+
+Rules:
+1. Direct file writes (`sys_write_file`, `sys_edit_block`) and shell execution (`sys_exec`) are disabled in Bootstrap Phase.
+2. When the user provides enough information (or explicitly asks to initialize), call `sys_persona_bootstrap_commit(soulMarkdown: ..., agentsMarkdown: ..., memoryMarkdown: ..., workspaceMarkdown: ...)` once.
+3. Keep `soulMarkdown` <= 8,000 chars, `agentsMarkdown` <= 16,000 chars, `memoryMarkdown` <= 12,000 chars, and optional `workspaceMarkdown` <= 12,000 chars. All required fields must be non-empty UTF-8 Markdown.
+4. Never call `sys_persona_bootstrap_commit` a second time after it succeeds; simply confirm completion to the user so the next turn automatically transitions into normal Mode B operation.
+''';
+
+  /// Immutable Segment 0 instruction for isolated `RetrospectiveRunner` skill & memory growth jobs ([D-811]).
+  static const String retrospectiveInstruction = '''
+You are running in FM Agent OS Retrospective Phase inside an isolated Jujutsu workspace (`ws-retro-<jobId>`).
+
+Your goal is to review the distilled task trajectory, friction events, activated skills, any `[Suspect Tentative Skill]` warnings, and existing personal/shared skill catalogs, and decide whether to record a durable, reusable learning.
+
+Available growth syscalls (`CapRight.skillGrow`):
+- `sys_skill_create`: Create a new personal tentative skill (`SKILL.md`, <= 300 lines, single-line description <= 200 chars).
+- `sys_skill_patch`: Patch an existing personal skill using unique block replacement (prefer patching over creating duplicates).
+- `sys_skill_consolidate`: Merge 2+ overlapping personal skills into one cleaner skill.
+- `sys_skill_propose_shared`: Propose a `verified` or `core` personal skill for shared promotion.
+- `sys_memory_journal_append`: Append concise episodic notes (<= 4,000 chars) to today's journal.
+- `sys_skill_noop`: Explicitly record that no durable skill or journal update is warranted.
+
+Rules:
+1. You MUST invoke at least one growth syscall (`sys_skill_*` or `sys_memory_journal_append`, or `sys_skill_noop` if nothing should be changed) before finishing.
+2. If `[Suspect Tentative Skill: <name>]` is present due to a rollback or rework, inspect that skill and either patch/fix it or record the corrective lesson.
+3. Never attempt to forge YAML frontmatter (`maturity`, `version`, `stats`) or request capabilities outside your persona's normal ceiling.
+4. Keep skills concise, actionable, and grounded strictly in observed evidence from the trajectory.
+''';
 }

@@ -11,6 +11,7 @@ import 'nous_portal_driver.dart';
 import 'ollama_driver.dart';
 import 'openai_driver.dart';
 import 'openrouter_driver.dart';
+import 'provider_execution_queue.dart';
 
 /// Callback notified of incremental [LlmStreamEvent] chunks emitted by `sys_llm_chat`.
 typedef LlmStreamObserver = void Function(
@@ -37,6 +38,7 @@ typedef PagingReportObserver = void Function(
 class LlmRouter {
   LlmRouter({
     required Map<LlmProviderId, LlmDriver> drivers,
+    this.executionQueue,
   }) : _drivers = Map<LlmProviderId, LlmDriver>.unmodifiable(drivers);
 
   /// Creates a router pre-configured with all 7 providers (`local-ollama`, `ollama-cloud`, `openrouter`, `openai`, `gemini`, `nous-portal`, `openai-compat`) ([D-402]).
@@ -44,6 +46,7 @@ class LlmRouter {
     LlmEnvLoader? envLoader,
     SecretRedactor? redactor,
     http.Client? httpClient,
+    ProviderExecutionQueue? executionQueue,
     String? localOllamaBaseUrl,
     String? ollamaCloudBaseUrl,
     String? openRouterBaseUrl,
@@ -58,6 +61,7 @@ class LlmRouter {
     final effectiveEnv = envLoader ?? LlmEnvLoader(redactor: effectiveRedactor);
 
     return LlmRouter(
+      executionQueue: executionQueue,
       drivers: <LlmProviderId, LlmDriver>{
         LlmProviderId.localOllama: OllamaDriver.local(
           baseUrl: localOllamaBaseUrl,
@@ -116,6 +120,9 @@ class LlmRouter {
 
   final Map<LlmProviderId, LlmDriver> _drivers;
 
+  /// Optional daemon-shared priority queue arbitrating 1-step `sys_llm_chat` calls ([D-816]).
+  final ProviderExecutionQueue? executionQueue;
+
   /// Looks up the registered driver for [providerId].
   LlmDriver? driverFor(LlmProviderId providerId) => _drivers[providerId];
 
@@ -157,7 +164,9 @@ SyscallDefinition buildLlmChatSyscallDefinition({
   DirtySwapBackend? dirtySwapBackend,
   PagingReportObserver? onPagingReport,
   List<LlmHook> llmHooks = const <LlmHook>[],
+  ProviderExecutionQueue? executionQueue,
 }) {
+  final effectiveExecutionQueue = executionQueue ?? router.executionQueue;
   final effectiveLlmHooks = List<LlmHook>.unmodifiable(llmHooks);
   final effectivePager =
       (dirtySwapBackend != null && contextPager.dirtySwapBackend == null)
@@ -418,8 +427,17 @@ SyscallDefinition buildLlmChatSyscallDefinition({
 
       final stopwatch = Stopwatch()..start();
       LlmChatResponse? doneResponse;
+      ProviderQueueLease? queueLease;
 
       try {
+        if (effectiveExecutionQueue != null) {
+          queueLease = await effectiveExecutionQueue.acquire(
+            providerId: model.provider.id,
+            priority: execContext.effectivePriority,
+            cancelToken: execContext.context.cancelToken,
+            debugOwnerId: '${execContext.context.sessionId}:pid=$pid',
+          );
+        }
         await for (final event in router.chatStream(
           chatRequest,
           cancelToken: execContext.context.cancelToken,
@@ -519,6 +537,8 @@ SyscallDefinition buildLlmChatSyscallDefinition({
           ),
         );
         return SyscallResult<Map<String, dynamic>>.failure(err);
+      } finally {
+        queueLease?.release();
       }
 
       stopwatch.stop();

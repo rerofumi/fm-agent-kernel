@@ -31,7 +31,16 @@ Future<void> _runDaemon(List<String> args) async {
     ..addOption(
       'model',
       abbr: 'm',
-      help: 'Default startup model in <provider>/<model> format.',
+      help: 'Explicit startup model in <provider>/<model> format.',
+    )
+    ..addOption(
+      'default-model',
+      help:
+          'Fallback default model in <provider>/<model> format when persona/CLI model is omitted.',
+    )
+    ..addOption(
+      'bot-home',
+      help: 'Default Bot Home (.jj) repository directory for persona sessions.',
     )
     ..addOption(
       'ollama-url',
@@ -142,6 +151,23 @@ Future<void> _runDaemon(List<String> args) async {
     }
   }
 
+  final defaultModel = parsed.option('default-model');
+  if (defaultModel != null && defaultModel.trim().isNotEmpty) {
+    final check = ModelIdentifier.parse(defaultModel);
+    if (!check.ok) {
+      stderr.writeln(
+        'Invalid --default-model "$defaultModel": ${check.error!.message}',
+      );
+      exitCode = 64;
+      return;
+    }
+  }
+
+  final rawBotHome = parsed.option('bot-home');
+  final botHomeDir = (rawBotHome != null && rawBotHome.trim().isNotEmpty)
+      ? p.normalize(p.absolute(rawBotHome.trim()))
+      : null;
+
   String? systemInstruction;
   final systemFile = parsed.option('system-file');
   if (systemFile != null && systemFile.trim().isNotEmpty) {
@@ -155,8 +181,11 @@ Future<void> _runDaemon(List<String> args) async {
   }
 
   final redactor = SecretRedactor()..registerFromEnvironment(Platform.environment);
-  final envLoader = LlmEnvLoader(redactor: redactor);
-  final modelsLoadResult = ModelsConfigLoader().load();
+  final envLoader = LlmEnvLoader(
+    redactor: redactor,
+    agentHomeDir: botHomeDir,
+  );
+  final modelsLoadResult = ModelsConfigLoader(agentHomeDir: botHomeDir).load();
   for (final warning in modelsLoadResult.warnings) {
     stderr.writeln('[models_config] $warning');
   }
@@ -169,20 +198,40 @@ Future<void> _runDaemon(List<String> args) async {
   );
 
   final hasStartupModel = startupModel != null && startupModel.trim().isNotEmpty;
-  final targetStartupModel = hasStartupModel
-      ? ModelIdentifier.parse(startupModel).value!
-      : ModelIdentifier.parse(ModelResolver.stage1DefaultModelId).value!;
-  final startupPolicyErr = startupPolicy.validateModel(targetStartupModel);
-  if (startupPolicyErr != null) {
-    if (hasStartupModel) {
+  final hasDefaultModel = defaultModel != null && defaultModel.trim().isNotEmpty;
+  if (hasStartupModel) {
+    final startupPolicyErr = startupPolicy.validateModel(
+      ModelIdentifier.parse(startupModel).value!,
+    );
+    if (startupPolicyErr != null) {
       stderr.writeln('Invalid --model "$startupModel": ${startupPolicyErr.message}');
-    } else {
+      exitCode = 64;
+      return;
+    }
+  }
+  if (hasDefaultModel) {
+    final defaultPolicyErr = startupPolicy.validateModel(
+      ModelIdentifier.parse(defaultModel).value!,
+    );
+    if (defaultPolicyErr != null) {
+      stderr.writeln(
+        'Invalid --default-model "$defaultModel": ${defaultPolicyErr.message}',
+      );
+      exitCode = 64;
+      return;
+    }
+  }
+  if (!hasStartupModel && !hasDefaultModel && botHomeDir == null) {
+    final targetStartupModel =
+        ModelIdentifier.parse(ModelResolver.stage1DefaultModelId).value!;
+    final startupPolicyErr = startupPolicy.validateModel(targetStartupModel);
+    if (startupPolicyErr != null) {
       stderr.writeln(
         'Default startup model "${ModelResolver.stage1DefaultModelId}" is disabled or excluded by .agent_os/models.json. Specify an allowed model via --model <providerId>/<modelName>.',
       );
+      exitCode = 64;
+      return;
     }
-    exitCode = 64;
-    return;
   }
 
   int? maxContextTokens;
@@ -253,6 +302,8 @@ Future<void> _runDaemon(List<String> args) async {
     peer: peer,
     config: AcpServerConfig(
       startupModel: startupModel,
+      startupFallbackModel: defaultModel,
+      defaultAgentHomeDir: botHomeDir,
       systemInstruction: systemInstruction,
       localOllamaBaseUrl: parsed.option('ollama-url'),
       ollamaCloudBaseUrl: parsed.option('ollama-cloud-url'),
@@ -271,8 +322,7 @@ Future<void> _runDaemon(List<String> args) async {
     ),
   );
 
-  // Warm the in-memory model catalog once at startup after AcpServer handlers are wired.
-  await catalogService.resolveOptions(startupPolicy);
+  // Model catalog resolution is deferred until the first `session/new` (`TA-05`).
 
   await peer.done;
   server.cancelActiveTurns('stdin EOF');

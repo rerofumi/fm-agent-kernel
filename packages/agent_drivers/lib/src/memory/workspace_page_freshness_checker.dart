@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 
 import '../fs/host_fs_driver.dart';
 import '../jj/jj_driver.dart';
+import '../skills/skill_directory_loader.dart';
 
 /// Non-destructive Clean Page freshness checker using host `FileStat`/`SHA-256`
 /// and `jj --ignore-working-copy` `@` `commit_id` ([D-204], [D-208]).
@@ -86,12 +87,27 @@ class WorkspacePageFreshnessChecker
     CleanPageSourceMeta meta, {
     VfsNamespace? effectiveNamespace,
   }) async {
+    final ns = effectiveNamespace ?? namespace;
+
+    // Run-local snapshot freshness check for `sys_skill_read` ([D-806] §5.4):
+    // compare against the mounted manifest's load-time `snapshotSha256` so mid-run
+    // host edits or deletions do not falsely mark a pinned snapshot page STALE/DELETED.
+    if (meta.syscallName == 'sys_skill_read') {
+      final skillName = _extractSkillNameForPagein(meta);
+      final manifest =
+          skillName == null ? null : ns.skillsMount?.lookup(skillName);
+      if (manifest != null && manifest.snapshotSha256 != null) {
+        return manifest.snapshotSha256 == meta.readSha256
+            ? PageFreshnessStatus.fresh
+            : PageFreshnessStatus.stale;
+      }
+    }
+
     final virtualPath = meta.virtualPath;
     if (virtualPath == null || virtualPath.trim().isEmpty) {
       return PageFreshnessStatus.stale;
     }
 
-    final ns = effectiveNamespace ?? namespace;
     final resolvedRes = ns.resolveVirtualPath(
       virtualPath,
       allowRoot: false,
@@ -229,13 +245,14 @@ SyscallToolSchema buildMemPageinToolSchema() {
 
 final RegExp _pageIdPattern = RegExp(r'^pg_[0-9]+$');
 
-/// Builds the kernel `sys_mem_pagein` [SyscallDefinition] ([D-202], [D-208], [D-317]).
+/// Builds the kernel `sys_mem_pagein` [SyscallDefinition] ([D-202], [D-208], [D-317], [D-806]).
 SyscallDefinition buildMemPageinSyscallDefinition({
   required HostFsDriver hostFsDriver,
   JjDriver? jjDriver,
   PageFreshnessChecker? freshnessChecker,
   DirtySwapBackend? dirtySwapBackend,
   SecretRedactor? redactor,
+  SkillSyscallDriver skillSyscallDriver = const SkillSyscallDriver(),
 }) {
   return SyscallDefinition(
     name: 'sys_mem_pagein',
@@ -353,25 +370,39 @@ SyscallDefinition buildMemPageinSyscallDefinition({
 
       if (meta.sourceKind == CleanSourceKind.workspaceFile ||
           meta.sourceKind == CleanSourceKind.skillFile) {
-        final vPath = meta.virtualPath;
-        if (vPath == null || vPath.trim().isEmpty) {
-          return SyscallResult<Map<String, dynamic>>.failure(
-            SyscallError(
-              code: SyscallErrorCode.einval,
-              reason: 'INVALID_SOURCE_META',
-              message: 'Clean Page "$pageId" has no virtualPath recorded.',
-              recoverable: true,
-            ),
+        final isSnapshotSkillPagein = meta.syscallName == 'sys_skill_read' &&
+            (() {
+              final sName = _extractSkillNameForPagein(meta);
+              final m = sName == null
+                  ? null
+                  : execContext.pcb.namespace.skillsMount?.lookup(sName);
+              return m != null &&
+                  m.snapshotContent != null &&
+                  m.snapshotSha256 != null;
+            })();
+        if (!isSnapshotSkillPagein) {
+          final vPath = meta.virtualPath;
+          if (vPath == null || vPath.trim().isEmpty) {
+            return SyscallResult<Map<String, dynamic>>.failure(
+              SyscallError(
+                code: SyscallErrorCode.einval,
+                reason: 'INVALID_SOURCE_META',
+                message: 'Clean Page "$pageId" has no virtualPath recorded.',
+                recoverable: true,
+              ),
+            );
+          }
+          final scopeCheck = execContext.pcb.namespace.resolveVirtualPath(
+            vPath,
+            allowRoot: false,
+            checkProtected: true,
+            checkSymlinks: true,
           );
-        }
-        final scopeCheck = execContext.pcb.namespace.resolveVirtualPath(
-          vPath,
-          allowRoot: false,
-          checkProtected: true,
-          checkSymlinks: true,
-        );
-        if (!scopeCheck.ok) {
-          return SyscallResult<Map<String, dynamic>>.failure(scopeCheck.error!);
+          if (!scopeCheck.ok) {
+            return SyscallResult<Map<String, dynamic>>.failure(
+              scopeCheck.error!,
+            );
+          }
         }
       }
 
@@ -448,6 +479,63 @@ SyscallDefinition buildMemPageinSyscallDefinition({
             'startLine': data['startLine'],
             'endLine': data['endLine'],
             'totalLines': data['totalLines'],
+            'content': data['content'],
+          });
+
+        case 'sys_skill_read':
+          final skillName = _extractSkillNameForPagein(meta);
+          if (skillName == null || skillName.isEmpty) {
+            return SyscallResult<Map<String, dynamic>>.failure(
+              SyscallError(
+                code: SyscallErrorCode.einval,
+                reason: 'INVALID_SOURCE_META',
+                message:
+                    'Clean Page "$pageId" has no skill name recorded for sys_skill_read.',
+                recoverable: true,
+              ),
+            );
+          }
+          final skillRes = await skillSyscallDriver.readSkill(
+            name: skillName,
+            cspace: execContext.pcb.cspace,
+            namespace: execContext.pcb.namespace,
+          );
+          if (!skillRes.ok) {
+            final err = skillRes.error!;
+            if (err.code == SyscallErrorCode.enoent) {
+              page.freshness = PageFreshnessStatus.deleted;
+            }
+            return SyscallResult<Map<String, dynamic>>.failure(err);
+          }
+          final data = skillRes.value!;
+          final newSha = data['sha256'] as String?;
+          final newModified = data['modifiedUtc'] is String
+              ? DateTime.tryParse(data['modifiedUtc'] as String)?.toUtc()
+              : null;
+          final newByteLength = (data['byteLength'] as num?)?.toInt();
+          if (newSha != null &&
+              meta.readSha256 != null &&
+              newSha != meta.readSha256) {
+            wasStale = true;
+          }
+
+          page.cleanSource = meta.copyWith(
+            readSha256: newSha ?? meta.readSha256,
+            readModifiedUtc: newModified ?? meta.readModifiedUtc,
+            readByteLength: newByteLength ?? meta.readByteLength,
+          );
+          page.freshness = PageFreshnessStatus.fresh;
+          memory.pageTable.touchPage(pageId, memory.currentTurnNumber);
+
+          return SyscallResult<Map<String, dynamic>>.success(<String, dynamic>{
+            'pageId': pageId,
+            'source': 'clean_skill',
+            'sourceTarget': meta.virtualPath ??
+                (data['virtualPath'] as String? ?? skillName),
+            'syscallName': 'sys_skill_read',
+            'wasStale': wasStale,
+            'previousSha256': meta.readSha256,
+            'currentSha256': newSha,
             'content': data['content'],
           });
 
@@ -614,6 +702,23 @@ SyscallDefinition buildMemPageinSyscallDefinition({
       }
     },
   );
+}
+
+String? _extractSkillNameForPagein(CleanPageSourceMeta meta) {
+  final rawReplayName = meta.replayArgs['name'];
+  if (rawReplayName is String && rawReplayName.trim().isNotEmpty) {
+    return rawReplayName.trim();
+  }
+  final vPath = meta.virtualPath?.trim();
+  if (vPath != null && vPath.startsWith('${VfsNamespace.skillsVirtualRoot}/')) {
+    final rest = vPath.substring('${VfsNamespace.skillsVirtualRoot}/'.length);
+    final slash = rest.indexOf('/');
+    final candidate = slash < 0 ? rest : rest.substring(0, slash);
+    if (candidate.trim().isNotEmpty) {
+      return candidate.trim();
+    }
+  }
+  return null;
 }
 
 CapRight _requiredRightForSource(CleanPageSourceMeta meta) {

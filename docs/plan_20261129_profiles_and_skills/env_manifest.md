@@ -39,4 +39,11 @@
      - 上記計画文書 13 点の SHA-256（`PT-07`/`PT-08` 改訂反映版）: `照合済み（一致）`（`PT-09` 独立再照合でも 13/13 一致確認済み）
      - `50_review_notes.md`（`PT-09` 完了確定版）の SHA-256: `照合済み（一致）`
 5. **変更履歴（ready 以降）**:
-   - （`ready` 確定以降の実装・受入更新時に追記）
+   - `2026-11-29` / 計画 `r1` 文書一式のコミット（`95a387a8` → `90e64b458d1318ff2e45654059387f6f2d6e9e1f`；`packages/*` 差分 0 件） / 計画確定後のコミット反映 / 再確認範囲: なし（製品コード未変更）
+   - `2026-11-29` / `WP-1`〜`WP-6` 実装完了および `WP-7` 独立総合検証対象版の確定 / Phase 1〜3（`REQ-01`〜`REQ-13`）実装および AOT 3 `.exe` 再ビルド・全テスト資産拡張（57 ファイル・383 件 → **76 ファイル・470 件**） / 再確認範囲: `WP-7` にて全 4 パッケージ `dart analyze` & `dart test`、`E3-1`〜`E3-5`、および実バイナリ `E2-1`〜`E2-5` を全件実行済み（証跡: `docs/plan_20261129_profiles_and_skills/55_verification_evidence.md`）
+     - **受入対象ソース版**: Git `HEAD` commit `90e64b458d1318ff2e45654059387f6f2d6e9e1f` ＋ `WP-1`〜`WP-6` 未コミット差分（`packages/{agent_kernel,agent_drivers,agent_runtime,agent_acp}/` 配下のみ）
+     - **受入対象 AOT 3 `.exe`（`WP-7` Step 1 採取 SHA-256）**:
+       - `build/agent_os_daemon.exe`: `93DFD1A7C2880D74A43200826FEC26C6494364BAD6E35BDAFD96A1FEEC8E17D4`（11,189,760 bytes）
+       - `build/acp_cli_client.exe`: `F21CE77D6F3FC24259CA4D1602D75BDFF926765DDEC2A189F0E0EA42689144A3`（7,616,000 bytes）
+       - `build/acp_kanban_app.exe`: `BFA08C57992178C12EBBAF58A813D2DCF6873C2E7829B8C2DDBFC24AA404CB41`（7,176,192 bytes）
+     - **テスト資産件数**: `packages/**/test/*_test.dart` **76 ファイル**（基準 57 + 新規 19）、実行件数 **470 件**（0 fail / 0 skip）

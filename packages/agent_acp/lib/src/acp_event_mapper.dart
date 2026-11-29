@@ -315,8 +315,16 @@ class AcpEventMapper {
       'sys_tx_rollback' ||
       'sys_jj_merge' ||
       'sys_jj_integrate' ||
-      'sys_task_stack' =>
+      'sys_task_stack' ||
+      'sys_skill_create' ||
+      'sys_skill_patch' ||
+      'sys_skill_consolidate' ||
+      'sys_skill_propose_shared' ||
+      'sys_memory_journal_append' ||
+      'sys_memory_consolidate' ||
+      'sys_persona_bootstrap_commit' =>
         'edit',
+      'sys_request_input' || 'sys_report_blocked' => 'think',
       'sys_exec' || 'sys_kill' => 'execute',
       _ => 'other',
     };
@@ -405,6 +413,26 @@ class AcpEventMapper {
         return 'jj integrate';
       case 'sys_request_approval':
         return 'Request approval for ${args['syscall'] ?? ''}';
+      case 'sys_skill_noop':
+        return 'Skill retrospective no-op';
+      case 'sys_skill_create':
+        return 'Create skill ${args['name'] ?? ''}';
+      case 'sys_skill_patch':
+        return 'Patch skill ${args['name'] ?? ''}';
+      case 'sys_skill_consolidate':
+        return 'Consolidate skill ${args['targetName'] ?? args['name'] ?? ''}';
+      case 'sys_skill_propose_shared':
+        return 'Propose shared skill ${args['name'] ?? ''}';
+      case 'sys_memory_journal_append':
+        return 'Append memory journal';
+      case 'sys_memory_consolidate':
+        return 'Consolidate episodic memory';
+      case 'sys_persona_bootstrap_commit':
+        return 'Commit persona bootstrap genesis';
+      case 'sys_request_input':
+        return 'Request user input';
+      case 'sys_report_blocked':
+        return 'Report blocked (${args['blockerType'] ?? 'blocked'})';
       default:
         return toolName;
     }

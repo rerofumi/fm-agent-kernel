@@ -151,6 +151,8 @@ class SyscallAuditRecord {
     this.jjChangeId,
     this.jjOpId,
     this.resultSummary,
+    this.personaId,
+    this.targetWorkspaceDir,
   });
 
   final int seq;
@@ -172,6 +174,8 @@ class SyscallAuditRecord {
   final String? jjChangeId;
   final String? jjOpId;
   final Map<String, dynamic>? resultSummary;
+  final String? personaId;
+  final String? targetWorkspaceDir;
 
   Map<String, dynamic> toJson() {
     return <String, dynamic>{
@@ -194,6 +198,8 @@ class SyscallAuditRecord {
       'jjChangeId': jjChangeId,
       'jjOpId': jjOpId,
       if (resultSummary != null) 'resultSummary': resultSummary,
+      if (personaId != null) 'personaId': personaId,
+      if (targetWorkspaceDir != null) 'targetWorkspaceDir': targetWorkspaceDir,
     };
   }
 }
@@ -234,6 +240,8 @@ class LlmIoAuditRecord {
     this.swappedTurnGroupsInStep = 0,
     this.requestDebug,
     this.responseDebug,
+    this.personaId,
+    this.targetWorkspaceDir,
   });
 
   final int seq;
@@ -269,6 +277,8 @@ class LlmIoAuditRecord {
   final int swappedTurnGroupsInStep;
   final Map<String, dynamic>? requestDebug;
   final Map<String, dynamic>? responseDebug;
+  final String? personaId;
+  final String? targetWorkspaceDir;
 
   Map<String, dynamic> toJson() {
     return <String, dynamic>{
@@ -305,16 +315,20 @@ class LlmIoAuditRecord {
       'swappedTurnGroupsInStep': swappedTurnGroupsInStep,
       if (requestDebug != null) 'requestDebug': requestDebug,
       if (responseDebug != null) 'responseDebug': responseDebug,
+      if (personaId != null) 'personaId': personaId,
+      if (targetWorkspaceDir != null) 'targetWorkspaceDir': targetWorkspaceDir,
     };
   }
 }
 
-/// Writes redacted JSONL audit records to `.agent_os/logs/<sessionId>/` ([D-003], [D-010]).
+/// Writes redacted JSONL audit records to `.agent_os/logs/<sessionId>/` ([D-003], [D-010], [D-803]).
 class AuditLogger {
   AuditLogger({
     required this.workspaceHostRoot,
     required this.sessionId,
     SecretRedactor? redactor,
+    this.personaId,
+    this.targetWorkspaceDir,
   }) : redactor = redactor ?? SecretRedactor() {
     ensureAgentOsGitignoreSync(workspaceHostRoot);
   }
@@ -322,6 +336,8 @@ class AuditLogger {
   final String workspaceHostRoot;
   final String sessionId;
   final SecretRedactor redactor;
+  final String? personaId;
+  final String? targetWorkspaceDir;
 
   static final RegExp _unsafeSessionChars = RegExp(r'[^a-zA-Z0-9_.-]');
 
@@ -341,13 +357,27 @@ class AuditLogger {
 
   /// Appends a redacted [SyscallAuditRecord] to `syscalls.jsonl`.
   Future<void> logSyscall(SyscallAuditRecord record) {
-    final redacted = redactor.redactJson(record.toJson()) as Map<String, dynamic>;
+    final json = record.toJson();
+    if (!json.containsKey('personaId') && personaId != null) {
+      json['personaId'] = personaId;
+    }
+    if (!json.containsKey('targetWorkspaceDir') && targetWorkspaceDir != null) {
+      json['targetWorkspaceDir'] = targetWorkspaceDir;
+    }
+    final redacted = redactor.redactJson(json) as Map<String, dynamic>;
     return _enqueueAppend(syscallsLogPath, jsonEncode(redacted));
   }
 
   /// Appends a redacted [LlmIoAuditRecord] to `llm_io.jsonl`.
   Future<void> logLlmIo(LlmIoAuditRecord record) {
-    final redacted = redactor.redactJson(record.toJson()) as Map<String, dynamic>;
+    final json = record.toJson();
+    if (!json.containsKey('personaId') && personaId != null) {
+      json['personaId'] = personaId;
+    }
+    if (!json.containsKey('targetWorkspaceDir') && targetWorkspaceDir != null) {
+      json['targetWorkspaceDir'] = targetWorkspaceDir;
+    }
+    final redacted = redactor.redactJson(json) as Map<String, dynamic>;
     return _enqueueAppend(llmIoLogPath, jsonEncode(redacted));
   }
 

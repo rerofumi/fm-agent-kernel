@@ -34,6 +34,12 @@
    - `<main_repo>/.agent_os/ws` が未作成の状態で `jj workspace add --no-colocate <main_repo>\.agent_os\ws\card_01` を実行すると、`Error: Cannot access ...\card_01 / Caused by: 指定されたパスが見つかりません。 (os error 3)` で非ゼロ終了する。`<dest>` の親ディレクトリ（`.agent_os/ws` 等）は事前に `Directory(p.dirname(dest)).createSync(recursive: true)` で作成しておく必要がある。
 3. **`jj 0.47.1` の Per-Repo Secure Config（`%APPDATA%\jj\repos\`）とサンドボックス制約**:
    - `jj 0.47.1` ではリポジトリごとのメタデータ（`%APPDATA%\jj\repos\<hash>\metadata.binpb`）を参照する仕様が導入されている。環境変数 `JJ_CONFIG` だけではこの参照先は切り替わらず、`%APPDATA%` へのアクセスが遮断されたサンドボックス環境では `Internal error: Failed to determine the secure config for a repo (os error 5)`（`exit=255`）となる。隔離サンドボックス内で `jj` を直接呼ぶ場合は `APPDATA` を書き込み可能な一時ディレクトリへ向ける必要がある（通常のユーザー権限プロセスおよび `stage3_architecture_and_purity_test.dart` の `_buildSdkExcludedEnv` のように親 `APPDATA` を継承する通常実行では問題ない）。
+4. **`jj 0.47.1` の revset `description(glob:...)` における `[` パースエラーと `substring:` 回避（実装・検証実測）**:
+   - `jj 0.47.1` で `jj log -r 'description(glob:"[growth:*")'` や `description(glob:"[genesis:*")` のように角括弧 `[` を含むパターンを `glob:` 述語へ渡すと、`[` が文字クラス開始として解釈され閉じ括弧不在により revset パースエラーとなる。
+   - `[growth:<personaId>]` や `[genesis:<personaId>]` などのリテラル接頭辞検索には、**`description(substring:"[growth:")`** / **`description(substring:"[genesis:")`** を使用すること（`2026-11-29` に実 `jj 0.47.1` リポジトリ上の `E2-2`・`E2-3` 検証および `growth_timeline` 取得で正常動作を実測確認済み）。
+5. **Windows 通常権限環境での `cmd /c mklink /J` NTFS ディレクトリジャンクション検証手法（実装・検証実測）**:
+   - Windows 11 の一般ユーザー権限（管理者権限および開発者モード無効）では、`Link.createSync` による NTFS シンボリックリンク作成が特権エラーで失敗・テスト skip になりやすい。
+   - 一方、**`cmd /c mklink /J <linkPath> <targetDir>`** による NTFS ディレクトリジャンクション作成は通常権限で決定論的に成功し、`Directory.resolveSymbolicLinksSync()` でも実体パスへ解決される。`VfsNamespace` 多層 ACL（`deniedSubpaths` / `readOnlySubpaths`）のリンク迂回防止検証（`packages/agent_kernel/test/vfs_multilayer_acl_test.dart` 等）で skip ゼロの自動回帰テスト手法として実測確認済み（クリーンアップ時はリンク先実体を消さないよう、再帰削除ではなくジャンクション自体の削除または隔離一時ディレクトリの安全な破棄を行うこと）。
 
 ### 1.2 判断・経験則：Dart での決定論的 `.jj/repo` 実体解決ロジックと失敗条件
 
@@ -159,7 +165,7 @@ agent_acp     (依存: agent_kernel, agent_drivers, agent_runtime + args, path �
 
 - **未確認事項**:
   - Windows 上で物理的に異なるドライブレター間（例: `C:\` の Bot ホームから `E:\` 上のパスを指定）で `jj workspace add` を実行した際に `jj 0.47.1` が出力する `.jj/repo` 文字列の実機生成確認は未実施である（ただし `E:\...`・`E:/...`・`\\?\E:\...` の 3 種類の絶対パスポインタを模擬生成し、§1.2 の解決ロジックですべて同一正規化キーへ解決できることは実測確認済み）。
-  - ビルド済み `agent_os_daemon.exe` プロセスの実終了・再起動を挟んだ `needs_input` Resume E2 一連動作は、実装工程（`REQ-12`）の統合・受入検証で実測確認する。
+  - （※当初未確認だったビルド済み `agent_os_daemon.exe` プロセスの実終了・別 PID 再起動を挟んだ `needs_input` Resume E2 一連動作は、`2026-11-29` に実バイナリ `build/agent_os_daemon.exe` の `pid1 != pid2` 再起動＋`sys_tx_squash` 完走として実測確認済み。）
 - **再確認トリガー**:
   - Jujutsu (`jj`) のマイナーバージョン更新時（`0.47.x` → `0.48+` での `.jj/repo` ポインタ仕様や `%APPDATA%\jj\repos` メタデータ仕様変更有無）。
   - `stage3_architecture_and_purity_test.dart` の検査ルール拡張時、または新規 LLM プロバイダ追加時の `rawReasoningDetails` 型構造確認。

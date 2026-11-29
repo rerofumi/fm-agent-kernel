@@ -34,6 +34,16 @@ const Map<String, CapRight> defaultSyscallRequiredRights = <String, CapRight>{
   'sys_skill_list': CapRight.read,
   'sys_skill_read': CapRight.read,
   'sys_request_approval': CapRight.requestApproval,
+  'sys_skill_noop': CapRight.skillGrow,
+  'sys_skill_create': CapRight.skillGrow,
+  'sys_skill_patch': CapRight.skillGrow,
+  'sys_skill_consolidate': CapRight.skillGrow,
+  'sys_skill_propose_shared': CapRight.skillGrow,
+  'sys_memory_journal_append': CapRight.skillGrow,
+  'sys_memory_consolidate': CapRight.skillGrow,
+  'sys_persona_bootstrap_commit': CapRight.writeCow,
+  'sys_request_input': CapRight.llmInfer,
+  'sys_report_blocked': CapRight.llmInfer,
 };
 
 /// Exact 5-tool allowlist permitted for the sterile Ring 3 `WebResearcher` profile ([D-218]).
@@ -59,6 +69,7 @@ List<SyscallToolSchema> filterToolSchemasForPcb({
   required ProcessControlBlock pcb,
   required List<SyscallToolSchema> allSchemas,
   Map<String, CapRight>? requiredRightsBySyscall,
+  bool alwaysExposeSkillReadTools = false,
 }) {
   final rightsMap = requiredRightsBySyscall ?? defaultSyscallRequiredRights;
   final cspaceRights = pcb.cspace.allRights;
@@ -90,9 +101,11 @@ List<SyscallToolSchema> filterToolSchemasForPcb({
       continue;
     }
 
-    // On-demand /skills tools only advertised when /skills has >= 1 accessible skill ([D-219] §4.2(3)).
+    // On-demand /skills tools: in Mode A only advertised when >= 1 accessible skill exists ([D-219]),
+    // while in Mode B/C alwaysExposeSkillReadTools=true keeps them registered even at 0 skills (TA-06, [D-806]).
     if ((name == 'sys_skill_list' || name == 'sys_skill_read') &&
-        !hasAccessibleSkills) {
+        (!pcb.namespace.isSkillsMounted ||
+            (!hasAccessibleSkills && !alwaysExposeSkillReadTools))) {
       continue;
     }
 
@@ -106,7 +119,10 @@ List<SyscallToolSchema> filterToolSchemasForPcb({
           name == 'sys_jj_integrate' ||
           name == 'sys_task_stack' ||
           name == 'sys_mcp_list_tools' ||
-          name == 'sys_mcp_call') {
+          name == 'sys_mcp_call' ||
+          name == 'sys_persona_bootstrap_commit' ||
+          name == 'sys_request_input' ||
+          name == 'sys_report_blocked') {
         continue;
       }
       if (pcb.profile == ProcessProfileId.webResearcher &&

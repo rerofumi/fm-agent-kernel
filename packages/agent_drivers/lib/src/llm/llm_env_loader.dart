@@ -4,16 +4,18 @@ import 'dart:io';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 
-/// Loads environment configuration and API keys in precedence order ([D-004], [D-008], [D-009]):
+/// Loads environment configuration and API keys in precedence order ([D-004], [D-008], [D-009], [D-803]):
 /// 1. Process environment variables
 /// 2. `<sessionCwd>/.agent_os/.env`
-/// 3. `<Directory.current>/.agent_os/.env`
+/// 3. `<agentHomeDir>/.agent_os/.env` (when [agentHomeDir] is provided)
+/// 4. `<Directory.current>/.agent_os/.env`
 ///
 /// All discovered secret values are immediately registered in [redactor] and never exposed.
 class LlmEnvLoader {
   LlmEnvLoader({
     Map<String, String>? processEnvironment,
     this.sessionCwd,
+    this.agentHomeDir,
     String? currentDirectoryPath,
     SecretRedactor? redactor,
   })  : _processEnvironment = Map<String, String>.from(
@@ -26,6 +28,7 @@ class LlmEnvLoader {
 
   final Map<String, String> _processEnvironment;
   final String? sessionCwd;
+  final String? agentHomeDir;
   final String _currentDirectoryPath;
   final SecretRedactor redactor;
 
@@ -101,24 +104,28 @@ class LlmEnvLoader {
   }
 
   void _load() {
-    final layers = <Map<String, String>>[];
-
-    // Priority 3 (lowest): <Directory.current>/.agent_os/.env
-    final cwdEnvPath = p.normalize(
-      p.join(_currentDirectoryPath, '.agent_os', '.env'),
-    );
-    final sessionEnvPath = sessionCwd == null || sessionCwd!.trim().isEmpty
-        ? null
-        : p.normalize(p.join(sessionCwd!, '.agent_os', '.env'));
-
-    if (sessionEnvPath != null) {
-      final m = _tryLoadFile(sessionEnvPath);
-      if (m != null) {
-        layers.add(m);
+    // Ordered from highest file priority to lowest:
+    // 2. <sessionCwd>/.agent_os/.env
+    // 3. <agentHomeDir>/.agent_os/.env
+    // 4. <Directory.current>/.agent_os/.env
+    final candidatePaths = <String>[];
+    void addCandidate(String? root) {
+      if (root == null || root.trim().isEmpty) {
+        return;
+      }
+      final candidate = p.normalize(p.join(root.trim(), '.agent_os', '.env'));
+      if (!candidatePaths.any((existing) => _pathsEqual(existing, candidate))) {
+        candidatePaths.add(candidate);
       }
     }
-    if (sessionEnvPath == null || !_pathsEqual(cwdEnvPath, sessionEnvPath)) {
-      final m = _tryLoadFile(cwdEnvPath);
+
+    addCandidate(sessionCwd);
+    addCandidate(agentHomeDir);
+    addCandidate(_currentDirectoryPath);
+
+    final layers = <Map<String, String>>[];
+    for (final path in candidatePaths) {
+      final m = _tryLoadFile(path);
       if (m != null) {
         layers.add(m);
       }

@@ -258,19 +258,20 @@ class HostFsDriver {
     ProcessControlBlock? callerPcb,
   }) async {
     final effectiveNamespace = namespaceOverride ?? namespace;
-    final patternError = _validatePatternSafety(
-      pattern,
-      effectiveNamespace: effectiveNamespace,
-    );
-    if (patternError != null) {
-      return SyscallResult<Map<String, dynamic>>.failure(patternError);
-    }
-
     final effectiveSubpath = subpath ??
         (effectiveNamespace.allowedWorkspaceSubpaths != null &&
                 effectiveNamespace.allowedWorkspaceSubpaths!.length == 1
             ? effectiveNamespace.allowedWorkspaceSubpaths!.first
             : VfsNamespace.virtualRoot);
+
+    final patternError = _validatePatternSafety(
+      pattern,
+      effectiveNamespace: effectiveNamespace,
+      baseVirtualPath: effectiveSubpath,
+    );
+    if (patternError != null) {
+      return SyscallResult<Map<String, dynamic>>.failure(patternError);
+    }
 
     final baseResult = effectiveNamespace.resolveVirtualPath(
       effectiveSubpath,
@@ -414,12 +415,19 @@ class HostFsDriver {
       }
     }
 
+    final effectiveSubpath = subpath ??
+        (effectiveNamespace.allowedWorkspaceSubpaths != null &&
+                effectiveNamespace.allowedWorkspaceSubpaths!.length == 1
+            ? effectiveNamespace.allowedWorkspaceSubpaths!.first
+            : VfsNamespace.virtualRoot);
+
     Glob? includeMatcher;
     var includeBasenameOnly = false;
     if (includeGlob != null && includeGlob.trim().isNotEmpty) {
       final globErr = _validatePatternSafety(
         includeGlob,
         effectiveNamespace: effectiveNamespace,
+        baseVirtualPath: effectiveSubpath,
       );
       if (globErr != null) {
         return SyscallResult<Map<String, dynamic>>.failure(globErr);
@@ -448,12 +456,6 @@ class HostFsDriver {
         );
       }
     }
-
-    final effectiveSubpath = subpath ??
-        (effectiveNamespace.allowedWorkspaceSubpaths != null &&
-                effectiveNamespace.allowedWorkspaceSubpaths!.length == 1
-            ? effectiveNamespace.allowedWorkspaceSubpaths!.first
-            : VfsNamespace.virtualRoot);
 
     final baseResult = effectiveNamespace.resolveVirtualPath(
       effectiveSubpath,
@@ -1438,6 +1440,7 @@ class HostFsDriver {
   SyscallError? _validatePatternSafety(
     String rawPattern, {
     VfsNamespace? effectiveNamespace,
+    String baseVirtualPath = VfsNamespace.virtualRoot,
   }) {
     final activeNs = effectiveNamespace ?? namespace;
     if (rawPattern.contains('\x00')) {
@@ -1509,6 +1512,53 @@ class HostFsDriver {
             'Pattern "$rawPattern" directly targets a protected internal path (.jj, .git, .agent_os, .env*).',
         recoverable: true,
       );
+    }
+
+    if (activeNs.isDeniedPattern(rawPattern, baseVirtualPath: baseVirtualPath)) {
+      return SyscallError(
+        code: SyscallErrorCode.eacces,
+        reason: 'PROTECTED_PERSONA_PATH',
+        message:
+            'Pattern "$rawPattern" directly targets a protected persona path.',
+        recoverable: true,
+      );
+    }
+
+    // Also resolve deterministic non-wildcard prefix through symlinks/junctions to prevent bypass ([D-804]).
+    if (activeNs.deniedSubpaths.isNotEmpty) {
+      final wildcardIdx = forward.indexOf(RegExp(r'[*?\[\{]'));
+      String deterministicPrefix;
+      if (wildcardIdx == -1) {
+        deterministicPrefix = forward;
+      } else if (wildcardIdx == 0) {
+        deterministicPrefix = '';
+      } else if (forward[wildcardIdx - 1] == '/') {
+        deterministicPrefix = forward.substring(0, wildcardIdx - 1);
+      } else {
+        final lastSlash = forward.lastIndexOf('/', wildcardIdx - 1);
+        deterministicPrefix =
+            lastSlash == -1 ? '' : forward.substring(0, lastSlash);
+      }
+      if (deterministicPrefix.isNotEmpty) {
+        final normBase = baseVirtualPath.trim().replaceAll('\\', '/');
+        final combined = deterministicPrefix == VfsNamespace.virtualRoot ||
+                deterministicPrefix.startsWith('${VfsNamespace.virtualRoot}/')
+            ? deterministicPrefix
+            : (normBase == VfsNamespace.virtualRoot ||
+                    normBase.startsWith('${VfsNamespace.virtualRoot}/'))
+                ? '$normBase/$deterministicPrefix'
+                : '${VfsNamespace.virtualRoot}/$normBase/$deterministicPrefix';
+        final checkRes = activeNs.resolveVirtualPath(
+          combined,
+          allowRoot: true,
+          checkProtected: false,
+          checkSymlinks: true,
+        );
+        if (!checkRes.ok &&
+            checkRes.error!.reason == 'PROTECTED_PERSONA_PATH') {
+          return checkRes.error;
+        }
+      }
     }
     return null;
   }

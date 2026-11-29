@@ -356,6 +356,15 @@ class Win32JobExecDriver {
     if (!wdPrecheck.ok) {
       return SyscallResult<Map<String, dynamic>>.failure(wdPrecheck.error!);
     }
+    final aclError = classifier.validateCommandAcl(
+      command: normalized.command,
+      args: normalized.args,
+      workingVirtualDir: wdPrecheck.value!.virtualPath,
+      namespaceOverride: effectiveNamespace,
+    );
+    if (aclError != null) {
+      return SyscallResult<Map<String, dynamic>>.failure(aclError);
+    }
     final hostWorkingDir = wdPrecheck.value!.hostPath;
 
     if (cancelToken?.isCancelled ?? false) {
@@ -755,7 +764,7 @@ class Win32JobExecDriver {
       return resolved;
     }
     final res = resolved.value!;
-    if (res.isSkillsMount || res.isReadOnly) {
+    if (res.isSkillsMount) {
       return SyscallResult<VfsPathResolution>.failure(
         SyscallError(
           code: SyscallErrorCode.eacces,
@@ -763,6 +772,20 @@ class Win32JobExecDriver {
           message:
               'workingDir "${res.virtualPath}" must be inside mutable /workspace (read-only /skills mount is not permitted).',
           recoverable: true,
+        ),
+      );
+    }
+    if (res.isReadOnly) {
+      return SyscallResult<VfsPathResolution>.failure(
+        SyscallError(
+          code: SyscallErrorCode.eacces,
+          reason: 'READ_ONLY_SUBPATH',
+          message:
+              'workingDir "${res.virtualPath}" is inside a read-only subpath and cannot be used for sys_exec.',
+          recoverable: true,
+          details: <String, dynamic>{
+            'virtualPath': res.virtualPath,
+          },
         ),
       );
     }
@@ -812,7 +835,18 @@ class Win32JobExecDriver {
           workingDir,
           namespaceOverride: pcb.namespace,
         );
-        return res.ok ? null : res.error;
+        if (!res.ok) {
+          return res.error;
+        }
+        final command = (args['command'] as String?) ?? '';
+        final rawArgs = args['args'] as List<dynamic>?;
+        final resolvedArgs = rawArgs?.cast<String>() ?? const <String>[];
+        return classifier.validateCommandAcl(
+          command: command,
+          args: resolvedArgs,
+          workingVirtualDir: res.value!.virtualPath,
+          namespaceOverride: pcb.namespace,
+        );
       },
       evaluatePolicy: (pcb, args) async {
         final command = args['command'] as String;

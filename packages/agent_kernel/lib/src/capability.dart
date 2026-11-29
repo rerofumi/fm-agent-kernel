@@ -25,6 +25,8 @@ enum CapRight {
   mcpCall,
   // --- Subprocess approval right ([D-702]) ---
   requestApproval,
+  // --- Self-evolving skill / memory growth right ([D-810]) ---
+  skillGrow,
 }
 
 /// Single capability descriptor binding a scope and set of rights to a [CapHandle].
@@ -137,21 +139,23 @@ class CapabilityTable {
     );
   }
 
-  /// Rights unconditionally forbidden on Stage 2 Ring 3 child processes ([D-204], [D-213]).
+  /// Rights unconditionally forbidden on Stage 2 Ring 3 child processes ([D-204], [D-213], [D-810]).
   static const Set<CapRight> stage2ForbiddenChildRights = <CapRight>{
     CapRight.writeCow,
     CapRight.vcsTx,
     CapRight.exec,
     CapRight.procSpawn,
     CapRight.admin,
+    CapRight.skillGrow,
   };
 
-  /// Rights unconditionally forbidden on all Stage 3 Ring 3 child processes ([D-306]).
+  /// Rights unconditionally forbidden on all Stage 3 Ring 3 child processes ([D-306], [D-810]).
   static const Set<CapRight> stage3ForbiddenChildRights = <CapRight>{
     CapRight.vcsTx,
     CapRight.procSpawn,
     CapRight.mcpCall,
     CapRight.admin,
+    CapRight.skillGrow,
   };
 
   final Map<CapHandle, CapabilityEntry> _entries = <CapHandle, CapabilityEntry>{};

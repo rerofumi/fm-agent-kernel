@@ -196,6 +196,214 @@ class SysExecClassifier {
     '--fatal-warnings',
   };
 
+  static const Set<String> _outputValueFlags = <String>{
+    '-o',
+    '--output',
+    '--out',
+    '--out-file',
+  };
+
+  static const List<String> _outputEqualsPrefixes = <String>[
+    '-o=',
+    '--output=',
+    '--out=',
+    '--out-file=',
+  ];
+
+  static const Set<String> _nonFileOutputModes = <String>{
+    'none',
+    'show',
+    'json',
+    'write',
+  };
+
+  /// Enforces VFS multi-layer Path ACL (`deniedSubpaths` / `readOnlySubpaths`) on `sys_exec` arguments ([D-804]).
+  ///
+  /// Returns:
+  /// - `EACCES: PROTECTED_PERSONA_PATH` if any path argument resolves into `deniedSubpaths`.
+  /// - `EACCES: READ_ONLY_SUBPATH` if an output flag value (`-o`, `--output`, `--out`, `--out-file`)
+  ///   or an in-place mutating command target (`dart format` without `--output=none|show|json`,
+  ///   `dart fix --apply`) resolves into `readOnlySubpaths` (including via symlinks/junctions).
+  SyscallError? validateCommandAcl({
+    required String command,
+    required List<String> args,
+    required String workingVirtualDir,
+    VfsNamespace? namespaceOverride,
+  }) {
+    final ns = namespaceOverride ?? namespace;
+    if (ns.deniedSubpaths.isEmpty && ns.readOnlySubpaths.isEmpty) {
+      return null;
+    }
+
+    final normalizedBase = _normalizeExeBase(command);
+    final isInPlaceWrite = _isInPlaceMutatingCommand(normalizedBase, args);
+
+    var expectOutputPath = false;
+    for (var i = 0; i < args.length; i++) {
+      final trimmed = args[i].trim();
+      if (trimmed.isEmpty) {
+        continue;
+      }
+
+      if (expectOutputPath) {
+        expectOutputPath = false;
+        if (!_nonFileOutputModes.contains(trimmed.toLowerCase())) {
+          final err = _checkArgPathAcl(
+            ns,
+            trimmed,
+            workingVirtualDir: workingVirtualDir,
+            forWrite: true,
+          );
+          if (err != null) {
+            return err;
+          }
+        }
+        continue;
+      }
+
+      if (_outputValueFlags.contains(trimmed)) {
+        expectOutputPath = true;
+        continue;
+      }
+
+      String? outputEqualsValue;
+      for (final prefix in _outputEqualsPrefixes) {
+        if (trimmed.startsWith(prefix)) {
+          outputEqualsValue = trimmed.substring(prefix.length).trim();
+          break;
+        }
+      }
+      if (outputEqualsValue != null) {
+        if (outputEqualsValue.isNotEmpty &&
+            !_nonFileOutputModes.contains(outputEqualsValue.toLowerCase())) {
+          final err = _checkArgPathAcl(
+            ns,
+            outputEqualsValue,
+            workingVirtualDir: workingVirtualDir,
+            forWrite: true,
+          );
+          if (err != null) {
+            return err;
+          }
+        }
+        continue;
+      }
+
+      if (trimmed.startsWith('-') && trimmed.contains('=')) {
+        final eqIdx = trimmed.indexOf('=');
+        final valuePart = trimmed.substring(eqIdx + 1).trim();
+        if (valuePart.isNotEmpty) {
+          final err = _checkArgPathAcl(
+            ns,
+            valuePart,
+            workingVirtualDir: workingVirtualDir,
+            forWrite: false,
+          );
+          if (err != null) {
+            return err;
+          }
+        }
+        continue;
+      }
+
+      if (trimmed.startsWith('-')) {
+        continue;
+      }
+
+      final err = _checkArgPathAcl(
+        ns,
+        trimmed,
+        workingVirtualDir: workingVirtualDir,
+        forWrite: isInPlaceWrite,
+      );
+      if (err != null) {
+        return err;
+      }
+    }
+
+    return null;
+  }
+
+  static bool _isInPlaceMutatingCommand(
+    String normalizedBase,
+    List<String> args,
+  ) {
+    if (normalizedBase != 'dart' || args.isEmpty) {
+      return false;
+    }
+    final sub = args.first.trim();
+    if (sub == 'format') {
+      for (var i = 1; i < args.length; i++) {
+        final tok = args[i].trim();
+        if (tok == '--output=none' ||
+            tok == '--output=show' ||
+            tok == '--output=json' ||
+            tok == '-o=none' ||
+            tok == '-o=show' ||
+            tok == '-o=json') {
+          return false;
+        }
+        if ((tok == '--output' || tok == '-o') && i + 1 < args.length) {
+          final next = args[i + 1].trim().toLowerCase();
+          if (next == 'none' || next == 'show' || next == 'json') {
+            return false;
+          }
+        }
+      }
+      return true;
+    }
+    if (sub == 'fix') {
+      return args.any((a) => a.trim() == '--apply');
+    }
+    return false;
+  }
+
+  static SyscallError? _checkArgPathAcl(
+    VfsNamespace ns,
+    String rawToken, {
+    required String workingVirtualDir,
+    required bool forWrite,
+  }) {
+    final trimmed = rawToken.trim();
+    if (trimmed.isEmpty ||
+        trimmed.startsWith(r'\\') ||
+        trimmed.startsWith('//') ||
+        _drivePrefixPattern.hasMatch(trimmed) ||
+        _urlSchemePattern.hasMatch(trimmed)) {
+      return null;
+    }
+
+    final forward = trimmed.replaceAll('\\', '/');
+    final String virtualCandidate;
+    if (forward.startsWith('/')) {
+      if (forward != VfsNamespace.virtualRoot &&
+          !forward.startsWith('${VfsNamespace.virtualRoot}/')) {
+        return null;
+      }
+      virtualCandidate = forward;
+    } else {
+      virtualCandidate = workingVirtualDir == VfsNamespace.virtualRoot
+          ? '${VfsNamespace.virtualRoot}/$forward'
+          : '$workingVirtualDir/$forward';
+    }
+
+    final resolved = ns.resolveVirtualPath(
+      virtualCandidate,
+      allowRoot: true,
+      checkProtected: false,
+      checkSymlinks: true,
+      forWrite: forWrite,
+    );
+    if (!resolved.ok) {
+      final reason = resolved.error!.reason;
+      if (reason == 'PROTECTED_PERSONA_PATH' ||
+          (forWrite && reason == 'READ_ONLY_SUBPATH')) {
+        return resolved.error;
+      }
+    }
+    return null;
+  }
+
   /// Evaluates whether the normalized command satisfies common hard guards and allowlist rules ([D-507], [D-705]).
   SysExecClassification classify({
     required String command,

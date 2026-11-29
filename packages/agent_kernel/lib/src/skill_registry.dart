@@ -1,10 +1,170 @@
 import 'dart:collection';
+import 'dart:math' as math;
 
 import 'capability.dart';
 import 'syscall_error.dart';
 import 'vfs_namespace.dart';
 
-/// Parsed metadata and host location of a mounted `SKILL.md` package ([D-219]).
+/// Lifecycle maturity state of a mounted skill ([D-806], [D-811]).
+enum SkillMaturity {
+  tentative('tentative'),
+  verified('verified'),
+  core('core');
+
+  const SkillMaturity(this.wireValue);
+
+  final String wireValue;
+
+  static SkillMaturity? tryParse(String? raw) {
+    final normalized = raw?.trim().toLowerCase();
+    for (final value in SkillMaturity.values) {
+      if (value.wireValue == normalized) {
+        return value;
+      }
+    }
+    return null;
+  }
+}
+
+/// Discovery tier scope of a mounted skill ([D-806]).
+enum SkillScope {
+  override('override'),
+  persona('persona'),
+  shared('shared'),
+  project('project');
+
+  const SkillScope(this.wireValue);
+
+  final String wireValue;
+
+  static SkillScope? tryParse(String? raw) {
+    final normalized = raw?.trim().toLowerCase();
+    for (final value in SkillScope.values) {
+      if (value.wireValue == normalized) {
+        return value;
+      }
+    }
+    return null;
+  }
+}
+
+/// Kernel-managed usage telemetry for a skill ([D-806], [D-811]).
+final class SkillTelemetryStats {
+  const SkillTelemetryStats({
+    this.activatedCount = 0,
+    this.successCount = 0,
+    this.reworkCount = 0,
+    this.lastUsedAtUtc,
+    this.lastUpdatedAtUtc,
+  });
+
+  factory SkillTelemetryStats.fromJson(Map<String, dynamic> json) {
+    int readInt(String camel, String snake) {
+      final raw = json[camel] ?? json[snake];
+      return raw is num ? raw.toInt() : 0;
+    }
+
+    String? readStr(String camel, String snake) {
+      final raw = json[camel] ?? json[snake];
+      return raw is String && raw.trim().isNotEmpty ? raw : null;
+    }
+
+    return SkillTelemetryStats(
+      activatedCount: readInt('activatedCount', 'activated_count'),
+      successCount: readInt('successCount', 'success_count'),
+      reworkCount: readInt('reworkCount', 'rework_count'),
+      lastUsedAtUtc: readStr('lastUsedAtUtc', 'last_used_at'),
+      lastUpdatedAtUtc: readStr('lastUpdatedAtUtc', 'last_updated_at'),
+    );
+  }
+
+  final int activatedCount;
+  final int successCount;
+  final int reworkCount;
+  final String? lastUsedAtUtc;
+  final String? lastUpdatedAtUtc;
+
+  SkillTelemetryStats copyWith({
+    int? activatedCount,
+    int? successCount,
+    int? reworkCount,
+    String? lastUsedAtUtc,
+    String? lastUpdatedAtUtc,
+  }) {
+    return SkillTelemetryStats(
+      activatedCount: activatedCount ?? this.activatedCount,
+      successCount: successCount ?? this.successCount,
+      reworkCount: reworkCount ?? this.reworkCount,
+      lastUsedAtUtc: lastUsedAtUtc ?? this.lastUsedAtUtc,
+      lastUpdatedAtUtc: lastUpdatedAtUtc ?? this.lastUpdatedAtUtc,
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'activatedCount': activatedCount,
+        'successCount': successCount,
+        'reworkCount': reworkCount,
+        if (lastUsedAtUtc != null) 'lastUsedAtUtc': lastUsedAtUtc,
+        if (lastUpdatedAtUtc != null) 'lastUpdatedAtUtc': lastUpdatedAtUtc,
+      };
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) {
+      return true;
+    }
+    return other is SkillTelemetryStats &&
+        other.activatedCount == activatedCount &&
+        other.successCount == successCount &&
+        other.reworkCount == reworkCount &&
+        other.lastUsedAtUtc == lastUsedAtUtc &&
+        other.lastUpdatedAtUtc == lastUpdatedAtUtc;
+  }
+
+  @override
+  int get hashCode => Object.hash(
+        activatedCount,
+        successCount,
+        reworkCount,
+        lastUsedAtUtc,
+        lastUpdatedAtUtc,
+      );
+}
+
+/// Pure maturity promotion evaluator for `tentative -> verified` ([D-811]).
+final class SkillMaturityEvaluator {
+  const SkillMaturityEvaluator._();
+
+  /// Minimum cumulative successful activations required for automatic promotion.
+  static const int minSuccessCount = 3;
+
+  /// Minimum success rate (`successCount / max(activatedCount, successCount + reworkCount)`) required.
+  static const double minSuccessRate = 0.75;
+
+  /// Returns `true` iff a `tentative` skill qualifies for automatic promotion to `verified` ([D-811] §4.3).
+  static bool shouldPromoteTentativeToVerified({
+    required SkillMaturity currentMaturity,
+    required SkillTelemetryStats stats,
+  }) {
+    if (currentMaturity != SkillMaturity.tentative) {
+      return false;
+    }
+    if (stats.successCount < minSuccessCount) {
+      return false;
+    }
+    final total = math.max(
+      stats.activatedCount,
+      stats.successCount + stats.reworkCount,
+    );
+    if (total <= 0) {
+      return false;
+    }
+    final successRate = stats.successCount / total;
+    return successRate >= minSuccessRate;
+  }
+}
+
+/// Parsed metadata and host location of a mounted `SKILL.md` package ([D-219], [D-806]).
 class SkillManifest {
   SkillManifest({
     required this.name,
@@ -15,6 +175,14 @@ class SkillManifest {
     required this.sourceRootPath,
     Set<CapRight> requiredCapabilities = const <CapRight>{},
     Map<String, dynamic> metadata = const <String, dynamic>{},
+    this.maturity = SkillMaturity.verified,
+    this.scope = SkillScope.project,
+    this.version = 1,
+    this.stats = const SkillTelemetryStats(),
+    this.snapshotContent,
+    this.snapshotSha256,
+    this.snapshotModifiedUtc,
+    this.snapshotByteLength,
   })  : requiredCapabilities = UnmodifiableSetView<CapRight>(
           Set<CapRight>.from(requiredCapabilities),
         ),
@@ -46,6 +214,30 @@ class SkillManifest {
   /// Plain unwrapped frontmatter metadata safe for JSON/Isolate transfer.
   final Map<String, dynamic> metadata;
 
+  /// Skill lifecycle maturity (manual skills without frontmatter default to `verified`).
+  final SkillMaturity maturity;
+
+  /// Discovery tier scope that supplied this skill.
+  final SkillScope scope;
+
+  /// Monotonic skill version number.
+  final int version;
+
+  /// Kernel-managed telemetry stats for maturity promotion and diagnostics.
+  final SkillTelemetryStats stats;
+
+  /// Snapshot of UTF-8 `SKILL.md` body captured at load time for Run-local consistency ([D-806]).
+  final String? snapshotContent;
+
+  /// 64-char hex SHA-256 of [snapshotContent] captured at load time.
+  final String? snapshotSha256;
+
+  /// Last modified UTC timestamp captured at load time.
+  final DateTime? snapshotModifiedUtc;
+
+  /// UTF-8 byte length captured at load time.
+  final int? snapshotByteLength;
+
   /// Returns a compact summary map suitable for `sys_skill_list` responses.
   Map<String, dynamic> toSummaryJson() {
     final sortedCaps = requiredCapabilities.map((r) => r.name).toList()..sort();
@@ -54,6 +246,11 @@ class SkillManifest {
       'description': description,
       'virtualPath': virtualPath,
       'requiredCapabilities': sortedCaps,
+      'maturity': maturity.wireValue,
+      'scope': scope.wireValue,
+      'version': version,
+      'stats': stats.toJson(),
+      if (snapshotSha256 != null) 'snapshotSha256': snapshotSha256,
     };
   }
 }
@@ -230,4 +427,20 @@ class SkillRegistry {
         .where((skill) => isAccessibleBy(cspace, namespace, skill))
         .toList(growable: false);
   }
+
+  /// Returns a new [SkillRegistry] overlaying a live-learned or updated [skill]
+  /// without mutating existing manifests or Segment 0 snapshots ([D-806], [D-811]).
+  SkillRegistry withLiveLearnedSkill(SkillManifest skill) {
+    final updated = Map<String, SkillManifest>.from(_skillsByLowerName);
+    updated[skill.name.toLowerCase()] = skill;
+    return SkillRegistry._fromMap(
+      Map<String, SkillManifest>.unmodifiable(updated),
+      _skipped,
+    );
+  }
+
+  const SkillRegistry._fromMap(
+    this._skillsByLowerName,
+    this._skipped,
+  );
 }

@@ -2,6 +2,7 @@ import 'approval_gate.dart';
 import 'audit_logger.dart';
 import 'cancellation.dart';
 import 'capability.dart';
+import 'execution_priority.dart';
 import 'io_payload_capper.dart';
 import 'pcb.dart';
 import 'syscall_error.dart';
@@ -26,19 +27,21 @@ typedef JjProcessAuditInfoProvider = Future<JjAuditInfo> Function(
   ProcessControlBlock? pcb,
 );
 
-/// Caller context passed to [SyscallGate.invoke] ([D-002], [D-005]).
+/// Caller context passed to [SyscallGate.invoke] ([D-002], [D-005], [D-816]).
 class SyscallContext {
   const SyscallContext({
     required this.pid,
     required this.capHandle,
     required this.sessionId,
     this.cancelToken,
+    this.executionPriority,
   });
 
   final Pid pid;
   final CapHandle capHandle;
   final String sessionId;
   final CancellationToken? cancelToken;
+  final ExecutionPriority? executionPriority;
 }
 
 /// Syscall invocation payload ([D-002]).
@@ -67,6 +70,10 @@ class SyscallExecutionContext {
   final ProcessControlBlock pcb;
   final String syscallName;
   final Map<String, dynamic> args;
+
+  /// Effective scheduling priority (explicit [SyscallContext.executionPriority] overrides [ProcessControlBlock.executionPriority]).
+  ExecutionPriority get effectivePriority =>
+      context.executionPriority ?? pcb.executionPriority;
 }
 
 typedef SyscallArgValidator = SyscallError? Function(Map<String, dynamic> args);
@@ -192,6 +199,21 @@ class SyscallGate {
 
   SyscallDefinition? _builtinRequestApprovalDefinition;
   int _seqCounter = 0;
+
+  /// Current monotonically increasing syscall sequence counter ([D-817]).
+  int get seqCounter => _seqCounter;
+
+  /// Restores the syscall sequence counter after persistent Suspend / Resume ([D-817]).
+  void restoreSeqCounter(int value) {
+    if (value < 0) {
+      throw ArgumentError.value(
+        value,
+        'value',
+        'SyscallGate.seqCounter must be non-negative.',
+      );
+    }
+    _seqCounter = value;
+  }
 
   void _registerBuiltinRequestApprovalSyscall() {
     final def = SyscallDefinition(
