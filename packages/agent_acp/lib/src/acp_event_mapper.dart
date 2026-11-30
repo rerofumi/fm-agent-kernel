@@ -5,6 +5,25 @@ import 'package:agent_runtime/agent_runtime.dart';
 
 import 'json_rpc_peer.dart';
 
+/// Actor identity metadata attached to `session/update._meta["fm_agent_os/actor"]` ([D-914]).
+class AcpActorDescriptor {
+  const AcpActorDescriptor({
+    required this.personaId,
+    required this.contextId,
+    required this.runPhase,
+  });
+
+  final String personaId;
+  final String contextId;
+  final String runPhase;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'personaId': personaId,
+        'contextId': contextId,
+        'runPhase': runPhase,
+      };
+}
+
 /// Stage 3/6 [SyscallHook] capturing syscall arguments and results for [AcpEventMapper] ([D-019]).
 class AcpSyscallObserverHook extends BaseSyscallHook {
   AcpSyscallObserverHook(this._mapper);
@@ -47,11 +66,19 @@ class AcpEventMapper {
     required JjTxContext jjContext,
     SecretRedactor? redactor,
     int contextWindowSize = 32768,
+    AcpActorDescriptor? actor,
+    this.actorProvider,
   })  : _peer = peer,
         _namespace = namespace,
         _jjContext = jjContext,
         _redactor = redactor ?? SecretRedactor(),
-        _contextWindowSize = contextWindowSize;
+        _contextWindowSize = contextWindowSize,
+        _actor = actor ??
+            AcpActorDescriptor(
+              personaId: 'mode_a',
+              contextId: 'session:$sessionId',
+              runPhase: 'task',
+            );
 
   final String sessionId;
   final JsonRpcPeer _peer;
@@ -59,6 +86,18 @@ class AcpEventMapper {
   final JjTxContext _jjContext;
   final SecretRedactor _redactor;
   int _contextWindowSize;
+  AcpActorDescriptor _actor;
+
+  /// Optional live actor descriptor provider (reflects dynamic `runPhase` transitions e.g. bootstrap -> task; [D-914]).
+  AcpActorDescriptor Function()? actorProvider;
+
+  /// Current actor descriptor injected into `session/update._meta["fm_agent_os/actor"]` ([D-914]).
+  AcpActorDescriptor get currentActor => actorProvider?.call() ?? _actor;
+
+  /// Updates the static fallback actor descriptor when [actorProvider] is not set.
+  void updateActor(AcpActorDescriptor actor) {
+    _actor = actor;
+  }
 
   /// Current effective context window size reflected in ACP `usage_update.size` ([D-209]).
   int get contextWindowSize => _contextWindowSize;
@@ -322,9 +361,14 @@ class AcpEventMapper {
       'sys_skill_propose_shared' ||
       'sys_memory_journal_append' ||
       'sys_memory_consolidate' ||
-      'sys_persona_bootstrap_commit' =>
+      'sys_persona_bootstrap_commit' ||
+      'sys_dispatch_card' ||
+      'sys_board_transition' =>
         'edit',
-      'sys_request_input' || 'sys_report_blocked' => 'think',
+      'sys_request_input' ||
+      'sys_report_blocked' ||
+      'sys_ask_persona' =>
+        'think',
       'sys_exec' || 'sys_kill' => 'execute',
       _ => 'other',
     };
@@ -433,6 +477,12 @@ class AcpEventMapper {
         return 'Request user input';
       case 'sys_report_blocked':
         return 'Report blocked (${args['blockerType'] ?? 'blocked'})';
+      case 'sys_ask_persona':
+        return 'Consult @${args['personaId'] ?? ''}';
+      case 'sys_dispatch_card':
+        return 'Dispatch card: ${args['title'] ?? ''}';
+      case 'sys_board_transition':
+        return 'Board ${args['cardId'] ?? ''} -> ${args['toState'] ?? ''}';
       default:
         return toolName;
     }
@@ -623,9 +673,17 @@ class AcpEventMapper {
   }
 
   void _sendUpdate(Map<String, dynamic> update) {
+    final payload = Map<String, dynamic>.from(update);
+    final rawMeta = payload['_meta'];
+    final mergedMeta = rawMeta is Map
+        ? Map<String, dynamic>.from(rawMeta)
+        : <String, dynamic>{};
+    mergedMeta['fm_agent_os/actor'] = currentActor.toJson();
+    payload['_meta'] = mergedMeta;
+
     _peer.sendNotification('session/update', <String, dynamic>{
       'sessionId': sessionId,
-      'update': update,
+      'update': payload,
     });
   }
 

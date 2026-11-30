@@ -123,3 +123,15 @@ ACP 公式の Extensibility 仕様（`https://agentclientprotocol.com/protocol/v
   2. `await proc.stdin.close()` で EOF を通知し、デーモン自身のクリーン終了ループを終了させる。
   3. `await proc.exitCode.timeout(const Duration(seconds: 5))` で正常終了を待つ（タイムアウト時のみ `proc.kill(ProcessSignal.sigkill)`）。
   4. 最後に `await _peer.close(closeOutput: false)` で `stdin` 二重クローズを避けつつ読み取り購読とペンダータスクを閉じる。
+
+---
+
+## 5. マルチペルソナ・ワークベンチ拡張におけるルート純度維持（Phase 4 確定）
+
+- **対象版 / 確認日**: ACP v1 (`protocolVersion: 1`) / Dart SDK `3.14.1` / `2026-11-30`（`packages/agent_acp/lib/src/acp_server.dart`, `acp_event_mapper.dart`, `packages/agent_acp/test/acp_server_test.dart`）
+- **ストリーム通知へのアクター識別付与**:
+  - `session/update` の `params.update` ルート直下には標準キー（`allowedUpdateKeys` + `_meta`）以外を置けない（`acp_server_test.dart` が厳格検証）。
+  - 複数ペルソナ・カードセッションが並行稼働するワークベンチでは、`update['_meta']['fm_agent_os/actor'] = { personaId, contextId, runPhase }` として `_meta` 配下へ格納し、一般 ACP クライアントとの互換性を維持しつつ上位 UI（`acp_kanban_app` 等）がストリームを振り分けられるようにする。
+- **ワークベンチ系 `_fm_agent_os/*` 拡張メソッド・通知**:
+  - RPC: `persona_list`, `persona_inspect`, `board_list`, `board_create`, `board_transition`, `board_answer_input`, `growth_timeline`, `growth_revert`, `skill_promote_shared`（既存 `stack_*` / `context_*` / `reflect` / `skills_list` / `session_resume` 等と併用。非対応デーモンからの `-32601 Method not found` 時はモード A 互換の `stack_*` 経路へ透過フォールバック）。
+  - 通知: `_fm_agent_os/board_event`, `_fm_agent_os/team_event`, `_fm_agent_os/growth_event`, `_fm_agent_os/permission_cancelled`。

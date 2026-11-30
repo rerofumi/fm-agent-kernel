@@ -1,4 +1,4 @@
-/// Concrete I/O, VCS (jj), LLM, and Win32 Job Object drivers for FM Agent OS ([D-001], [D-022]).
+/// Concrete I/O, persistent board, VCS (jj), LLM, skill growth, and Win32 Job Object drivers for FM Agent OS ([D-001], [D-022], [D-901]).
 library;
 
 import 'package:agent_kernel/agent_kernel.dart';

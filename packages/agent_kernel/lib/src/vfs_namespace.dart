@@ -39,13 +39,14 @@ class VfsPathResolution {
   final String? skillName;
 }
 
-/// Private virtual filesystem namespace isolating agent I/O to `/workspace` and read-only `/skills` ([D-011], [D-003], [D-213], [D-219], [D-804]).
+/// Private virtual filesystem namespace isolating agent I/O to `/workspace` and read-only `/skills` ([D-011], [D-003], [D-213], [D-219], [D-804], [D-904]).
 class VfsNamespace {
   VfsNamespace({
     required String workspaceHostRoot,
     Iterable<String>? allowedWorkspaceSubpaths,
     Iterable<String> deniedSubpaths = const <String>[],
     Iterable<String> readOnlySubpaths = const <String>[],
+    Iterable<String> readOnlyExceptionSubpaths = const <String>[],
     this.skillsMount,
   })  : workspaceHostRoot = _canonicalizeRoot(workspaceHostRoot),
         allowedWorkspaceSubpaths = _normalizeSubpathListOrThrow(
@@ -61,6 +62,11 @@ class VfsNamespace {
               readOnlySubpaths,
               'readOnlySubpaths',
             ) ??
+            const <String>[],
+        readOnlyExceptionSubpaths = _normalizeSubpathPatternListOrThrow(
+              readOnlyExceptionSubpaths,
+              'readOnlyExceptionSubpaths',
+            ) ??
             const <String>[];
 
   /// Creates an isolated sterile namespace with neither `/workspace` nor `/skills` mounted ([D-211], [D-213], [D-218]).
@@ -69,6 +75,7 @@ class VfsNamespace {
         allowedWorkspaceSubpaths = null,
         deniedSubpaths = const <String>[],
         readOnlySubpaths = const <String>[],
+        readOnlyExceptionSubpaths = const <String>[],
         skillsMount = null;
 
   VfsNamespace._internal({
@@ -76,6 +83,7 @@ class VfsNamespace {
     required this.allowedWorkspaceSubpaths,
     required this.deniedSubpaths,
     required this.readOnlySubpaths,
+    required this.readOnlyExceptionSubpaths,
     required this.skillsMount,
   });
 
@@ -96,6 +104,10 @@ class VfsNamespace {
   /// Normalized `/workspace/...` subpaths permitted for reads but denied for writes ([D-804]).
   final List<String> readOnlySubpaths;
 
+  /// Normalized `/workspace/...` subpath patterns (supporting single-segment `*`)
+  /// exempted from [readOnlySubpaths] write restrictions, e.g. `/workspace/board/cards/*/artifacts` ([D-904]).
+  final List<String> readOnlyExceptionSubpaths;
+
   /// Optional read-only `/skills` mount backed by a [SkillRegistry] ([D-219]).
   ///
   /// Always `null` in sterile namespaces such as `WebResearcher` (`VfsNamespace.empty()`).
@@ -107,18 +119,19 @@ class VfsNamespace {
   /// Whether `/skills` is mounted in this namespace ([D-219]).
   bool get isSkillsMounted => skillsMount != null;
 
-  /// Returns a copy of this namespace with [skillsMount] replaced while preserving all ACLs ([D-804]).
+  /// Returns a copy of this namespace with [skillsMount] replaced while preserving all ACLs ([D-804], [D-904]).
   VfsNamespace withSkillsMount(SkillRegistry? skills) {
     return VfsNamespace._internal(
       workspaceHostRoot: workspaceHostRoot,
       allowedWorkspaceSubpaths: allowedWorkspaceSubpaths,
       deniedSubpaths: deniedSubpaths,
       readOnlySubpaths: readOnlySubpaths,
+      readOnlyExceptionSubpaths: readOnlyExceptionSubpaths,
       skillsMount: skills,
     );
   }
 
-  /// Returns a copy of this namespace bound to [workspaceHostRoot] while preserving all ACLs ([D-804]).
+  /// Returns a copy of this namespace bound to [workspaceHostRoot] while preserving all ACLs ([D-804], [D-904]).
   VfsNamespace withWorkspaceHostRoot(
     String workspaceHostRoot, {
     SkillRegistry? skillsMount,
@@ -128,6 +141,7 @@ class VfsNamespace {
       allowedWorkspaceSubpaths: allowedWorkspaceSubpaths,
       deniedSubpaths: deniedSubpaths,
       readOnlySubpaths: readOnlySubpaths,
+      readOnlyExceptionSubpaths: readOnlyExceptionSubpaths,
       skillsMount: skillsMount ?? this.skillsMount,
     );
   }
@@ -206,7 +220,8 @@ class VfsNamespace {
     return _isPathWithinSubpaths(normalized, deniedSubpaths);
   }
 
-  /// Returns true if a normalized [virtualPath] lies within [readOnlySubpaths] ([D-804]).
+  /// Returns true if a normalized [virtualPath] lies within [readOnlySubpaths]
+  /// and is not exempted by [readOnlyExceptionSubpaths] ([D-804], [D-904]).
   bool isReadOnlyVirtualPath(String virtualPath) {
     if (readOnlySubpaths.isEmpty) {
       return false;
@@ -215,7 +230,8 @@ class VfsNamespace {
     if (normalized == null) {
       return false;
     }
-    return _isPathWithinSubpaths(normalized, readOnlySubpaths);
+    return _isPathWithinSubpaths(normalized, readOnlySubpaths) &&
+        !_isPathWithinPatterns(normalized, readOnlyExceptionSubpaths);
   }
 
   /// Returns true if a directory entry at [virtualPath] must be auto-skipped during parent scans (`sys_glob` / `sys_grep`).
@@ -353,9 +369,11 @@ class VfsNamespace {
     return '$virtualRoot/$posixRel';
   }
 
-  /// Derives a child [VfsNamespace] enforcing monotonic subpath attenuation and ACL inheritance ([D-213], [D-804]).
+  /// Derives a child [VfsNamespace] enforcing monotonic subpath attenuation and ACL inheritance ([D-213], [D-804], [D-904]).
   ///
   /// - [deniedSubpaths] and [readOnlySubpaths] grow monotonically (union with parent) and can never be relaxed.
+  /// - [readOnlyExceptionSubpaths] inherits parent's exceptions by default or can only be narrowed to a subset;
+  ///   attempting to widen or introduce new exceptions returns `EPERM: SUBPATH_ATTENUATION_VIOLATION`.
   /// - When this parent has [allowedWorkspaceSubpaths], every requested child subpath
   ///   must lie within at least one parent subpath; otherwise returns
   ///   `EPERM: SUBPATH_ATTENUATION_VIOLATION`.
@@ -365,6 +383,7 @@ class VfsNamespace {
     Iterable<String>? allowedSubpaths,
     Iterable<String>? additionalDeniedSubpaths,
     Iterable<String>? additionalReadOnlySubpaths,
+    Iterable<String>? readOnlyExceptionSubpaths,
     bool inheritSkillsMount = true,
   }) {
     final childSkills = inheritSkillsMount ? skillsMount : null;
@@ -387,11 +406,49 @@ class VfsNamespace {
     final mergedDenied = mergedDeniedResult.value!;
     final mergedReadOnly = mergedReadOnlyResult.value!;
 
+    final List<String> childReadOnlyExceptions;
+    if (readOnlyExceptionSubpaths == null) {
+      childReadOnlyExceptions = this.readOnlyExceptionSubpaths;
+    } else {
+      final narrowed = <String>[];
+      for (final raw in readOnlyExceptionSubpaths) {
+        final normRes = _normalizeVirtualSubpathPattern(raw);
+        if (!normRes.ok) {
+          return SyscallResult<VfsNamespace>.failure(normRes.error!);
+        }
+        final candidate = normRes.value!;
+        if (!_isPatternCoveredByAny(
+          candidate,
+          this.readOnlyExceptionSubpaths,
+        )) {
+          return SyscallResult<VfsNamespace>.failure(
+            SyscallError(
+              code: SyscallErrorCode.eperm,
+              reason: 'SUBPATH_ATTENUATION_VIOLATION',
+              message:
+                  'Requested child readOnlyExceptionSubpath "$raw" ($candidate) widens parent readOnlyExceptionSubpaths (${this.readOnlyExceptionSubpaths.join(', ')}).',
+              recoverable: false,
+              details: <String, dynamic>{
+                'requestedExceptionSubpath': candidate,
+                'parentReadOnlyExceptionSubpaths':
+                    this.readOnlyExceptionSubpaths,
+              },
+            ),
+          );
+        }
+        if (!narrowed.contains(candidate)) {
+          narrowed.add(candidate);
+        }
+      }
+      childReadOnlyExceptions = List<String>.unmodifiable(narrowed);
+    }
+
     if (root == null) {
       if (allowedSubpaths == null || allowedSubpaths.isEmpty) {
         if (childSkills == null &&
             mergedDenied.isEmpty &&
-            mergedReadOnly.isEmpty) {
+            mergedReadOnly.isEmpty &&
+            childReadOnlyExceptions.isEmpty) {
           return const SyscallResult<VfsNamespace>.success(VfsNamespace.empty());
         }
         return SyscallResult<VfsNamespace>.success(
@@ -400,6 +457,7 @@ class VfsNamespace {
             allowedWorkspaceSubpaths: null,
             deniedSubpaths: mergedDenied,
             readOnlySubpaths: mergedReadOnly,
+            readOnlyExceptionSubpaths: childReadOnlyExceptions,
             skillsMount: childSkills,
           ),
         );
@@ -422,6 +480,7 @@ class VfsNamespace {
           allowedWorkspaceSubpaths: allowedWorkspaceSubpaths,
           deniedSubpaths: mergedDenied,
           readOnlySubpaths: mergedReadOnly,
+          readOnlyExceptionSubpaths: childReadOnlyExceptions,
           skillsMount: childSkills,
         ),
       );
@@ -473,6 +532,7 @@ class VfsNamespace {
         allowedWorkspaceSubpaths: List<String>.unmodifiable(normalized),
         deniedSubpaths: mergedDenied,
         readOnlySubpaths: mergedReadOnly,
+        readOnlyExceptionSubpaths: childReadOnlyExceptions,
         skillsMount: childSkills,
       ),
     );
@@ -678,7 +738,8 @@ class VfsNamespace {
     }
 
     final isReadOnlySubpath = readOnlySubpaths.isNotEmpty &&
-        _isPathWithinSubpaths(virtualPath, readOnlySubpaths);
+        _isPathWithinSubpaths(virtualPath, readOnlySubpaths) &&
+        !_isPathWithinPatterns(virtualPath, readOnlyExceptionSubpaths);
     if (isReadOnlySubpath && forWrite) {
       return SyscallResult<VfsPathResolution>.failure(
         SyscallError(
@@ -1023,6 +1084,10 @@ class VfsNamespace {
               _isPathWithinSubpaths(
                 effectiveResolvedVirtual,
                 readOnlySubpaths,
+              ) &&
+              !_isPathWithinPatterns(
+                effectiveResolvedVirtual,
+                readOnlyExceptionSubpaths,
               );
           if (forWrite && resolvedIsReadOnly) {
             return (
@@ -1091,6 +1156,237 @@ class VfsNamespace {
       }
     }
     return List<String>.unmodifiable(normalized);
+  }
+
+  static List<String>? _normalizeSubpathPatternListOrThrow(
+    Iterable<String>? rawList,
+    String paramName,
+  ) {
+    if (rawList == null) {
+      return null;
+    }
+    final normalized = <String>[];
+    for (final raw in rawList) {
+      final res = _normalizeVirtualSubpathPattern(raw);
+      if (!res.ok) {
+        throw ArgumentError.value(
+          raw,
+          paramName,
+          res.error!.message,
+        );
+      }
+      if (!normalized.contains(res.value!)) {
+        normalized.add(res.value!);
+      }
+    }
+    return List<String>.unmodifiable(normalized);
+  }
+
+  static SyscallResult<String> _normalizeVirtualSubpathPattern(String raw) {
+    if (raw.contains('\x00')) {
+      return const SyscallResult<String>.failure(
+        SyscallError(
+          code: SyscallErrorCode.eperm,
+          reason: 'SUBPATH_ATTENUATION_VIOLATION',
+          message: 'Subpath pattern contains NUL byte.',
+          recoverable: false,
+        ),
+      );
+    }
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) {
+      return const SyscallResult<String>.failure(
+        SyscallError(
+          code: SyscallErrorCode.eperm,
+          reason: 'SUBPATH_ATTENUATION_VIOLATION',
+          message: 'Subpath pattern must not be empty.',
+          recoverable: false,
+        ),
+      );
+    }
+    if (trimmed.startsWith(r'\\') ||
+        trimmed.startsWith('//') ||
+        _drivePrefixPattern.hasMatch(trimmed)) {
+      return SyscallResult<String>.failure(
+        SyscallError(
+          code: SyscallErrorCode.eperm,
+          reason: 'SUBPATH_ATTENUATION_VIOLATION',
+          message:
+              'Subpath pattern "$raw" must be a virtual path under /workspace.',
+          recoverable: false,
+        ),
+      );
+    }
+
+    final forward = trimmed.replaceAll('\\', '/');
+    String relativePart;
+    if (forward.startsWith('/')) {
+      if (forward == virtualRoot || forward == '$virtualRoot/') {
+        relativePart = '';
+      } else if (forward.startsWith('$virtualRoot/')) {
+        relativePart = forward.substring(virtualRoot.length + 1);
+      } else {
+        return SyscallResult<String>.failure(
+          SyscallError(
+            code: SyscallErrorCode.eperm,
+            reason: 'SUBPATH_ATTENUATION_VIOLATION',
+            message: 'Subpath pattern "$raw" is outside /workspace.',
+            recoverable: false,
+          ),
+        );
+      }
+    } else {
+      relativePart = forward;
+    }
+
+    final stack = <String>[];
+    for (final segment in relativePart.split('/')) {
+      if (segment.isEmpty || segment == '.') {
+        continue;
+      }
+      if (segment == '..') {
+        return SyscallResult<String>.failure(
+          SyscallError(
+            code: SyscallErrorCode.eperm,
+            reason: 'SUBPATH_ATTENUATION_VIOLATION',
+            message: 'Subpath pattern "$raw" must not contain ".." segments.',
+            recoverable: false,
+          ),
+        );
+      }
+      if (segment.contains('*') && segment != '*') {
+        return SyscallResult<String>.failure(
+          SyscallError(
+            code: SyscallErrorCode.eperm,
+            reason: 'SUBPATH_ATTENUATION_VIOLATION',
+            message:
+                'Subpath pattern "$raw" only supports single-segment "*" wildcards.',
+            recoverable: false,
+          ),
+        );
+      }
+      stack.add(segment);
+    }
+
+    if (stack.isEmpty) {
+      return SyscallResult<String>.failure(
+        SyscallError(
+          code: SyscallErrorCode.eperm,
+          reason: 'SUBPATH_ATTENUATION_VIOLATION',
+          message:
+              'Subpath pattern "$raw" must target a specific subpath inside /workspace.',
+          recoverable: false,
+        ),
+      );
+    }
+
+    if (hasProtectedSegment(stack)) {
+      return SyscallResult<String>.failure(
+        SyscallError(
+          code: SyscallErrorCode.eperm,
+          reason: 'SUBPATH_ATTENUATION_VIOLATION',
+          message:
+              'Subpath pattern "$raw" targets a protected internal path.',
+          recoverable: false,
+        ),
+      );
+    }
+
+    return SyscallResult<String>.success('$virtualRoot/${stack.join('/')}');
+  }
+
+  static List<String> _extractVirtualSegments(String normalizedVirtualPath) {
+    if (normalizedVirtualPath == virtualRoot ||
+        normalizedVirtualPath == '$virtualRoot/') {
+      return const <String>[];
+    }
+    final rel = normalizedVirtualPath.startsWith('$virtualRoot/')
+        ? normalizedVirtualPath.substring(virtualRoot.length + 1)
+        : normalizedVirtualPath;
+    return rel.split('/').where((s) => s.isNotEmpty).toList(growable: false);
+  }
+
+  static bool _matchesSubpathPattern(String virtualPath, String pattern) {
+    final vSegs = _extractVirtualSegments(virtualPath);
+    final pSegs = _extractVirtualSegments(pattern);
+    if (pSegs.isEmpty) {
+      return true;
+    }
+    if (vSegs.length < pSegs.length) {
+      return false;
+    }
+    for (var i = 0; i < pSegs.length; i++) {
+      final pSeg = pSegs[i];
+      final vSeg = vSegs[i];
+      if (pSeg == '*') {
+        if (vSeg.isEmpty || vSeg == '.' || vSeg == '..') {
+          return false;
+        }
+        continue;
+      }
+      final match = Platform.isWindows
+          ? vSeg.toLowerCase() == pSeg.toLowerCase()
+          : vSeg == pSeg;
+      if (!match) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static bool _isPathWithinPatterns(
+    String virtualPath,
+    List<String> patterns,
+  ) {
+    if (patterns.isEmpty) {
+      return false;
+    }
+    for (final pattern in patterns) {
+      if (_matchesSubpathPattern(virtualPath, pattern)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static bool _isPatternCoveredByAny(
+    String childPattern,
+    List<String> parentPatterns,
+  ) {
+    final cSegs = _extractVirtualSegments(childPattern);
+    for (final parent in parentPatterns) {
+      final pSegs = _extractVirtualSegments(parent);
+      if (cSegs.length < pSegs.length) {
+        continue;
+      }
+      var covered = true;
+      for (var i = 0; i < pSegs.length; i++) {
+        final pSeg = pSegs[i];
+        final cSeg = cSegs[i];
+        if (pSeg == '*') {
+          if (cSeg.isEmpty || cSeg == '.' || cSeg == '..') {
+            covered = false;
+            break;
+          }
+          continue;
+        }
+        if (cSeg == '*') {
+          covered = false;
+          break;
+        }
+        final match = Platform.isWindows
+            ? cSeg.toLowerCase() == pSeg.toLowerCase()
+            : cSeg == pSeg;
+        if (!match) {
+          covered = false;
+          break;
+        }
+      }
+      if (covered) {
+        return true;
+      }
+    }
+    return false;
   }
 
   static SyscallResult<String> _normalizeVirtualSubpath(String raw) {

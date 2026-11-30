@@ -24,7 +24,12 @@ enum StackedTaskState {
         return value;
       }
     }
-    return null;
+    return switch (normalized) {
+      'backlog' || 'ready' => StackedTaskState.todo,
+      'in_progress' => StackedTaskState.running,
+      'needs_input' || 'blocked' => StackedTaskState.paused,
+      _ => null,
+    };
   }
 }
 
@@ -89,8 +94,51 @@ class StackedTaskNode {
 class StackedTaskRegistry {
   static final RegExp validTaskIdPattern = RegExp(r'^[a-zA-Z0-9_-]{1,48}$');
 
+  /// Returns `true` when [raw] conforms to [validTaskIdPattern].
+  static bool isValidTaskId(String raw) => validTaskIdPattern.hasMatch(raw);
+
   final Map<String, StackedTaskNode> _nodes = <String, StackedTaskNode>{};
   final Map<String, List<String>> _childrenByParent = <String, List<String>>{};
+
+  /// Clears all registered task nodes and parent-child edges.
+  void clear() {
+    _nodes.clear();
+    _childrenByParent.clear();
+  }
+
+  /// Registers [node] if absent, or updates mutable metadata in-place if already registered
+  /// with the same `parentTaskId` ([D-905]).
+  SyscallResult<StackedTaskNode> upsert(StackedTaskNode node) {
+    final existing = _nodes[node.taskId];
+    if (existing == null) {
+      return register(node);
+    }
+    if (existing.parentTaskId != node.parentTaskId) {
+      return SyscallResult<StackedTaskNode>.failure(
+        SyscallError(
+          code: SyscallErrorCode.econflict,
+          reason: 'TASK_PARENT_IMMUTABLE',
+          message:
+              'Cannot change parentTaskId of "${node.taskId}" from "${existing.parentTaskId}" to "${node.parentTaskId}".',
+          recoverable: true,
+        ),
+      );
+    }
+    existing.title = node.title;
+    existing.description = node.description;
+    existing.baseChangeId = node.baseChangeId;
+    existing.workingChangeId = node.workingChangeId;
+    existing.commitId = node.commitId;
+    existing.assignedModel = node.assignedModel;
+    if (node.activePid != null) {
+      existing.activePid = node.activePid;
+    }
+    existing.state = node.state;
+    existing.hasConflicts = node.hasConflicts;
+    existing.conflictedFiles = List<String>.from(node.conflictedFiles);
+    existing.lastSyncedOpId = node.lastSyncedOpId;
+    return SyscallResult<StackedTaskNode>.success(existing);
+  }
 
   /// Read-only view of all registered task nodes keyed by `taskId`.
   UnmodifiableMapView<String, StackedTaskNode> get nodes =>

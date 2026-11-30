@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
@@ -70,6 +71,7 @@ class AcpServerConfig {
     this.retrospectiveExecutor,
     this.providerExecutionQueue,
     this.repoLockRegistry,
+    this.boardCoordinatorRegistry,
   });
 
   final String? startupModel;
@@ -136,6 +138,9 @@ class AcpServerConfig {
 
   /// Optional shared [JjRepositoryLockRegistry] (defaults to a single daemon-wide instance, [D-813]).
   final JjRepositoryLockRegistry? repoLockRegistry;
+
+  /// Optional shared [BoardCoordinatorRegistry] (defaults to a single daemon-wide instance, [D-905]).
+  final BoardCoordinatorRegistry? boardCoordinatorRegistry;
 }
 
 /// ACP v1 JSON-RPC 2.0 `stdio` server hosting `KernelBootstrap` sessions ([D-018]..[D-020], [D-801]..[D-818]).
@@ -214,8 +219,17 @@ class AcpServer {
       sessionIdleEvictThreshold: config.sessionIdleEvictThreshold,
       snapshotIdleReloadThreshold: config.snapshotIdleReloadThreshold,
       bootstrapFactory: _createManagedBootstrap,
+      defaultCustomizeConfig: _defaultCustomizeBootstrapConfig,
+      onSessionMaterialized: _onSessionMaterialized,
       jjExecutable: config.jjExecutable,
     );
+
+    boardRegistry = config.boardCoordinatorRegistry ??
+        BoardCoordinatorRegistry(
+          repoLockRegistry: repoLockRegistry,
+          jjExecutable: config.jjExecutable,
+          clock: config.clock,
+        );
 
     if (config.defaultAgentHomeDir != null &&
         config.defaultAgentHomeDir!.trim().isNotEmpty) {
@@ -280,9 +294,16 @@ class AcpServer {
   /// Daemon-wide [ActorSessionManager] managing concurrent `SessionKey` sessions ([D-815]).
   late final ActorSessionManager actorManager;
 
+  /// Daemon-wide [BoardCoordinatorRegistry] sharing persistent Kanban boards across sessions ([D-905]).
+  late final BoardCoordinatorRegistry boardRegistry;
+
   final Map<String, _AcpSession> _sessions = <String, _AcpSession>{};
   final Map<String, _AcpEventBinding> _pendingBindingsBySessionId =
       <String, _AcpEventBinding>{};
+  final Map<String, _AcpEventBinding> _materializedBindingsBySessionId =
+      <String, _AcpEventBinding>{};
+  final Map<BoardCoordinator, StreamSubscription<BoardEvent>> _boardEventSubs =
+      <BoardCoordinator, StreamSubscription<BoardEvent>>{};
   final Set<String> _knownAgentHomeDirs = <String>{};
   bool _disposed = false;
 
@@ -298,7 +319,7 @@ class AcpServer {
   }
 
   /// Cancels active turns, cleanly stops background jobs (`TA-03`), persists & disposes
-  /// all actor sessions, and flushes audit logs.
+  /// all actor sessions, and flushes audit logs without deleting persisted card workspaces ([D-905]).
   Future<void> dispose() async {
     if (_disposed) {
       return;
@@ -306,6 +327,12 @@ class AcpServer {
     _disposed = true;
     cancelActiveTurns('AcpServer.dispose');
     await jobScheduler.dispose();
+    final boardSubs = _boardEventSubs.values.toList(growable: false);
+    _boardEventSubs.clear();
+    for (final sub in boardSubs) {
+      await sub.cancel();
+    }
+    await boardRegistry.disposeAll();
     final sessions = _sessions.values.toList(growable: false);
     _sessions.clear();
     for (final session in sessions) {
@@ -317,16 +344,109 @@ class AcpServer {
     }
   }
 
+  void _emitBoardEventNotification(BoardEvent event) {
+    if (_disposed) {
+      return;
+    }
+    _peer.sendNotification('_fm_agent_os/board_event', event.toJson());
+  }
+
+  void _emitTeamEventNotification(TeamEvent event) {
+    if (_disposed) {
+      return;
+    }
+    _peer.sendNotification('_fm_agent_os/team_event', event.toJson());
+  }
+
+  BoardCoordinator _getOrCreateBoardCoordinator({
+    String? agentHomeDir,
+    required String targetWorkspaceDir,
+  }) {
+    final normalizedHome =
+        (agentHomeDir != null && agentHomeDir.trim().isNotEmpty)
+            ? p.normalize(p.absolute(agentHomeDir.trim()))
+            : null;
+    final effectiveTarget = normalizedHome != null
+        ? p.normalize(p.absolute(targetWorkspaceDir))
+        : _inferMainRepoRoot(targetWorkspaceDir);
+    if (normalizedHome != null) {
+      _knownAgentHomeDirs.add(normalizedHome);
+    }
+    final coordinator = boardRegistry.getOrCreate(
+      agentHomeDir: normalizedHome,
+      targetWorkspaceDir: effectiveTarget,
+      actorSessionManager: actorManager,
+      jobScheduler: jobScheduler,
+      onTeamEvent: _emitTeamEventNotification,
+    );
+    _boardEventSubs.putIfAbsent(
+      coordinator,
+      () => coordinator.events.listen(_emitBoardEventNotification),
+    );
+    return coordinator;
+  }
+
+  KernelBootstrapConfig _defaultCustomizeBootstrapConfig(
+    KernelBootstrapConfig base,
+  ) {
+    final binding = base.sessionId != null
+        ? _pendingBindingsBySessionId.putIfAbsent(
+            base.sessionId!,
+            _AcpEventBinding.new,
+          )
+        : _AcpEventBinding();
+    final effectivePolicy = base.modelPolicy ?? _resolvePolicyForConfig(base);
+    final coordinator = base.boardCoordinator ??
+        _getOrCreateBoardCoordinator(
+          agentHomeDir: base.agentHomeDir,
+          targetWorkspaceDir: base.workspaceHostRoot,
+        );
+    return _customizeBootstrapConfig(
+      base: base,
+      effectivePolicy: effectivePolicy,
+      effectiveMaxContextTokens:
+          base.maxContextTokens ?? config.maxContextTokens,
+      mergedMcpServers:
+          base.mcpServers.isNotEmpty ? base.mcpServers : config.mcpServers,
+      boardCoordinator: coordinator,
+      stackedTaskManager:
+          base.stackedTaskManager ?? coordinator.stackedTaskManager,
+      binding: binding,
+    );
+  }
+
+  void _onSessionMaterialized(
+    ManagedActorSession managed, {
+    required bool restored,
+  }) {
+    final binding =
+        _materializedBindingsBySessionId.remove(managed.sessionId) ??
+            _pendingBindingsBySessionId.remove(managed.sessionId) ??
+            _AcpEventBinding();
+    _ensureAcpSession(
+      managed,
+      binding: binding,
+      modelPolicy: managed.bootstrap.modelPolicy,
+    );
+  }
+
   KernelBootstrap _createManagedBootstrap(KernelBootstrapConfig cfg) {
     final bootstrap = config.bootstrapFactory != null
         ? config.bootstrapFactory!(cfg)
         : KernelBootstrap.create(cfg);
+
+    if (bootstrap.stackedTaskManager != null &&
+        bootstrap.jjDriver.stackedTaskRegistry == null) {
+      bootstrap.jjDriver.stackedTaskRegistry =
+          bootstrap.stackedTaskManager!.registry;
+    }
 
     final binding = _pendingBindingsBySessionId.remove(bootstrap.sessionId) ??
         (cfg.sessionId != null
             ? _pendingBindingsBySessionId.remove(cfg.sessionId!)
             : null);
     if (binding != null) {
+      final roots = bootstrap.executionRoots;
       final mapper = AcpEventMapper(
         sessionId: bootstrap.sessionId,
         peer: _peer,
@@ -336,11 +456,17 @@ class AcpServer {
         contextWindowSize: cfg.maxContextTokens ??
             bootstrap.pcb.quota.maxTotalTokens ??
             32768,
+        actor: AcpActorDescriptor(
+          personaId: roots.isBotMode ? (roots.personaId ?? 'default') : 'mode_a',
+          contextId: 'session:${bootstrap.sessionId}',
+          runPhase: bootstrap.runPhase.wireValue,
+        ),
       );
       binding.mapper = mapper;
       bootstrap.approvalGate.onGrantConsumed = mapper.recordGrantConsumed;
       binding.eventSubscription =
           bootstrap.processRunner.events.listen(mapper.onAgentLoopEvent);
+      _materializedBindingsBySessionId[bootstrap.sessionId] = binding;
     }
     return bootstrap;
   }
@@ -371,6 +497,14 @@ class AcpServer {
       '_fm_agent_os/reflect' => _onReflect(params),
       '_fm_agent_os/skills_list' => _onSkillsList(params),
       '_fm_agent_os/growth_timeline' => _onGrowthTimeline(params),
+      '_fm_agent_os/growth_revert' => _onGrowthRevert(params),
+      '_fm_agent_os/skill_promote_shared' => _onSkillPromoteShared(params),
+      '_fm_agent_os/persona_list' => _onPersonaList(params),
+      '_fm_agent_os/persona_inspect' => _onPersonaInspect(params),
+      '_fm_agent_os/board_list' => _onBoardList(params),
+      '_fm_agent_os/board_create' => _onBoardCreate(params),
+      '_fm_agent_os/board_transition' => _onBoardTransition(params),
+      '_fm_agent_os/board_answer_input' => _onBoardAnswerInput(params),
       '_fm_agent_os/session_resume' => _onSessionResume(params),
       _ => throw JsonRpcException(
           JsonRpcErrorCodes.methodNotFound,
@@ -716,24 +850,40 @@ class AcpServer {
     required int? effectiveMaxContextTokens,
     required List<McpServerSpec> mergedMcpServers,
     required _AcpEventBinding binding,
+    BoardCoordinator? boardCoordinator,
+    StackedTaskManager? stackedTaskManager,
   }) {
-    if (base.sessionId != null) {
-      _pendingBindingsBySessionId[base.sessionId!] = binding;
-    }
+    final effectiveBinding = base.sessionId != null
+        ? _pendingBindingsBySessionId.putIfAbsent(
+            base.sessionId!,
+            () => binding,
+          )
+        : binding;
 
-    final approvalHandler = AcpApprovalHandler(
-      peer: _peer,
-      activeToolCallIdProvider: () => binding.mapper?.activeToolCallId,
-      onDecision: (req, decision) =>
-          binding.mapper?.recordApprovalResolution(req, decision),
-    );
-    final observerHook = _DeferredAcpObserverHook(() => binding.mapper);
+    final approvalHandler = base.approvalHandler ??
+        AcpApprovalHandler(
+          peer: _peer,
+          activeToolCallIdProvider: () =>
+              effectiveBinding.mapper?.activeToolCallId,
+          onDecision: (req, decision) =>
+              effectiveBinding.mapper?.recordApprovalResolution(req, decision),
+        );
+    final hasObserverHook = base.hooks.any((h) => h is _DeferredAcpObserverHook);
+    final observerHook = _DeferredAcpObserverHook(() => effectiveBinding.mapper);
+    final mergedHooks = hasObserverHook
+        ? base.hooks
+        : <SyscallHook>[...base.hooks, observerHook];
+
     final effectiveMaxSyscalls =
         config.maxSyscallsPerTurn ?? max(256, config.maxStepsPerTurn * 8);
     final leadQuota = ResourceQuota(
       maxChildProcesses: ResourceQuota.stage2Default.maxChildProcesses,
       maxSyscallCountPerTurn: effectiveMaxSyscalls,
     );
+    final resolvedBoard = boardCoordinator ?? base.boardCoordinator;
+    final resolvedStackMgr = stackedTaskManager ??
+        base.stackedTaskManager ??
+        resolvedBoard?.stackedTaskManager;
 
     return KernelBootstrapConfig(
       workspaceHostRoot: base.workspaceHostRoot,
@@ -748,7 +898,7 @@ class AcpServer {
           base.startupFallbackModel ?? config.startupFallbackModel,
       systemInstruction: config.systemInstruction,
       approvalHandler: approvalHandler,
-      hooks: <SyscallHook>[...base.hooks, observerHook],
+      hooks: mergedHooks,
       localOllamaBaseUrl: config.localOllamaBaseUrl,
       ollamaCloudBaseUrl: config.ollamaCloudBaseUrl,
       openRouterBaseUrl: config.openRouterBaseUrl,
@@ -761,8 +911,13 @@ class AcpServer {
       quota: leadQuota,
       enableStage2Multiprocess: true,
       enableStage3Team: true,
+      enableStructuredStopSyscalls: base.enableStructuredStopSyscalls,
       maxContextTokens: effectiveMaxContextTokens,
       mcpServers: mergedMcpServers,
+      stackedTaskManager: resolvedStackMgr,
+      boardCoordinator: resolvedBoard,
+      onTeamEvent:
+          resolvedBoard == null ? (base.onTeamEvent ?? _emitTeamEventNotification) : null,
       maxStepsPerTurn: config.maxStepsPerTurn,
       jjExecutable: config.jjExecutable,
       skillsDirs: config.skillsDirs,
@@ -773,11 +928,11 @@ class AcpServer {
       contextReloadIdleThreshold: base.contextReloadIdleThreshold,
       onPagingReport: (report, {Pid pid = 1}) {
         if (pid == 1) {
-          binding.mapper?.recordPagingReport(report);
+          effectiveBinding.mapper?.recordPagingReport(report);
         }
       },
       onLlmStreamEvent: (sid, turnIndex, event) {
-        binding.mapper?.onLlmStreamEvent(sid, turnIndex, event, pid: 1);
+        effectiveBinding.mapper?.onLlmStreamEvent(sid, turnIndex, event, pid: 1);
       },
     );
   }
@@ -788,8 +943,18 @@ class AcpServer {
     List<AcpModelOption> initialCatalog = const <AcpModelOption>[],
     ModelPolicy? modelPolicy,
   }) {
+    AcpActorDescriptor buildLiveActor() => AcpActorDescriptor(
+          personaId: managed.sessionKey.personaId,
+          contextId: managed.sessionKey.contextId,
+          runPhase: managed.bootstrap.runPhase.wireValue,
+        );
+
     final existing = _sessions[managed.sessionId];
     if (existing != null && identical(existing.managed, managed)) {
+      existing.mapper.actorProvider = buildLiveActor;
+      if (initialCatalog.isNotEmpty) {
+        existing.mergeModelOptions(initialCatalog);
+      }
       return existing;
     }
 
@@ -804,7 +969,9 @@ class AcpServer {
           contextWindowSize: config.maxContextTokens ??
               bootstrap.pcb.quota.maxTotalTokens ??
               32768,
+          actorProvider: buildLiveActor,
         );
+    mapper.actorProvider = buildLiveActor;
     final eventSubscription = binding.eventSubscription ??
         bootstrap.processRunner.events.listen(mapper.onAgentLoopEvent);
     bootstrap.approvalGate.onGrantConsumed = mapper.recordGrantConsumed;
@@ -899,6 +1066,8 @@ class AcpServer {
 
     String? modelOverride;
     String? taskId;
+    String? explicitTargetPersonaId;
+    String? metaContextId;
     ExecutionPriority? explicitPriority;
     var executionMode = 'single';
     final rawMeta = params['_meta'];
@@ -974,11 +1143,113 @@ class AcpServer {
         }
         executionMode = rawExecMode;
       }
+
+      final rawTargetPersona = rawMeta['fm_agent_os/targetPersonaId'];
+      if (rawTargetPersona != null) {
+        if (rawTargetPersona is! String || rawTargetPersona.trim().isEmpty) {
+          throw const JsonRpcException(
+            JsonRpcErrorCodes.invalidParams,
+            'Invalid params: _meta["fm_agent_os/targetPersonaId"] must be a non-empty string.',
+          );
+        }
+        explicitTargetPersonaId = rawTargetPersona.trim();
+      }
+
+      final rawMetaContextId = rawMeta['fm_agent_os/contextId'];
+      if (rawMetaContextId != null) {
+        if (rawMetaContextId is! String || rawMetaContextId.trim().isEmpty) {
+          throw const JsonRpcException(
+            JsonRpcErrorCodes.invalidParams,
+            'Invalid params: _meta["fm_agent_os/contextId"] must be a non-empty string.',
+          );
+        }
+        metaContextId = rawMetaContextId.trim();
+      }
+    }
+
+    // Apply `@<personaId>` mention / explicit targetPersonaId routing for Bot Mode chat prompts ([D-910] §2.2).
+    var effectiveSession = session;
+    var effectiveUserInput = userInput;
+    if (taskId == null &&
+        !session.managed.isCardBoundSession &&
+        session.bootstrap.executionRoots.isBotMode &&
+        session.bootstrap.executionRoots.agentHomeDir != null &&
+        (explicitTargetPersonaId != null ||
+            session.bootstrap.runPhase != SessionRunPhase.bootstrap)) {
+      final routeRes = resolveChatTargetPersona(
+        userInput: userInput,
+        agentHomeDir: session.bootstrap.executionRoots.agentHomeDir,
+        targetPersonaId: explicitTargetPersonaId,
+        contextId: metaContextId ?? session.managed.sessionKey.contextId,
+      );
+      if (!routeRes.ok) {
+        _throwMappedSyscallError(
+          routeRes.error!,
+          redactor: session.bootstrap.redactor,
+        );
+      }
+      final route = routeRes.value!;
+      if (route.routedByMention ||
+          route.personaId.toLowerCase() !=
+              session.managed.sessionKey.personaId.toLowerCase()) {
+        if (route.personaId.toLowerCase() !=
+                session.managed.sessionKey.personaId.toLowerCase() ||
+            route.contextId != session.managed.sessionKey.contextId) {
+          final openRes = await actorManager.openOrRestoreSession(
+            cwd: session.bootstrap.executionRoots.targetWorkspaceDir,
+            agentHomeDir: session.bootstrap.executionRoots.agentHomeDir,
+            personaId: route.personaId,
+            contextId: route.contextId,
+            resume: true,
+          );
+          if (!openRes.ok) {
+            _throwMappedSyscallError(
+              openRes.error!,
+              redactor: session.bootstrap.redactor,
+            );
+          }
+          effectiveSession = _ensureAcpSession(
+            openRes.value!.session,
+            binding: _AcpEventBinding(),
+            modelPolicy: openRes.value!.session.bootstrap.modelPolicy,
+          );
+          if (effectiveSession.isPromptActive) {
+            throw JsonRpcException(
+              JsonRpcErrorCodes.serverError,
+              'A prompt turn is already active for session "${effectiveSession.sessionId}".',
+              data: const <String, dynamic>{
+                'code': 'ECONFLICT',
+                'reason': 'PROMPT_ALREADY_ACTIVE',
+              },
+            );
+          }
+        }
+        effectiveUserInput = route.effectiveUserInput;
+        explicitPriority ??= route.priority;
+        _emitTeamEventNotification(
+          TeamEvent(
+            kind: TeamEventKind.mentionRouted,
+            personaId: session.managed.sessionKey.personaId,
+            targetPersonaId: route.personaId,
+            contextId: route.contextId,
+            runPhase: effectiveSession.bootstrap.runPhase.wireValue,
+            summary:
+                'Routed chat message to @${route.personaId} (${route.contextId}).',
+            timestampUtc: (config.clock ?? DateTime.now)()
+                .toUtc()
+                .toIso8601String(),
+          ),
+        );
+      }
     }
 
     StackedTaskNode? boundTask;
     if (taskId != null) {
-      final stackMgr = session.bootstrap.stackedTaskManager;
+      final boardCoord = effectiveSession.bootstrap.boardCoordinator;
+      if (boardCoord != null && !boardCoord.isRestored) {
+        await boardCoord.restoreAndReconcile();
+      }
+      final stackMgr = effectiveSession.bootstrap.stackedTaskManager;
       boundTask = stackMgr?.registry.getByTaskId(taskId);
       if (boundTask == null) {
         throw JsonRpcException(
@@ -993,7 +1264,7 @@ class AcpServer {
     }
 
     final dynamicContextParts = <String>[];
-    final mcpSummary = session.bootstrap.renderDynamicContextSummary();
+    final mcpSummary = effectiveSession.bootstrap.renderDynamicContextSummary();
     if (mcpSummary.isNotEmpty) {
       dynamicContextParts.add(mcpSummary);
     }
@@ -1017,24 +1288,30 @@ class AcpServer {
         ? null
         : dynamicContextParts.join('\n');
 
-    final origNamespace = session.bootstrap.pcb.namespace;
-    final origWsName = session.bootstrap.pcb.jjWorkspaceName;
-    final origWsRoot = session.bootstrap.pcb.jjWorkspaceRoot;
+    final origNamespace = effectiveSession.bootstrap.pcb.namespace;
+    final origWsName = effectiveSession.bootstrap.pcb.jjWorkspaceName;
+    final origWsRoot = effectiveSession.bootstrap.pcb.jjWorkspaceRoot;
     final origWorkingChangeId =
-        session.bootstrap.pcb.jjContext.workingChangeId;
+        effectiveSession.bootstrap.pcb.jjContext.workingChangeId;
+    final phaseBefore = effectiveSession.bootstrap.runPhase;
 
     if (boundTask != null) {
       boundTask.state = StackedTaskState.running;
       boundTask.activePid = 1;
       // Preserve multi-layer ACL (`deniedSubpaths`, `readOnlySubpaths`, `allowedWorkspaceSubpaths`) ([D-804]).
-      session.bootstrap.pcb.namespace = origNamespace.withWorkspaceHostRoot(
+      effectiveSession.bootstrap.pcb.namespace =
+          origNamespace.withWorkspaceHostRoot(
         boundTask.workspaceRoot,
       );
-      session.bootstrap.pcb.jjWorkspaceName = boundTask.workspaceName;
-      session.bootstrap.pcb.jjWorkspaceRoot = boundTask.workspaceRoot;
-      session.bootstrap.pcb.jjContext.workingChangeId =
+      effectiveSession.bootstrap.pcb.jjWorkspaceName = boundTask.workspaceName;
+      effectiveSession.bootstrap.pcb.jjWorkspaceRoot = boundTask.workspaceRoot;
+      effectiveSession.bootstrap.pcb.jjContext.workingChangeId =
           boundTask.workingChangeId;
-      session.mapper.emitTeamEvent(<String, dynamic>{
+      await effectiveSession.bootstrap.boardCoordinator?.syncFromTaskNode(
+        boundTask.taskId,
+        explicitState: BoardCardState.inProgress,
+      );
+      effectiveSession.mapper.emitTeamEvent(<String, dynamic>{
         'kind': 'task_started',
         'task': boundTask.toJson(),
       });
@@ -1043,8 +1320,8 @@ class AcpServer {
     AgentTurnResult? result;
     try {
       final execRes = await actorManager.runPrompt(
-        sessionId: session.sessionId,
-        userInput: userInput,
+        sessionId: effectiveSession.sessionId,
+        userInput: effectiveUserInput,
         explicitPriority: explicitPriority,
         hasBoundTask: boundTask != null,
         modelOverride: modelOverride,
@@ -1053,30 +1330,66 @@ class AcpServer {
       if (!execRes.ok) {
         _throwMappedSyscallError(
           execRes.error!,
-          redactor: session.bootstrap.redactor,
+          redactor: effectiveSession.bootstrap.redactor,
         );
       }
       result = execRes.value!.turnResult;
     } finally {
       if (boundTask != null) {
-        session.bootstrap.pcb.namespace = origNamespace;
-        session.bootstrap.pcb.jjWorkspaceName = origWsName;
-        session.bootstrap.pcb.jjWorkspaceRoot = origWsRoot;
-        session.bootstrap.pcb.jjContext.workingChangeId = origWorkingChangeId;
+        effectiveSession.bootstrap.pcb.namespace = origNamespace;
+        effectiveSession.bootstrap.pcb.jjWorkspaceName = origWsName;
+        effectiveSession.bootstrap.pcb.jjWorkspaceRoot = origWsRoot;
+        effectiveSession.bootstrap.pcb.jjContext.workingChangeId =
+            origWorkingChangeId;
 
-        final stackMgr = session.bootstrap.stackedTaskManager!;
+        final stackMgr = effectiveSession.bootstrap.stackedTaskManager!;
         final syncRes = await stackMgr.syncTasks(taskId: boundTask.taskId);
         boundTask.activePid = null;
-        if (session.bootstrap.pcb.state != ProcessState.stopped) {
+        if (effectiveSession.bootstrap.pcb.state != ProcessState.stopped) {
           if (result == null || !result.ok) {
             boundTask.state = StackedTaskState.failed;
           } else if (boundTask.hasConflicts) {
             boundTask.state = StackedTaskState.conflict;
+          } else if (result.stopReason == StopReason.needsInput) {
+            boundTask.state = StackedTaskState.paused;
           } else {
             boundTask.state = StackedTaskState.review;
           }
         }
-        session.mapper.emitTeamEvent(<String, dynamic>{
+        final boardCoord = effectiveSession.bootstrap.boardCoordinator;
+        if (boardCoord != null) {
+          if (result != null && result.stopReason == StopReason.needsInput) {
+            final req = result.pendingInput;
+            final nowUtc =
+                (config.clock ?? DateTime.now)().toUtc().toIso8601String();
+            final pending = PendingInputPrompt(
+              question: req?.question ??
+                  'Input required for task "${boundTask.taskId}".',
+              options: req?.options ?? const <String>[],
+              contextSummary: req?.contextSummary ?? '',
+              sessionKey: effectiveSession.managed.sessionKey.canonicalKey,
+              escalationReason: PendingInputPrompt.reasonUserQuestion,
+              requestedAtUtc: req?.requestedAtUtc ?? nowUtc,
+            );
+            await boardCoord.transitionCard(
+              cardId: boundTask.taskId,
+              toState: BoardCardState.needsInput,
+              actorType: BoardActorType.system,
+              actorPersonaId: effectiveSession.managed.sessionKey.personaId,
+              comment: pending.question,
+              pendingInput: pending,
+            );
+          } else {
+            await boardCoord.syncFromTaskNode(
+              boundTask.taskId,
+              actorPersonaId: effectiveSession.bootstrap.executionRoots.isBotMode
+                  ? (effectiveSession.bootstrap.executionRoots.personaId ??
+                      'default')
+                  : null,
+            );
+          }
+        }
+        effectiveSession.mapper.emitTeamEvent(<String, dynamic>{
           'kind': 'task_completed',
           'task': boundTask.toJson(),
           if (syncRes.ok) 'cascadedTasks': syncRes.value!['cascadedTasks'],
@@ -1084,7 +1397,23 @@ class AcpServer {
       }
     }
 
-    return _buildTurnRpcResponse(session: session, result: result);
+    // Notify clients immediately when a Bootstrap session completes genesis commit (`bootstrap -> task`).
+    if (phaseBefore == SessionRunPhase.bootstrap &&
+        effectiveSession.bootstrap.runPhase == SessionRunPhase.task &&
+        effectiveSession.bootstrap.executionRoots.agentHomeDir != null &&
+        !_disposed) {
+      final bootEvent = GrowthEvent(
+        agentHomeDir: effectiveSession.bootstrap.executionRoots.agentHomeDir!,
+        personaId: effectiveSession.managed.sessionKey.personaId,
+        jobId: 'bootstrap_${effectiveSession.sessionId}',
+        kind: 'persona_bootstrapped',
+        contextId: effectiveSession.managed.sessionKey.contextId,
+        runPhase: SessionRunPhase.task.wireValue,
+      );
+      _peer.sendNotification('_fm_agent_os/growth_event', bootEvent.toJson());
+    }
+
+    return _buildTurnRpcResponse(session: effectiveSession, result: result);
   }
 
   Future<Map<String, dynamic>> _buildTurnRpcResponse({
@@ -1269,6 +1598,7 @@ class AcpServer {
         'activeSessionCount': actorManager.activeSessionCount,
         'evictedSessionCount': actorManager.evictedSessionCount,
         'providerQueue': queueStatus,
+        'board': _buildBoardStatusSummary(),
         'backgroundJobs': <String, int>{
           'pending': pending,
           'running': running,
@@ -1281,6 +1611,7 @@ class AcpServer {
     final jjInfo = await session.bootstrap.jjDriver.getAuditInfo();
     final tx = session.bootstrap.pcb.jjContext;
     return <String, dynamic>{
+      'daemonPid': pid,
       'sessionId': session.sessionId,
       'executionRoots': session.bootstrap.executionRoots.toJson(),
       'sessionKey': session.managed.sessionKey.toJson(),
@@ -1305,6 +1636,9 @@ class AcpServer {
         session.bootstrap.pcb.memory,
       ),
       'providerQueue': queueStatus,
+      'board': _buildBoardStatusSummary(
+        coordinator: session.bootstrap.boardCoordinator,
+      ),
     };
   }
 
@@ -1479,6 +1813,10 @@ class AcpServer {
 
   Future<Map<String, dynamic>> _onStackList(Map<String, dynamic> params) async {
     final session = _requireSession(params);
+    final boardCoord = session.bootstrap.boardCoordinator;
+    if (boardCoord != null && !boardCoord.isRestored) {
+      await boardCoord.restoreAndReconcile();
+    }
     final stackMgr = _requireStackedTaskManager(session);
     final res = await stackMgr.listTasks();
     if (!res.ok) {
@@ -1509,6 +1847,16 @@ class AcpServer {
     );
     if (!res.ok) {
       _throwSyscallRpcError(session, res.error!);
+    }
+    if (session.bootstrap.pcb.jjContext.state == TxState.readOnly &&
+        stackMgr.jjDriver.txContext.state == TxState.active &&
+        _pathsEqual(
+          session.bootstrap.jjDriver.workspaceHostRoot,
+          stackMgr.jjDriver.workspaceHostRoot,
+        )) {
+      session.bootstrap.pcb.jjContext.restoreFromJson(
+        stackMgr.jjDriver.txContext.toJson(),
+      );
     }
     session.mapper.emitTeamEvent(<String, dynamic>{
       'kind': 'stack_created',
@@ -1586,6 +1934,7 @@ class AcpServer {
       node.description = rawDesc;
     }
 
+    await session.bootstrap.boardCoordinator?.syncFromTaskNode(node.taskId);
     session.mapper.emitTeamEvent(<String, dynamic>{
       'kind': 'stack_updated',
       'task': node.toJson(),
@@ -1678,19 +2027,27 @@ class AcpServer {
     final rawTaskId = params['taskId'];
     final rawRev = params['rev'];
     if (rawTaskId is String && rawTaskId.trim().isNotEmpty) {
+      final trimmedId = rawTaskId.trim();
+      final boardCoord = session.bootstrap.boardCoordinator;
+      if (boardCoord != null && !boardCoord.isRestored) {
+        await boardCoord.restoreAndReconcile();
+      }
       final stackMgr = _requireStackedTaskManager(session);
-      final node = stackMgr.registry.getByTaskId(rawTaskId.trim());
+      final node = stackMgr.registry.getByTaskId(trimmedId);
       if (node == null) {
         _throwSyscallRpcError(
           session,
           SyscallError(
             code: SyscallErrorCode.enoent,
             reason: 'TASK_NOT_FOUND',
-            message: 'Task "${rawTaskId.trim()}" was not found.',
+            message: 'Task "$trimmedId" was not found.',
           ),
         );
       }
-      final diffRes = await session.bootstrap.jjDriver.diffForTask(
+      final card = boardCoord?.getCard(trimmedId);
+      final diffDriver = (card != null ? boardCoord?.jjDriverForCard(card) : null) ??
+          session.bootstrap.jjDriver;
+      final diffRes = await diffDriver.diffForTask(
         taskNode: node,
       );
       if (!diffRes.ok) {
@@ -1779,6 +2136,10 @@ class AcpServer {
     }
     if (taskNode != null) {
       taskNode.state = StackedTaskState.done;
+      await session.bootstrap.boardCoordinator?.syncFromTaskNode(
+        taskNode.taskId,
+        explicitState: BoardCardState.done,
+      );
       session.mapper.emitTeamEvent(<String, dynamic>{
         'kind': 'stack_squashed',
         'task': taskNode.toJson(),
@@ -1894,6 +2255,15 @@ class AcpServer {
       _throwSyscallRpcError(session, res.error!);
     }
     final snapshot = res.value!;
+    final rawPersonaId = _parseOptionalNonEmptyString(params, 'personaId');
+    final homeDir = session.bootstrap.executionRoots.agentHomeDir ??
+        _parseOptionalNonEmptyString(params, 'agentHomeDir');
+    if (homeDir != null && rawPersonaId != null) {
+      actorManager.reloadActiveSessionsForBotHome(
+        homeDir,
+        personaId: rawPersonaId,
+      );
+    }
     final accessibleCount = session.bootstrap.skillRegistry
         .listAccessibleBy(
           session.bootstrap.pcb.cspace,
@@ -2079,6 +2449,1102 @@ class AcpServer {
 
     final timeline = await jobScheduler.growthTimeline(agentHomeDir.trim());
     return timeline.toJson();
+  }
+
+  /// Safely reverts a `[growth:*]` commit (2-stage `jj revert --onto`) or discards a `conflict_pending` job ([D-913] §5.2).
+  Future<Map<String, dynamic>> _onGrowthRevert(
+    Map<String, dynamic> params,
+  ) async {
+    final homeDir = await _resolveRequiredAgentHomeDir(
+      params,
+      missingReason: 'GROWTH_REVERT_REQUIRES_BOT_HOME',
+    );
+    final rawChangeId = params['changeId'];
+    final rawJobId = params['jobId'];
+    final rawReason = params['reason'];
+    if (rawChangeId != null && rawChangeId is! String) {
+      throw const JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'Invalid params: changeId must be a string.',
+      );
+    }
+    if (rawJobId != null && rawJobId is! String) {
+      throw const JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'Invalid params: jobId must be a string.',
+      );
+    }
+    if (rawReason != null && rawReason is! String) {
+      throw const JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'Invalid params: reason must be a string.',
+      );
+    }
+
+    final driver = GrowthRevertDriver(
+      lockRegistry: repoLockRegistry,
+      jjExecutable: config.jjExecutable,
+      clock: config.clock,
+    );
+    final res = await driver.revert(
+      agentHomeDir: homeDir,
+      changeId: rawChangeId as String?,
+      jobId: rawJobId as String?,
+      reason: rawReason as String?,
+    );
+    if (!res.ok) {
+      _throwMappedSyscallError(res.error!);
+    }
+
+    final outcome = res.value!;
+    final notice = outcome.kind == 'commit_reverted'
+        ? 'Growth commit ${outcome.revertedChangeId} reverted (${outcome.revertCommitChangeId}).'
+        : 'Discarded conflicted growth job ${outcome.discardedJobId}.';
+    actorManager.reloadActiveSessionsForBotHome(
+      homeDir,
+      personaId: outcome.personaId,
+      growthNotice: notice,
+    );
+
+    if (!_disposed) {
+      final event = GrowthEvent(
+        agentHomeDir: homeDir,
+        personaId: outcome.personaId,
+        jobId: outcome.discardedJobId ??
+            'revert_${outcome.revertCommitChangeId ?? 'op'}',
+        kind: 'growth_reverted',
+        jjChangeId: outcome.revertCommitChangeId ?? outcome.discardedChangeId,
+        contextId: 'growth:governance',
+        runPhase: 'retrospective',
+      );
+      _peer.sendNotification('_fm_agent_os/growth_event', event.toJson());
+    }
+
+    return outcome.toJson();
+  }
+
+  /// Validates and promotes a `verified`/`core` personal skill into `<agentHomeDir>/shared/skills/` ([D-913] §5.3).
+  Future<Map<String, dynamic>> _onSkillPromoteShared(
+    Map<String, dynamic> params,
+  ) async {
+    final homeDir = await _resolveRequiredAgentHomeDir(
+      params,
+      missingReason: 'SKILL_PROMOTE_REQUIRES_BOT_HOME',
+    );
+    final rawPersonaId = params['personaId'];
+    final rawSkillName = params['skillName'];
+    if (rawPersonaId is! String || rawPersonaId.trim().isEmpty) {
+      throw const JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'Invalid params: personaId must be a non-empty string.',
+      );
+    }
+    if (rawSkillName is! String || rawSkillName.trim().isEmpty) {
+      throw const JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'Invalid params: skillName must be a non-empty string.',
+      );
+    }
+
+    final promoter = SharedSkillPromoter(
+      lockRegistry: repoLockRegistry,
+      jjExecutable: config.jjExecutable,
+      clock: config.clock,
+    );
+    final res = await promoter.promoteShared(
+      agentHomeDir: homeDir,
+      personaId: rawPersonaId.trim(),
+      skillName: rawSkillName.trim(),
+    );
+    if (!res.ok) {
+      _throwMappedSyscallError(res.error!);
+    }
+
+    final outcome = res.value!;
+    actorManager.reloadActiveSessionsForBotHome(
+      homeDir,
+      personaId: 'shared',
+      growthNotice:
+          'Shared skill "${outcome.skillName}" promoted from @${outcome.personaId}.',
+    );
+
+    if (!_disposed) {
+      final event = GrowthEvent(
+        agentHomeDir: homeDir,
+        personaId: 'shared',
+        jobId: 'promote_${outcome.skillName}',
+        kind: 'skill_promoted_shared',
+        skills: <String>[outcome.skillName],
+        jjChangeId: outcome.jjChangeId,
+        contextId: 'growth:governance',
+        runPhase: 'retrospective',
+      );
+      _peer.sendNotification('_fm_agent_os/growth_event', event.toJson());
+    }
+
+    return outcome.toJson();
+  }
+
+  /// Lists all personas in Bot Home, Bootstrap requirement, effective models, and skill counts with ZERO HTTP calls ([D-912] §4.1).
+  Future<Map<String, dynamic>> _onPersonaList(
+    Map<String, dynamic> params,
+  ) async {
+    final homeDir = await _resolveOptionalAgentHomeDir(params);
+    if (homeDir == null) {
+      return const <String, dynamic>{
+        'botMode': false,
+        'needsBootstrap': false,
+        'personas': <Map<String, dynamic>>[],
+      };
+    }
+
+    final needsBootstrap = !File(p.join(homeDir, 'SOUL.md')).existsSync();
+    final personaIds = listPersonaIdsInBotHome(homeDir);
+    const skillLoader = SkillDirectoryLoader();
+    final sharedSkillsDir = p.join(homeDir, 'shared', 'skills');
+    final sharedRegistry = skillLoader.loadFromScopedRoots(
+      <ScopedSkillRoot>[
+        ScopedSkillRoot(rootPath: sharedSkillsDir, scope: SkillScope.shared),
+      ],
+      captureSnapshot: false,
+    );
+    final sharedCount = sharedRegistry.allSkills.length;
+    final allProposals = _loadProposalJsonMaps(homeDir);
+    final normHomeCmp = Platform.isWindows ? homeDir.toLowerCase() : homeDir;
+
+    final entries = <Map<String, dynamic>>[];
+    for (final personaId in personaIds) {
+      final personaDir = personaId == 'default'
+          ? homeDir
+          : p.normalize(p.join(homeDir, 'profiles', personaId));
+
+      PersonaManifest? manifest;
+      String effectiveModel = config.startupModel ??
+          config.startupFallbackModel ??
+          ModelResolver.stage1DefaultModelId;
+      final inspectRes = const ContextInspectionService().inspect(
+        ContextInspectionRequest(
+          cwd: homeDir,
+          agentHomeDir: homeDir,
+          personaId: personaId,
+          cliExplicitModel: config.startupModel,
+          startupFallbackModel: config.startupFallbackModel,
+          skillsDirs: config.skillsDirs,
+          skillsDirEnv: config.skillsDirEnv,
+          explicitOpenAiCompatBaseUrl: config.openAiCompatBaseUrl,
+        ),
+      );
+      if (inspectRes.ok && inspectRes.value != null) {
+        manifest = inspectRes.value!.personaManifest;
+        effectiveModel = inspectRes.value!.effectiveModel.canonicalId;
+      }
+
+      final personalRegistry = skillLoader.loadFromScopedRoots(
+        <ScopedSkillRoot>[
+          ScopedSkillRoot(
+            rootPath: p.join(personaDir, 'skills'),
+            scope: SkillScope.persona,
+          ),
+        ],
+        captureSnapshot: false,
+      );
+      final personalSkills = personalRegistry.allSkills;
+      final verifiedCount = personalSkills
+          .where(
+            (s) =>
+                s.maturity == SkillMaturity.verified ||
+                s.maturity == SkillMaturity.core,
+          )
+          .length;
+
+      final pendingProposals = allProposals
+          .where((prop) {
+            final propPersona = (prop['personaId'] as String?)?.trim() ?? '';
+            final propStatus = (prop['status'] as String?)?.trim() ?? 'proposed';
+            return propPersona.toLowerCase() == personaId.toLowerCase() &&
+                propStatus == 'proposed';
+          })
+          .length;
+
+      final activeContexts = <String>[];
+      for (final active in actorManager.activeSessions) {
+        final r = active.bootstrap.executionRoots;
+        if (!r.isBotMode || r.agentHomeDir == null) {
+          continue;
+        }
+        final activeHome = p.normalize(p.absolute(r.agentHomeDir!));
+        final activeHomeCmp =
+            Platform.isWindows ? activeHome.toLowerCase() : activeHome;
+        final activePersona = r.personaId ?? 'default';
+        if (activeHomeCmp == normHomeCmp &&
+            activePersona.toLowerCase() == personaId.toLowerCase()) {
+          activeContexts.add(active.sessionKey.contextId);
+        }
+      }
+
+      entries.add(<String, dynamic>{
+        'personaId': personaId,
+        'displayName': (manifest?.displayName != null &&
+                manifest!.displayName!.trim().isNotEmpty)
+            ? manifest.displayName!.trim()
+            : (personaId == 'default' ? 'Partner Lead' : personaId),
+        'roleDescription': _extractPersonaRoleSummary(personaDir, personaId),
+        'effectiveModel': effectiveModel,
+        'manifest': manifest?.toJson(),
+        'personalSkillCount': personalSkills.length,
+        'verifiedSkillCount': verifiedCount,
+        'sharedSkillCount': sharedCount,
+        'pendingProposalCount': pendingProposals,
+        'activeSessions': activeContexts,
+      });
+    }
+
+    return <String, dynamic>{
+      'botMode': true,
+      'agentHomeDir': homeDir,
+      'needsBootstrap': needsBootstrap,
+      'personas': entries,
+    };
+  }
+
+  /// Inspects a specific persona's 4 definition files, manifest, effective model, skills, and proposals with ZERO HTTP calls ([D-912] §4.1).
+  Future<Map<String, dynamic>> _onPersonaInspect(
+    Map<String, dynamic> params,
+  ) async {
+    final homeDir = await _resolveRequiredAgentHomeDir(
+      params,
+      missingReason: 'PERSONA_INSPECT_REQUIRES_BOT_HOME',
+    );
+    final rawPersonaId = params['personaId'];
+    if (rawPersonaId is! String || rawPersonaId.trim().isEmpty) {
+      throw const JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'Invalid params: personaId must be a non-empty string.',
+      );
+    }
+    final canonicalPersonaId = resolveExistingPersonaIdInBotHome(
+      homeDir,
+      rawPersonaId.trim(),
+    );
+    if (canonicalPersonaId == null) {
+      throw JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'ENOENT: PERSONA_NOT_FOUND: Persona "${rawPersonaId.trim()}" does not exist in "$homeDir".',
+        data: const <String, dynamic>{
+          'code': 'ENOENT',
+          'reason': 'PERSONA_NOT_FOUND',
+        },
+      );
+    }
+
+    final rawCwd = params['cwd'];
+    if (rawCwd != null && rawCwd is! String) {
+      throw const JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'Invalid params: cwd must be a string.',
+      );
+    }
+    final effectiveCwd =
+        (rawCwd is String && rawCwd.trim().isNotEmpty) ? rawCwd.trim() : homeDir;
+
+    final inspectRes = const ContextInspectionService().inspect(
+      ContextInspectionRequest(
+        cwd: effectiveCwd,
+        agentHomeDir: homeDir,
+        personaId: canonicalPersonaId,
+        cliExplicitModel: config.startupModel,
+        startupFallbackModel: config.startupFallbackModel,
+        skillsDirs: config.skillsDirs,
+        skillsDirEnv: config.skillsDirEnv,
+        explicitOpenAiCompatBaseUrl: config.openAiCompatBaseUrl,
+      ),
+    );
+    if (!inspectRes.ok) {
+      _throwMappedSyscallError(inspectRes.error!);
+    }
+    final report = inspectRes.value!;
+
+    final redactor = SecretRedactor()
+      ..registerFromEnvironment(Platform.environment);
+    LlmEnvLoader(
+      sessionCwd: effectiveCwd,
+      agentHomeDir: homeDir,
+      redactor: redactor,
+    );
+
+    final personaDir = canonicalPersonaId == 'default'
+        ? homeDir
+        : p.normalize(p.join(homeDir, 'profiles', canonicalPersonaId));
+    final fsDriver = HostFsDriver(
+      namespace: VfsNamespace(workspaceHostRoot: homeDir),
+    );
+
+    final filesMap = <String, dynamic>{
+      'WORKSPACE.md': await _inspectPersonaFile(
+        fsDriver: fsDriver,
+        homeDir: homeDir,
+        hostPath: p.join(homeDir, 'WORKSPACE.md'),
+        redactor: redactor,
+      ),
+      'SOUL.md': await _inspectPersonaFile(
+        fsDriver: fsDriver,
+        homeDir: homeDir,
+        hostPath: p.join(personaDir, 'SOUL.md'),
+        redactor: redactor,
+      ),
+      'AGENTS.md': await _inspectPersonaFile(
+        fsDriver: fsDriver,
+        homeDir: homeDir,
+        hostPath: p.join(personaDir, 'AGENTS.md'),
+        redactor: redactor,
+      ),
+      'MEMORY.md': await _inspectPersonaFile(
+        fsDriver: fsDriver,
+        homeDir: homeDir,
+        hostPath: p.join(personaDir, 'MEMORY.md'),
+        redactor: redactor,
+      ),
+    };
+
+    final personalSkills = _inspectSkillsDirectory(
+      p.join(personaDir, 'skills'),
+      scope: SkillScope.persona,
+      redactor: redactor,
+    );
+    final sharedSkills = _inspectSkillsDirectory(
+      p.join(homeDir, 'shared', 'skills'),
+      scope: SkillScope.shared,
+      redactor: redactor,
+    );
+
+    final proposals = _loadProposalJsonMaps(
+      homeDir,
+      personaFilter: canonicalPersonaId,
+      redactor: redactor,
+    );
+
+    return <String, dynamic>{
+      'personaId': canonicalPersonaId,
+      'agentHomeDir': homeDir,
+      'manifest': report.personaManifest?.toJson(),
+      'effectiveModel': report.effectiveModel.canonicalId,
+      'modelResolutionReason': report.selectedModelLayer.wireValue,
+      'files': filesMap,
+      'personalSkills': personalSkills,
+      'sharedSkills': sharedSkills,
+      'proposals': proposals,
+    };
+  }
+
+  /// Lists all persistent Kanban board cards, automatically restoring & reconciling on first access ([D-912] §4.2).
+  Future<Map<String, dynamic>> _onBoardList(
+    Map<String, dynamic> params,
+  ) async {
+    final resolved = await _resolveAndRestoreBoardCoordinator(params);
+    final coordinator = resolved.coordinator;
+    final String mode;
+    if (!coordinator.isBotMode) {
+      mode = 'mode_a';
+    } else if (resolved.cwd != null &&
+        !_pathsEqual(resolved.cwd!, coordinator.agentHomeDir!)) {
+      mode = 'mode_c';
+    } else {
+      mode = 'mode_b';
+    }
+
+    return <String, dynamic>{
+      'mode': mode,
+      'cards': coordinator.cards.map((c) => c.toJson()).toList(growable: false),
+      'isIdle': coordinator.isIdle,
+      'activeCardRuns': coordinator.activeCardRunCount,
+      'queuedCardEvents': coordinator.queuedCardEventCount,
+    };
+  }
+
+  /// Creates a persistent Kanban board card with an isolated `ws-card-<cardId>` workspace ([D-912] §4.2).
+  Future<Map<String, dynamic>> _onBoardCreate(
+    Map<String, dynamic> params,
+  ) async {
+    final resolved = await _resolveAndRestoreBoardCoordinator(params);
+    final coordinator = resolved.coordinator;
+
+    final rawTitle = params['title'];
+    if (rawTitle is! String || rawTitle.trim().isEmpty) {
+      throw const JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'Invalid params: title must be a non-empty string.',
+      );
+    }
+
+    final cardId = _parseOptionalNonEmptyString(params, 'cardId') ??
+        _parseOptionalNonEmptyString(params, 'taskId');
+    final description = _parseOptionalString(params, 'description') ?? '';
+    final acceptanceCriteria =
+        _parseOptionalString(params, 'acceptanceCriteria') ?? '';
+    final assigneePersonaId =
+        _parseOptionalNonEmptyString(params, 'assigneePersonaId');
+    final reviewerPersonaId =
+        _parseOptionalNonEmptyString(params, 'reviewerPersonaId');
+    final targetWorkspaceDir =
+        _parseOptionalNonEmptyString(params, 'targetWorkspaceDir');
+    final parentTaskId = _parseOptionalNonEmptyString(params, 'parentTaskId');
+    final assignedModel = _parseOptionalNonEmptyString(params, 'assignedModel') ??
+        _parseOptionalNonEmptyString(params, 'model');
+
+    final rawAutoStart = params['autoStart'];
+    if (rawAutoStart != null && rawAutoStart is! bool) {
+      throw const JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'Invalid params: autoStart must be a boolean.',
+      );
+    }
+    final autoStart = (rawAutoStart as bool?) ?? false;
+
+    final rawMaxReworks = params['maxReworks'];
+    if (rawMaxReworks != null && rawMaxReworks is! int) {
+      throw const JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'Invalid params: maxReworks must be an integer.',
+      );
+    }
+    final rawMaxReplans = params['maxReplans'];
+    if (rawMaxReplans != null && rawMaxReplans is! int) {
+      throw const JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'Invalid params: maxReplans must be an integer.',
+      );
+    }
+
+    final budget = _parseOptionalCardBudget(params['budget']) ?? const CardBudget();
+
+    String? canonicalAssignee = assigneePersonaId;
+    String? canonicalReviewer = reviewerPersonaId;
+    if (coordinator.isBotMode && coordinator.agentHomeDir != null) {
+      if (assigneePersonaId != null) {
+        canonicalAssignee = resolveExistingPersonaIdInBotHome(
+          coordinator.agentHomeDir!,
+          assigneePersonaId,
+        );
+        if (canonicalAssignee == null) {
+          throw JsonRpcException(
+            JsonRpcErrorCodes.invalidParams,
+            'ENOENT: PERSONA_NOT_FOUND: Assignee persona "$assigneePersonaId" does not exist.',
+            data: const <String, dynamic>{
+              'code': 'ENOENT',
+              'reason': 'PERSONA_NOT_FOUND',
+            },
+          );
+        }
+      }
+      if (reviewerPersonaId != null) {
+        canonicalReviewer = resolveExistingPersonaIdInBotHome(
+          coordinator.agentHomeDir!,
+          reviewerPersonaId,
+        );
+        if (canonicalReviewer == null) {
+          throw JsonRpcException(
+            JsonRpcErrorCodes.invalidParams,
+            'ENOENT: PERSONA_NOT_FOUND: Reviewer persona "$reviewerPersonaId" does not exist.',
+            data: const <String, dynamic>{
+              'code': 'ENOENT',
+              'reason': 'PERSONA_NOT_FOUND',
+            },
+          );
+        }
+      }
+    }
+
+    if (assignedModel != null) {
+      final parsedModel = ModelIdentifier.parse(assignedModel);
+      if (!parsedModel.ok) {
+        _throwMappedSyscallError(parsedModel.error!);
+      }
+      final policy = _resolvePolicyForBoardScope(
+        agentHomeDir: coordinator.agentHomeDir,
+        cwd: targetWorkspaceDir ?? coordinator.defaultTargetWorkspaceDir,
+      );
+      final policyErr = policy.validateModel(parsedModel.value!);
+      if (policyErr != null) {
+        _throwMappedSyscallError(policyErr);
+      }
+    }
+
+    final res = await coordinator.createCard(
+      cardId: cardId,
+      title: rawTitle.trim(),
+      description: description,
+      acceptanceCriteria: acceptanceCriteria,
+      parentTaskId: parentTaskId,
+      targetWorkspaceDir: targetWorkspaceDir,
+      assigneePersonaId: canonicalAssignee,
+      reviewerPersonaId: canonicalReviewer,
+      assignedModel: assignedModel,
+      autoStart: autoStart,
+      maxReworks: (rawMaxReworks as int?) ?? BoardCard.defaultMaxReworks,
+      maxReplans: (rawMaxReplans as int?) ?? BoardCard.defaultMaxReplans,
+      budget: budget,
+      actorType: BoardActorType.human,
+      actorId: 'human',
+    );
+    if (!res.ok) {
+      _throwMappedSyscallError(res.error!);
+    }
+
+    final card = res.value!;
+    final autoStartedInModeA =
+        autoStart && !coordinator.isBotMode && card.assigneePersonaId == null;
+    if (autoStartedInModeA && card.state == BoardCardState.ready) {
+      coordinator.enqueueAutoDispatch(card.cardId);
+    }
+
+    return <String, dynamic>{
+      'card': card.toJson(),
+      'autoStarted':
+          autoStart && (card.assigneePersonaId != null || !coordinator.isBotMode),
+    };
+  }
+
+  /// Transitions a Kanban board card through the kernel Segregation-of-Duties gate ([D-906], [D-912] §4.2).
+  Future<Map<String, dynamic>> _onBoardTransition(
+    Map<String, dynamic> params,
+  ) async {
+    final resolved = await _resolveAndRestoreBoardCoordinator(params);
+    final coordinator = resolved.coordinator;
+
+    final cardId = _parseOptionalNonEmptyString(params, 'cardId') ??
+        _parseOptionalNonEmptyString(params, 'taskId');
+    if (cardId == null) {
+      throw const JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'Invalid params: cardId must be a non-empty string.',
+      );
+    }
+    final rawToState = _parseOptionalNonEmptyString(params, 'toState');
+    if (rawToState == null) {
+      throw const JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'Invalid params: toState must be a non-empty string.',
+      );
+    }
+    final toState = BoardCardState.tryParse(rawToState);
+    if (toState == null) {
+      throw JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'EINVAL: INVALID_CARD_STATE: Unknown BoardCardState "$rawToState".',
+        data: const <String, dynamic>{
+          'code': 'EINVAL',
+          'reason': 'INVALID_CARD_STATE',
+        },
+      );
+    }
+
+    final rawActorType = _parseOptionalNonEmptyString(params, 'actorType');
+    final BoardActorType actorType;
+    if (rawActorType == null || rawActorType.toLowerCase() == 'human') {
+      actorType = BoardActorType.human;
+    } else if (rawActorType.toLowerCase() == 'bot') {
+      actorType = BoardActorType.bot;
+    } else if (rawActorType.toLowerCase() == 'system') {
+      actorType = BoardActorType.system;
+    } else {
+      throw JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'Invalid params: unsupported actorType "$rawActorType". Expected "human", "bot", or "system".',
+      );
+    }
+
+    final actorPersonaId =
+        _parseOptionalNonEmptyString(params, 'actorPersonaId');
+    final comment = _parseOptionalString(params, 'comment');
+
+    final res = await coordinator.transitionCard(
+      cardId: cardId,
+      toState: toState,
+      actorType: actorType,
+      actorPersonaId: actorPersonaId,
+      comment: comment,
+    );
+    if (!res.ok) {
+      _throwMappedSyscallError(res.error!);
+    }
+
+    final outcome = res.value!;
+    if (!coordinator.isBotMode &&
+        outcome.card.assigneePersonaId == null &&
+        (outcome.toState == BoardCardState.ready ||
+            (outcome.fromState == BoardCardState.paused &&
+                outcome.toState == BoardCardState.inProgress))) {
+      coordinator.enqueueAutoDispatch(outcome.card.cardId);
+    }
+
+    return <String, dynamic>{
+      'card': outcome.card.toJson(),
+      'fromState': outcome.fromState.wireValue,
+      'toState': outcome.toState.wireValue,
+      'wasRework': outcome.wasRework,
+      'wasEscalatedToNeedsInput': outcome.wasEscalatedToNeedsInput,
+      if (outcome.escalationReason != null)
+        'escalationReason': outcome.escalationReason,
+    };
+  }
+
+  /// Answers a `needs_input` card prompt and resumes the underlying session across daemon restarts ([D-912] §4.2).
+  Future<Map<String, dynamic>> _onBoardAnswerInput(
+    Map<String, dynamic> params,
+  ) async {
+    final resolved = await _resolveAndRestoreBoardCoordinator(params);
+    final coordinator = resolved.coordinator;
+
+    final cardId = _parseOptionalNonEmptyString(params, 'cardId') ??
+        _parseOptionalNonEmptyString(params, 'taskId');
+    if (cardId == null) {
+      throw const JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'Invalid params: cardId must be a non-empty string.',
+      );
+    }
+    final answerText = _parseOptionalString(params, 'answerText') ?? '';
+    final selectedOption =
+        _parseOptionalNonEmptyString(params, 'selectedOption');
+    final updatedBudget = _parseOptionalCardBudget(params['updatedBudget']);
+    final rawWait = params['wait'];
+    if (rawWait != null && rawWait is! bool) {
+      throw const JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'Invalid params: wait must be a boolean.',
+      );
+    }
+    final wait = (rawWait as bool?) ?? false;
+
+    final res = await coordinator.answerCardInput(
+      cardId: cardId,
+      answerText: answerText,
+      selectedOption: selectedOption,
+      updatedBudget: updatedBudget,
+      wait: wait,
+    );
+    if (!res.ok) {
+      _throwMappedSyscallError(res.error!);
+    }
+
+    return <String, dynamic>{
+      'card': res.value!.toJson(),
+      'resumed': true,
+      'waited': wait,
+    };
+  }
+
+  Map<String, dynamic> _buildBoardStatusSummary({
+    BoardCoordinator? coordinator,
+  }) {
+    if (coordinator != null) {
+      return coordinator.statusSummary();
+    }
+    var activeRuns = 0;
+    var queuedEvents = 0;
+    var allIdle = true;
+    for (final coord in boardRegistry.allCoordinators) {
+      activeRuns += coord.activeCardRunCount;
+      queuedEvents += coord.queuedCardEventCount;
+      if (!coord.isIdle) {
+        allIdle = false;
+      }
+    }
+    return <String, dynamic>{
+      'activeCardRuns': activeRuns,
+      'queuedCardEvents': queuedEvents,
+      'isIdle': allIdle && activeRuns == 0 && queuedEvents == 0,
+    };
+  }
+
+  Future<String?> _resolveOptionalAgentHomeDir(
+    Map<String, dynamic> params,
+  ) async {
+    final rawHome = params['agentHomeDir'];
+    if (rawHome != null) {
+      if (rawHome is! String) {
+        throw const JsonRpcException(
+          JsonRpcErrorCodes.invalidParams,
+          'Invalid params: agentHomeDir must be a string.',
+        );
+      }
+      if (rawHome.trim().isNotEmpty) {
+        final norm = p.normalize(p.absolute(rawHome.trim()));
+        _knownAgentHomeDirs.add(norm);
+        return norm;
+      }
+    }
+
+    final rawSessionId = params['sessionId'];
+    if (rawSessionId != null) {
+      if (rawSessionId is! String || rawSessionId.trim().isEmpty) {
+        throw const JsonRpcException(
+          JsonRpcErrorCodes.invalidParams,
+          'Invalid params: sessionId must be a non-empty string.',
+        );
+      }
+      final session = await _requireOrReloadSession(
+        <String, dynamic>{'sessionId': rawSessionId.trim()},
+      );
+      final home = session.bootstrap.executionRoots.agentHomeDir;
+      if (home != null && home.trim().isNotEmpty) {
+        final norm = p.normalize(p.absolute(home.trim()));
+        _knownAgentHomeDirs.add(norm);
+        return norm;
+      }
+    }
+
+    if (config.defaultAgentHomeDir != null &&
+        config.defaultAgentHomeDir!.trim().isNotEmpty) {
+      final norm = p.normalize(p.absolute(config.defaultAgentHomeDir!.trim()));
+      _knownAgentHomeDirs.add(norm);
+      return norm;
+    }
+    return null;
+  }
+
+  Future<String> _resolveRequiredAgentHomeDir(
+    Map<String, dynamic> params, {
+    required String missingReason,
+  }) async {
+    final home = await _resolveOptionalAgentHomeDir(params);
+    if (home == null || home.trim().isEmpty) {
+      throw JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'EINVAL: $missingReason: agentHomeDir or Bot sessionId is required.',
+        data: <String, dynamic>{
+          'code': 'EINVAL',
+          'reason': missingReason,
+        },
+      );
+    }
+    return home;
+  }
+
+  Future<({BoardCoordinator coordinator, String? cwd})>
+      _resolveAndRestoreBoardCoordinator(Map<String, dynamic> params) async {
+    String? homeDir = await _resolveOptionalAgentHomeDir(params);
+    String? cwd = _parseOptionalNonEmptyString(params, 'cwd');
+
+    if (cwd == null) {
+      final rawSid = _parseOptionalNonEmptyString(params, 'sessionId');
+      if (rawSid != null) {
+        final session = await _requireOrReloadSession(
+          <String, dynamic>{'sessionId': rawSid},
+        );
+        homeDir ??= session.bootstrap.executionRoots.agentHomeDir;
+        cwd = session.bootstrap.executionRoots.targetWorkspaceDir;
+      }
+    }
+
+    final effectiveTarget = cwd ?? homeDir;
+    if (effectiveTarget == null || effectiveTarget.trim().isEmpty) {
+      throw const JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'Invalid params: sessionId, agentHomeDir, or cwd is required to resolve the Kanban board.',
+      );
+    }
+
+    final coordinator = _getOrCreateBoardCoordinator(
+      agentHomeDir: homeDir,
+      targetWorkspaceDir: effectiveTarget,
+    );
+    if (!coordinator.isRestored) {
+      await coordinator.restoreAndReconcile();
+    }
+    return (coordinator: coordinator, cwd: cwd);
+  }
+
+  ModelPolicy _resolvePolicyForBoardScope({
+    required String? agentHomeDir,
+    required String cwd,
+  }) {
+    if (config.modelPolicy != null) {
+      return config.modelPolicy!;
+    }
+    final loadResult = ModelsConfigLoader(
+      sessionCwd: cwd,
+      agentHomeDir: agentHomeDir,
+    ).load();
+    providerQueue.applyModelsConfig(loadResult.config);
+    return ModelPolicy(
+      config: loadResult.config,
+      envLoader: LlmEnvLoader(
+        sessionCwd: cwd,
+        agentHomeDir: agentHomeDir,
+      ),
+      explicitOpenAiCompatBaseUrl: config.openAiCompatBaseUrl,
+    );
+  }
+
+  static String? _parseOptionalNonEmptyString(
+    Map<String, dynamic> params,
+    String key,
+  ) {
+    final raw = params[key];
+    if (raw == null) {
+      return null;
+    }
+    if (raw is! String) {
+      throw JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'Invalid params: $key must be a string.',
+      );
+    }
+    final trimmed = raw.trim();
+    return trimmed.isEmpty ? null : trimmed;
+  }
+
+  static String? _parseOptionalString(
+    Map<String, dynamic> params,
+    String key,
+  ) {
+    final raw = params[key];
+    if (raw == null) {
+      return null;
+    }
+    if (raw is! String) {
+      throw JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'Invalid params: $key must be a string.',
+      );
+    }
+    return raw;
+  }
+
+  static CardBudget? _parseOptionalCardBudget(Object? raw) {
+    if (raw == null) {
+      return null;
+    }
+    if (raw is! Map) {
+      throw const JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'Invalid params: budget must be an object.',
+      );
+    }
+    int? parseOptInt(String field) {
+      final v = raw[field];
+      if (v == null) {
+        return null;
+      }
+      if (v is! int) {
+        throw JsonRpcException(
+          JsonRpcErrorCodes.invalidParams,
+          'Invalid params: budget.$field must be an integer.',
+        );
+      }
+      return v;
+    }
+
+    return CardBudget(
+      maxTotalTokens: parseOptInt('maxTotalTokens'),
+      maxUncachedPromptTokens: parseOptInt('maxUncachedPromptTokens'),
+      maxCostMicroUsd: parseOptInt('maxCostMicroUsd'),
+    );
+  }
+
+  static String _inferMainRepoRoot(String workspacePath) {
+    final normalized = p.normalize(p.absolute(workspacePath));
+    final marker = '${p.separator}.agent_os${p.separator}ws${p.separator}';
+    final idx = Platform.isWindows
+        ? normalized.toLowerCase().indexOf(marker.toLowerCase())
+        : normalized.indexOf(marker);
+    if (idx > 0) {
+      return p.normalize(normalized.substring(0, idx));
+    }
+    return normalized;
+  }
+
+  static bool _pathsEqual(String a, String b) {
+    final normA = p.normalize(p.absolute(a));
+    final normB = p.normalize(p.absolute(b));
+    return Platform.isWindows
+        ? normA.toLowerCase() == normB.toLowerCase()
+        : normA == normB;
+  }
+
+  static String _extractPersonaRoleSummary(
+    String personaDir,
+    String personaId,
+  ) {
+    final agentsFile = File(p.join(personaDir, 'AGENTS.md'));
+    if (agentsFile.existsSync()) {
+      try {
+        for (final line
+            in const LineSplitter().convert(agentsFile.readAsStringSync())) {
+          final trimmed = line.trim();
+          if (trimmed.isEmpty ||
+              trimmed.startsWith('#') ||
+              trimmed.startsWith('---')) {
+            continue;
+          }
+          return trimmed.length > 160 ? trimmed.substring(0, 160) : trimmed;
+        }
+      } on Object {
+        // Ignore unreadable AGENTS.md during listing.
+      }
+    }
+    return personaId == 'default' ? 'Root coordinator bot' : '';
+  }
+
+  static Future<Map<String, dynamic>> _inspectPersonaFile({
+    required HostFsDriver fsDriver,
+    required String homeDir,
+    required String hostPath,
+    required SecretRedactor redactor,
+  }) async {
+    final file = File(hostPath);
+    if (!file.existsSync()) {
+      return <String, dynamic>{
+        'exists': false,
+        'path': hostPath,
+        'charCount': 0,
+        'sha256': null,
+        'content': '',
+      };
+    }
+    String raw = '';
+    try {
+      raw = await file.readAsString();
+    } on Object {
+      raw = '';
+    }
+    String? digest;
+    try {
+      final relPosix = p.relative(hostPath, from: homeDir).replaceAll('\\', '/');
+      if (!relPosix.startsWith('..')) {
+        final readRes = await fsDriver.readLines(
+          path: '/workspace/$relPosix',
+          startLine: 1,
+          endLine: 1,
+        );
+        if (readRes.ok && readRes.value != null) {
+          digest = readRes.value!['sha256'] as String?;
+        }
+      }
+    } on Object {
+      digest = null;
+    }
+    final redacted = redactor.redactString(raw);
+    return <String, dynamic>{
+      'exists': true,
+      'path': hostPath,
+      'charCount': redacted.length,
+      'sha256': digest,
+      'content': redacted,
+    };
+  }
+
+  static List<Map<String, dynamic>> _inspectSkillsDirectory(
+    String skillsDirPath, {
+    required SkillScope scope,
+    required SecretRedactor redactor,
+  }) {
+    const loader = SkillDirectoryLoader();
+    final registry = loader.loadFromScopedRoots(
+      <ScopedSkillRoot>[
+        ScopedSkillRoot(rootPath: skillsDirPath, scope: scope),
+      ],
+      captureSnapshot: true,
+    );
+    final out = <Map<String, dynamic>>[];
+    for (final manifest in registry.allSkills) {
+      var bodyMarkdown = '';
+      try {
+        final raw = File(manifest.hostFilePath).readAsStringSync();
+        final parsed = SkillFrontmatterCodec.parse(raw);
+        bodyMarkdown = parsed.ok ? parsed.document!.bodyMarkdown : raw;
+      } on Object {
+        bodyMarkdown = '';
+      }
+      final resourceFiles = <String>[];
+      final skillDir = Directory(manifest.hostDirectoryPath);
+      if (skillDir.existsSync()) {
+        try {
+          for (final entity
+              in skillDir.listSync(recursive: true, followLinks: false)) {
+            if (entity is! File) {
+              continue;
+            }
+            final rel = p
+                .relative(entity.path, from: skillDir.path)
+                .replaceAll('\\', '/');
+            if (rel != 'SKILL.md') {
+              resourceFiles.add(rel);
+            }
+          }
+          resourceFiles.sort();
+        } on Object {
+          // Best-effort resource listing.
+        }
+      }
+      out.add(<String, dynamic>{
+        'name': manifest.name,
+        'description': redactor.redactString(manifest.description),
+        'maturity': manifest.maturity.wireValue,
+        'scope': manifest.scope.wireValue,
+        'version': manifest.version,
+        'requiredCapabilities': manifest.requiredCapabilities
+            .map((c) => c.name)
+            .toList(growable: false),
+        'stats': manifest.stats.toJson(),
+        'bodyMarkdown': redactor.redactString(bodyMarkdown),
+        'resourceFiles': resourceFiles,
+      });
+    }
+    return out;
+  }
+
+  static List<Map<String, dynamic>> _loadProposalJsonMaps(
+    String homeDir, {
+    String? personaFilter,
+    SecretRedactor? redactor,
+  }) {
+    final proposalsDir = Directory(p.join(homeDir, 'board', 'proposals'));
+    if (!proposalsDir.existsSync()) {
+      return const <Map<String, dynamic>>[];
+    }
+    final files = <File>[];
+    try {
+      for (final entity in proposalsDir.listSync(followLinks: false)) {
+        if (entity is! File) {
+          continue;
+        }
+        final base = p.basename(entity.path);
+        if (!base.startsWith('shared_skill_') || !base.endsWith('.json')) {
+          continue;
+        }
+        if (personaFilter != null) {
+          final prefix = 'shared_skill_${personaFilter.toLowerCase()}_';
+          if (!base.toLowerCase().startsWith(prefix)) {
+            continue;
+          }
+        }
+        files.add(entity);
+      }
+    } on FileSystemException {
+      return const <Map<String, dynamic>>[];
+    }
+    files.sort((a, b) => a.path.compareTo(b.path));
+
+    final result = <Map<String, dynamic>>[];
+    for (final file in files) {
+      try {
+        final decoded = jsonDecode(file.readAsStringSync());
+        if (decoded is Map) {
+          final map = Map<String, dynamic>.from(decoded);
+          map.putIfAbsent('fileName', () => p.basename(file.path));
+          result.add(
+            redactor != null
+                ? Map<String, dynamic>.from(redactor.redactJson(map) as Map)
+                : map,
+          );
+        }
+      } on Object {
+        // Ignore malformed proposal files without crashing inspection.
+      }
+    }
+    return result;
   }
 
   /// Restores a suspended session (including across daemon restarts) and resumes the turn ([D-817] §5.4, `TA-04`).
@@ -2543,6 +4009,14 @@ class _AcpSession {
           description: 'Custom configured model',
         ),
       );
+    }
+  }
+
+  void mergeModelOptions(List<AcpModelOption> options) {
+    for (final opt in options) {
+      if (!_modelOptions.any((existing) => existing.value == opt.value)) {
+        _modelOptions.add(opt);
+      }
     }
   }
 

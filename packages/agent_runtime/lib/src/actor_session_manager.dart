@@ -9,12 +9,73 @@ import 'package:path/path.dart' as p;
 import 'background_job_scheduler.dart';
 import 'kernel_bootstrap.dart';
 import 'process_runner.dart';
+import 'skill_usage_tracker_hook.dart';
 import 'trajectory_distiller.dart';
 
 /// Factory signature for constructing a [KernelBootstrap] instance inside [ActorSessionManager].
 typedef ActorBootstrapFactory = KernelBootstrap Function(
   KernelBootstrapConfig config,
 );
+
+/// Callback invoked whenever [ActorSessionManager] creates or restores a [ManagedActorSession] (`RV-005`).
+typedef ActorSessionMaterializedCallback = void Function(
+  ManagedActorSession session, {
+  required bool restored,
+});
+
+/// Trajectory snapshot captured at the end of a `card:*` session turn while deferring
+/// skill telemetry updates and retrospective jobs until board transition confirmation ([D-911] §3.1).
+class CardTurnTrajectoryRecord {
+  CardTurnTrajectoryRecord({
+    required this.cardId,
+    required this.personaId,
+    required this.isReviewSession,
+    required this.sessionId,
+    required this.turnIndex,
+    required this.userInput,
+    required this.finalResponse,
+    required this.succeeded,
+    required this.suspended,
+    List<ActivatedSkillRecord> activatedSkills = const <ActivatedSkillRecord>[],
+    List<TrajectoryFrictionEvent> frictionEvents =
+        const <TrajectoryFrictionEvent>[],
+    List<String> editedFiles = const <String>[],
+    this.jjDiffStat = '',
+  })  : activatedSkills = List<ActivatedSkillRecord>.unmodifiable(activatedSkills),
+        frictionEvents = List<TrajectoryFrictionEvent>.unmodifiable(frictionEvents),
+        editedFiles = List<String>.unmodifiable(editedFiles);
+
+  final String cardId;
+  final String personaId;
+  final bool isReviewSession;
+  final String sessionId;
+  final int turnIndex;
+  final String userInput;
+  final String finalResponse;
+  final bool succeeded;
+  final bool suspended;
+  final List<ActivatedSkillRecord> activatedSkills;
+  final List<TrajectoryFrictionEvent> frictionEvents;
+  final List<String> editedFiles;
+  final String jjDiffStat;
+}
+
+/// Resolved resume coordinates for `board_answer_input` across both Mode B/C and Mode A ([D-912], `RV-005`).
+class CardResumeTarget {
+  const CardResumeTarget({
+    required this.personaId,
+    required this.contextId,
+    required this.cwd,
+    required this.agentHomeDir,
+    required this.stateRootDir,
+  });
+
+  final String personaId;
+  final String contextId;
+  final String cwd;
+  final String? agentHomeDir;
+  final String stateRootDir;
+}
 
 /// Result of opening or transparently restoring an actor session ([D-815]).
 class OpenActorSessionResult {
@@ -88,11 +149,32 @@ class ManagedActorSession {
 
   /// Block report if suspended with `StopReason.blocked` / `replanRequired`.
   BlockReport? get blockReport => suspendState.blockReport;
+
+  /// Whether this session is bound to a Kanban board card (`'card:<cardId>'` or `'card:<cardId>:review'`; [D-911]).
+  bool get isCardBoundSession => sessionKey.contextId.startsWith('card:');
+
+  /// Whether this session is an automated independent review session (`'card:<cardId>:review'`).
+  bool get isCardReviewSession =>
+      sessionKey.contextId.startsWith('card:') &&
+      sessionKey.contextId.endsWith(':review');
+
+  /// Extracts `<cardId>` when [isCardBoundSession] is `true`, otherwise `null`.
+  String? get boundCardId {
+    if (!isCardBoundSession) {
+      return null;
+    }
+    var rest = sessionKey.contextId.substring('card:'.length);
+    if (rest.endsWith(':review')) {
+      rest = rest.substring(0, rest.length - ':review'.length);
+    }
+    final trimmed = rest.trim();
+    return trimmed.isEmpty ? null : trimmed;
+  }
 }
 
 /// Daemon-wide resident actor session manager supporting `SessionKey(personaId, contextId)`,
 /// concurrent multi-session execution, immediate same-session exclusion, Clock DI idle eviction
-/// & transparent reload, and lossless daemon-restart Suspend / Resume ([D-815], [D-816], [D-817]).
+/// & transparent reload, and lossless daemon-restart Suspend / Resume ([D-815], [D-816], [D-817], [D-910], [D-911]).
 class ActorSessionManager {
   ActorSessionManager({
     required this.providerQueue,
@@ -102,6 +184,9 @@ class ActorSessionManager {
     this.sessionIdleEvictThreshold = const Duration(minutes: 30),
     this.snapshotIdleReloadThreshold = const Duration(minutes: 15),
     this.bootstrapFactory,
+    this.defaultCustomizeConfig,
+    this.onSessionMaterialized,
+    this.onCardTurnTrajectory,
     this.jjExecutable = 'jj',
   }) : _clock = clock ?? DateTime.now;
 
@@ -112,6 +197,19 @@ class ActorSessionManager {
   final Duration sessionIdleEvictThreshold;
   final Duration snapshotIdleReloadThreshold;
   final ActorBootstrapFactory? bootstrapFactory;
+
+  /// Daemon-level default bootstrap config customizer automatically applied to ALL
+  /// newly created and restored sessions, including `BoardEventBus` auto-spawned `card:*` sessions (`RV-005`).
+  KernelBootstrapConfig? Function(KernelBootstrapConfig baseConfig)?
+      defaultCustomizeConfig;
+
+  /// Hook fired whenever a session is materialized (fresh or restored from snapshot) so
+  /// higher layers (e.g., `AcpServer`) can attach event mappers and approval handlers (`RV-005`).
+  ActorSessionMaterializedCallback? onSessionMaterialized;
+
+  /// Optional observer receiving per-turn trajectories of `card:*` sessions (`[D-911]` §3.1).
+  void Function(CardTurnTrajectoryRecord record)? onCardTurnTrajectory;
+
   final String jjExecutable;
 
   final Map<String, ManagedActorSession> _activeById =
@@ -120,6 +218,8 @@ class ActorSessionManager {
       <String, ManagedActorSession>{};
   final Map<String, String> _evictedStateRootBySessionId = <String, String>{};
   final Set<String> _knownStateRoots = <String>{};
+  final Map<String, AsyncMutex> _snapshotLocksByStateRoot =
+      <String, AsyncMutex>{};
 
   int _sessionSeq = 0;
 
@@ -171,6 +271,65 @@ class ActorSessionManager {
       return ExecutionPriority.normal;
     }
     return ExecutionPriority.high;
+  }
+
+  /// Resolves the cross-restart resume target (`personaId`, `contextId`, `cwd`, `agentHomeDir`, `stateRootDir`)
+  /// for a `needs_input` [BoardCard] in both Mode B/C and Mode A ([D-912] §4.2(4), `RV-005`).
+  static CardResumeTarget resolveCardResumeTarget({
+    required BoardCard card,
+    String? agentHomeDir,
+  }) {
+    final hasBotHome = agentHomeDir != null && agentHomeDir.trim().isNotEmpty;
+    final normalizedHome =
+        hasBotHome ? p.normalize(p.absolute(agentHomeDir.trim())) : null;
+    final normalizedCwd = p.normalize(
+      p.absolute(
+        card.workspaceRoot.trim().isNotEmpty
+            ? card.workspaceRoot.trim()
+            : card.targetWorkspaceDir,
+      ),
+    );
+
+    var contextId = 'card:${card.cardId}';
+    String? pendingPersona;
+    final rawKey = card.pendingInput?.sessionKey?.trim();
+    if (rawKey != null && rawKey.isNotEmpty) {
+      final sepIdx = rawKey.indexOf('::');
+      if (sepIdx > 0 && sepIdx + 2 < rawKey.length) {
+        pendingPersona = rawKey.substring(0, sepIdx).trim();
+        final parsedCtx = rawKey.substring(sepIdx + 2).trim();
+        if (parsedCtx.isNotEmpty) {
+          contextId = parsedCtx;
+        }
+      } else if (rawKey.startsWith('card:')) {
+        contextId = rawKey;
+      }
+    }
+
+    if (normalizedHome != null) {
+      final personaId = (card.assigneePersonaId != null &&
+              card.assigneePersonaId!.trim().isNotEmpty)
+          ? card.assigneePersonaId!.trim()
+          : ((pendingPersona != null && pendingPersona.isNotEmpty)
+              ? pendingPersona
+              : 'default');
+      return CardResumeTarget(
+        personaId: personaId,
+        contextId: contextId,
+        cwd: normalizedCwd,
+        agentHomeDir: normalizedHome,
+        stateRootDir: normalizedHome,
+      );
+    }
+
+    // Mode A (`agentHomeDir == null`): ActorSessionManager persists under `mode_a` in `card.workspaceRoot`.
+    return CardResumeTarget(
+      personaId: 'mode_a',
+      contextId: contextId,
+      cwd: normalizedCwd,
+      agentHomeDir: null,
+      stateRootDir: normalizedCwd,
+    );
   }
 
   /// Opens a new actor session or transparently restores an existing active/persisted session
@@ -274,7 +433,7 @@ class ActorSessionManager {
       hooks: <SyscallHook>[collector],
       jjExecutable: jjExecutable,
     );
-    final effectiveConfig = customizeConfig?.call(baseConfig) ?? baseConfig;
+    final effectiveConfig = _applyCustomizeConfig(baseConfig, customizeConfig);
     final effectiveHooks = effectiveConfig.hooks.contains(collector)
         ? effectiveConfig.hooks
         : <SyscallHook>[collector, ...effectiveConfig.hooks];
@@ -297,6 +456,7 @@ class ActorSessionManager {
       modeId: modeId,
     );
     _registerActive(session);
+    onSessionMaterialized?.call(session, restored: false);
 
     return SyscallResult<OpenActorSessionResult>.success(
       OpenActorSessionResult(session: session, restored: false),
@@ -458,22 +618,48 @@ class ActorSessionManager {
         jjDiffStat = await _readDiffStatSafe(session.bootstrap.workspaceHostRoot);
       }
 
-      await jobScheduler.onTurnCompleted(
-        agentHomeDir: session.bootstrap.executionRoots.agentHomeDir,
-        personaId: session.bootstrap.executionRoots.personaId ?? 'default',
-        sessionId: session.sessionId,
-        turnIndex: turnResult.turnIndex,
-        userInput: userInput,
-        finalResponse: turnResult.finalText,
-        succeeded: turnResult.ok,
-        suspended: turnResult.isSuspended,
-        toolCallsExecuted: turnResult.toolCallsExecuted,
-        mutatingOrExecCount: activity.mutatingOrExecCount,
-        activatedSkills: activatedSkills,
-        frictionEvents: activity.frictionEvents,
-        editedFiles: activity.editedFiles,
-        jjDiffStat: jjDiffStat,
-      );
+      if (session.isCardBoundSession) {
+        // Defer skill telemetry & 3-minute idle retrospective until confirmed board transition ([D-911] §3.1).
+        final cardId = session.boundCardId;
+        if (cardId != null) {
+          final record = CardTurnTrajectoryRecord(
+            cardId: cardId,
+            personaId: session.bootstrap.executionRoots.isBotMode
+                ? (session.bootstrap.executionRoots.personaId ?? 'default')
+                : 'mode_a',
+            isReviewSession: session.isCardReviewSession,
+            sessionId: session.sessionId,
+            turnIndex: turnResult.turnIndex,
+            userInput: userInput,
+            finalResponse: turnResult.finalText,
+            succeeded: turnResult.ok,
+            suspended: turnResult.isSuspended,
+            activatedSkills: activatedSkills,
+            frictionEvents: activity.frictionEvents,
+            editedFiles: activity.editedFiles,
+            jjDiffStat: jjDiffStat,
+          );
+          session.bootstrap.boardCoordinator?.recordCardTurnTrajectory(record);
+          onCardTurnTrajectory?.call(record);
+        }
+      } else {
+        await jobScheduler.onTurnCompleted(
+          agentHomeDir: session.bootstrap.executionRoots.agentHomeDir,
+          personaId: session.bootstrap.executionRoots.personaId ?? 'default',
+          sessionId: session.sessionId,
+          turnIndex: turnResult.turnIndex,
+          userInput: userInput,
+          finalResponse: turnResult.finalText,
+          succeeded: turnResult.ok,
+          suspended: turnResult.isSuspended,
+          toolCallsExecuted: turnResult.toolCallsExecuted,
+          mutatingOrExecCount: activity.mutatingOrExecCount,
+          activatedSkills: activatedSkills,
+          frictionEvents: activity.frictionEvents,
+          editedFiles: activity.editedFiles,
+          jjDiffStat: jjDiffStat,
+        );
+      }
 
       return SyscallResult<ActorTurnExecutionResult>.success(
         ActorTurnExecutionResult(
@@ -683,7 +869,7 @@ class ActorSessionManager {
       executionRoots: b.executionRoots,
       workspaceBinding: SessionWorkspaceBinding(
         jjWorkspaceName: b.pcb.jjWorkspaceName ?? 'default',
-        jjWorkspaceRoot: b.workspaceHostRoot,
+        jjWorkspaceRoot: b.pcb.jjWorkspaceRoot ?? b.workspaceHostRoot,
       ),
       jjTxContext: b.pcb.jjContext,
       counters: SessionSnapshotCounters(
@@ -714,7 +900,11 @@ class ActorSessionManager {
       stateRootDir: session.stateRootDir,
       defaultRedactor: b.redactor,
     );
-    return store.save(snapshot, redactor: b.redactor);
+    final normRoot = p.normalize(p.absolute(session.stateRootDir));
+    final lockKey = Platform.isWindows ? normRoot.toLowerCase() : normRoot;
+    final mutex =
+        _snapshotLocksByStateRoot.putIfAbsent(lockKey, AsyncMutex.new);
+    return mutex.synchronized(() => store.save(snapshot, redactor: b.redactor));
   }
 
   /// Evicts idle sessions whose `lastActiveAt` exceeds [sessionIdleEvictThreshold]
@@ -782,6 +972,58 @@ class ActorSessionManager {
     }
   }
 
+  /// Reloads context & skill registries on active sessions matching [agentHomeDir]
+  /// (and optional [personaId]; `'shared'` or `null` refreshes all personas in that Bot Home)
+  /// after `growth_revert` or `skill_promote_shared` ([D-913] §5.2–§5.3, `RV-005`).
+  ///
+  /// Idle sessions reload immediately via `reloadContext()`; sessions with an active prompt
+  /// are flagged via `markPendingContextUpdates(growthNotice: ...)` so they refresh at the next boundary.
+  int reloadActiveSessionsForBotHome(
+    String agentHomeDir, {
+    String? personaId,
+    String? growthNotice,
+  }) {
+    final normTarget = p.normalize(p.absolute(agentHomeDir));
+    final normTargetCmp =
+        Platform.isWindows ? normTarget.toLowerCase() : normTarget;
+    final cleanPersona = personaId?.trim();
+    final matchAllPersonas = cleanPersona == null ||
+        cleanPersona.isEmpty ||
+        cleanPersona.toLowerCase() == 'shared';
+
+    var updatedCount = 0;
+    for (final session in _activeById.values) {
+      final roots = session.bootstrap.executionRoots;
+      if (!roots.isBotMode || roots.agentHomeDir == null) {
+        continue;
+      }
+      final sessionHome = p.normalize(p.absolute(roots.agentHomeDir!));
+      final sessionHomeCmp =
+          Platform.isWindows ? sessionHome.toLowerCase() : sessionHome;
+      if (sessionHomeCmp != normTargetCmp) {
+        continue;
+      }
+      final sessionPersona = roots.personaId ?? 'default';
+      if (!matchAllPersonas &&
+          sessionPersona.toLowerCase() != cleanPersona.toLowerCase()) {
+        continue;
+      }
+
+      if (session.isPromptActive) {
+        session.bootstrap.markPendingContextUpdates(growthNotice: growthNotice);
+      } else {
+        session.bootstrap.reloadContext();
+        if (growthNotice != null && growthNotice.trim().isNotEmpty) {
+          session.bootstrap.markPendingContextUpdates(
+            growthNotice: growthNotice,
+          );
+        }
+      }
+      updatedCount += 1;
+    }
+    return updatedCount;
+  }
+
   /// Saves snapshots for active persistent sessions and disposes all in-memory runtimes.
   Future<void> dispose() async {
     final sessions = List<ManagedActorSession>.from(_activeById.values);
@@ -830,7 +1072,7 @@ class ActorSessionManager {
       hooks: <SyscallHook>[collector],
       jjExecutable: jjExecutable,
     );
-    final effectiveConfig = customizeConfig?.call(baseConfig) ?? baseConfig;
+    final effectiveConfig = _applyCustomizeConfig(baseConfig, customizeConfig);
     final effectiveHooks = effectiveConfig.hooks.contains(collector)
         ? effectiveConfig.hooks
         : <SyscallHook>[collector, ...effectiveConfig.hooks];
@@ -869,8 +1111,19 @@ class ActorSessionManager {
       header.counters.syscallGateSeqCounter,
     );
 
-    // Restore JjTxContext and cumulative QuotaConsumption.
-    bootstrap.pcb.jjWorkspaceName = header.workspaceBinding.jjWorkspaceName;
+    // Restore workspace binding, JjTxContext, and cumulative QuotaConsumption.
+    final restoredWsName = header.workspaceBinding.jjWorkspaceName.trim();
+    final hasIsolatedSnapWs =
+        restoredWsName.isNotEmpty && restoredWsName != 'default';
+    if (hasIsolatedSnapWs) {
+      bootstrap.pcb.jjWorkspaceName = restoredWsName;
+      bootstrap.pcb.jjWorkspaceRoot =
+          p.normalize(p.absolute(header.workspaceBinding.jjWorkspaceRoot));
+    } else if (!bootstrap.pcb.hasIsolatedJjWorkspace) {
+      bootstrap.pcb.jjWorkspaceName =
+          restoredWsName.isEmpty ? null : restoredWsName;
+      bootstrap.pcb.jjWorkspaceRoot = null;
+    }
     bootstrap.pcb.jjContext.restoreFromJson(header.jjTxContext.toJson());
     bootstrap.pcb.quotaUsage.restoreFromJson(header.quotaUsage.toJson());
 
@@ -891,8 +1144,19 @@ class ActorSessionManager {
     );
     _registerActive(session);
     _evictedStateRootBySessionId.remove(session.sessionId);
+    onSessionMaterialized?.call(session, restored: true);
 
     return SyscallResult<ManagedActorSession>.success(session);
+  }
+
+  KernelBootstrapConfig _applyCustomizeConfig(
+    KernelBootstrapConfig baseConfig,
+    KernelBootstrapConfig? Function(KernelBootstrapConfig baseConfig)?
+        perCallCustomize,
+  ) {
+    final afterDefault =
+        defaultCustomizeConfig?.call(baseConfig) ?? baseConfig;
+    return perCallCustomize?.call(afterDefault) ?? afterDefault;
   }
 
   SyscallError? _validateResumeWorkspace(
@@ -1067,6 +1331,15 @@ class ActorSessionManager {
       contextReloadIdleThreshold: c.contextReloadIdleThreshold,
       enableStructuredStopSyscalls: c.enableStructuredStopSyscalls,
       executionPriority: c.executionPriority,
+      boardCoordinator: c.boardCoordinator,
+      isConsultSession: c.isConsultSession,
+      consultBudget: c.consultBudget,
+      onTeamEvent: c.onTeamEvent,
+      jjWorkspaceName: c.jjWorkspaceName,
+      jjWorkspaceRoot: c.jjWorkspaceRoot,
+      initialJjTxContext: c.initialJjTxContext,
+      // ignore: invalid_use_of_visible_for_testing_member
+      webFetchTransport: c.webFetchTransport,
     );
   }
 }

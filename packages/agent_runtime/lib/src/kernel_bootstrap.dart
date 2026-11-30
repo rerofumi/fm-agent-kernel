@@ -8,7 +8,9 @@ import 'package:agent_kernel/agent_kernel.dart';
 import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 
+import 'board_coordinator.dart';
 import 'isolate_worker_host.dart';
+import 'persona_board_syscalls.dart';
 import 'process_runner.dart';
 import 'process_syscalls.dart';
 import 'prompts/agent_prompts.dart';
@@ -28,24 +30,28 @@ class KernelBootstrapException implements Exception {
       'KernelBootstrapException(${error.code.codeName}: ${error.reason}): ${error.message}';
 }
 
-/// Phase-aware VFS ACL policy computed for a session's [ExecutionRoots] and [SessionRunPhase] ([D-804] §3.2).
+/// Phase-aware VFS ACL policy computed for a session's [ExecutionRoots] and [SessionRunPhase] ([D-804] §3.2, [D-904]).
 class VfsAclPolicy {
   VfsAclPolicy({
     List<String> deniedSubpaths = const <String>[],
     List<String> readOnlySubpaths = const <String>[],
+    List<String> readOnlyExceptionSubpaths = const <String>[],
     List<String>? allowedWorkspaceSubpaths,
   })  : deniedSubpaths = List<String>.unmodifiable(deniedSubpaths),
         readOnlySubpaths = List<String>.unmodifiable(readOnlySubpaths),
+        readOnlyExceptionSubpaths =
+            List<String>.unmodifiable(readOnlyExceptionSubpaths),
         allowedWorkspaceSubpaths = allowedWorkspaceSubpaths == null
             ? null
             : List<String>.unmodifiable(allowedWorkspaceSubpaths);
 
   final List<String> deniedSubpaths;
   final List<String> readOnlySubpaths;
+  final List<String> readOnlyExceptionSubpaths;
   final List<String>? allowedWorkspaceSubpaths;
 }
 
-/// Deterministic builder for phase-specific `VfsNamespace` multi-layer ACL boundaries ([D-804] §3.2).
+/// Deterministic builder for phase-specific `VfsNamespace` multi-layer ACL boundaries ([D-804] §3.2, [D-904]).
 final class VfsAclPolicyBuilder {
   const VfsAclPolicyBuilder._();
 
@@ -59,6 +65,12 @@ final class VfsAclPolicyBuilder {
     '/workspace/skills',
     '/workspace/shared/skills',
     '/workspace/profiles',
+    '/workspace/board',
+  ];
+
+  /// Writable subpath patterns exempted from [botHomeTaskReadOnlySubpaths] during Task Phase ([D-904] §3.2).
+  static const List<String> botHomeTaskReadOnlyExceptionSubpaths = <String>[
+    '/workspace/board/cards/*/artifacts',
   ];
 
   /// Builds the [VfsAclPolicy] for [roots], [phase], and optional [manifest].
@@ -66,6 +78,7 @@ final class VfsAclPolicyBuilder {
     required ExecutionRoots roots,
     required SessionRunPhase phase,
     PersonaManifest? manifest,
+    bool isConsultSession = false,
   }) {
     // Mode A: no persona ACL restrictions.
     if (!roots.isBotMode) {
@@ -81,6 +94,25 @@ final class VfsAclPolicyBuilder {
 
     final agentHomeDir = roots.agentHomeDir!;
     final currentPersonaId = roots.personaId ?? 'default';
+
+    // Short-lived `sys_ask_persona` consultation session: strictly read-only `/workspace`
+    // (including zero write exceptions) while preserving cross-persona privacy boundaries ([D-909]).
+    if (isConsultSession) {
+      final denied = <String>[];
+      if (roots.isTargetDerivedFromAgentHome) {
+        for (final other in _discoverOtherPersonaIds(
+          agentHomeDir: agentHomeDir,
+          currentPersonaId: currentPersonaId,
+        )) {
+          denied.add('/workspace/profiles/$other/MEMORY.md');
+          denied.add('/workspace/profiles/$other/journal');
+        }
+      }
+      return VfsAclPolicy(
+        deniedSubpaths: denied,
+        readOnlySubpaths: const <String>['/workspace'],
+      );
+    }
 
     // Retrospective / Memory Consolidate Phase: isolate from other personas and block direct writes.
     if (phase == SessionRunPhase.retrospective ||
@@ -130,6 +162,7 @@ final class VfsAclPolicyBuilder {
     return VfsAclPolicy(
       deniedSubpaths: denied,
       readOnlySubpaths: botHomeTaskReadOnlySubpaths,
+      readOnlyExceptionSubpaths: botHomeTaskReadOnlyExceptionSubpaths,
       allowedWorkspaceSubpaths: allowedSubpaths,
     );
   }
@@ -256,6 +289,13 @@ class KernelBootstrapConfig {
     this.contextReloadIdleThreshold = const Duration(minutes: 15),
     this.enableStructuredStopSyscalls = false,
     this.executionPriority = ExecutionPriority.normal,
+    this.boardCoordinator,
+    this.isConsultSession = false,
+    this.consultBudget,
+    this.onTeamEvent,
+    this.jjWorkspaceName,
+    this.jjWorkspaceRoot,
+    this.initialJjTxContext,
     @visibleForTesting this.webFetchTransport,
   });
 
@@ -361,10 +401,140 @@ class KernelBootstrapConfig {
   /// Initial [ExecutionPriority] assigned to the LeadAgent PCB ([D-816]).
   final ExecutionPriority executionPriority;
 
+  /// Optional daemon-shared [BoardCoordinator] backing `sys_dispatch_card`, `sys_board_transition`,
+  /// and `card:*` trajectory capture ([D-905], [D-909], [D-911]).
+  final BoardCoordinator? boardCoordinator;
+
+  /// When `true`, constructs a strictly read-only short-lived `sys_ask_persona` consultation session ([D-909]).
+  final bool isConsultSession;
+
+  /// Optional consultation mini-bucket budget override ([D-908] §7.2).
+  final PersonaConsultBudget? consultBudget;
+
+  /// Optional callback notified on `sys_ask_persona` / `sys_dispatch_card` team collaboration events ([D-914]).
+  final void Function(TeamEvent event)? onTeamEvent;
+
+  /// Optional isolated Jujutsu workspace name bound to the LeadAgent PCB (e.g. `ws-card-<cardId>`; [D-905]).
+  final String? jjWorkspaceName;
+
+  /// Optional isolated Jujutsu workspace host directory bound to the LeadAgent PCB ([D-905]).
+  final String? jjWorkspaceRoot;
+
+  /// Optional initial [JjTxContext] seed for isolated card/task sessions ([D-905]).
+  final JjTxContext? initialJjTxContext;
+
   /// Test-only [WebFetchTransport] DI hook for Layer B injection tests ([D-205]).
   ///
   /// Production callers MUST leave this `null` so [PinnedHttpWebFetchTransport] is always used.
   final WebFetchTransport? webFetchTransport;
+
+  /// Returns a copy of this config with selected fields overridden.
+  KernelBootstrapConfig copyWith({
+    String? workspaceHostRoot,
+    String? agentHomeDir,
+    String? personaId,
+    ExecutionRoots? executionRoots,
+    SessionRunPhase? runPhaseOverride,
+    String? sessionId,
+    String? sessionUuid,
+    String? startupModel,
+    String? startupFallbackModel,
+    String? systemInstruction,
+    ApprovalHandler? approvalHandler,
+    List<SyscallHook>? hooks,
+    bool? enableStage2Multiprocess,
+    bool? enableStage3Team,
+    StackedTaskManager? stackedTaskManager,
+    BoardCoordinator? boardCoordinator,
+    bool? isConsultSession,
+    PersonaConsultBudget? consultBudget,
+    void Function(TeamEvent event)? onTeamEvent,
+    String? jjWorkspaceName,
+    String? jjWorkspaceRoot,
+    JjTxContext? initialJjTxContext,
+    ResourceQuota? quota,
+    int? maxStepsPerTurn,
+    ExecutionPriority? executionPriority,
+    bool? enableStructuredStopSyscalls,
+  }) {
+    return KernelBootstrapConfig(
+      workspaceHostRoot: workspaceHostRoot ?? this.workspaceHostRoot,
+      agentHomeDir: agentHomeDir ?? this.agentHomeDir,
+      personaId: personaId ?? this.personaId,
+      executionRoots: executionRoots ?? this.executionRoots,
+      runPhaseOverride: runPhaseOverride ?? this.runPhaseOverride,
+      sessionId: sessionId ?? this.sessionId,
+      sessionUuid: sessionUuid ?? this.sessionUuid,
+      startupModel: startupModel ?? this.startupModel,
+      startupFallbackModel: startupFallbackModel ?? this.startupFallbackModel,
+      systemInstruction: systemInstruction ?? this.systemInstruction,
+      approvalHandler: approvalHandler ?? this.approvalHandler,
+      hooks: hooks ?? this.hooks,
+      enableAntiGitHabitGuard: enableAntiGitHabitGuard,
+      llmDrivers: llmDrivers,
+      llmRouter: llmRouter,
+      envLoader: envLoader,
+      redactor: redactor,
+      localOllamaBaseUrl: localOllamaBaseUrl,
+      ollamaCloudBaseUrl: ollamaCloudBaseUrl,
+      openRouterBaseUrl: openRouterBaseUrl,
+      openAiBaseUrl: openAiBaseUrl,
+      geminiBaseUrl: geminiBaseUrl,
+      nousPortalBaseUrl: nousPortalBaseUrl,
+      openAiCompatBaseUrl: openAiCompatBaseUrl,
+      modelPolicy: modelPolicy,
+      execPolicy: execPolicy,
+      onExecPolicyWarning: onExecPolicyWarning,
+      keepAlive: keepAlive,
+      requestTimeout: requestTimeout,
+      ioCapConfig: ioCapConfig,
+      quota: quota ?? this.quota,
+      maxStepsPerTurn: maxStepsPerTurn ?? this.maxStepsPerTurn,
+      jjExecutable: jjExecutable,
+      projector: projector,
+      extraSyscalls: extraSyscalls,
+      extraToolSchemas: extraToolSchemas,
+      onLlmStreamEvent: onLlmStreamEvent,
+      onProcessLlmStreamEvent: onProcessLlmStreamEvent,
+      contextWindowSource: contextWindowSource,
+      contextWindowConfig: contextWindowConfig,
+      pagerWatermarkConfig: pagerWatermarkConfig,
+      pageFreshnessChecker: pageFreshnessChecker,
+      onPagingReport: onPagingReport,
+      enableStage2Multiprocess:
+          enableStage2Multiprocess ?? this.enableStage2Multiprocess,
+      enableStage3Team: enableStage3Team ?? this.enableStage3Team,
+      maxContextTokens: maxContextTokens,
+      dirtySwapBackend: dirtySwapBackend,
+      mcpServers: mcpServers,
+      mcpServerManager: mcpServerManager,
+      stackedTaskManager: stackedTaskManager ?? this.stackedTaskManager,
+      childWorkerBackend: childWorkerBackend,
+      quotaLedger: quotaLedger,
+      leadCspace: leadCspace,
+      maxActiveProcesses: maxActiveProcesses,
+      skillsDirs: skillsDirs,
+      skillsDirEnv: skillsDirEnv,
+      llmHooks: llmHooks,
+      txHooks: txHooks,
+      webSearchBackend: webSearchBackend,
+      repoLockRegistry: repoLockRegistry,
+      providerExecutionQueue: providerExecutionQueue,
+      clock: clock,
+      contextReloadIdleThreshold: contextReloadIdleThreshold,
+      enableStructuredStopSyscalls:
+          enableStructuredStopSyscalls ?? this.enableStructuredStopSyscalls,
+      executionPriority: executionPriority ?? this.executionPriority,
+      boardCoordinator: boardCoordinator ?? this.boardCoordinator,
+      isConsultSession: isConsultSession ?? this.isConsultSession,
+      consultBudget: consultBudget ?? this.consultBudget,
+      onTeamEvent: onTeamEvent ?? this.onTeamEvent,
+      jjWorkspaceName: jjWorkspaceName ?? this.jjWorkspaceName,
+      jjWorkspaceRoot: jjWorkspaceRoot ?? this.jjWorkspaceRoot,
+      initialJjTxContext: initialJjTxContext ?? this.initialJjTxContext,
+      webFetchTransport: webFetchTransport,
+    );
+  }
 }
 
 /// Compile-time assembly wiring Stage 1..3 kernel, drivers, hooks, multi-persona context, and [LeadAgent] ([D-001], [D-022], [D-802]..[D-818]).
@@ -420,6 +590,9 @@ class KernelBootstrap {
     this.dirtySwapBackend,
     this.mcpServerManager,
     this.stackedTaskManager,
+    this.boardCoordinator,
+    bool isConsultSession = false,
+    bool ownsStackedTaskManager = true,
     List<McpServerSpec> initialMcpServers = const <McpServerSpec>[],
     required List<FutureOr<void> Function()> ownedClosers,
   })  : _runPhase = runPhase,
@@ -437,7 +610,9 @@ class KernelBootstrap {
         _isStage2Multiprocess = isStage2Multiprocess,
         _isStage3Team = isStage3Team,
         _enableStructuredStopSyscalls = enableStructuredStopSyscalls,
+        _isConsultSession = isConsultSession,
         _extraToolSchemas = List<SyscallToolSchema>.unmodifiable(extraToolSchemas),
+        _ownsStackedTaskManager = ownsStackedTaskManager,
         _initialMcpServers = initialMcpServers,
         _ownedClosers = ownedClosers;
 
@@ -488,6 +663,7 @@ class KernelBootstrap {
   final DirtySwapBackend? dirtySwapBackend;
   final McpServerManager? mcpServerManager;
   final StackedTaskManager? stackedTaskManager;
+  final BoardCoordinator? boardCoordinator;
 
   final int _stage;
   final List<String> _execRuleSummaries;
@@ -498,9 +674,14 @@ class KernelBootstrap {
   final bool _isStage2Multiprocess;
   final bool _isStage3Team;
   final bool _enableStructuredStopSyscalls;
+  final bool _isConsultSession;
   final List<SyscallToolSchema> _extraToolSchemas;
+  final bool _ownsStackedTaskManager;
   final List<McpServerSpec> _initialMcpServers;
   final List<FutureOr<void> Function()> _ownedClosers;
+
+  /// Whether this bootstrap represents a short-lived read-only `sys_ask_persona` session.
+  bool get isConsultSession => _isConsultSession;
 
   SessionRunPhase _runPhase;
   PersonaManifest? _personaManifest;
@@ -631,17 +812,19 @@ class KernelBootstrap {
       captureSnapshot: true,
     );
 
-    // 4. Build phase-specific VfsNamespace multi-layer ACL ([D-804]).
+    // 4. Build phase-specific VfsNamespace multi-layer ACL ([D-804], [D-904], [D-909]).
     final aclPolicy = VfsAclPolicyBuilder.build(
       roots: roots,
       phase: initialRunPhase,
       manifest: personaBundle.manifest,
+      isConsultSession: config.isConsultSession,
     );
     final namespace = VfsNamespace(
       workspaceHostRoot: roots.targetWorkspaceDir,
       skillsMount: skillRegistry,
       deniedSubpaths: aclPolicy.deniedSubpaths,
       readOnlySubpaths: aclPolicy.readOnlySubpaths,
+      readOnlyExceptionSubpaths: aclPolicy.readOnlyExceptionSubpaths,
       allowedWorkspaceSubpaths: aclPolicy.allowedWorkspaceSubpaths,
     );
 
@@ -754,12 +937,24 @@ class KernelBootstrap {
       );
     }
 
-    final enableStructuredStop = config.enableStructuredStopSyscalls ||
-        (roots.isBotMode &&
-            (initialRunPhase == SessionRunPhase.task ||
-                initialRunPhase == SessionRunPhase.bootstrap));
+    final enableStructuredStop = !config.isConsultSession &&
+        (config.enableStructuredStopSyscalls ||
+            (roots.isBotMode &&
+                (initialRunPhase == SessionRunPhase.task ||
+                    initialRunPhase == SessionRunPhase.bootstrap)));
 
-    final jjContext = JjTxContext();
+    final jjContext = config.initialJjTxContext != null
+        ? JjTxContext.fromJson(config.initialJjTxContext!.toJson())
+        : JjTxContext();
+    final trimmedWsName = _normalizeNonEmpty(config.jjWorkspaceName);
+    final trimmedWsRoot = _normalizeNonEmpty(config.jjWorkspaceRoot);
+    final bool hasIsolatedWsConfig = trimmedWsName != null &&
+        trimmedWsName != 'default' &&
+        trimmedWsRoot != null;
+    final boundWsName = hasIsolatedWsConfig ? trimmedWsName : null;
+    final boundWsRoot =
+        hasIsolatedWsConfig ? p.normalize(p.absolute(trimmedWsRoot)) : null;
+
     final tempPcbForFilter = ProcessControlBlock(
       pid: 1,
       name: 'lead-agent',
@@ -768,6 +963,8 @@ class KernelBootstrap {
       quota: effectiveQuota,
       namespace: namespace,
       jjContext: jjContext,
+      jjWorkspaceName: boundWsName,
+      jjWorkspaceRoot: boundWsRoot,
       memory: VirtualContextMemory(
         sessionId: effectiveSessionId,
         systemInstruction: PinnedSystemInstruction(
@@ -788,19 +985,22 @@ class KernelBootstrap {
       execPolicy: effectiveExecPolicy,
       skillRegistry: skillRegistry,
       enableStructuredStop: enableStructuredStop,
+      isConsultSession: config.isConsultSession,
       extraToolSchemas: config.extraToolSchemas,
     );
 
     final alwaysExposeSkills =
         roots.isBotMode && initialRunPhase == SessionRunPhase.task;
-    final leadToolSchemas =
-        (isStage2Multiprocess || initialRunPhase == SessionRunPhase.bootstrap)
-            ? filterToolSchemasForPcb(
-                pcb: tempPcbForFilter,
-                allSchemas: allToolSchemas,
-                alwaysExposeSkillReadTools: alwaysExposeSkills,
-              )
-            : allToolSchemas;
+    final leadToolSchemas = (isStage2Multiprocess ||
+            initialRunPhase == SessionRunPhase.bootstrap ||
+            config.isConsultSession)
+        ? filterToolSchemasForPcb(
+            pcb: tempPcbForFilter,
+            allSchemas: allToolSchemas,
+            alwaysExposeSkillReadTools: alwaysExposeSkills,
+            isConsultSession: config.isConsultSession,
+          )
+        : allToolSchemas;
 
     // 6. Compile Segment 0 with 6-slot ContextAssembler ([D-805], [D-818]).
     final initialSnapshot = _assembleContextSnapshot(
@@ -831,6 +1031,8 @@ class KernelBootstrap {
       quota: effectiveQuota,
       namespace: namespace,
       jjContext: jjContext,
+      jjWorkspaceName: boundWsName,
+      jjWorkspaceRoot: boundWsRoot,
       memory: VirtualContextMemory(
         sessionId: effectiveSessionId,
         systemInstruction: pinnedSystem,
@@ -1061,10 +1263,12 @@ class KernelBootstrap {
             execPolicy: effectiveExecPolicy,
             skillRegistry: bootstrap.skillRegistry,
             enableStructuredStop: enableStructuredStop,
+            isConsultSession: config.isConsultSession,
             extraToolSchemas: config.extraToolSchemas,
           ),
           alwaysExposeSkillReadTools:
               roots.isBotMode && bootstrap.runPhase == SessionRunPhase.task,
+          isConsultSession: config.isConsultSession,
         ),
         parentCurrentModelProvider: () =>
             leadAgent.activeTurnModel?.canonicalId ??
@@ -1233,7 +1437,10 @@ class KernelBootstrap {
     }
     if (effectiveStackedManager != null) {
       syscallGate.registerSyscall(
-        effectiveStackedManager.buildSyscallDefinition(),
+        effectiveStackedManager.buildSyscallDefinition(
+          defaultActorPersonaId:
+              roots.isBotMode ? (roots.personaId ?? 'default') : null,
+        ),
       );
     }
     if (workerHost != null) {
@@ -1270,6 +1477,62 @@ class KernelBootstrap {
         },
       ),
     );
+
+    for (final def in buildPersonaBoardSyscallDefinitions(
+      executionRoots: roots,
+      runPhaseProvider: () => bootstrap.runPhase,
+      workspaceHostRootProvider: () => bootstrap.workspaceHostRoot,
+      isConsultSession: config.isConsultSession,
+      consultBudget: config.consultBudget ?? const PersonaConsultBudget(),
+      boardCoordinatorProvider: () => bootstrap.boardCoordinator,
+      onTeamEvent: config.onTeamEvent,
+      modelPolicy: config.modelPolicy,
+      consultConfigCustomizer: (baseConsult) => KernelBootstrapConfig(
+        workspaceHostRoot: baseConsult.workspaceHostRoot,
+        agentHomeDir: baseConsult.agentHomeDir,
+        personaId: baseConsult.personaId,
+        executionRoots: baseConsult.executionRoots,
+        runPhaseOverride: baseConsult.runPhaseOverride,
+        sessionId: baseConsult.sessionId,
+        startupModel: config.startupModel,
+        startupFallbackModel: config.startupFallbackModel,
+        systemInstruction: baseConsult.systemInstruction,
+        leadCspace: baseConsult.leadCspace,
+        quota: baseConsult.quota,
+        maxStepsPerTurn: baseConsult.maxStepsPerTurn,
+        enableStage2Multiprocess: false,
+        enableStage3Team: false,
+        enableStructuredStopSyscalls: false,
+        executionPriority: ExecutionPriority.high,
+        isConsultSession: true,
+        consultBudget: baseConsult.consultBudget,
+        llmRouter: effectiveRouter,
+        envLoader: effectiveEnvLoader,
+        redactor: effectiveRedactor,
+        modelPolicy: config.modelPolicy,
+        execPolicy: effectiveExecPolicy,
+        localOllamaBaseUrl: config.localOllamaBaseUrl,
+        ollamaCloudBaseUrl: config.ollamaCloudBaseUrl,
+        openRouterBaseUrl: config.openRouterBaseUrl,
+        openAiBaseUrl: config.openAiBaseUrl,
+        geminiBaseUrl: config.geminiBaseUrl,
+        nousPortalBaseUrl: config.nousPortalBaseUrl,
+        openAiCompatBaseUrl: config.openAiCompatBaseUrl,
+        contextWindowSource: effectiveWindowSource,
+        contextWindowConfig: config.contextWindowConfig,
+        repoLockRegistry: config.repoLockRegistry,
+        providerExecutionQueue: config.providerExecutionQueue,
+        jjExecutable: config.jjExecutable,
+        clock: effectiveClock,
+        skillsDirs: config.skillsDirs,
+        skillsDirEnv: config.skillsDirEnv,
+        onTeamEvent: config.onTeamEvent,
+        boardCoordinator: config.boardCoordinator,
+      ),
+      clock: effectiveClock,
+    )) {
+      syscallGate.registerSyscall(def);
+    }
 
     for (final extra in config.extraSyscalls) {
       syscallGate.registerSyscall(extra);
@@ -1333,6 +1596,9 @@ class KernelBootstrap {
       dirtySwapBackend: effectiveDirtySwapBackend,
       mcpServerManager: effectiveMcpManager,
       stackedTaskManager: effectiveStackedManager,
+      boardCoordinator: config.boardCoordinator,
+      isConsultSession: config.isConsultSession,
+      ownsStackedTaskManager: config.stackedTaskManager == null,
       initialMcpServers: config.mcpServers,
       ownedClosers: ownedClosers,
     );
@@ -1393,12 +1659,14 @@ class KernelBootstrap {
       roots: executionRoots,
       phase: nextPhase,
       manifest: personaBundle.manifest,
+      isConsultSession: _isConsultSession,
     );
     final nextNamespace = VfsNamespace(
       workspaceHostRoot: executionRoots.targetWorkspaceDir,
       skillsMount: nextSkillRegistry,
       deniedSubpaths: aclPolicy.deniedSubpaths,
       readOnlySubpaths: aclPolicy.readOnlySubpaths,
+      readOnlyExceptionSubpaths: aclPolicy.readOnlyExceptionSubpaths,
       allowedWorkspaceSubpaths: aclPolicy.allowedWorkspaceSubpaths,
     );
 
@@ -1428,6 +1696,7 @@ class KernelBootstrap {
       execPolicy: execPolicy,
       skillRegistry: nextSkillRegistry,
       enableStructuredStop: _enableStructuredStopSyscalls,
+      isConsultSession: _isConsultSession,
       extraToolSchemas: _extraToolSchemas,
     );
 
@@ -1444,14 +1713,16 @@ class KernelBootstrap {
 
     final alwaysExposeSkills =
         executionRoots.isBotMode && nextPhase == SessionRunPhase.task;
-    final nextLeadTools =
-        (_isStage2Multiprocess || nextPhase == SessionRunPhase.bootstrap)
-            ? filterToolSchemasForPcb(
-                pcb: pcb,
-                allSchemas: nextAllSchemas,
-                alwaysExposeSkillReadTools: alwaysExposeSkills,
-              )
-            : nextAllSchemas;
+    final nextLeadTools = (_isStage2Multiprocess ||
+            nextPhase == SessionRunPhase.bootstrap ||
+            _isConsultSession)
+        ? filterToolSchemasForPcb(
+            pcb: pcb,
+            allSchemas: nextAllSchemas,
+            alwaysExposeSkillReadTools: alwaysExposeSkills,
+            isConsultSession: _isConsultSession,
+          )
+        : nextAllSchemas;
 
     modelResolver.updatePersonaModels(
       preferredModel: personaBundle.manifest?.preferredModel,
@@ -1505,6 +1776,7 @@ class KernelBootstrap {
     required ExecPolicyConfig execPolicy,
     required SkillRegistry skillRegistry,
     required bool enableStructuredStop,
+    bool isConsultSession = false,
     required List<SyscallToolSchema> extraToolSchemas,
   }) {
     if (phase == SessionRunPhase.bootstrap) {
@@ -1555,6 +1827,10 @@ class KernelBootstrap {
         StackedTaskManager.buildToolSchema(),
       if (includeSkillSchemas) ...SkillSyscallDriver.toolSchemas(),
       if (enableStructuredStop) ...buildStructuredStopToolSchemas(),
+      if (roots.isBotMode &&
+          phase == SessionRunPhase.task &&
+          !isConsultSession)
+        ...buildPersonaBoardToolSchemas(),
       ...extraToolSchemas,
     ];
   }
@@ -1646,7 +1922,9 @@ class KernelBootstrap {
     _disposed = true;
     await processRunner.dispose();
     await workerHost?.dispose();
-    await stackedTaskManager?.dispose();
+    if (_ownsStackedTaskManager) {
+      await stackedTaskManager?.dispose();
+    }
     await mcpServerManager?.dispose();
     await auditLogger.flush();
     for (final closer in _ownedClosers) {

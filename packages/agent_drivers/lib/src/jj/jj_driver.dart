@@ -348,26 +348,84 @@ class JjDriver {
 
   /// Ensures an isolated transaction for [pcb] ([D-308]).
   ///
-  /// Isolated worker workspaces already have their own `@` change and return immediately.
+  /// Isolated worker/card workspaces already have their own `@` change and must NOT
+  /// split a new child change via `jj new`, but still reconcile any stale working
+  /// copy before disk mutations so edits land cleanly on `@` ([D-905], [D-912]).
   Future<SyscallResult<JjTxContext>> ensureActiveTransactionForPcb(
     ProcessControlBlock pcb, {
     String? description,
   }) {
     if (pcb.hasIsolatedJjWorkspace) {
-      return Future<SyscallResult<JjTxContext>>.value(
-        SyscallResult<JjTxContext>.success(pcb.jjContext),
-      );
+      final targetRoot = pcb.jjWorkspaceRoot;
+      if (targetRoot == null ||
+          !Directory(p.join(targetRoot, '.jj')).existsSync()) {
+        return Future<SyscallResult<JjTxContext>>.value(
+          SyscallResult<JjTxContext>.success(pcb.jjContext),
+        );
+      }
+      return _mutex.synchronized(() async {
+        final opRes = await _runJjWithAutoUpdateStale(<String>[
+          'op',
+          'log',
+          '--no-graph',
+          '--limit',
+          '1',
+          '-T',
+          'self.id()',
+        ], repositoryPath: targetRoot);
+        if (!opRes.ok) {
+          return SyscallResult<JjTxContext>.failure(opRes.error!);
+        }
+        final opId = (opRes.value!.stdout as String).trim();
+        if (opId.isNotEmpty) {
+          pcb.jjContext.updateSnapshot(currentOpId: opId);
+        }
+        return SyscallResult<JjTxContext>.success(pcb.jjContext);
+      });
     }
     return ensureActiveTransaction(description: description);
+  }
+
+  /// Safely runs `jj workspace update-stale` inside the single [AsyncMutex] ([D-905], [D-912]).
+  ///
+  /// Acts as a safe no-op (exiting 0) when the working copy is already up-to-date.
+  Future<SyscallResult<String>> updateStaleWorkspace({
+    String? repositoryPath,
+  }) {
+    return _mutex.synchronized(() async {
+      final res = await _runJjRaw(
+        JjWorkspaceOps.buildWorkspaceUpdateStaleArgs(),
+        repositoryPath: repositoryPath,
+      );
+      if (!res.ok) {
+        return SyscallResult<String>.failure(res.error!);
+      }
+      final opRes = await _runJjRaw(<String>[
+        'op',
+        'log',
+        '--no-graph',
+        '--limit',
+        '1',
+        '--ignore-working-copy',
+        '-T',
+        'self.id()',
+      ], repositoryPath: repositoryPath);
+      return SyscallResult<String>.success(
+        opRes.ok ? (opRes.value!.stdout as String).trim() : '',
+      );
+    });
   }
 
   /// Explicitly triggers a working-copy snapshot and updates [txContext] ([D-003], [D-014]).
   ///
   /// Runs WITHOUT `--ignore-working-copy` inside the single [AsyncMutex] so
   /// post-edit state is synchronized for subsequent `sys_jj_status`/`diff` and audit logs.
-  Future<SyscallResult<JjAuditInfo>> syncWorkingCopySnapshot() {
+  /// Automatically recovers stale working copies via `jj workspace update-stale`.
+  Future<SyscallResult<JjAuditInfo>> syncWorkingCopySnapshot({
+    String? repositoryPath,
+  }) {
     return _mutex.synchronized(() async {
-      final opRes = await _runJjRaw(<String>[
+      final opRes = await _runJjWithAutoUpdateStale(<String>[
         'op',
         'log',
         '--no-graph',
@@ -375,7 +433,7 @@ class JjDriver {
         '1',
         '-T',
         'self.id()',
-      ]);
+      ], repositoryPath: repositoryPath);
       if (!opRes.ok) {
         return SyscallResult<JjAuditInfo>.failure(opRes.error!);
       }
@@ -389,16 +447,18 @@ class JjDriver {
         '--ignore-working-copy',
         '-T',
         'change_id.short(12)',
-      ]);
+      ], repositoryPath: repositoryPath);
       if (!logRes.ok) {
         return SyscallResult<JjAuditInfo>.failure(logRes.error!);
       }
       final changeId = (logRes.value!.stdout as String).trim();
 
-      txContext.updateSnapshot(
-        currentOpId: opId.isEmpty ? null : opId,
-        workingChangeId: changeId.isEmpty ? null : changeId,
-      );
+      if (repositoryPath == null || repositoryPath.trim().isEmpty) {
+        txContext.updateSnapshot(
+          currentOpId: opId.isEmpty ? null : opId,
+          workingChangeId: changeId.isEmpty ? null : changeId,
+        );
+      }
 
       return SyscallResult<JjAuditInfo>.success(
         JjAuditInfo(
@@ -752,7 +812,7 @@ class JjDriver {
     ensureAgentOsGitignoreSync(workspaceHostRoot);
 
     // 1. Snapshot user's current working copy WITHOUT --ignore-working-copy and record baseOpId.
-    final snapOpRes = await _runJjRaw(<String>[
+    final snapOpRes = await _runJjWithAutoUpdateStale(<String>[
       'op',
       'log',
       '--no-graph',
@@ -803,7 +863,7 @@ class JjDriver {
         (description != null && description.trim().isNotEmpty)
             ? description.trim()
             : 'agent-os: working change';
-    final newRes = await _runJjRaw(<String>[
+    final newRes = await _runJjWithAutoUpdateStale(<String>[
       'new',
       '-m',
       effectiveMessage,
@@ -1220,6 +1280,435 @@ class JjDriver {
           commitId: commitId,
           currentOpId: currentOpId,
         ),
+      );
+    });
+  }
+
+  /// Non-destructively resolves the base `change_id` for new Kanban cards without
+  /// advancing the main repository working copy `@` ([D-905] §4.2).
+  ///
+  /// When `@` is empty and `@-` is not `root()`, returns `@-`; otherwise returns `@`.
+  Future<SyscallResult<String>> resolveNonDestructiveBaseChangeId() {
+    return _mutex.synchronized(_resolveNonDestructiveBaseChangeIdLocked);
+  }
+
+  Future<SyscallResult<String>> _resolveNonDestructiveBaseChangeIdLocked() async {
+    final wcRes = await _runJjRaw(<String>[
+      'log',
+      '--no-graph',
+      '-r',
+      '@',
+      '--ignore-working-copy',
+      '-T',
+      commitJsonTemplate,
+    ]);
+    if (!wcRes.ok) {
+      return SyscallResult<String>.failure(wcRes.error!);
+    }
+    final parsed = _parseJsonLines(wcRes.value!.stdout as String);
+    if (!parsed.ok || parsed.value!.isEmpty) {
+      return const SyscallResult<String>.failure(
+        SyscallError(
+          code: SyscallErrorCode.eio,
+          reason: 'JJ_EMPTY_STATUS',
+          message: 'jj log -r @ returned no commit metadata.',
+          recoverable: false,
+        ),
+      );
+    }
+    final wc = parsed.value!.first;
+    final wcChangeId = (wc['change_id'] as String?)?.trim() ?? '';
+    if (wcChangeId.isEmpty) {
+      return const SyscallResult<String>.failure(
+        SyscallError(
+          code: SyscallErrorCode.eio,
+          reason: 'JJ_EMPTY_STATUS',
+          message: 'jj log -r @ returned an empty change_id.',
+          recoverable: false,
+        ),
+      );
+    }
+
+    final isEmpty = wc['empty'] == true;
+    if (isEmpty) {
+      final parentRes = await _runJjRaw(<String>[
+        'log',
+        '--no-graph',
+        '-r',
+        '@- & ~root()',
+        '--ignore-working-copy',
+        '-T',
+        r'change_id.short(12) ++ "\n"',
+      ]);
+      if (parentRes.ok) {
+        final parentLines = const LineSplitter()
+            .convert(parentRes.value!.stdout as String)
+            .map((l) => l.trim())
+            .where((l) => l.isNotEmpty)
+            .toList(growable: false);
+        if (parentLines.isNotEmpty) {
+          return SyscallResult<String>.success(parentLines.first);
+        }
+      }
+    }
+
+    return SyscallResult<String>.success(wcChangeId);
+  }
+
+  /// Allocates an isolated `--no-colocate` `jj workspace` (`ws-card-<cardId>`) for a
+  /// persistent Kanban card without advancing main `@` ([D-905] §4.2).
+  Future<SyscallResult<AllocatedWorkspace>> allocateCardWorkspace({
+    required String cardId,
+    String? baseChangeId,
+    String? description,
+    bool resolvePubOffline = true,
+    String dartExecutable = 'dart',
+    Map<String, String>? pubGetEnvironment,
+  }) async {
+    final idErr = BoardCard.validateCardId(cardId);
+    if (idErr != null) {
+      return SyscallResult<AllocatedWorkspace>.failure(idErr);
+    }
+
+    final allocRes = await _mutex.synchronized(() async {
+      ensureAgentOsGitignoreSync(workspaceHostRoot);
+
+      late final String effectiveBase;
+      if (baseChangeId != null && baseChangeId.trim().isNotEmpty) {
+        final trimmed = baseChangeId.trim();
+        if (trimmed.startsWith('-')) {
+          return const SyscallResult<AllocatedWorkspace>.failure(
+            SyscallError(
+              code: SyscallErrorCode.einval,
+              reason: 'INVALID_REVISION',
+              message: 'baseChangeId must not start with "-".',
+              recoverable: true,
+            ),
+          );
+        }
+        final verifyRes = await _runJjRaw(<String>[
+          'log',
+          '--no-graph',
+          '-r',
+          trimmed,
+          '--ignore-working-copy',
+          '-T',
+          'change_id.short(12)',
+        ]);
+        if (!verifyRes.ok) {
+          return SyscallResult<AllocatedWorkspace>.failure(
+            SyscallError(
+              code: SyscallErrorCode.enoent,
+              reason: 'JJ_TARGET_NOT_FOUND',
+              message:
+                  'Target baseChangeId "$trimmed" was not found: ${verifyRes.error!.message}',
+              recoverable: true,
+            ),
+          );
+        }
+        final resolved = (verifyRes.value!.stdout as String).trim();
+        if (resolved.isEmpty) {
+          return SyscallResult<AllocatedWorkspace>.failure(
+            SyscallError(
+              code: SyscallErrorCode.enoent,
+              reason: 'JJ_TARGET_NOT_FOUND',
+              message: 'Target baseChangeId "$trimmed" resolved to empty.',
+              recoverable: true,
+            ),
+          );
+        }
+        effectiveBase = resolved;
+      } else {
+        final baseRes = await _resolveNonDestructiveBaseChangeIdLocked();
+        if (!baseRes.ok) {
+          return SyscallResult<AllocatedWorkspace>.failure(baseRes.error!);
+        }
+        effectiveBase = baseRes.value!;
+      }
+
+      final wsName = JjWorkspaceOps.cardWorkspaceName(cardId);
+      final wsRoot = JjWorkspaceOps.cardWorkspaceRoot(workspaceHostRoot, cardId);
+      final wsParent = Directory(p.dirname(wsRoot));
+      if (!wsParent.existsSync()) {
+        wsParent.createSync(recursive: true);
+      }
+      final existingDir = Directory(wsRoot);
+      if (existingDir.existsSync()) {
+        await _deleteDirectoryWithRetry(existingDir);
+      }
+
+      final addRes = await _runJjRaw(
+        JjWorkspaceOps.buildWorkspaceAddArgs(
+          workspaceRoot: wsRoot,
+          workspaceName: wsName,
+          baseChangeId: effectiveBase,
+          description: description ?? 'card($cardId)',
+        ),
+      );
+      if (!addRes.ok) {
+        return SyscallResult<AllocatedWorkspace>.failure(addRes.error!);
+      }
+
+      final wcRes = await _runJjRaw(<String>[
+        'log',
+        '--no-graph',
+        '-r',
+        '@',
+        '--ignore-working-copy',
+        '-T',
+        commitJsonTemplate,
+      ], repositoryPath: wsRoot);
+      if (!wcRes.ok) {
+        return SyscallResult<AllocatedWorkspace>.failure(wcRes.error!);
+      }
+      final parsed = _parseJsonLines(wcRes.value!.stdout as String);
+      if (!parsed.ok || parsed.value!.isEmpty) {
+        return const SyscallResult<AllocatedWorkspace>.failure(
+          SyscallError(
+            code: SyscallErrorCode.eio,
+            reason: 'JJ_EMPTY_WORKSPACE_STATUS',
+            message: 'Allocated card workspace returned no @ commit metadata.',
+            recoverable: false,
+          ),
+        );
+      }
+      final wc = parsed.value!.first;
+      final workingChangeId = (wc['change_id'] as String?)?.trim() ?? '';
+      final commitId = (wc['commit_id'] as String?)?.trim() ?? '';
+
+      final opRes = await _runJjRaw(<String>[
+        'op',
+        'log',
+        '--no-graph',
+        '--limit',
+        '1',
+        '--ignore-working-copy',
+        '-T',
+        'self.id()',
+      ], repositoryPath: wsRoot);
+      final currentOpId = opRes.ok ? (opRes.value!.stdout as String).trim() : '';
+
+      return SyscallResult<AllocatedWorkspace>.success(
+        AllocatedWorkspace(
+          workspaceName: wsName,
+          workspaceRoot: wsRoot,
+          baseChangeId: effectiveBase,
+          workingChangeId: workingChangeId,
+          commitId: commitId,
+          currentOpId: currentOpId,
+        ),
+      );
+    });
+
+    if (!allocRes.ok || !resolvePubOffline) {
+      return allocRes;
+    }
+
+    final ws = allocRes.value!;
+    final pubRes = await JjWorkspaceOps.runDartPubGetOfflineSafe(
+      workspaceRoot: ws.workspaceRoot,
+      dartExecutable: dartExecutable,
+      environment: pubGetEnvironment,
+    );
+    if (!pubRes.ok) {
+      await removeTaskWorkspace(
+        workspaceName: ws.workspaceName,
+        workspaceRoot: ws.workspaceRoot,
+        workingChangeId: ws.workingChangeId,
+        abandonChange: true,
+      );
+      return SyscallResult<AllocatedWorkspace>.failure(pubRes.error!);
+    }
+
+    return allocRes;
+  }
+
+  /// Re-attaches a card workspace directory whose host folder was deleted externally
+  /// while [targetChangeId] still exists in the repository ([D-905] §4.3 Case B).
+  Future<SyscallResult<AllocatedWorkspace>> reattachCardWorkspace({
+    required String workspaceName,
+    required String workspaceRoot,
+    required String targetChangeId,
+  }) {
+    final trimmedRev = targetChangeId.trim();
+    if (trimmedRev.isEmpty || trimmedRev.startsWith('-')) {
+      return Future<SyscallResult<AllocatedWorkspace>>.value(
+        const SyscallResult<AllocatedWorkspace>.failure(
+          SyscallError(
+            code: SyscallErrorCode.einval,
+            reason: 'INVALID_REVISION',
+            message: 'targetChangeId must be a non-empty non-flag revision.',
+            recoverable: true,
+          ),
+        ),
+      );
+    }
+
+    return _mutex.synchronized(() async {
+      ensureAgentOsGitignoreSync(workspaceHostRoot);
+
+      final verifyRes = await _runJjRaw(<String>[
+        'log',
+        '--no-graph',
+        '-r',
+        trimmedRev,
+        '--ignore-working-copy',
+        '-T',
+        commitJsonTemplate,
+      ]);
+      if (!verifyRes.ok) {
+        return SyscallResult<AllocatedWorkspace>.failure(
+          SyscallError(
+            code: SyscallErrorCode.enoent,
+            reason: 'JJ_TARGET_NOT_FOUND',
+            message:
+                'Change "$trimmedRev" not found while reattaching workspace "$workspaceName".',
+            recoverable: false,
+          ),
+        );
+      }
+
+      // Forget stale registration if present (ignore errors if already absent).
+      await _runJjRaw(JjWorkspaceOps.buildWorkspaceForgetArgs(workspaceName));
+
+      final normalizedRoot = p.normalize(p.absolute(workspaceRoot));
+      final wsParent = Directory(p.dirname(normalizedRoot));
+      if (!wsParent.existsSync()) {
+        wsParent.createSync(recursive: true);
+      }
+      final existingDir = Directory(normalizedRoot);
+      if (existingDir.existsSync()) {
+        await _deleteDirectoryWithRetry(existingDir);
+      }
+
+      final addRes = await _runJjRaw(<String>[
+        'workspace',
+        'add',
+        '--no-colocate',
+        '--name',
+        workspaceName,
+        '-r',
+        trimmedRev,
+        normalizedRoot,
+      ]);
+      if (!addRes.ok) {
+        return SyscallResult<AllocatedWorkspace>.failure(addRes.error!);
+      }
+
+      final wcRes = await _runJjRaw(<String>[
+        'log',
+        '--no-graph',
+        '-r',
+        '@',
+        '--ignore-working-copy',
+        '-T',
+        commitJsonTemplate,
+      ], repositoryPath: normalizedRoot);
+      if (!wcRes.ok) {
+        return SyscallResult<AllocatedWorkspace>.failure(wcRes.error!);
+      }
+      final parsed = _parseJsonLines(wcRes.value!.stdout as String);
+      if (!parsed.ok || parsed.value!.isEmpty) {
+        return const SyscallResult<AllocatedWorkspace>.failure(
+          SyscallError(
+            code: SyscallErrorCode.eio,
+            reason: 'JJ_EMPTY_WORKSPACE_STATUS',
+            message: 'Reattached card workspace returned no @ commit metadata.',
+            recoverable: false,
+          ),
+        );
+      }
+      final wc = parsed.value!.first;
+      final workingChangeId = (wc['change_id'] as String?)?.trim() ?? '';
+      final commitId = (wc['commit_id'] as String?)?.trim() ?? '';
+
+      final opRes = await _runJjRaw(<String>[
+        'op',
+        'log',
+        '--no-graph',
+        '--limit',
+        '1',
+        '--ignore-working-copy',
+        '-T',
+        'self.id()',
+      ], repositoryPath: normalizedRoot);
+      final currentOpId = opRes.ok ? (opRes.value!.stdout as String).trim() : '';
+
+      return SyscallResult<AllocatedWorkspace>.success(
+        AllocatedWorkspace(
+          workspaceName: workspaceName,
+          workspaceRoot: normalizedRoot,
+          baseChangeId: trimmedRev,
+          workingChangeId: workingChangeId,
+          commitId: commitId,
+          currentOpId: currentOpId,
+        ),
+      );
+    });
+  }
+
+  /// Rebases [sourceRev] (and its descendants) onto [destinationRev] and optionally
+  /// refreshes [workspaceRoot] with `jj workspace update-stale` ([D-905] §4.2).
+  Future<SyscallResult<String>> rebaseRevision({
+    required String sourceRev,
+    required String destinationRev,
+    String? workspaceRoot,
+  }) {
+    final trimmedSrc = sourceRev.trim();
+    final trimmedDst = destinationRev.trim();
+    if (trimmedSrc.isEmpty ||
+        trimmedSrc.startsWith('-') ||
+        trimmedDst.isEmpty ||
+        trimmedDst.startsWith('-')) {
+      return Future<SyscallResult<String>>.value(
+        const SyscallResult<String>.failure(
+          SyscallError(
+            code: SyscallErrorCode.einval,
+            reason: 'INVALID_REVISION',
+            message:
+                'sourceRev and destinationRev must be non-empty non-flag revisions.',
+            recoverable: true,
+          ),
+        ),
+      );
+    }
+
+    return _mutex.synchronized(() async {
+      final rebaseRes = await _runJjRaw(<String>[
+        'rebase',
+        '-s',
+        trimmedSrc,
+        '-d',
+        trimmedDst,
+      ]);
+      if (!rebaseRes.ok) {
+        return SyscallResult<String>.failure(rebaseRes.error!);
+      }
+
+      if (workspaceRoot != null &&
+          workspaceRoot.trim().isNotEmpty &&
+          Directory(workspaceRoot).existsSync()) {
+        final updateRes = await _runJjRaw(
+          JjWorkspaceOps.buildWorkspaceUpdateStaleArgs(),
+          repositoryPath: workspaceRoot,
+        );
+        if (!updateRes.ok) {
+          return SyscallResult<String>.failure(updateRes.error!);
+        }
+      }
+
+      final opRes = await _runJjRaw(<String>[
+        'op',
+        'log',
+        '--no-graph',
+        '--limit',
+        '1',
+        '--ignore-working-copy',
+        '-T',
+        'self.id()',
+      ]);
+      return SyscallResult<String>.success(
+        opRes.ok ? (opRes.value!.stdout as String).trim() : '',
       );
     });
   }
@@ -1736,7 +2225,8 @@ class JjDriver {
         );
       }
 
-      final descRes = await _runJjRaw(<String>['describe', '-m', message]);
+      final descRes =
+          await _runJjWithAutoUpdateStale(<String>['describe', '-m', message]);
       if (!descRes.ok) {
         return SyscallResult<Map<String, dynamic>>.failure(descRes.error!);
       }
@@ -1994,7 +2484,7 @@ class JjDriver {
           (message != null && message.trim().isNotEmpty)
               ? message.trim()
               : 'agent-os: merge worker changes';
-      final newRes = await _runJjRaw(<String>[
+      final newRes = await _runJjWithAutoUpdateStale(<String>[
         'new',
         ...resolvedParents,
         '-m',
@@ -2084,7 +2574,7 @@ class JjDriver {
     ensureAgentOsGitignoreSync(workspaceHostRoot);
 
     // Finalize main working copy snapshot prior to conflict check.
-    final snapRes = await _runJjRaw(<String>[
+    final snapRes = await _runJjWithAutoUpdateStale(<String>[
       'op',
       'log',
       '--no-graph',
@@ -2380,7 +2870,7 @@ class JjDriver {
       ensureAgentOsGitignoreSync(workspaceHostRoot);
 
       // Finalize working-copy snapshot prior to conflict/parent check and squash.
-      final snapRes = await _runJjRaw(<String>[
+      final snapRes = await _runJjWithAutoUpdateStale(<String>[
         'op',
         'log',
         '--no-graph',
@@ -2435,7 +2925,7 @@ class JjDriver {
           ? <String>['squash', '-m', effectiveMessage]
           : <String>['squash', '-u'];
 
-      final squashRes = await _runJjRaw(squashArgs);
+      final squashRes = await _runJjWithAutoUpdateStale(squashArgs);
       if (!squashRes.ok) {
         return SyscallResult<Map<String, dynamic>>.failure(squashRes.error!);
       }
@@ -2516,7 +3006,7 @@ class JjDriver {
 
       ensureAgentOsGitignoreSync(workspaceHostRoot);
 
-      final restoreRes = await _runJjRaw(<String>[
+      final restoreRes = await _runJjWithAutoUpdateStale(<String>[
         'op',
         'restore',
         resolvedOpId,
@@ -3061,15 +3551,13 @@ class JjDriver {
     }
   }
 
-  /// Runs `jj --no-pager [-R <repositoryPath>] <args>` with `runInShell: false` and auto-retries once on stale workspace ([D-308]).
+  /// Runs `jj --no-pager [-R <repositoryPath>] <args>` with `runInShell: false` and auto-retries once on stale workspace ([D-308], [D-905], [D-912]).
   Future<SyscallResult<ProcessResult>> _runJjWithAutoUpdateStale(
     List<String> args, {
     String? repositoryPath,
   }) async {
     final res = await _runJjRaw(args, repositoryPath: repositoryPath);
     if (!res.ok &&
-        repositoryPath != null &&
-        repositoryPath.trim().isNotEmpty &&
         JjWorkspaceOps.isStaleWorkingCopyError(res.error!.message)) {
       final updateRes = await _runJjRaw(
         JjWorkspaceOps.buildWorkspaceUpdateStaleArgs(),

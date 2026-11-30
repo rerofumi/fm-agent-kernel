@@ -7,7 +7,7 @@ import 'kanban_acp_bridge.dart';
 import 'kanban_csrf.dart';
 import 'kanban_ui_assets.dart';
 
-/// Local loopback-only HTTP + WebSocket server for `acp_kanban_app` ([D-322], [D-323]).
+/// Local loopback-only HTTP + WebSocket server for `acp_kanban_app` ([D-322], [D-323], [D-917]).
 class KanbanServer {
   KanbanServer._({
     required HttpServer httpServer,
@@ -41,7 +41,7 @@ class KanbanServer {
   Future<void> get done => _doneCompleter.future;
 
   /// Binds exclusively to `InternetAddress.loopbackIPv4` (`127.0.0.1`), emits `KANBAN_READY`,
-  /// and wires HTTP/WS routes and chained shutdown triggers ([D-322] §3.2–3.4).
+  /// and wires HTTP/WS routes and chained shutdown triggers ([D-322], [D-917]).
   static Future<KanbanServer> start({
     required KanbanAcpBridge bridge,
     int port = 8765,
@@ -56,7 +56,7 @@ class KanbanServer {
     final effectiveOut = out ?? stdout;
     final effectiveErr = err ?? stderr;
 
-    // Security invariant ([D-322] §3.2): strictly bind loopback IPv4 only.
+    // Security invariant ([D-322], [D-917]): strictly bind loopback IPv4 only.
     final httpServer = await HttpServer.bind(
       InternetAddress.loopbackIPv4,
       port,
@@ -75,7 +75,7 @@ class KanbanServer {
       watchProcessSignals: watchProcessSignals,
     );
 
-    // Emit readiness line without exposing any CSRF token or secret ([D-322] §3.2).
+    // Emit readiness line without exposing any CSRF token or secret ([D-322], [D-917]).
     effectiveOut.writeln('KANBAN_READY url=http://127.0.0.1:${httpServer.port}/');
     if (effectiveOut is IOSink) {
       await effectiveOut.flush();
@@ -92,7 +92,9 @@ class KanbanServer {
     _httpSub = _httpServer.listen(
       _handleHttpRequest,
       onError: (Object e) {
-        _err.writeln('[acp_kanban_app] HTTP error: ${_bridge.redactor.redactString(e.toString())}');
+        _err.writeln(
+          '[acp_kanban_app] HTTP error: ${_bridge.redactor.redactString(e.toString())}',
+        );
       },
     );
 
@@ -132,6 +134,14 @@ class KanbanServer {
     }
   }
 
+  Future<Map<String, dynamic>> _buildStatePayload() async {
+    final state = await _bridge.getState();
+    return <String, dynamic>{
+      ...state,
+      'serverPid': pid,
+    };
+  }
+
   Future<void> _handleHttpRequest(HttpRequest request) async {
     final path = request.uri.path;
     final method = request.method.toUpperCase();
@@ -160,9 +170,9 @@ class KanbanServer {
           cancelOnError: true,
         );
         try {
-          final snapshot = await _bridge.getState();
+          final snapshot = await _buildStatePayload();
           if (ws.readyState == WebSocket.open) {
-            ws.add(jsonEncode(snapshot));
+            ws.add(jsonEncode(_bridge.redactor.redactJson(snapshot)));
           }
         } catch (e) {
           if (ws.readyState == WebSocket.open) {
@@ -175,23 +185,29 @@ class KanbanServer {
         return;
       }
 
-      if (method == 'GET' && path == '/api/state') {
+      // Enforce CSRF + Origin on ALL `/api/*` endpoints (including GET) ([D-917] §3.1).
+      if (path.startsWith('/api/')) {
         if (!_csrf.validateHttpRequest(request, port, requireToken: true)) {
           await _sendForbidden(request.response);
           return;
         }
-        final state = await _bridge.getState();
-        await _sendJson(request.response, HttpStatus.ok, state);
-        return;
-      }
 
-      if (method == 'POST' || method == 'PUT' || method == 'DELETE') {
-        if (!_csrf.validateHttpRequest(request, port, requireToken: true)) {
-          await _sendForbidden(request.response);
+        if (method == 'GET') {
+          await _handleGetApi(request, path);
           return;
         }
-        final body = await _readJsonBody(request);
-        await _handleMutatingApi(method, path, body, request.response);
+
+        if (method == 'POST' || method == 'PUT' || method == 'DELETE') {
+          final body = await _readJsonBody(request);
+          await _handleMutatingApi(method, path, body, request.response);
+          return;
+        }
+
+        await _sendJson(
+          request.response,
+          HttpStatus.methodNotAllowed,
+          <String, dynamic>{'error': 'Method not allowed'},
+        );
         return;
       }
 
@@ -199,15 +215,7 @@ class KanbanServer {
         'error': 'Not found: $method $path',
       });
     } on WireJsonRpcException catch (e) {
-      await _sendJson(
-        request.response,
-        HttpStatus.badRequest,
-        <String, dynamic>{
-          'error': _bridge.redactor.redactString(e.message),
-          'code': e.code,
-          if (e.data != null) 'data': _bridge.redactor.redactJson(e.data),
-        },
-      );
+      await _sendRpcError(request.response, e);
     } on FormatException catch (e) {
       await _sendJson(
         request.response,
@@ -220,6 +228,40 @@ class KanbanServer {
         HttpStatus.internalServerError,
         <String, dynamic>{'error': _bridge.redactor.redactString(e.toString())},
       );
+    }
+  }
+
+  Future<void> _handleGetApi(HttpRequest request, String path) async {
+    switch (path) {
+      case '/api/state':
+        final state = await _buildStatePayload();
+        await _sendJson(request.response, HttpStatus.ok, state);
+        return;
+
+      case '/api/personas':
+        final res = await _bridge.listPersonas();
+        await _sendJson(request.response, HttpStatus.ok, res);
+        return;
+
+      case '/api/personas/inspect':
+        final personaId =
+            (request.uri.queryParameters['personaId'] ?? '').trim();
+        if (personaId.isEmpty) {
+          throw const FormatException('Missing required query "personaId".');
+        }
+        final res = await _bridge.inspectPersona(personaId: personaId);
+        await _sendJson(request.response, HttpStatus.ok, res);
+        return;
+
+      case '/api/growth/timeline':
+        final res = await _bridge.getGrowthTimeline();
+        await _sendJson(request.response, HttpStatus.ok, res);
+        return;
+
+      default:
+        await _sendJson(request.response, HttpStatus.notFound, <String, dynamic>{
+          'error': 'Not found: GET $path',
+        });
     }
   }
 
@@ -311,10 +353,10 @@ class KanbanServer {
           throw const FormatException('Missing required "signal".');
         }
         final pidRaw = body['pid'];
-        final pid = pidRaw is num ? pidRaw.toInt() : null;
+        final targetPid = pidRaw is num ? pidRaw.toInt() : null;
         final res = await _bridge.sendSignal(
           signal: signal,
-          pid: pid,
+          pid: targetPid,
           taskId: body['taskId'] as String?,
           constraintMessage: body['constraintMessage'] as String?,
           cascadeChildren: body['cascadeChildren'] != false,
@@ -325,7 +367,7 @@ class KanbanServer {
       case '/api/diff':
         final res = await _bridge.getDiff(
           rev: body['rev'] as String?,
-          taskId: body['taskId'] as String?,
+          taskId: (body['taskId'] as String?) ?? (body['cardId'] as String?),
         );
         await _sendJson(response, HttpStatus.ok, res);
         return;
@@ -347,7 +389,7 @@ class KanbanServer {
 
       case '/api/squash':
         final res = await _bridge.squash(
-          taskId: body['taskId'] as String?,
+          taskId: (body['taskId'] as String?) ?? (body['cardId'] as String?),
           message: body['message'] as String?,
         );
         await _sendJson(response, HttpStatus.ok, res);
@@ -362,6 +404,142 @@ class KanbanServer {
         unawaited(shutdown());
         return;
 
+      // --- Phase 4 Workbench API routes ([D-917] §3.2) ---
+
+      case '/api/chat/send':
+        final message = (body['message'] as String?)?.trim() ?? '';
+        if (message.isEmpty) {
+          throw const FormatException('Missing required "message".');
+        }
+        final res = await _bridge.sendChatPrompt(
+          message: message,
+          targetPersonaId: body['targetPersonaId'] as String?,
+          contextId: (body['contextId'] as String?) ?? 'chat:main',
+          modelOverride: (body['model'] as String?) ??
+              (body['modelOverride'] as String?),
+        );
+        await _sendJson(response, HttpStatus.ok, res);
+        return;
+
+      case '/api/chat/cancel':
+        final res = await _bridge.cancelChatPrompt(
+          personaId: body['personaId'] as String?,
+          contextId: (body['contextId'] as String?) ?? 'chat:main',
+        );
+        await _sendJson(response, HttpStatus.ok, res);
+        return;
+
+      case '/api/personas/reload':
+        final res = await _bridge.reloadPersonaContext(
+          personaId: body['personaId'] as String?,
+          contextId: (body['contextId'] as String?) ?? 'chat:main',
+        );
+        await _sendJson(response, HttpStatus.ok, res);
+        return;
+
+      case '/api/board/create':
+        final title = (body['title'] as String?)?.trim() ?? '';
+        if (title.isEmpty) {
+          throw const FormatException('Missing required "title".');
+        }
+        final rawBudget = body['budget'];
+        final budget = rawBudget is Map
+            ? Map<String, dynamic>.from(rawBudget)
+            : null;
+        final res = await _bridge.createBoardCard(
+          cardId: (body['cardId'] as String?) ?? (body['taskId'] as String?),
+          title: title,
+          description: body['description'] as String?,
+          acceptanceCriteria: body['acceptanceCriteria'] as String?,
+          assigneePersonaId: body['assigneePersonaId'] as String?,
+          reviewerPersonaId: body['reviewerPersonaId'] as String?,
+          targetWorkspaceDir: body['targetWorkspaceDir'] as String?,
+          parentTaskId: body['parentTaskId'] as String?,
+          assignedModel: (body['assignedModel'] as String?) ??
+              (body['model'] as String?),
+          autoStart: body['autoStart'] == true,
+          maxReworks: (body['maxReworks'] as num?)?.toInt(),
+          maxReplans: (body['maxReplans'] as num?)?.toInt(),
+          budget: budget,
+        );
+        await _sendJson(response, HttpStatus.ok, res);
+        return;
+
+      case '/api/board/transition':
+        final cardId = ((body['cardId'] as String?) ??
+                (body['taskId'] as String?) ??
+                '')
+            .trim();
+        final toState = (body['toState'] as String?)?.trim() ?? '';
+        if (cardId.isEmpty || toState.isEmpty) {
+          throw const FormatException('Requires "cardId" and "toState".');
+        }
+        final res = await _bridge.transitionBoardCard(
+          cardId: cardId,
+          toState: toState,
+          comment: body['comment'] as String?,
+          actorType: (body['actorType'] as String?)?.trim().isNotEmpty == true
+              ? (body['actorType'] as String).trim()
+              : 'human',
+          actorPersonaId: body['actorPersonaId'] as String?,
+        );
+        await _sendJson(response, HttpStatus.ok, res);
+        return;
+
+      case '/api/board/answer':
+        final cardId = ((body['cardId'] as String?) ??
+                (body['taskId'] as String?) ??
+                '')
+            .trim();
+        final answerText = (body['answerText'] as String?)?.trim() ?? '';
+        final selectedOption =
+            (body['selectedOption'] as String?)?.trim() ?? '';
+        if (cardId.isEmpty || (answerText.isEmpty && selectedOption.isEmpty)) {
+          throw const FormatException(
+            'Requires "cardId" and non-empty "answerText" or "selectedOption".',
+          );
+        }
+        final rawUpdatedBudget = body['updatedBudget'];
+        final updatedBudget = rawUpdatedBudget is Map
+            ? Map<String, dynamic>.from(rawUpdatedBudget)
+            : null;
+        final res = await _bridge.answerBoardInput(
+          cardId: cardId,
+          answerText: answerText.isNotEmpty ? answerText : selectedOption,
+          selectedOption: selectedOption.isNotEmpty ? selectedOption : null,
+          updatedBudget: updatedBudget,
+          wait: body['wait'] == true,
+        );
+        await _sendJson(response, HttpStatus.ok, res);
+        return;
+
+      case '/api/growth/revert':
+        final changeId = (body['changeId'] as String?)?.trim() ?? '';
+        final jobId = (body['jobId'] as String?)?.trim() ?? '';
+        if (changeId.isEmpty && jobId.isEmpty) {
+          throw const FormatException('Requires "changeId" or "jobId".');
+        }
+        final res = await _bridge.revertGrowth(
+          changeId: changeId.isNotEmpty ? changeId : null,
+          jobId: jobId.isNotEmpty ? jobId : null,
+          reason: body['reason'] as String?,
+        );
+        await _sendJson(response, HttpStatus.ok, res);
+        return;
+
+      case '/api/skills/promote':
+        final personaId = (body['personaId'] as String?)?.trim() ?? '';
+        final skillName = (body['skillName'] as String?)?.trim() ?? '';
+        if (personaId.isEmpty || skillName.isEmpty) {
+          throw const FormatException('Requires "personaId" and "skillName".');
+        }
+        final res = await _bridge.promoteSharedSkill(
+          personaId: personaId,
+          skillName: skillName,
+        );
+        await _sendJson(response, HttpStatus.ok, res);
+        return;
+
       default:
         await _sendJson(response, HttpStatus.notFound, <String, dynamic>{
           'error': 'Not found: $path',
@@ -369,11 +547,47 @@ class KanbanServer {
     }
   }
 
+  Future<void> _sendRpcError(
+    HttpResponse response,
+    WireJsonRpcException e,
+  ) async {
+    int statusCode = HttpStatus.badRequest;
+    String? reason;
+    if (e.data is Map) {
+      final dataMap = Map<String, dynamic>.from(e.data as Map);
+      final rawReason = dataMap['reason'] ?? dataMap['errorCode'];
+      if (rawReason is String && rawReason.isNotEmpty) {
+        reason = rawReason;
+        if (reason == 'SEGREGATION_OF_DUTIES_VIOLATION') {
+          statusCode = HttpStatus.forbidden;
+        } else if (reason == 'CARD_HAS_CONFLICTS' ||
+            reason == 'INVALID_BOARD_TRANSITION' ||
+            reason == 'CARD_NOT_AWAITING_INPUT' ||
+            reason == 'TASK_HAS_DESCENDANTS' ||
+            reason == 'GROWTH_REVERT_CONFLICT' ||
+            reason == 'JOB_NOT_CONFLICT_PENDING' ||
+            reason == 'PROMPT_ALREADY_ACTIVE') {
+          statusCode = HttpStatus.conflict;
+        }
+      }
+    }
+    await _sendJson(
+      response,
+      statusCode,
+      <String, dynamic>{
+        'error': _bridge.redactor.redactString(e.message),
+        'code': e.code,
+        'reason': ?reason,
+        if (e.data != null) 'data': _bridge.redactor.redactJson(e.data),
+      },
+    );
+  }
+
   void _broadcastWs(Map<String, dynamic> event) {
     if (_wsClients.isEmpty) {
       return;
     }
-    final payload = jsonEncode(event);
+    final payload = jsonEncode(_bridge.redactor.redactJson(event));
     for (final ws in _wsClients.toList(growable: false)) {
       try {
         if (ws.readyState == WebSocket.open) {
@@ -419,7 +633,7 @@ class KanbanServer {
     await response.close();
   }
 
-  /// Chained clean shutdown: close WS clients -> close HttpServer -> dispose daemon bridge ([D-322] §3.4).
+  /// Chained clean shutdown: close WS clients -> close HttpServer -> dispose daemon bridge ([D-322], [D-917]).
   Future<void> shutdown() async {
     if (_shuttingDown) {
       return _doneCompleter.future;

@@ -6,10 +6,12 @@ import 'package:agent_kernel/agent_kernel.dart';
 
 export 'src/actor_session_manager.dart';
 export 'src/background_job_scheduler.dart';
+export 'src/board_coordinator.dart';
 export 'src/child_isolate_bootstrap.dart';
 export 'src/context_inspection_service.dart';
 export 'src/isolate_worker_host.dart';
 export 'src/kernel_bootstrap.dart';
+export 'src/persona_board_syscalls.dart';
 export 'src/process_runner.dart';
 export 'src/process_syscalls.dart';
 export 'src/prompts/agent_prompts.dart';

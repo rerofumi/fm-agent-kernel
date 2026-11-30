@@ -1,24 +1,91 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kernel/agent_kernel.dart';
-import 'package:path/path.dart' as p;
+
+/// Callback invoked whenever a [StackedTaskNode] is created or mutated so a paired
+/// `BoardCoordinator` can atomically persist changes to `BoardCardStore` ([D-905], [D-906]).
+typedef StackedTaskMutationCallback = Future<void> Function(
+  String taskId, {
+  String? actorPersonaId,
+  bool isMutatingEdit,
+});
+
+/// Callback invoked when a leaf [StackedTaskNode] is explicitly removed ([D-905]).
+typedef StackedTaskRemovedCallback = Future<void> Function(String taskId);
+
+/// Resolver returning the [JjDriver] bound to a specific [StackedTaskNode]'s repository ([D-905]).
+typedef StackedTaskJjDriverResolver = JjDriver Function(StackedTaskNode node);
 
 /// Manages Kanban-aligned Stacked Changes task trees (`c_A -> c_B -> ...`),
-/// isolated `ws-task-<taskId>` workspaces, and topological `update-stale` cascades ([D-311]).
+/// isolated `ws-task-<taskId>` / `ws-card-<cardId>` workspaces, and topological
+/// `update-stale` cascades ([D-311], [D-905]).
 class StackedTaskManager {
   StackedTaskManager({
     required this.jjDriver,
     StackedTaskRegistry? registry,
-  }) : registry = registry ?? StackedTaskRegistry() {
+    this.persistWorkspacesOnDispose = false,
+    StackedTaskMutationCallback? onTaskMutated,
+    StackedTaskRemovedCallback? onTaskRemoved,
+    StackedTaskJjDriverResolver? jjDriverResolver,
+  })  : registry = registry ?? StackedTaskRegistry(),
+        _onTaskMutated = onTaskMutated,
+        _onTaskRemoved = onTaskRemoved,
+        _jjDriverResolver = jjDriverResolver {
     jjDriver.stackedTaskRegistry = this.registry;
   }
 
   final JjDriver jjDriver;
   final StackedTaskRegistry registry;
 
+  /// When `true`, [dispose] preserves incomplete card/task `jj workspace` directories
+  /// instead of calling `removeTaskWorkspace` ([D-905] §4.1).
+  final bool persistWorkspacesOnDispose;
+
+  StackedTaskMutationCallback? _onTaskMutated;
+  StackedTaskRemovedCallback? _onTaskRemoved;
+  StackedTaskJjDriverResolver? _jjDriverResolver;
+
   int _taskSeq = 0;
+
+  /// Attaches bidirectional synchronization hooks to a paired `BoardCoordinator` ([D-905]).
+  void attachBoardSyncCallbacks({
+    StackedTaskMutationCallback? onTaskMutated,
+    StackedTaskRemovedCallback? onTaskRemoved,
+    StackedTaskJjDriverResolver? jjDriverResolver,
+  }) {
+    if (onTaskMutated != null) {
+      _onTaskMutated = onTaskMutated;
+    }
+    if (onTaskRemoved != null) {
+      _onTaskRemoved = onTaskRemoved;
+    }
+    if (jjDriverResolver != null) {
+      _jjDriverResolver = jjDriverResolver;
+    }
+  }
+
+  /// Notifies the paired board persistence layer that [taskId] was mutated externally
+  /// (e.g., via legacy `stack_update`, `boundTask` prompt completion, or `tx_squash`) ([D-905]).
+  Future<void> notifyTaskMutated(
+    String taskId, {
+    String? actorPersonaId,
+    bool isMutatingEdit = false,
+  }) async {
+    final cb = _onTaskMutated;
+    if (cb != null) {
+      await cb(
+        taskId,
+        actorPersonaId: actorPersonaId,
+        isMutatingEdit: isMutatingEdit,
+      );
+    }
+  }
+
+  JjDriver _driverForNode(StackedTaskNode node) {
+    final resolver = _jjDriverResolver;
+    return resolver != null ? resolver(node) : jjDriver;
+  }
 
   /// Creates a new stacked task node and its isolated `--no-colocate` `jj workspace` (`action: "create"`).
   Future<SyscallResult<Map<String, dynamic>>> createTask({
@@ -112,50 +179,18 @@ class StackedTaskManager {
     }
     final ws = allocRes.value!;
 
-    // Resolve Pub Workspaces dependencies offline when pubspec.yaml exists ([D-307], OM-301).
-    final pubspecFile = File(p.join(ws.workspaceRoot, 'pubspec.yaml'));
-    if (pubspecFile.existsSync()) {
-      try {
-        final pubRes = await Process.run(
-          'dart',
-          const <String>['pub', 'get', '--offline'],
-          workingDirectory: ws.workspaceRoot,
-          runInShell: false,
-          environment: Win32JobExecDriver.buildSanitizedEnvironment(),
-        ).timeout(const Duration(seconds: 60));
-        if (pubRes.exitCode != 0) {
-          await jjDriver.removeTaskWorkspace(
-            workspaceName: ws.workspaceName,
-            workspaceRoot: ws.workspaceRoot,
-            workingChangeId: ws.workingChangeId,
-            abandonChange: true,
-          );
-          return SyscallResult<Map<String, dynamic>>.failure(
-            SyscallError(
-              code: SyscallErrorCode.eio,
-              reason: 'PUB_GET_OFFLINE_FAILED',
-              message:
-                  'dart pub get --offline failed in ${ws.workspaceRoot} (exit=${pubRes.exitCode}): ${pubRes.stderr}',
-              recoverable: true,
-            ),
-          );
-        }
-      } on Object catch (e) {
-        await jjDriver.removeTaskWorkspace(
-          workspaceName: ws.workspaceName,
-          workspaceRoot: ws.workspaceRoot,
-          workingChangeId: ws.workingChangeId,
-          abandonChange: true,
-        );
-        return SyscallResult<Map<String, dynamic>>.failure(
-          SyscallError(
-            code: SyscallErrorCode.eio,
-            reason: 'PUB_GET_OFFLINE_FAILED',
-            message: 'dart pub get --offline threw error: $e',
-            recoverable: true,
-          ),
-        );
-      }
+    // Resolve Pub Workspaces dependencies offline when pubspec.yaml exists ([D-307], [D-905] §4.2).
+    final pubRes = await JjWorkspaceOps.runDartPubGetOfflineSafe(
+      workspaceRoot: ws.workspaceRoot,
+    );
+    if (!pubRes.ok) {
+      await jjDriver.removeTaskWorkspace(
+        workspaceName: ws.workspaceName,
+        workspaceRoot: ws.workspaceRoot,
+        workingChangeId: ws.workingChangeId,
+        abandonChange: true,
+      );
+      return SyscallResult<Map<String, dynamic>>.failure(pubRes.error!);
     }
 
     final node = StackedTaskNode(
@@ -183,6 +218,8 @@ class StackedTaskManager {
       return SyscallResult<Map<String, dynamic>>.failure(regRes.error!);
     }
 
+    await notifyTaskMutated(node.taskId);
+
     return SyscallResult<Map<String, dynamic>>.success(<String, dynamic>{
       'action': 'create',
       'task': node.toJson(),
@@ -193,7 +230,8 @@ class StackedTaskManager {
   /// Lists all registered stacked tasks with non-destructively refreshed commit & conflict metadata (`action: "list"`).
   Future<SyscallResult<Map<String, dynamic>>> listTasks() async {
     for (final node in registry.allTasks) {
-      final metaRes = await jjDriver.inspectTaskNodeMetadata(taskNode: node);
+      final driver = _driverForNode(node);
+      final metaRes = await driver.inspectTaskNodeMetadata(taskNode: node);
       if (!metaRes.ok) {
         return SyscallResult<Map<String, dynamic>>.failure(metaRes.error!);
       }
@@ -218,6 +256,7 @@ class StackedTaskManager {
       );
     }
 
+    var mutated = false;
     if (state != null && state.trim().isNotEmpty) {
       final parsedState = StackedTaskState.tryParse(state);
       if (parsedState == null) {
@@ -231,6 +270,7 @@ class StackedTaskManager {
         );
       }
       node.state = parsedState;
+      mutated = true;
     }
 
     if (model != null && model.trim().isNotEmpty) {
@@ -239,14 +279,20 @@ class StackedTaskManager {
         return SyscallResult<Map<String, dynamic>>.failure(parsedModel.error!);
       }
       node.assignedModel = parsedModel.value!.canonicalId;
+      mutated = true;
     }
 
-    final metaRes = await jjDriver.inspectTaskNodeMetadata(taskNode: node);
+    final driver = _driverForNode(node);
+    final metaRes = await driver.inspectTaskNodeMetadata(taskNode: node);
     if (!metaRes.ok) {
       return SyscallResult<Map<String, dynamic>>.failure(metaRes.error!);
     }
 
-    final diffRes = await jjDriver.diffForTask(taskNode: node);
+    if (mutated) {
+      await notifyTaskMutated(node.taskId);
+    }
+
+    final diffRes = await driver.diffForTask(taskNode: node);
     if (!diffRes.ok) {
       return SyscallResult<Map<String, dynamic>>.failure(diffRes.error!);
     }
@@ -265,6 +311,7 @@ class StackedTaskManager {
     required String relativePath,
     required String content,
     String? expectedSha256,
+    String? actorPersonaId,
   }) async {
     final node = registry.getByTaskId(taskId);
     if (node == null) {
@@ -299,8 +346,9 @@ class StackedTaskManager {
       return SyscallResult<Map<String, dynamic>>.failure(writeRes.error!);
     }
 
+    final driver = _driverForNode(node);
     final descendants = registry.descendantsInTopologicalOrder(taskId);
-    final syncRes = await jjDriver.syncTaskWorkspaceAndCascade(
+    final syncRes = await driver.syncTaskWorkspaceAndCascade(
       taskNode: node,
       descendants: descendants,
     );
@@ -309,6 +357,14 @@ class StackedTaskManager {
     }
 
     final payload = syncRes.value!;
+    await notifyTaskMutated(
+      node.taskId,
+      actorPersonaId: actorPersonaId,
+      isMutatingEdit: true,
+    );
+    for (final c in payload.cascaded) {
+      await notifyTaskMutated(c.taskId);
+    }
     return SyscallResult<Map<String, dynamic>>.success(<String, dynamic>{
       'action': 'edit',
       'task': node.toJson(),
@@ -323,6 +379,7 @@ class StackedTaskManager {
     required String taskId,
     required List<String> workerChangeIds,
     bool abandonWorkerChanges = true,
+    String? actorPersonaId,
   }) async {
     final node = registry.getByTaskId(taskId);
     if (node == null) {
@@ -331,8 +388,9 @@ class StackedTaskManager {
       );
     }
 
+    final driver = _driverForNode(node);
     final descendants = registry.descendantsInTopologicalOrder(taskId);
-    final intRes = await jjDriver.integrateWorkerChangesIntoTask(
+    final intRes = await driver.integrateWorkerChangesIntoTask(
       taskNode: node,
       workerChangeIds: workerChangeIds,
       abandonWorkerChanges: abandonWorkerChanges,
@@ -343,6 +401,14 @@ class StackedTaskManager {
     }
 
     final payload = intRes.value!;
+    await notifyTaskMutated(
+      node.taskId,
+      actorPersonaId: actorPersonaId,
+      isMutatingEdit: true,
+    );
+    for (final c in payload.cascaded) {
+      await notifyTaskMutated(c.taskId);
+    }
     return SyscallResult<Map<String, dynamic>>.success(<String, dynamic>{
       'action': 'integrate_worker',
       'task': node.toJson(),
@@ -369,25 +435,35 @@ class StackedTaskManager {
           _taskNotFoundError(id),
         );
       }
+      final driver = _driverForNode(node);
       final descendants = registry.descendantsInTopologicalOrder(id);
-      final syncRes = await jjDriver.syncTaskWorkspaceAndCascade(
+      final syncRes = await driver.syncTaskWorkspaceAndCascade(
         taskNode: node,
         descendants: descendants,
       );
       if (!syncRes.ok) {
         return SyscallResult<Map<String, dynamic>>.failure(syncRes.error!);
       }
+      await notifyTaskMutated(node.taskId);
+      for (final c in syncRes.value!.cascaded) {
+        await notifyTaskMutated(c.taskId);
+      }
       allCascaded.addAll(syncRes.value!.cascaded.map((c) => c.toJson()));
       latestOpId = syncRes.value!.opId;
     } else {
       for (final root in registry.rootTasks) {
+        final driver = _driverForNode(root);
         final descendants = registry.descendantsInTopologicalOrder(root.taskId);
-        final syncRes = await jjDriver.syncTaskWorkspaceAndCascade(
+        final syncRes = await driver.syncTaskWorkspaceAndCascade(
           taskNode: root,
           descendants: descendants,
         );
         if (!syncRes.ok) {
           return SyscallResult<Map<String, dynamic>>.failure(syncRes.error!);
+        }
+        await notifyTaskMutated(root.taskId);
+        for (final c in syncRes.value!.cascaded) {
+          await notifyTaskMutated(c.taskId);
         }
         allCascaded.addAll(syncRes.value!.cascaded.map((c) => c.toJson()));
         if (syncRes.value!.opId.isNotEmpty) {
@@ -416,12 +492,17 @@ class StackedTaskManager {
       return SyscallResult<Map<String, dynamic>>.failure(remRes.error!);
     }
     final node = remRes.value!;
-    final cleanup = await jjDriver.removeTaskWorkspace(
+    final driver = _driverForNode(node);
+    final cleanup = await driver.removeTaskWorkspace(
       workspaceName: node.workspaceName,
       workspaceRoot: node.workspaceRoot,
       workingChangeId: node.workingChangeId,
       abandonChange: abandonChange,
     );
+    final removedCb = _onTaskRemoved;
+    if (removedCb != null) {
+      await removedCb(taskId);
+    }
     return SyscallResult<Map<String, dynamic>>.success(<String, dynamic>{
       'action': 'remove',
       'removedTaskId': taskId,
@@ -430,11 +511,15 @@ class StackedTaskManager {
     });
   }
 
-  /// Cleans up all registered task workspaces on session disposal ([D-311]).
+  /// Cleans up registered task workspaces on session disposal unless [persistWorkspacesOnDispose] is `true` ([D-311], [D-905]).
   Future<void> dispose() async {
+    if (persistWorkspacesOnDispose) {
+      return;
+    }
     final nodes = registry.allTasks.reversed.toList(growable: false);
     for (final node in nodes) {
-      await jjDriver.removeTaskWorkspace(
+      final driver = _driverForNode(node);
+      await driver.removeTaskWorkspace(
         workspaceName: node.workspaceName,
         workspaceRoot: node.workspaceRoot,
         workingChangeId: node.workingChangeId,
@@ -443,8 +528,10 @@ class StackedTaskManager {
     }
   }
 
-  /// Builds the Ring 2 `sys_task_stack` [SyscallDefinition] ([D-302], [D-311]).
-  SyscallDefinition buildSyscallDefinition() {
+  /// Builds the Ring 2 `sys_task_stack` [SyscallDefinition] ([D-302], [D-311], [D-906]).
+  SyscallDefinition buildSyscallDefinition({
+    String? defaultActorPersonaId,
+  }) {
     return SyscallDefinition(
       name: 'sys_task_stack',
       requiredRight: CapRight.vcsTx,
@@ -496,6 +583,7 @@ class StackedTaskManager {
               relativePath: exec.args['relativePath'] as String,
               content: exec.args['content'] as String,
               expectedSha256: exec.args['expectedSha256'] as String?,
+              actorPersonaId: defaultActorPersonaId,
             );
           case 'integrate_worker':
             return integrateWorker(
@@ -504,6 +592,7 @@ class StackedTaskManager {
                   (exec.args['workerChangeIds'] as List<dynamic>).cast<String>(),
               abandonWorkerChanges:
                   (exec.args['abandonWorkerChanges'] as bool?) ?? true,
+              actorPersonaId: defaultActorPersonaId,
             );
           case 'sync':
             return syncTasks(taskId: exec.args['taskId'] as String?);

@@ -1,8 +1,12 @@
 import 'dart:convert';
+import 'dart:io';
 
+import 'package:agent_kernel/agent_kernel.dart' as kernel;
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
+
+import '../exec/win32_job_exec_driver.dart';
 
 /// Metadata for an isolated Jujutsu workspace allocated for a Ring 3 child process ([D-307]).
 class AllocatedWorkspace {
@@ -221,6 +225,67 @@ final class JjWorkspaceOps {
           ),
         ),
       );
+
+  /// Ensures `<workspaceHostRoot>/.agent_os/.gitignore` (`*`) exists so internal
+  /// agent files (Mode A Kanban JSONs, workspaces, logs) never pollute the target VCS ([D-903]).
+  static void ensureAgentOsGitignoreSync(String workspaceHostRoot) {
+    kernel.ensureAgentOsGitignoreSync(workspaceHostRoot);
+  }
+
+  /// Runs `dart pub get --offline` when `pubspec.yaml` exists in [workspaceRoot] ([D-905] §4.2).
+  ///
+  /// In SDK-excluded standalone AOT environments where `dart` is absent from `PATH`
+  /// (`ProcessException`), logs a warning to `stderr` and returns `success(false)` so
+  /// card workspace creation continues cleanly. Returns `failure(PUB_GET_OFFLINE_FAILED)`
+  /// only when `dart` executes and exits non-zero (or throws an unexpected error).
+  static Future<SyscallResult<bool>> runDartPubGetOfflineSafe({
+    required String workspaceRoot,
+    String dartExecutable = 'dart',
+    Map<String, String>? environment,
+    Duration timeout = const Duration(seconds: 60),
+  }) async {
+    final pubspecFile = File(p.join(workspaceRoot, 'pubspec.yaml'));
+    if (!pubspecFile.existsSync()) {
+      return const SyscallResult<bool>.success(false);
+    }
+
+    try {
+      final pubRes = await Process.run(
+        dartExecutable,
+        const <String>['pub', 'get', '--offline'],
+        workingDirectory: workspaceRoot,
+        runInShell: false,
+        environment:
+            environment ?? Win32JobExecDriver.buildSanitizedEnvironment(),
+      ).timeout(timeout);
+      if (pubRes.exitCode != 0) {
+        return SyscallResult<bool>.failure(
+          SyscallError(
+            code: SyscallErrorCode.eio,
+            reason: 'PUB_GET_OFFLINE_FAILED',
+            message:
+                'dart pub get --offline failed in $workspaceRoot (exit=${pubRes.exitCode}): ${pubRes.stderr}',
+            recoverable: true,
+          ),
+        );
+      }
+      return const SyscallResult<bool>.success(true);
+    } on ProcessException {
+      stderr.writeln(
+        '[board] Skipped dart pub get --offline (dart executable not in PATH).',
+      );
+      return const SyscallResult<bool>.success(false);
+    } on Object catch (e) {
+      return SyscallResult<bool>.failure(
+        SyscallError(
+          code: SyscallErrorCode.eio,
+          reason: 'PUB_GET_OFFLINE_FAILED',
+          message: 'dart pub get --offline threw error: $e',
+          recoverable: true,
+        ),
+      );
+    }
+  }
 
   static List<String> buildWorkspaceAddArgs({
     required String workspaceRoot,

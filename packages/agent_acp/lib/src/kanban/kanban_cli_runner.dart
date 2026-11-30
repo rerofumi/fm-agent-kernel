@@ -9,7 +9,7 @@ import '../wire/wire_redactor.dart';
 import 'kanban_acp_bridge.dart';
 import 'kanban_server.dart';
 
-/// Launch specification for the child `agent_os_daemon` process ([D-322] §3.2).
+/// Launch specification for the child `agent_os_daemon` process ([D-322], [D-915]).
 class KanbanDaemonLaunchSpec {
   const KanbanDaemonLaunchSpec({
     required this.executable,
@@ -20,7 +20,7 @@ class KanbanDaemonLaunchSpec {
   final List<String> arguments;
 }
 
-/// CLI entrypoint runner for `acp_kanban_app` ([D-322] §3.1–3.2).
+/// CLI entrypoint runner for `acp_kanban_app` ([D-322], [D-915]).
 /// Strictly imports ONLY Dart standard libraries, `package:args`, `package:path`,
 /// `src/wire/*`, and `src/kanban/*` (ZERO engine package imports).
 class KanbanCliRunner {
@@ -36,16 +36,32 @@ class KanbanCliRunner {
   final StringSink _err;
   final Stream<List<int>>? _stdinStream;
 
-  /// Resolves the daemon executable (`--daemon`, sibling `.exe`, `build/`, or dev `dart run`).
+  /// Resolves the daemon executable following [D-915] §1.2 (`TA-P4-01`):
+  /// 1. Explicit `--daemon` path (fails closed if missing).
+  /// 2. Dart VM (`dart` / `dart.exe`): `devScript` -> `buildExe` -> `siblingExe`.
+  /// 3. Standalone AOT `.exe`: `siblingExe` -> `buildExe`.
   static KanbanDaemonLaunchSpec? resolveDaemonLaunch({
     String? explicitDaemonPath,
+    String? botHome,
+    String? defaultModel,
     String? model,
     String? ollamaUrl,
     int? maxSteps,
     int? maxSyscalls,
     List<String> skillsDirs = const <String>[],
+    String? resolvedExecutableOverride,
+    String? currentDirectoryOverride,
+    Uri? scriptUriOverride,
   }) {
     final extraArgs = <String>[
+      if (botHome != null && botHome.trim().isNotEmpty) ...<String>[
+        '--bot-home',
+        botHome.trim(),
+      ],
+      if (defaultModel != null && defaultModel.trim().isNotEmpty) ...<String>[
+        '--default-model',
+        defaultModel.trim(),
+      ],
       if (model != null && model.trim().isNotEmpty) ...<String>[
         '--model',
         model.trim(),
@@ -60,6 +76,7 @@ class KanbanCliRunner {
         if (dir.trim().isNotEmpty) ...<String>['--skills-dir', dir.trim()],
     ];
 
+    // Step 1: Explicit --daemon path (strictly fail-closed when missing).
     if (explicitDaemonPath != null && explicitDaemonPath.trim().isNotEmpty) {
       final resolved = p.normalize(p.absolute(explicitDaemonPath.trim()));
       if (!File(resolved).existsSync()) {
@@ -68,38 +85,104 @@ class KanbanCliRunner {
       return KanbanDaemonLaunchSpec(executable: resolved, arguments: extraArgs);
     }
 
+    // Step 2: Runtime branch — Dart VM (`dart run` / `dart test`) vs standalone AOT `.exe`.
+    final resolvedExe = resolvedExecutableOverride ?? Platform.resolvedExecutable;
+    final exeBase = p.basenameWithoutExtension(resolvedExe).toLowerCase();
+    final isDartVm = exeBase == 'dart';
+    final currentDir = currentDirectoryOverride ?? Directory.current.path;
+
     final siblingExe = p.join(
-      p.dirname(Platform.resolvedExecutable),
+      p.dirname(resolvedExe),
       'agent_os_daemon.exe',
     );
-    if (File(siblingExe).existsSync()) {
-      return KanbanDaemonLaunchSpec(
-          executable: siblingExe, arguments: extraArgs);
-    }
-
     final buildExe = p.join(
-      Directory.current.path,
+      currentDir,
       'build',
       'agent_os_daemon.exe',
     );
+
+    if (isDartVm) {
+      final searchScriptUri = scriptUriOverride ??
+          (currentDirectoryOverride == null ? Platform.script : null);
+      final devScript = _findDevDaemonScript(
+        currentDir: currentDir,
+        scriptUri: searchScriptUri,
+      );
+      if (devScript != null && File(devScript).existsSync()) {
+        return KanbanDaemonLaunchSpec(
+          executable: resolvedExe,
+          arguments: <String>['run', devScript, ...extraArgs],
+        );
+      }
+      if (File(buildExe).existsSync()) {
+        return KanbanDaemonLaunchSpec(executable: buildExe, arguments: extraArgs);
+      }
+      if (File(siblingExe).existsSync()) {
+        return KanbanDaemonLaunchSpec(
+          executable: siblingExe,
+          arguments: extraArgs,
+        );
+      }
+      return null;
+    }
+
+    // Standalone AOT `.exe` runtime: sibling `.exe` takes precedence (works with SDK excluded).
+    if (File(siblingExe).existsSync()) {
+      return KanbanDaemonLaunchSpec(
+        executable: siblingExe,
+        arguments: extraArgs,
+      );
+    }
     if (File(buildExe).existsSync()) {
       return KanbanDaemonLaunchSpec(executable: buildExe, arguments: extraArgs);
     }
 
-    final devScript = p.join(
-      Directory.current.path,
-      'packages',
-      'agent_acp',
-      'bin',
-      'agent_os_daemon.dart',
-    );
-    if (File(devScript).existsSync()) {
-      return KanbanDaemonLaunchSpec(
-        executable: Platform.resolvedExecutable,
-        arguments: <String>['run', devScript, ...extraArgs],
-      );
+    return null;
+  }
+
+  static String? _findDevDaemonScript({
+    required String currentDir,
+    Uri? scriptUri,
+  }) {
+    String? searchUpwards(String startDir) {
+      var dir = Directory(p.normalize(p.absolute(startDir)));
+      for (var i = 0; i < 6; i++) {
+        final workspaceCandidate = p.join(
+          dir.path,
+          'packages',
+          'agent_acp',
+          'bin',
+          'agent_os_daemon.dart',
+        );
+        if (File(workspaceCandidate).existsSync()) {
+          return p.normalize(workspaceCandidate);
+        }
+        final pkgCandidate = p.join(dir.path, 'bin', 'agent_os_daemon.dart');
+        if (File(pkgCandidate).existsSync() &&
+            File(p.join(dir.path, 'pubspec.yaml')).existsSync()) {
+          return p.normalize(pkgCandidate);
+        }
+        final parent = dir.parent;
+        if (parent.path == dir.path) {
+          break;
+        }
+        dir = parent;
+      }
+      return null;
     }
 
+    final fromCwd = searchUpwards(currentDir);
+    if (fromCwd != null) {
+      return fromCwd;
+    }
+    if (scriptUri != null && scriptUri.scheme == 'file') {
+      try {
+        final scriptDir = p.dirname(scriptUri.toFilePath());
+        return searchUpwards(scriptDir);
+      } catch (_) {
+        return null;
+      }
+    }
     return null;
   }
 
@@ -107,13 +190,25 @@ class KanbanCliRunner {
   static ArgParser buildArgParser() {
     return ArgParser()
       ..addOption(
+        'bot-home',
+        help:
+            'Bot home Jujutsu (.jj) repository path (enables Bot Workbench mode B/C).',
+      )
+      ..addOption(
+        'default-model',
+        help:
+            'Fallback default model in <provider>/<model> format for multi-persona mode.',
+      )
+      ..addOption(
         'cwd',
         abbr: 'c',
-        help: 'Target Jujutsu (.jj) repository path (defaults to current directory).',
+        help:
+            'Target Jujutsu (.jj) repository path (defaults to --bot-home or current directory).',
       )
       ..addOption(
         'daemon',
-        help: 'Path to agent_os_daemon.exe (auto-discovers sibling/build .exe when omitted).',
+        help:
+            'Path to agent_os_daemon executable (auto-discovers dev script / sibling .exe when omitted).',
       )
       ..addOption(
         'port',
@@ -147,7 +242,8 @@ class KanbanCliRunner {
       ..addMultiOption(
         'skills-dir',
         splitCommas: false,
-        help: 'External directory containing <skill>/SKILL.md packages (repeatable).',
+        help:
+            'External directory containing <skill>/SKILL.md packages (repeatable).',
       )
       ..addMultiOption(
         'mcp-server',
@@ -161,7 +257,8 @@ class KanbanCliRunner {
       ..addOption(
         'permission-policy',
         defaultsTo: 'interactive',
-        help: 'Approval policy: interactive | allow_once | allow_always | reject_once.',
+        help:
+            'Approval policy: interactive | allow_once | allow_always | reject_once.',
       )
       ..addFlag(
         'help',
@@ -169,6 +266,50 @@ class KanbanCliRunner {
         negatable: false,
         help: 'Show usage information.',
       );
+  }
+
+  /// Resolves and validates `--bot-home` and `--cwd` according to [D-915] §1.1.
+  /// Throws [FormatException] when validation fails (callers map this to exit code 64).
+  static ({String? botHome, String cwd}) resolveWorkspacePaths({
+    String? rawBotHome,
+    String? rawCwd,
+    String? currentDirectory,
+  }) {
+    final trimmedBotHome = rawBotHome?.trim() ?? '';
+    final trimmedCwd = rawCwd?.trim() ?? '';
+    final fallbackDir = currentDirectory ?? Directory.current.path;
+
+    if (trimmedBotHome.isNotEmpty) {
+      final botHome = p.normalize(p.absolute(trimmedBotHome));
+      if (!Directory(botHome).existsSync() ||
+          !Directory(p.join(botHome, '.jj')).existsSync()) {
+        throw FormatException(
+          'Target --bot-home must be an existing .jj repository: $botHome',
+        );
+      }
+      if (trimmedCwd.isNotEmpty) {
+        final cwd = p.normalize(p.absolute(trimmedCwd));
+        if (!Directory(cwd).existsSync() ||
+            !Directory(p.join(cwd, '.jj')).existsSync()) {
+          throw FormatException(
+            'Target --cwd must be an existing .jj repository: $cwd',
+          );
+        }
+        return (botHome: botHome, cwd: cwd);
+      }
+      return (botHome: botHome, cwd: botHome);
+    }
+
+    final cwd = trimmedCwd.isNotEmpty
+        ? p.normalize(p.absolute(trimmedCwd))
+        : p.normalize(p.absolute(fallbackDir));
+    if (!Directory(cwd).existsSync() ||
+        !Directory(p.join(cwd, '.jj')).existsSync()) {
+      throw FormatException(
+        'Target --cwd must be an existing .jj repository: $cwd',
+      );
+    }
+    return (botHome: null, cwd: cwd);
   }
 
   /// Runs `acp_kanban_app` with [args] and returns the process exit code.
@@ -184,18 +325,19 @@ class KanbanCliRunner {
     }
 
     if (parsed.flag('help')) {
-      _out.writeln('FM Agent OS — Local Web Kanban GUI (acp_kanban_app)');
+      _out.writeln('FM Agent OS — Bot & Kanban Local Workbench (acp_kanban_app)');
       _out.writeln(parser.usage);
       return 0;
     }
 
-    final rawCwd = parsed.option('cwd');
-    final cwd = rawCwd != null && rawCwd.trim().isNotEmpty
-        ? p.normalize(p.absolute(rawCwd.trim()))
-        : p.normalize(Directory.current.path);
-    if (!Directory(cwd).existsSync() ||
-        !Directory(p.join(cwd, '.jj')).existsSync()) {
-      _err.writeln('Target --cwd must be an existing .jj repository: $cwd');
+    final ({String? botHome, String cwd}) paths;
+    try {
+      paths = resolveWorkspacePaths(
+        rawBotHome: parsed.option('bot-home'),
+        rawCwd: parsed.option('cwd'),
+      );
+    } on FormatException catch (e) {
+      _err.writeln(e.message);
       return 64;
     }
 
@@ -245,6 +387,7 @@ class KanbanCliRunner {
     }
 
     final startupModel = parsed.option('model');
+    final defaultModel = parsed.option('default-model');
     final ollamaUrl = parsed.option('ollama-url');
     final skillsDirs = parsed
         .multiOption('skills-dir')
@@ -254,6 +397,8 @@ class KanbanCliRunner {
 
     final launchSpec = resolveDaemonLaunch(
       explicitDaemonPath: parsed.option('daemon'),
+      botHome: paths.botHome,
+      defaultModel: defaultModel,
       model: startupModel,
       ollamaUrl: ollamaUrl,
       maxSteps: maxSteps,
@@ -277,7 +422,9 @@ class KanbanCliRunner {
       bridge = await KanbanAcpBridge.spawn(
         executable: launchSpec.executable,
         arguments: launchSpec.arguments,
-        cwd: cwd,
+        cwd: paths.cwd,
+        botHome: paths.botHome,
+        defaultModel: defaultModel,
         environment: childEnv.isEmpty ? null : childEnv,
         redactor: redactor,
         permissionPolicy: parsed.option('permission-policy') ?? 'interactive',
@@ -288,7 +435,9 @@ class KanbanCliRunner {
       await bridge.connect();
     } catch (e) {
       await bridge?.dispose();
-      _err.writeln('Failed to start/connect agent_os_daemon: ${redactor.redactString(e.toString())}');
+      _err.writeln(
+        'Failed to start/connect agent_os_daemon: ${redactor.redactString(e.toString())}',
+      );
       return 1;
     }
 

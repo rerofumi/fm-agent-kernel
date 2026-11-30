@@ -75,6 +75,7 @@ class SkillTelemetryUpdater {
 
       final updatedSkills = <String>[];
       final promotedSkills = <String>[];
+      final promotedRelativePaths = <String>[];
 
       for (final skillName in distinctNames) {
         if (!SkillRegistry.isValidSkillName(skillName)) {
@@ -155,6 +156,10 @@ class SkillTelemetryUpdater {
         updatedSkills.add(existingName);
         if (shouldPromote) {
           promotedSkills.add(existingName);
+          final relPosix = personaId == 'default'
+              ? p.posix.join('skills', skillName, 'SKILL.md')
+              : p.posix.join('profiles', personaId, 'skills', skillName, 'SKILL.md');
+          promotedRelativePaths.add(relPosix);
         }
       }
 
@@ -166,6 +171,7 @@ class SkillTelemetryUpdater {
         final commitRes = await _commitPromotionChange(
           agentHomeDir: agentHomeDir,
           description: descMessage,
+          relativePaths: promotedRelativePaths,
         );
         if (!commitRes.ok) {
           return SyscallResult<SkillTelemetryUpdateResult>.failure(
@@ -185,25 +191,35 @@ class SkillTelemetryUpdater {
     });
   }
 
+  /// Commits ONLY the promoted `SKILL.md` paths via path-scoped `jj commit` so
+  /// unrelated uncommitted edits on `@` (such as `board/cards/*/card.md`) are
+  /// never pulled into `[growth:*]` commits ([D-911] §3.2).
   Future<SyscallResult<String?>> _commitPromotionChange({
     required String agentHomeDir,
     required String description,
+    required List<String> relativePaths,
   }) async {
     final env = JjDriver.buildNonInteractiveEnvironment();
-    final descProc = await Process.run(
+    final commitProc = await Process.run(
       jjDriver.jjExecutable,
-      <String>['--no-pager', 'describe', '-m', description],
+      <String>[
+        '--no-pager',
+        'commit',
+        '-m',
+        description,
+        ...relativePaths,
+      ],
       workingDirectory: agentHomeDir,
       runInShell: false,
       environment: env,
     );
-    if (descProc.exitCode != 0) {
+    if (commitProc.exitCode != 0) {
       return SyscallResult<String?>.failure(
         SyscallError(
           code: SyscallErrorCode.eio,
-          reason: 'JJ_PROMOTE_DESCRIBE_FAILED',
+          reason: 'JJ_PROMOTE_COMMIT_FAILED',
           message:
-              'jj describe failed while recording skill promotion: ${descProc.stderr}',
+              'jj commit failed while recording skill promotion: ${commitProc.stderr}',
           recoverable: false,
         ),
       );
@@ -216,7 +232,7 @@ class SkillTelemetryUpdater {
         'log',
         '--no-graph',
         '-r',
-        '@',
+        '@-',
         '--ignore-working-copy',
         '-T',
         'change_id.short(12)',
@@ -227,25 +243,6 @@ class SkillTelemetryUpdater {
     );
     final changeId =
         idProc.exitCode == 0 ? (idProc.stdout as String).trim() : null;
-
-    final newProc = await Process.run(
-      jjDriver.jjExecutable,
-      const <String>['--no-pager', 'new', '-m', 'agent-os: working change'],
-      workingDirectory: agentHomeDir,
-      runInShell: false,
-      environment: env,
-    );
-    if (newProc.exitCode != 0) {
-      return SyscallResult<String?>.failure(
-        SyscallError(
-          code: SyscallErrorCode.eio,
-          reason: 'JJ_PROMOTE_NEW_FAILED',
-          message:
-              'jj new failed after recording skill promotion: ${newProc.stderr}',
-          recoverable: false,
-        ),
-      );
-    }
 
     return SyscallResult<String?>.success(
       (changeId == null || changeId.isEmpty) ? null : changeId,

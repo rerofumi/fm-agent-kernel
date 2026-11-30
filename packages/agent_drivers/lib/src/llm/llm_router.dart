@@ -584,6 +584,7 @@ SyscallDefinition buildLlmChatSyscallDefinition({
       // 4. Execute afterLlmResponse hooks in FIFO registration order ([D-203] §3.1(4), [D-220]).
       // TCB invariant: actual consumed usage is captured immutably and can never be reduced by hooks.
       final usage = doneResponse.usage;
+      final uncachedPromptTokens = _computeUncachedPromptTokens(usage);
       var effectiveResponse = doneResponse;
       if (effectiveLlmHooks.isNotEmpty) {
         final afterHookCtx = LlmHookContext(
@@ -616,6 +617,7 @@ SyscallDefinition buildLlmChatSyscallDefinition({
               // Record actual token/cost consumption even when response is blocked (anti quota-evasion).
               pcb.quotaUsage.recordUsage(
                 tokens: usage.totalTokens,
+                uncachedPromptTokens: uncachedPromptTokens,
                 costMicroUsd: usage.costMicroUsd ?? 0,
               );
               if (usage.promptTokens > 0) {
@@ -689,6 +691,7 @@ SyscallDefinition buildLlmChatSyscallDefinition({
 
       pcb.quotaUsage.recordUsage(
         tokens: usage.totalTokens,
+        uncachedPromptTokens: uncachedPromptTokens,
         costMicroUsd: usage.costMicroUsd ?? 0,
       );
 
@@ -786,6 +789,7 @@ SyscallDefinition buildLlmChatSyscallDefinition({
           'completionTokens': usage.completionTokens,
           'totalTokens': usage.totalTokens,
           'cachedTokens': usage.cachedTokens,
+          'uncachedPromptTokens': uncachedPromptTokens,
           'cacheWriteTokens': usage.cacheWriteTokens,
           'cacheHitRate': usage.cacheHitRate,
           'costMicroUsd': usage.costMicroUsd,
@@ -808,6 +812,14 @@ SyscallDefinition buildLlmChatSyscallDefinition({
       });
     },
   );
+}
+
+/// Computes uncached prompt tokens with a strict `0` floor clamp when providers
+/// report negative `cachedTokens` or `cachedTokens > promptTokens` ([D-907] §6.2).
+int _computeUncachedPromptTokens(LlmUsageTelemetry usage) {
+  final rawCached = usage.cachedTokens ?? 0;
+  final safeCached = rawCached < 0 ? 0 : rawCached;
+  return usage.promptTokens > safeCached ? usage.promptTokens - safeCached : 0;
 }
 
 /// Appends [note] strictly to the Segment 2 ephemeral tail of [prompt], leaving Segment 0 and Segment 1 untouched ([D-220]).

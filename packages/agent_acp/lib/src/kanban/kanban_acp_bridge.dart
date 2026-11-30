@@ -45,6 +45,8 @@ class KanbanPendingPermission {
     required this.toolCall,
     required this.options,
     this.taskId,
+    this.personaId,
+    this.contextId,
     this.daemonRequestId,
     this.toolCallId,
     this.approvalMeta,
@@ -55,6 +57,8 @@ class KanbanPendingPermission {
   final Map<String, dynamic> toolCall;
   final List<Map<String, dynamic>> options;
   final String? taskId;
+  final String? personaId;
+  final String? contextId;
   final String? daemonRequestId;
   final String? toolCallId;
   final Map<String, dynamic>? approvalMeta;
@@ -65,6 +69,8 @@ class KanbanPendingPermission {
       'requestId': requestId,
       'sessionId': sessionId,
       if (taskId != null) 'taskId': taskId,
+      if (personaId != null) 'personaId': personaId,
+      if (contextId != null) 'contextId': contextId,
       'toolCall': toolCall,
       'options': options,
       'approvalMeta': ?approvalMeta,
@@ -73,19 +79,23 @@ class KanbanPendingPermission {
 }
 
 /// Pure-wire ACP v1 `stdio` bridge connecting `acp_kanban_app` to `agent_os_daemon`
-/// without importing any engine packages ([D-320], [D-322], [D-323]).
+/// without importing any engine packages ([D-320], [D-322], [D-323], [D-916]).
 class KanbanAcpBridge {
   KanbanAcpBridge._({
     required Process? daemonProcess,
     required WireJsonRpcPeer peer,
     required this.cwd,
     required this.redactor,
+    this.botHome,
+    this.defaultModel,
     this.permissionPolicy = 'interactive',
     this.mcpServers = const <WireMcpServerSpec>[],
     this.maxContextTokens,
+    int? initialDaemonPid,
     void Function(String line)? onDaemonStderr,
   })  : _daemonProcess = daemonProcess,
-        _peer = peer {
+        _peer = peer,
+        _daemonPidFromStatus = initialDaemonPid {
     _peer.onRequest = _handleIncomingRequest;
     _peer.onNotification = _handleIncomingNotification;
     if (daemonProcess != null) {
@@ -101,6 +111,12 @@ class KanbanAcpBridge {
           _unexpectedExitCompleter.complete(code);
         }
       });
+    } else {
+      _peer.done.then((_) {
+        if (!_unexpectedExitCompleter.isCompleted) {
+          _unexpectedExitCompleter.complete(0);
+        }
+      });
     }
   }
 
@@ -109,6 +125,8 @@ class KanbanAcpBridge {
     required String executable,
     required List<String> arguments,
     required String cwd,
+    String? botHome,
+    String? defaultModel,
     Map<String, String>? environment,
     WireSecretRedactor? redactor,
     String permissionPolicy = 'interactive',
@@ -145,6 +163,8 @@ class KanbanAcpBridge {
       daemonProcess: proc,
       peer: peer,
       cwd: cwd,
+      botHome: botHome,
+      defaultModel: defaultModel,
       redactor: effectiveRedactor,
       permissionPolicy: permissionPolicy,
       mcpServers: mcpServers,
@@ -153,9 +173,44 @@ class KanbanAcpBridge {
     );
   }
 
+  /// Constructs a Pure-Wire [KanbanAcpBridge] over an existing [WireJsonRpcPeer]
+  /// (useful for deterministic in-memory unit/integration tests without spawning subprocesses).
+  factory KanbanAcpBridge.fromPeer({
+    required WireJsonRpcPeer peer,
+    required String cwd,
+    String? botHome,
+    String? defaultModel,
+    WireSecretRedactor? redactor,
+    String permissionPolicy = 'interactive',
+    List<WireMcpServerSpec> mcpServers = const <WireMcpServerSpec>[],
+    int? maxContextTokens,
+    int? daemonPid,
+  }) {
+    final effectiveRedactor = redactor ?? WireSecretRedactor();
+    return KanbanAcpBridge._(
+      daemonProcess: null,
+      peer: peer,
+      cwd: cwd,
+      botHome: botHome,
+      defaultModel: defaultModel,
+      redactor: effectiveRedactor,
+      permissionPolicy: permissionPolicy,
+      mcpServers: mcpServers,
+      maxContextTokens: maxContextTokens,
+      initialDaemonPid: daemonPid,
+    );
+  }
+
+  static final RegExp _mentionPattern = RegExp(
+    r'^@([a-zA-Z0-9_-]{1,48})(?:\s+|$)(.*)$',
+    dotAll: true,
+  );
+
   final Process? _daemonProcess;
   final WireJsonRpcPeer _peer;
   final String cwd;
+  final String? botHome;
+  final String? defaultModel;
   final WireSecretRedactor redactor;
   final String permissionPolicy;
   final List<WireMcpServerSpec> mcpServers;
@@ -172,6 +227,19 @@ class KanbanAcpBridge {
   String? _jjChangeId;
   String? _jjOpId;
   int _swappedDirtyPagesTotal = 0;
+  int? _daemonPidFromStatus;
+  String? _primaryRunPhase;
+  bool _needsBootstrap = false;
+  bool _supportsBoardRpc = true;
+  bool _supportsStatusRpc = true;
+
+  /// Multi-actor session map (`'personaId::contextId' -> sessionId`) ([D-916] §2.2).
+  final Map<String, String> _sessionsByActorKey = <String, String>{};
+  final Map<String, Map<String, String>> _actorBySessionId =
+      <String, Map<String, String>>{};
+  final Map<String, Completer<String>> _openingActorSessions =
+      <String, Completer<String>>{};
+  final Set<String> _knownPersonaIds = <String>{'default'};
 
   final Queue<KanbanQueuedRun> _queuedRuns = Queue<KanbanQueuedRun>();
   KanbanQueuedRun? _activeRun;
@@ -183,23 +251,31 @@ class KanbanAcpBridge {
       <String, KanbanPendingPermission>{};
 
   String? get sessionId => _sessionId;
+  bool get isBotMode => botHome != null && botHome!.trim().isNotEmpty;
+  int? get daemonPid => _daemonProcess?.pid ?? _daemonPidFromStatus;
+  bool get needsBootstrap => _needsBootstrap;
+  String? get primaryRunPhase => _primaryRunPhase;
   bool get isDisposed => _disposed;
   bool get hasActiveRun => _activeRun != null;
   int get queuedRunCount => _queuedRuns.length;
 
-  /// Broadcast stream of UI-facing events (`session_update`, `permission_requested`, `queue_changed`).
+  /// Broadcast stream of UI-facing events
+  /// (`session_update`, `board_event`, `team_event`, `growth_event`, `permission_requested`, `queue_changed`).
   Stream<Map<String, dynamic>> get events => _eventsController.stream;
 
   /// Completes if the child daemon process exits.
   Future<int> get daemonExitCode => _unexpectedExitCompleter.future;
 
-  /// Performs ACP `initialize` and `session/new` handshake.
+  static String _actorKey(String personaId, String contextId) =>
+      '$personaId::$contextId';
+
+  /// Performs ACP `initialize` and `session/new` handshake ([D-916] §2.1).
   Future<void> connect() async {
     await _peer.sendRequest('initialize', <String, dynamic>{
       'protocolVersion': 1,
       'clientInfo': <String, dynamic>{
         'name': 'acp_kanban_app',
-        'version': '0.1.0',
+        'version': '0.2.0',
       },
       'capabilities': <String, dynamic>{
         'fs': <String, dynamic>{'readTextFile': true, 'writeTextFile': true},
@@ -209,6 +285,12 @@ class KanbanAcpBridge {
     final meta = <String, dynamic>{
       if (maxContextTokens != null)
         'fm_agent_os/maxContextTokens': maxContextTokens,
+      if (isBotMode) ...<String, dynamic>{
+        'fm_agent_os/agentHomeDir': botHome,
+        'fm_agent_os/personaId': 'default',
+        'fm_agent_os/contextId': 'chat:main',
+        'fm_agent_os/resume': true,
+      },
     };
 
     final rawSession = await _peer.sendRequest('session/new', <String, dynamic>{
@@ -221,6 +303,14 @@ class KanbanAcpBridge {
       final sessionMap = Map<String, dynamic>.from(rawSession);
       _sessionId = sessionMap['sessionId'] as String?;
       _applyConfigOptions(sessionMap['configOptions']);
+      final rawMeta = sessionMap['_meta'];
+      if (rawMeta is Map) {
+        final phase = rawMeta['fm_agent_os/runPhase'];
+        if (phase is String && phase.isNotEmpty) {
+          _primaryRunPhase = phase;
+          _needsBootstrap = phase == 'bootstrap';
+        }
+      }
     }
 
     if (_sessionId == null || _sessionId!.isEmpty) {
@@ -229,36 +319,642 @@ class KanbanAcpBridge {
         'Daemon session/new did not return a valid sessionId.',
       );
     }
+
+    if (isBotMode) {
+      _sessionsByActorKey[_actorKey('default', 'chat:main')] = _sessionId!;
+      _actorBySessionId[_sessionId!] = <String, String>{
+        'personaId': 'default',
+        'contextId': 'chat:main',
+        'runPhase': _primaryRunPhase ?? 'task',
+      };
+    } else {
+      _actorBySessionId[_sessionId!] = <String, String>{
+        'personaId': 'mode_a',
+        'contextId': 'session:${_sessionId!}',
+        'runPhase': 'task',
+      };
+    }
   }
 
-  /// Fetches current Kanban state (`session`, `cards`, `processes`, `pendingPermissions`, `queuedRuns`).
+  /// Lazily opens or retrieves a dedicated `(personaId, contextId)` session ([D-916] §2.2).
+  Future<String> ensureActorSession({
+    required String personaId,
+    String contextId = 'chat:main',
+  }) async {
+    if (!isBotMode) {
+      return _requireSessionId();
+    }
+    final normalizedPersona = personaId.trim().isEmpty ? 'default' : personaId.trim();
+    final normalizedContext =
+        contextId.trim().isEmpty ? 'chat:main' : contextId.trim();
+    final key = _actorKey(normalizedPersona, normalizedContext);
+
+    final existing = _sessionsByActorKey[key];
+    if (existing != null && existing.isNotEmpty) {
+      return existing;
+    }
+
+    final inFlight = _openingActorSessions[key];
+    if (inFlight != null) {
+      return inFlight.future;
+    }
+
+    final completer = Completer<String>();
+    _openingActorSessions[key] = completer;
+    try {
+      final rawSession = await _peer.sendRequest(
+        'session/new',
+        <String, dynamic>{
+          'cwd': cwd,
+          'mcpServers': mcpServers.map((s) => s.toJson()).toList(growable: false),
+          '_meta': <String, dynamic>{
+            'fm_agent_os/agentHomeDir': botHome,
+            'fm_agent_os/personaId': normalizedPersona,
+            'fm_agent_os/contextId': normalizedContext,
+            'fm_agent_os/resume': true,
+            if (maxContextTokens != null)
+              'fm_agent_os/maxContextTokens': maxContextTokens,
+          },
+        },
+      );
+      String? newSid;
+      String runPhase = 'task';
+      if (rawSession is Map) {
+        final sessionMap = Map<String, dynamic>.from(rawSession);
+        newSid = sessionMap['sessionId'] as String?;
+        final rawMeta = sessionMap['_meta'];
+        if (rawMeta is Map && rawMeta['fm_agent_os/runPhase'] is String) {
+          runPhase = rawMeta['fm_agent_os/runPhase'] as String;
+        }
+      }
+      if (newSid == null || newSid.isEmpty) {
+        throw const WireJsonRpcException(
+          WireJsonRpcErrorCodes.internalError,
+          'Daemon session/new did not return a valid sessionId for actor session.',
+        );
+      }
+      _sessionsByActorKey[key] = newSid;
+      _actorBySessionId[newSid] = <String, String>{
+        'personaId': normalizedPersona,
+        'contextId': normalizedContext,
+        'runPhase': runPhase,
+      };
+      if (!completer.isCompleted) {
+        completer.complete(newSid);
+      }
+      return newSid;
+    } catch (e, st) {
+      if (!completer.isCompleted) {
+        completer.completeError(e, st);
+      }
+      rethrow;
+    } finally {
+      _openingActorSessions.remove(key);
+    }
+  }
+
+  /// Sends a high-priority chat prompt WITHOUT going through [_queuedRuns],
+  /// guaranteeing real-time chat is never blocked by background card execution ([D-916] §2.2).
+  Future<Map<String, dynamic>> sendChatPrompt({
+    required String message,
+    String? targetPersonaId,
+    String contextId = 'chat:main',
+    String? modelOverride,
+  }) async {
+    _requireSessionId();
+    final trimmedMessage = message.trim();
+    if (trimmedMessage.isEmpty) {
+      throw const WireJsonRpcException(
+        WireJsonRpcErrorCodes.invalidParams,
+        'Chat message must not be empty.',
+      );
+    }
+
+    final effectiveContextId =
+        contextId.trim().isEmpty ? 'chat:main' : contextId.trim();
+
+    String resolvedPersonaId = isBotMode ? 'default' : 'mode_a';
+    final explicitTarget = targetPersonaId?.trim();
+    if (isBotMode) {
+      if (explicitTarget != null && explicitTarget.isNotEmpty) {
+        resolvedPersonaId = explicitTarget;
+      } else {
+        final mentionMatch = _mentionPattern.firstMatch(trimmedMessage);
+        if (mentionMatch != null) {
+          final candidate = mentionMatch.group(1)!;
+          if (_knownPersonaIds.length <= 1) {
+            try {
+              await listPersonas();
+            } catch (_) {
+              // Best-effort refresh for mention resolution.
+            }
+          }
+          if (_knownPersonaIds.contains(candidate)) {
+            resolvedPersonaId = candidate;
+          }
+        }
+      }
+    }
+
+    final chatSid = isBotMode
+        ? await ensureActorSession(
+            personaId: resolvedPersonaId,
+            contextId: effectiveContextId,
+          )
+        : _requireSessionId();
+
+    final meta = <String, dynamic>{
+      'fm_agent_os/priority': 'high',
+      if (isBotMode) ...<String, dynamic>{
+        'fm_agent_os/agentHomeDir': botHome,
+        'fm_agent_os/personaId': resolvedPersonaId,
+        'fm_agent_os/contextId': effectiveContextId,
+      },
+      if (explicitTarget != null && explicitTarget.isNotEmpty)
+        'fm_agent_os/targetPersonaId': explicitTarget,
+      if (modelOverride != null && modelOverride.trim().isNotEmpty)
+        'fm_agent_os/modelOverride': modelOverride.trim(),
+    };
+
+    final raw = await _peer.sendRequest(
+      'session/prompt',
+      <String, dynamic>{
+        'sessionId': chatSid,
+        'prompt': <Map<String, dynamic>>[
+          <String, dynamic>{'type': 'text', 'text': trimmedMessage},
+        ],
+        '_meta': meta,
+      },
+    );
+
+    final resultMap = raw is Map
+        ? Map<String, dynamic>.from(raw)
+        : <String, dynamic>{'result': raw};
+
+    if (isBotMode && _needsBootstrap) {
+      try {
+        await listPersonas();
+      } catch (_) {}
+    }
+
+    final actor = _actorBySessionId[chatSid];
+    final runPhase =
+        (actor?['runPhase']) ?? (_needsBootstrap ? 'bootstrap' : 'task');
+
+    return <String, dynamic>{
+      'ok': true,
+      'sessionId': chatSid,
+      'personaId': resolvedPersonaId,
+      'contextId': effectiveContextId,
+      'runPhase': runPhase,
+      'needsBootstrap': _needsBootstrap,
+      'turnSummary': resultMap,
+      if (resultMap['stopReason'] != null)
+        'stopReason': resultMap['stopReason'],
+    };
+  }
+
+  /// Cancels an active chat prompt on the target actor session.
+  Future<Map<String, dynamic>> cancelChatPrompt({
+    String? personaId,
+    String contextId = 'chat:main',
+  }) async {
+    final normalizedPersona =
+        (personaId != null && personaId.trim().isNotEmpty)
+            ? personaId.trim()
+            : (isBotMode ? 'default' : 'mode_a');
+    final normalizedContext =
+        contextId.trim().isEmpty ? 'chat:main' : contextId.trim();
+    final targetSid = isBotMode
+        ? (_sessionsByActorKey[_actorKey(normalizedPersona, normalizedContext)] ??
+            _requireSessionId())
+        : _requireSessionId();
+
+    _peer.sendNotification('session/cancel', <String, dynamic>{
+      'sessionId': targetSid,
+    });
+
+    return <String, dynamic>{
+      'ok': true,
+      'cancelled': true,
+      'sessionId': targetSid,
+      'personaId': normalizedPersona,
+      'contextId': normalizedContext,
+    };
+  }
+
+  /// Fetches persona inventory and bootstrap status via `_fm_agent_os/persona_list` ([D-912]).
+  Future<Map<String, dynamic>> listPersonas() async {
+    final sid = _requireSessionId();
+    try {
+      final raw = await _peer.sendRequest(
+        '_fm_agent_os/persona_list',
+        <String, dynamic>{
+          'sessionId': sid,
+          if (isBotMode) 'agentHomeDir': botHome,
+        },
+      );
+      if (raw is Map) {
+        final result = Map<String, dynamic>.from(raw);
+        if (result['needsBootstrap'] is bool) {
+          _needsBootstrap = result['needsBootstrap'] as bool;
+          if (!_needsBootstrap && _primaryRunPhase == 'bootstrap') {
+            _primaryRunPhase = 'task';
+          }
+        }
+        if (result['personas'] is List) {
+          _knownPersonaIds
+            ..clear()
+            ..add('default');
+          for (final item in result['personas'] as List) {
+            if (item is Map && item['personaId'] is String) {
+              _knownPersonaIds.add(item['personaId'] as String);
+            }
+          }
+        }
+        return result;
+      }
+      return <String, dynamic>{
+        'botMode': isBotMode,
+        'needsBootstrap': _needsBootstrap,
+        'personas': const <Map<String, dynamic>>[],
+      };
+    } on WireJsonRpcException catch (e) {
+      if (e.code == WireJsonRpcErrorCodes.methodNotFound) {
+        return <String, dynamic>{
+          'botMode': false,
+          'needsBootstrap': false,
+          'personas': const <Map<String, dynamic>>[],
+        };
+      }
+      rethrow;
+    }
+  }
+
+  /// Fetches detailed files, manifest, skills, and proposals via `_fm_agent_os/persona_inspect` ([D-912]).
+  Future<Map<String, dynamic>> inspectPersona({
+    required String personaId,
+  }) async {
+    final sid = _requireSessionId();
+    final raw = await _peer.sendRequest(
+      '_fm_agent_os/persona_inspect',
+      <String, dynamic>{
+        'sessionId': sid,
+        'personaId': personaId,
+        if (isBotMode) 'agentHomeDir': botHome,
+        'cwd': cwd,
+      },
+    );
+    return raw is Map
+        ? Map<String, dynamic>.from(raw)
+        : <String, dynamic>{'personaId': personaId};
+  }
+
+  /// Reloads persona context & skills via `_fm_agent_os/context_reload` ([D-917]).
+  Future<Map<String, dynamic>> reloadPersonaContext({
+    String? personaId,
+    String contextId = 'chat:main',
+  }) async {
+    final normalizedPersona =
+        (personaId != null && personaId.trim().isNotEmpty)
+            ? personaId.trim()
+            : 'default';
+    final normalizedContext =
+        contextId.trim().isEmpty ? 'chat:main' : contextId.trim();
+    final targetSid = isBotMode
+        ? (_sessionsByActorKey[_actorKey(normalizedPersona, normalizedContext)] ??
+            _requireSessionId())
+        : _requireSessionId();
+
+    final raw = await _peer.sendRequest(
+      '_fm_agent_os/context_reload',
+      <String, dynamic>{
+        'sessionId': targetSid,
+        if (personaId != null && personaId.trim().isNotEmpty)
+          'personaId': normalizedPersona,
+        if (isBotMode) 'agentHomeDir': botHome,
+      },
+    );
+    _emitEvent(<String, dynamic>{
+      'type': 'persona_reloaded',
+      'personaId': normalizedPersona,
+      'contextId': normalizedContext,
+    });
+    return raw is Map
+        ? Map<String, dynamic>.from(raw)
+        : <String, dynamic>{'ok': true};
+  }
+
+  /// Creates a persistent board card via `_fm_agent_os/board_create`
+  /// with transparent `-32601` fallback to `_fm_agent_os/stack_create` ([D-916] §2.3).
+  Future<Map<String, dynamic>> createBoardCard({
+    String? cardId,
+    required String title,
+    String? description,
+    String? acceptanceCriteria,
+    String? assigneePersonaId,
+    String? reviewerPersonaId,
+    String? targetWorkspaceDir,
+    String? parentTaskId,
+    String? assignedModel,
+    bool autoStart = false,
+    int? maxReworks,
+    int? maxReplans,
+    Map<String, dynamic>? budget,
+  }) async {
+    final sid = _requireSessionId();
+    if (!_supportsBoardRpc) {
+      return createCard(
+        taskId: cardId,
+        title: title,
+        description: description,
+        parentTaskId: parentTaskId,
+        model: assignedModel,
+        autoStart: autoStart,
+      );
+    }
+
+    try {
+      final raw = await _peer.sendRequest(
+        '_fm_agent_os/board_create',
+        <String, dynamic>{
+          'sessionId': sid,
+          if (isBotMode) 'agentHomeDir': botHome,
+          'cwd': cwd,
+          if (cardId != null && cardId.trim().isNotEmpty)
+            'cardId': cardId.trim(),
+          'title': title,
+          'description': description ?? title,
+          'acceptanceCriteria':
+              (acceptanceCriteria != null && acceptanceCriteria.trim().isNotEmpty)
+                  ? acceptanceCriteria.trim()
+                  : (description != null && description.trim().isNotEmpty
+                      ? description.trim()
+                      : title),
+          if (assigneePersonaId != null && assigneePersonaId.trim().isNotEmpty)
+            'assigneePersonaId': assigneePersonaId.trim(),
+          if (reviewerPersonaId != null && reviewerPersonaId.trim().isNotEmpty)
+            'reviewerPersonaId': reviewerPersonaId.trim(),
+          if (targetWorkspaceDir != null && targetWorkspaceDir.trim().isNotEmpty)
+            'targetWorkspaceDir': targetWorkspaceDir.trim(),
+          if (parentTaskId != null && parentTaskId.trim().isNotEmpty)
+            'parentTaskId': parentTaskId.trim(),
+          if (assignedModel != null && assignedModel.trim().isNotEmpty)
+            'assignedModel': assignedModel.trim(),
+          'autoStart': autoStart,
+          'maxReworks': ?maxReworks,
+          'maxReplans': ?maxReplans,
+          'budget': ?budget,
+        },
+      );
+      final result = raw is Map
+          ? Map<String, dynamic>.from(raw)
+          : <String, dynamic>{'card': raw};
+      if (result['card'] is Map) {
+        final normalized = _normalizeCard(
+          Map<String, dynamic>.from(result['card'] as Map),
+        );
+        result['card'] = normalized;
+        result.putIfAbsent('task', () => normalized);
+      }
+      final createdId = (result['card'] is Map
+              ? ((result['card'] as Map)['cardId'] as String?)
+              : null) ??
+          cardId ??
+          '';
+      _emitEvent(<String, dynamic>{
+        'type': 'card_created',
+        'taskId': createdId,
+        'cardId': createdId,
+      });
+      return result;
+    } on WireJsonRpcException catch (e) {
+      if (e.code == WireJsonRpcErrorCodes.methodNotFound) {
+        _supportsBoardRpc = false;
+        return createCard(
+          taskId: cardId,
+          title: title,
+          description: description,
+          parentTaskId: parentTaskId,
+          model: assignedModel,
+          autoStart: autoStart,
+        );
+      }
+      rethrow;
+    }
+  }
+
+  /// Transitions a card state via `_fm_agent_os/board_transition` ([D-912]).
+  Future<Map<String, dynamic>> transitionBoardCard({
+    required String cardId,
+    required String toState,
+    String? comment,
+    String actorType = 'human',
+    String? actorPersonaId,
+  }) async {
+    final sid = _requireSessionId();
+    final raw = await _peer.sendRequest(
+      '_fm_agent_os/board_transition',
+      <String, dynamic>{
+        'sessionId': sid,
+        if (isBotMode) 'agentHomeDir': botHome,
+        'cwd': cwd,
+        'cardId': cardId,
+        'toState': toState,
+        'comment': ?comment,
+        'actorType': actorType,
+        if (actorPersonaId != null && actorPersonaId.trim().isNotEmpty)
+          'actorPersonaId': actorPersonaId.trim(),
+      },
+    );
+    final result = raw is Map
+        ? Map<String, dynamic>.from(raw)
+        : <String, dynamic>{'ok': true};
+    if (result['card'] is Map) {
+      result['card'] =
+          _normalizeCard(Map<String, dynamic>.from(result['card'] as Map));
+    }
+    return result;
+  }
+
+  /// Answers a `needs_input` card prompt and resumes its session via `_fm_agent_os/board_answer_input` ([D-912]).
+  Future<Map<String, dynamic>> answerBoardInput({
+    required String cardId,
+    required String answerText,
+    String? selectedOption,
+    Map<String, dynamic>? updatedBudget,
+    bool wait = false,
+  }) async {
+    final sid = _requireSessionId();
+    final raw = await _peer.sendRequest(
+      '_fm_agent_os/board_answer_input',
+      <String, dynamic>{
+        'sessionId': sid,
+        if (isBotMode) 'agentHomeDir': botHome,
+        'cwd': cwd,
+        'cardId': cardId,
+        'answerText': answerText,
+        if (selectedOption != null && selectedOption.trim().isNotEmpty)
+          'selectedOption': selectedOption.trim(),
+        'updatedBudget': ?updatedBudget,
+        'wait': wait,
+      },
+    );
+    final result = raw is Map
+        ? Map<String, dynamic>.from(raw)
+        : <String, dynamic>{'ok': true};
+    if (result['card'] is Map) {
+      result['card'] =
+          _normalizeCard(Map<String, dynamic>.from(result['card'] as Map));
+    }
+    return result;
+  }
+
+  /// Fetches Growth Timeline commits, conflict-pending jobs, and shared skill proposals ([D-913]).
+  Future<Map<String, dynamic>> getGrowthTimeline() async {
+    final sid = _requireSessionId();
+    try {
+      final raw = await _peer.sendRequest(
+        '_fm_agent_os/growth_timeline',
+        <String, dynamic>{
+          'sessionId': sid,
+          if (isBotMode) 'agentHomeDir': botHome,
+        },
+      );
+      return raw is Map
+          ? Map<String, dynamic>.from(raw)
+          : <String, dynamic>{
+              'commits': const <Map<String, dynamic>>[],
+              'conflictPendingJobs': const <Map<String, dynamic>>[],
+              'sharedSkillProposals': const <Map<String, dynamic>>[],
+            };
+    } on WireJsonRpcException catch (e) {
+      if (e.code == WireJsonRpcErrorCodes.methodNotFound) {
+        return <String, dynamic>{
+          'commits': const <Map<String, dynamic>>[],
+          'conflictPendingJobs': const <Map<String, dynamic>>[],
+          'sharedSkillProposals': const <Map<String, dynamic>>[],
+        };
+      }
+      rethrow;
+    }
+  }
+
+  /// Reverts a `[growth:*]` commit or discards a `conflict_pending` job via `_fm_agent_os/growth_revert` ([D-913]).
+  Future<Map<String, dynamic>> revertGrowth({
+    String? changeId,
+    String? jobId,
+    String? reason,
+  }) async {
+    final sid = _requireSessionId();
+    final raw = await _peer.sendRequest(
+      '_fm_agent_os/growth_revert',
+      <String, dynamic>{
+        'sessionId': sid,
+        if (isBotMode) 'agentHomeDir': botHome,
+        if (changeId != null && changeId.trim().isNotEmpty)
+          'changeId': changeId.trim(),
+        if (jobId != null && jobId.trim().isNotEmpty) 'jobId': jobId.trim(),
+        if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
+      },
+    );
+    return raw is Map
+        ? Map<String, dynamic>.from(raw)
+        : <String, dynamic>{'ok': true};
+  }
+
+  /// Promotes a `verified` / `core` personal skill to `shared/skills/` via `_fm_agent_os/skill_promote_shared` ([D-913]).
+  Future<Map<String, dynamic>> promoteSharedSkill({
+    required String personaId,
+    required String skillName,
+  }) async {
+    final sid = _requireSessionId();
+    final raw = await _peer.sendRequest(
+      '_fm_agent_os/skill_promote_shared',
+      <String, dynamic>{
+        'sessionId': sid,
+        if (isBotMode) 'agentHomeDir': botHome,
+        'personaId': personaId,
+        'skillName': skillName,
+      },
+    );
+    return raw is Map
+        ? Map<String, dynamic>.from(raw)
+        : <String, dynamic>{'ok': true};
+  }
+
+  /// Fetches current workbench state while preserving the exact legacy `'type': 'snapshot'`
+  /// and `'session': {...}` nested structure ([D-916] §2.3).
   Future<Map<String, dynamic>> getState() async {
     final sid = _requireSessionId();
     List<Map<String, dynamic>> cards = <Map<String, dynamic>>[];
     List<Map<String, dynamic>> processes = <Map<String, dynamic>>[];
+    String? boardMode;
+    Map<String, dynamic>? boardStatus;
 
-    try {
-      final rawStack = await _peer.sendRequest(
-        '_fm_agent_os/stack_list',
-        <String, dynamic>{'sessionId': sid},
-      );
-      if (rawStack is Map && rawStack['tasks'] is List) {
-        cards = (rawStack['tasks'] as List)
-            .whereType<Map<dynamic, dynamic>>()
-            .map((e) => Map<String, dynamic>.from(e))
-            .toList(growable: false);
-      } else if (rawStack is List) {
-        cards = rawStack
-            .whereType<Map<dynamic, dynamic>>()
-            .map((e) => Map<String, dynamic>.from(e))
-            .toList(growable: false);
-      }
-    } on WireJsonRpcException catch (e) {
-      if (e.code != WireJsonRpcErrorCodes.methodNotFound) {
-        rethrow;
+    // 1. Cards: try `_fm_agent_os/board_list` first; transparently fall back to `stack_list` on -32601.
+    var loadedFromBoard = false;
+    if (_supportsBoardRpc) {
+      try {
+        final rawBoard = await _peer.sendRequest(
+          '_fm_agent_os/board_list',
+          <String, dynamic>{
+            'sessionId': sid,
+            if (isBotMode) 'agentHomeDir': botHome,
+            'cwd': cwd,
+          },
+        );
+        if (rawBoard is Map && rawBoard['cards'] is List) {
+          cards = (rawBoard['cards'] as List)
+              .whereType<Map<dynamic, dynamic>>()
+              .map((e) => _normalizeCard(Map<String, dynamic>.from(e)))
+              .toList(growable: false);
+          if (rawBoard['mode'] is String) {
+            boardMode = rawBoard['mode'] as String;
+          }
+          if (rawBoard['isIdle'] is bool || rawBoard['activeCardRuns'] is num) {
+            boardStatus = <String, dynamic>{
+              if (rawBoard['isIdle'] is bool) 'isIdle': rawBoard['isIdle'],
+              if (rawBoard['activeCardRuns'] is num)
+                'activeCardRuns': (rawBoard['activeCardRuns'] as num).toInt(),
+            };
+          }
+          loadedFromBoard = true;
+        }
+      } on WireJsonRpcException catch (e) {
+        if (e.code == WireJsonRpcErrorCodes.methodNotFound) {
+          _supportsBoardRpc = false;
+        } else {
+          rethrow;
+        }
       }
     }
 
+    if (!loadedFromBoard) {
+      try {
+        final rawStack = await _peer.sendRequest(
+          '_fm_agent_os/stack_list',
+          <String, dynamic>{'sessionId': sid},
+        );
+        if (rawStack is Map && rawStack['tasks'] is List) {
+          cards = (rawStack['tasks'] as List)
+              .whereType<Map<dynamic, dynamic>>()
+              .map((e) => _normalizeCard(Map<String, dynamic>.from(e)))
+              .toList(growable: false);
+        } else if (rawStack is List) {
+          cards = rawStack
+              .whereType<Map<dynamic, dynamic>>()
+              .map((e) => _normalizeCard(Map<String, dynamic>.from(e)))
+              .toList(growable: false);
+        }
+      } on WireJsonRpcException catch (e) {
+        if (e.code != WireJsonRpcErrorCodes.methodNotFound) {
+          rethrow;
+        }
+      }
+    }
+
+    // 2. Processes & JJ lead metadata
     try {
       final rawProcs = await _peer.sendRequest(
         '_fm_agent_os/processes',
@@ -283,6 +979,64 @@ class KanbanAcpBridge {
       }
     }
 
+    // 3. Optional daemon status (`daemonPid` and `board` idle anchor, TA-P4-02 / TA-P4-05)
+    if (_supportsStatusRpc) {
+      try {
+        final rawStatus = await _peer.sendRequest(
+          '_fm_agent_os/status',
+          <String, dynamic>{'sessionId': sid},
+        );
+        if (rawStatus is Map) {
+          final rawPid = rawStatus['daemonPid'];
+          if (rawPid is num) {
+            _daemonPidFromStatus = rawPid.toInt();
+          }
+          if (rawStatus['board'] is Map) {
+            boardStatus = Map<String, dynamic>.from(rawStatus['board'] as Map);
+          }
+        }
+      } on WireJsonRpcException catch (e) {
+        if (e.code == WireJsonRpcErrorCodes.methodNotFound) {
+          _supportsStatusRpc = false;
+        }
+      }
+    }
+
+    // 4. Bot mode persona & growth summary
+    List<Map<String, dynamic>> personas = const <Map<String, dynamic>>[];
+    Map<String, dynamic>? growthSummary;
+    if (isBotMode) {
+      try {
+        final pRes = await listPersonas();
+        if (pRes['personas'] is List) {
+          personas = (pRes['personas'] as List)
+              .whereType<Map<dynamic, dynamic>>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList(growable: false);
+        }
+      } catch (_) {}
+
+      try {
+        final gRes = await getGrowthTimeline();
+        final commits =
+            gRes['commits'] is List ? (gRes['commits'] as List).length : 0;
+        final conflicts = gRes['conflictPendingJobs'] is List
+            ? (gRes['conflictPendingJobs'] as List).length
+            : 0;
+        final proposals = gRes['sharedSkillProposals'] is List
+            ? (gRes['sharedSkillProposals'] as List)
+                .whereType<Map<dynamic, dynamic>>()
+                .where((p) => (p['status'] ?? 'proposed') == 'proposed')
+                .length
+            : 0;
+        growthSummary = <String, dynamic>{
+          'commitCount': commits,
+          'conflictPendingCount': conflicts,
+          'pendingProposalCount': proposals,
+        };
+      } catch (_) {}
+    }
+
     final queuedMap = <String, int>{};
     var pos = 1;
     for (final item in _queuedRuns) {
@@ -290,7 +1044,7 @@ class KanbanAcpBridge {
     }
 
     final enrichedCards = cards.map((c) {
-      final taskId = c['taskId'] as String? ?? '';
+      final taskId = (c['taskId'] as String?) ?? (c['cardId'] as String?) ?? '';
       final qPos = queuedMap[taskId];
       if (qPos != null) {
         return <String, dynamic>{
@@ -325,10 +1079,19 @@ class KanbanAcpBridge {
       'pendingPermissions': _pendingPermissions.values
           .map((p) => p.toJson())
           .toList(growable: false),
+      'daemonPid': daemonPid,
+      'mode': boardMode ?? (isBotMode ? 'bot' : 'mode_a'),
+      'botMode': isBotMode,
+      'botHome': botHome,
+      'needsBootstrap': _needsBootstrap,
+      'personas': personas,
+      'growthSummary': ?growthSummary,
+      'boardStatus': ?boardStatus,
     };
   }
 
-  /// Creates a Kanban card via `_fm_agent_os/stack_create` and optionally enqueues execution.
+  /// Creates a Kanban card via `_fm_agent_os/stack_create` (Mode A) or `_fm_agent_os/board_create`
+  /// (Bot mode, with `-32601` fallback) and optionally enqueues execution ([D-916], [D-917]).
   Future<Map<String, dynamic>> createCard({
     String? taskId,
     required String title,
@@ -340,6 +1103,18 @@ class KanbanAcpBridge {
     bool autoStart = false,
     String? prompt,
   }) async {
+    if (isBotMode && _supportsBoardRpc) {
+      return createBoardCard(
+        cardId: taskId,
+        title: title,
+        description: description ?? prompt ?? title,
+        acceptanceCriteria: description ?? prompt ?? title,
+        parentTaskId: parentTaskId,
+        assignedModel: model,
+        autoStart: autoStart,
+      );
+    }
+
     final sid = _requireSessionId();
     final raw = await _peer.sendRequest(
       '_fm_agent_os/stack_create',
@@ -362,8 +1137,7 @@ class KanbanAcpBridge {
     final createdTask = result['task'] is Map
         ? Map<String, dynamic>.from(result['task'] as Map)
         : result;
-    final createdId =
-        (createdTask['taskId'] as String?) ?? taskId ?? '';
+    final createdId = (createdTask['taskId'] as String?) ?? taskId ?? '';
 
     if (autoStart && createdId.isNotEmpty) {
       final runFuture = enqueueRun(
@@ -384,7 +1158,7 @@ class KanbanAcpBridge {
   }
 
   /// Enqueues a card prompt into the FIFO queue so concurrent `session/prompt` (-32000)
-  /// is never sent to the daemon ([D-323] §4.3).
+  /// is never sent to the daemon in Mode A ([D-323] §4.3).
   Future<Map<String, dynamic>> enqueueRun({
     required String taskId,
     String? prompt,
@@ -462,7 +1236,7 @@ class KanbanAcpBridge {
             next.completer.completeError(e, st);
           }
         } finally {
-          _cancelAllPendingPermissions();
+          _cancelPendingPermissionsForRun(next.taskId);
           _activeRun = null;
           _emitEvent(<String, dynamic>{
             'type': 'run_finished',
@@ -530,7 +1304,9 @@ class KanbanAcpBridge {
     if (raw is Map) {
       _applyConfigOptions(raw['configOptions']);
     }
-    _emitEvent(<String, dynamic>{'type': 'model_updated', 'model': _currentModel ?? model});
+    _emitEvent(
+      <String, dynamic>{'type': 'model_updated', 'model': _currentModel ?? model},
+    );
     return raw is Map
         ? Map<String, dynamic>.from(raw)
         : <String, dynamic>{'ok': true, 'model': _currentModel ?? model};
@@ -738,12 +1514,18 @@ class KanbanAcpBridge {
     }
     _pendingPermissions.clear();
 
-    if (_activeRun != null && _sessionId != null && !_peer.isClosed) {
-      try {
-        _peer.sendNotification('session/cancel', <String, dynamic>{
-          'sessionId': _sessionId,
-        });
-      } catch (_) {}
+    if (!_peer.isClosed) {
+      final sessionIdsToCancel = <String>{
+        if (_activeRun != null && _sessionId != null) _sessionId!,
+        ..._sessionsByActorKey.values,
+      };
+      for (final sid in sessionIdsToCancel) {
+        try {
+          _peer.sendNotification('session/cancel', <String, dynamic>{
+            'sessionId': sid,
+          });
+        } catch (_) {}
+      }
     }
 
     final proc = _daemonProcess;
@@ -801,21 +1583,39 @@ class KanbanAcpBridge {
           : <Map<String, dynamic>>[];
 
       Map<String, dynamic>? approvalMeta;
+      Map<String, dynamic>? actorMeta;
       final rawMeta = params['_meta'];
-      if (rawMeta is Map && rawMeta['fm_agent_os/approval'] is Map) {
-        approvalMeta = Map<String, dynamic>.from(
-          rawMeta['fm_agent_os/approval'] as Map,
-        );
+      if (rawMeta is Map) {
+        if (rawMeta['fm_agent_os/approval'] is Map) {
+          approvalMeta = Map<String, dynamic>.from(
+            rawMeta['fm_agent_os/approval'] as Map,
+          );
+        }
+        if (rawMeta['fm_agent_os/actor'] is Map) {
+          actorMeta = Map<String, dynamic>.from(
+            rawMeta['fm_agent_os/actor'] as Map,
+          );
+        }
       }
       final daemonRequestId = approvalMeta?['requestId'] as String?;
       final toolCallId = toolCall['toolCallId'] as String?;
+      final knownActor = _actorBySessionId[sid];
+      final personaId = (actorMeta?['personaId'] as String?) ??
+          knownActor?['personaId'];
+      final contextId = (actorMeta?['contextId'] as String?) ??
+          knownActor?['contextId'];
+      final resolvedTaskId = (approvalMeta?['taskId'] as String?) ??
+          _extractCardIdFromContextId(contextId) ??
+          _activeRun?.taskId;
 
       final pending = KanbanPendingPermission(
         requestId: reqId,
         sessionId: sid,
         toolCall: toolCall,
         options: options,
-        taskId: _activeRun?.taskId,
+        taskId: resolvedTaskId,
+        personaId: personaId,
+        contextId: contextId,
         daemonRequestId: daemonRequestId,
         toolCallId: toolCallId,
         approvalMeta: approvalMeta,
@@ -834,13 +1634,23 @@ class KanbanAcpBridge {
     );
   }
 
-  void _cancelAllPendingPermissions() {
+  void _cancelPendingPermissionsForRun(String finishedTaskId) {
     if (_pendingPermissions.isEmpty) {
       return;
     }
-    final entries = _pendingPermissions.values.toList(growable: false);
-    _pendingPermissions.clear();
-    for (final pending in entries) {
+    final keysToCancel = <String>[];
+    for (final entry in _pendingPermissions.entries) {
+      final p = entry.value;
+      if (p.sessionId == _sessionId &&
+          (p.taskId == null || p.taskId == finishedTaskId)) {
+        keysToCancel.add(entry.key);
+      }
+    }
+    for (final key in keysToCancel) {
+      final pending = _pendingPermissions.remove(key);
+      if (pending == null) {
+        continue;
+      }
       if (!pending.completer.isCompleted) {
         pending.completer.complete(<String, dynamic>{
           'outcome': <String, dynamic>{'outcome': 'cancelled'},
@@ -890,7 +1700,48 @@ class KanbanAcpBridge {
       return;
     }
 
+    if (method == '_fm_agent_os/board_event') {
+      final normalizedParams = Map<String, dynamic>.from(params);
+      if (normalizedParams['card'] is Map) {
+        normalizedParams['card'] = _normalizeCard(
+          Map<String, dynamic>.from(normalizedParams['card'] as Map),
+        );
+      }
+      _emitEvent(<String, dynamic>{
+        ...normalizedParams,
+        'type': 'board_event',
+        'method': method,
+        'params': normalizedParams,
+      });
+      return;
+    }
+
+    if (method == '_fm_agent_os/team_event') {
+      _emitEvent(<String, dynamic>{
+        ...params,
+        'type': 'team_event',
+        'method': method,
+        'params': params,
+      });
+      return;
+    }
+
+    if (method == '_fm_agent_os/growth_event') {
+      if (params['kind'] == 'persona_bootstrapped') {
+        _needsBootstrap = false;
+      }
+      _emitEvent(<String, dynamic>{
+        ...params,
+        'type': 'growth_event',
+        'method': method,
+        'params': params,
+      });
+      return;
+    }
+
+    Map<String, dynamic>? actor;
     if (method == 'session/update') {
+      final sid = params['sessionId'] as String?;
       final update = params['update'];
       if (update is Map) {
         final meta = update['_meta'];
@@ -902,15 +1753,72 @@ class KanbanAcpBridge {
               _swappedDirtyPagesTotal = swapped;
             }
           }
+          final rawActor = meta['fm_agent_os/actor'];
+          if (rawActor is Map) {
+            actor = Map<String, dynamic>.from(rawActor);
+            if (sid != null && sid.isNotEmpty) {
+              _actorBySessionId[sid] = <String, String>{
+                if (actor['personaId'] is String)
+                  'personaId': actor['personaId'] as String,
+                if (actor['contextId'] is String)
+                  'contextId': actor['contextId'] as String,
+                if (actor['runPhase'] is String)
+                  'runPhase': actor['runPhase'] as String,
+              };
+            }
+          }
         }
       }
+      actor ??= sid != null ? _actorBySessionId[sid] : null;
+      if (actor != null &&
+          actor['personaId'] == 'default' &&
+          actor['runPhase'] == 'task' &&
+          _needsBootstrap) {
+        _needsBootstrap = false;
+      }
     }
+
+    final contextId = actor?['contextId'] as String?;
+    final resolvedTaskId =
+        _extractCardIdFromContextId(contextId) ?? _activeRun?.taskId;
+
     _emitEvent(<String, dynamic>{
       'type': 'session_update',
       'method': method,
       'params': params,
-      if (_activeRun != null) 'taskId': _activeRun!.taskId,
+      'actor': ?actor,
+      if (actor?['personaId'] != null) 'personaId': actor!['personaId'],
+      'contextId': ?contextId,
+      if (actor?['runPhase'] != null) 'runPhase': actor!['runPhase'],
+      'taskId': ?resolvedTaskId,
     });
+  }
+
+  static String? _extractCardIdFromContextId(String? contextId) {
+    if (contextId == null || !contextId.startsWith('card:')) {
+      return null;
+    }
+    var rest = contextId.substring('card:'.length);
+    if (rest.endsWith(':review')) {
+      rest = rest.substring(0, rest.length - ':review'.length);
+    }
+    return rest.isEmpty ? null : rest;
+  }
+
+  static Map<String, dynamic> _normalizeCard(Map<String, dynamic> card) {
+    final normalized = Map<String, dynamic>.from(card);
+    final cardId = normalized['cardId'] as String?;
+    final taskId = normalized['taskId'] as String?;
+    if ((taskId == null || taskId.isEmpty) &&
+        cardId != null &&
+        cardId.isNotEmpty) {
+      normalized['taskId'] = cardId;
+    } else if ((cardId == null || cardId.isEmpty) &&
+        taskId != null &&
+        taskId.isNotEmpty) {
+      normalized['cardId'] = taskId;
+    }
+    return normalized;
   }
 
   void _emitEvent(Map<String, dynamic> event) {

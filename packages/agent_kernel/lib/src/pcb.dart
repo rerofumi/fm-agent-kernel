@@ -174,7 +174,7 @@ class ProcessControlBlock {
     required this.ring,
     this.state = ProcessState.ready,
     required this.cspace,
-    required this.quota,
+    required ResourceQuota quota,
     QuotaConsumption? quotaUsage,
     required this.namespace,
     JjTxContext? jjContext,
@@ -186,7 +186,8 @@ class ProcessControlBlock {
     this.logicalTaskId,
     ProcessSuspendController? suspendController,
     this.executionPriority = ExecutionPriority.normal,
-  })  : quotaUsage = quotaUsage ?? QuotaConsumption(),
+  })  : _quota = quota,
+        quotaUsage = quotaUsage ?? QuotaConsumption(),
         jjContext = jjContext ?? JjTxContext(),
         mailbox = mailbox ?? BoundedMailbox(),
         suspendController = suspendController ?? ProcessSuspendController();
@@ -197,7 +198,7 @@ class ProcessControlBlock {
   final ProtectionRing ring;
   ProcessState state;
   final CapabilityTable cspace;
-  final ResourceQuota quota;
+  ResourceQuota _quota;
   final QuotaConsumption quotaUsage;
   VfsNamespace namespace;
   final JjTxContext jjContext;
@@ -208,6 +209,14 @@ class ProcessControlBlock {
   String? jjWorkspaceRoot;
   final String? logicalTaskId;
   final ProcessSuspendController suspendController;
+
+  /// Effective resource quota policy currently enforced for this process ([D-005], [D-907], [D-908]).
+  ResourceQuota get quota => _quota;
+
+  /// Updates the effective resource quota ceiling for this process (e.g., per-run CardBudget ceiling) ([D-907], [D-908]).
+  void updateQuota(ResourceQuota next) {
+    _quota = next;
+  }
 
   /// Scheduling priority propagated to `ProviderExecutionQueue` on `sys_llm_chat` ([D-816]).
   ExecutionPriority executionPriority;

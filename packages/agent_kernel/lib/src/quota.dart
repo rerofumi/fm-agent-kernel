@@ -1,18 +1,20 @@
 import 'pcb.dart';
 import 'syscall_error.dart';
 
-/// Resource quota policy assigned to a process ([D-005], [D-214]).
+/// Resource quota policy assigned to a process ([D-005], [D-214], [D-907]).
 class ResourceQuota {
   const ResourceQuota({
     this.maxChildProcesses = 0,
     this.maxSyscallCountPerTurn = 64,
     this.maxTotalSyscalls,
     this.maxTotalTokens,
+    this.maxUncachedPromptTokens,
     this.maxCostMicroUsd,
     this.maxWallTimeMs,
   })  : assert(maxChildProcesses >= 0),
         assert(maxSyscallCountPerTurn > 0),
         assert(maxTotalSyscalls == null || maxTotalSyscalls > 0),
+        assert(maxUncachedPromptTokens == null || maxUncachedPromptTokens > 0),
         assert(maxWallTimeMs == null || maxWallTimeMs > 0);
 
   /// Stage 1 safety lock default: zero child agent processes permitted.
@@ -36,6 +38,9 @@ class ResourceQuota {
   /// Optional total token budget across the session / process lifetime.
   final int? maxTotalTokens;
 
+  /// Optional uncached prompt token budget excluding prompt cache hits ([D-907]).
+  final int? maxUncachedPromptTokens;
+
   /// Optional cost budget in micro-USD across the session / process lifetime.
   final int? maxCostMicroUsd;
 
@@ -43,15 +48,17 @@ class ResourceQuota {
   final int? maxWallTimeMs;
 }
 
-/// Mutable resource consumption tracker attached to a PCB ([D-005], [D-214]).
+/// Mutable resource consumption tracker attached to a PCB ([D-005], [D-214], [D-907]).
 class QuotaConsumption {
   QuotaConsumption({
     this.syscallCountInTurn = 0,
     this.totalSyscallsExecuted = 0,
     this.totalTokensUsed = 0,
+    this.uncachedPromptTokensUsed = 0,
     this.costMicroUsdUsed = 0,
     this.activeChildProcesses = 0,
     this.donatedTokensOut = 0,
+    this.donatedUncachedPromptTokensOut = 0,
     this.donatedCostMicroUsdOut = 0,
     this.startedAtUtc,
   });
@@ -59,11 +66,18 @@ class QuotaConsumption {
   int syscallCountInTurn;
   int totalSyscallsExecuted;
   int totalTokensUsed;
+
+  /// Cumulative non-cached prompt tokens (`max(0, promptTokens - cachedTokens)`) ([D-907]).
+  int uncachedPromptTokensUsed;
+
   int costMicroUsdUsed;
   int activeChildProcesses;
 
   /// Token budget currently reserved/donated out to active child processes.
   int donatedTokensOut;
+
+  /// Uncached prompt token budget currently reserved/donated out to active child processes ([D-907]).
+  int donatedUncachedPromptTokensOut;
 
   /// Cost budget (micro-USD) currently reserved/donated out to active child processes.
   int donatedCostMicroUsdOut;
@@ -90,6 +104,17 @@ class QuotaConsumption {
     return maxTokens - totalTokensUsed - donatedTokensOut;
   }
 
+  /// Remaining unreserved uncached prompt token budget under [quota], or `null` if unlimited ([D-907]).
+  int? availableUncachedPromptTokens(ResourceQuota quota) {
+    final maxUncached = quota.maxUncachedPromptTokens;
+    if (maxUncached == null) {
+      return null;
+    }
+    return maxUncached -
+        uncachedPromptTokensUsed -
+        donatedUncachedPromptTokensOut;
+  }
+
   /// Remaining unreserved micro-USD cost budget under [quota], or `null` if unlimited.
   int? availableCostMicroUsd(ResourceQuota quota) {
     final maxCost = quota.maxCostMicroUsd;
@@ -99,7 +124,7 @@ class QuotaConsumption {
     return maxCost - costMicroUsdUsed - donatedCostMicroUsdOut;
   }
 
-  /// Checks whether another syscall invocation is allowed under [quota] ([D-005], [D-214]).
+  /// Checks whether another syscall invocation is allowed under [quota] ([D-005], [D-214], [D-907]).
   SyscallError? checkBeforeSyscall(ResourceQuota quota, {DateTime? nowUtc}) {
     if (syscallCountInTurn >= quota.maxSyscallCountPerTurn) {
       return SyscallError(
@@ -144,6 +169,24 @@ class QuotaConsumption {
           'donatedTokensOut': donatedTokensOut,
           'committedTokens': committedTokens,
           'maxTotalTokens': quota.maxTotalTokens,
+        },
+      );
+    }
+    final committedUncached =
+        uncachedPromptTokensUsed + donatedUncachedPromptTokensOut;
+    if (quota.maxUncachedPromptTokens != null &&
+        committedUncached >= quota.maxUncachedPromptTokens!) {
+      return SyscallError(
+        code: SyscallErrorCode.edquot,
+        reason: 'UNCACHED_TOKEN_QUOTA_EXCEEDED',
+        message:
+            'Uncached prompt token quota exceeded ($committedUncached/${quota.maxUncachedPromptTokens}, used=$uncachedPromptTokensUsed, donatedOut=$donatedUncachedPromptTokensOut).',
+        recoverable: false,
+        details: <String, dynamic>{
+          'uncachedPromptTokensUsed': uncachedPromptTokensUsed,
+          'donatedUncachedPromptTokensOut': donatedUncachedPromptTokensOut,
+          'committedUncachedPromptTokens': committedUncached,
+          'maxUncachedPromptTokens': quota.maxUncachedPromptTokens,
         },
       );
     }
@@ -192,24 +235,31 @@ class QuotaConsumption {
     totalSyscallsExecuted += 1;
   }
 
-  /// Accumulates LLM token and cost usage.
-  void recordUsage({int tokens = 0, int costMicroUsd = 0}) {
+  /// Accumulates LLM token, uncached prompt token, and cost usage ([D-907]).
+  void recordUsage({
+    int tokens = 0,
+    int uncachedPromptTokens = 0,
+    int costMicroUsd = 0,
+  }) {
     totalTokensUsed += tokens;
+    uncachedPromptTokensUsed +=
+        uncachedPromptTokens < 0 ? 0 : uncachedPromptTokens;
     costMicroUsdUsed += costMicroUsd;
   }
 
-  /// Serializes cumulative quota consumption for persistent Suspend / Resume ([D-817]).
+  /// Serializes cumulative quota consumption for persistent Suspend / Resume ([D-817], [D-907]).
   Map<String, dynamic> toJson() {
     return <String, dynamic>{
       'totalSyscallsExecuted': totalSyscallsExecuted,
       'totalTokensUsed': totalTokensUsed,
+      'uncachedPromptTokensUsed': uncachedPromptTokensUsed,
       'costMicroUsdUsed': costMicroUsdUsed,
       if (startedAtUtc != null)
         'startedAtUtc': startedAtUtc!.toUtc().toIso8601String(),
     };
   }
 
-  /// Restores cumulative quota consumption in-place from a snapshot JSON map ([D-817]).
+  /// Restores cumulative quota consumption in-place from a snapshot JSON map ([D-817], [D-907]).
   ///
   /// Transient per-turn and active-child reservation counters are reset to `0`.
   void restoreFromJson(Map<String, dynamic> json) {
@@ -228,10 +278,12 @@ class QuotaConsumption {
 
     totalSyscallsExecuted = readNonNegativeInt('totalSyscallsExecuted');
     totalTokensUsed = readNonNegativeInt('totalTokensUsed');
+    uncachedPromptTokensUsed = readNonNegativeInt('uncachedPromptTokensUsed');
     costMicroUsdUsed = readNonNegativeInt('costMicroUsdUsed');
     syscallCountInTurn = 0;
     activeChildProcesses = 0;
     donatedTokensOut = 0;
+    donatedUncachedPromptTokensOut = 0;
     donatedCostMicroUsdOut = 0;
 
     final rawStarted = json['startedAtUtc'];
@@ -246,7 +298,7 @@ class QuotaConsumption {
     }
   }
 
-  /// Constructs a [QuotaConsumption] from a snapshot JSON map ([D-817]).
+  /// Constructs a [QuotaConsumption] from a snapshot JSON map ([D-817], [D-907]).
   factory QuotaConsumption.fromJson(Map<String, dynamic> json) {
     final usage = QuotaConsumption();
     usage.restoreFromJson(json);
@@ -254,12 +306,13 @@ class QuotaConsumption {
   }
 }
 
-/// Record of an active quota reservation donated from a parent to a child ([D-214]).
+/// Record of an active quota reservation donated from a parent to a child ([D-214], [D-907]).
 class QuotaDonation {
   const QuotaDonation({
     required this.parentPid,
     required this.childPid,
     required this.donatedTokens,
+    this.donatedUncachedPromptTokens = 0,
     required this.donatedCostMicroUsd,
     required this.childQuota,
   });
@@ -267,6 +320,7 @@ class QuotaDonation {
   final Pid parentPid;
   final Pid childPid;
   final int donatedTokens;
+  final int donatedUncachedPromptTokens;
   final int donatedCostMicroUsd;
   final ResourceQuota childQuota;
 
@@ -275,8 +329,10 @@ class QuotaDonation {
       'parentPid': parentPid,
       'childPid': childPid,
       'donatedTokens': donatedTokens,
+      'donatedUncachedPromptTokens': donatedUncachedPromptTokens,
       'donatedCostMicroUsd': donatedCostMicroUsd,
       'maxTotalTokens': childQuota.maxTotalTokens,
+      'maxUncachedPromptTokens': childQuota.maxUncachedPromptTokens,
       'maxCostMicroUsd': childQuota.maxCostMicroUsd,
       'maxWallTimeMs': childQuota.maxWallTimeMs,
       'maxTotalSyscalls': childQuota.maxTotalSyscalls,
@@ -284,7 +340,7 @@ class QuotaDonation {
   }
 }
 
-/// Settlement summary produced once when a child terminates and returns unused budget ([D-214]).
+/// Settlement summary produced once when a child terminates and returns unused budget ([D-214], [D-907]).
 class QuotaSettlement {
   const QuotaSettlement({
     required this.parentPid,
@@ -292,6 +348,9 @@ class QuotaSettlement {
     required this.donatedTokens,
     required this.consumedTokens,
     required this.returnedTokens,
+    this.donatedUncachedPromptTokens = 0,
+    this.consumedUncachedPromptTokens = 0,
+    this.returnedUncachedPromptTokens = 0,
     required this.donatedCostMicroUsd,
     required this.consumedCostMicroUsd,
     required this.returnedCostMicroUsd,
@@ -302,16 +361,20 @@ class QuotaSettlement {
   final int donatedTokens;
   final int consumedTokens;
   final int returnedTokens;
+  final int donatedUncachedPromptTokens;
+  final int consumedUncachedPromptTokens;
+  final int returnedUncachedPromptTokens;
   final int donatedCostMicroUsd;
   final int consumedCostMicroUsd;
   final int returnedCostMicroUsd;
 }
 
-/// Hierarchical quota donation and conservation-law settlement ledger ([D-214]).
+/// Hierarchical quota donation and conservation-law settlement ledger ([D-214], [D-907]).
 ///
 /// Guarantees that:
-/// 1. Parent + active children can never exceed the parent's initial token/cost budget
-///    because donated amounts are atomically reserved in `donatedTokensOut` / `donatedCostMicroUsdOut`.
+/// 1. Parent + active children can never exceed the parent's initial token/uncached-prompt/cost budget
+///    because donated amounts are atomically reserved in `donatedTokensOut`,
+///    `donatedUncachedPromptTokensOut`, and `donatedCostMicroUsdOut`.
 /// 2. On child exit, `settleChildExit` runs at most once per child PID, releasing the
 ///    reservation and charging only actual child consumption to the parent (automatically
 ///    returning `donated - consumed` to the parent's available budget).
@@ -327,11 +390,12 @@ class QuotaLedger {
   /// Whether [childPid] has already been settled.
   bool isSettled(Pid childPid) => _settledChildren.contains(childPid);
 
-  /// Atomically reserves a sub-budget from [parent] for [childPid] ([D-214] §5.2).
+  /// Atomically reserves a sub-budget from [parent] for [childPid] ([D-214] §5.2, [D-907] §6.1).
   SyscallResult<QuotaDonation> donateToChild({
     required ProcessControlBlock parent,
     required Pid childPid,
     int? requestedTokens,
+    int? requestedUncachedPromptTokens,
     int? requestedCostMicroUsd,
     int? maxWallTimeMs,
     int? maxTotalSyscalls,
@@ -355,6 +419,17 @@ class QuotaLedger {
           code: SyscallErrorCode.einval,
           reason: 'INVALID_QUOTA_ARG',
           message: 'requestedTokens must be a positive integer.',
+          recoverable: true,
+        ),
+      );
+    }
+    if (requestedUncachedPromptTokens != null &&
+        requestedUncachedPromptTokens <= 0) {
+      return const SyscallResult<QuotaDonation>.failure(
+        SyscallError(
+          code: SyscallErrorCode.einval,
+          reason: 'INVALID_QUOTA_ARG',
+          message: 'requestedUncachedPromptTokens must be a positive integer.',
           recoverable: true,
         ),
       );
@@ -447,7 +522,58 @@ class QuotaLedger {
       childMaxTokens = requestedTokens;
     }
 
-    // 2. Validate cost donation against parent's unreserved available cost.
+    // 2. Validate uncached prompt token donation against parent's unreserved available budget ([D-907]).
+    int donatedUncached = 0;
+    int? childMaxUncached;
+    final parentAvailableUncached =
+        parent.quotaUsage.availableUncachedPromptTokens(parent.quota);
+    if (parentAvailableUncached != null) {
+      if (parentAvailableUncached <= 0) {
+        return SyscallResult<QuotaDonation>.failure(
+          SyscallError(
+            code: SyscallErrorCode.edquot,
+            reason: 'UNCACHED_TOKEN_QUOTA_EXCEEDED',
+            message:
+                'Parent uncached prompt token quota exhausted (available=$parentAvailableUncached).',
+            recoverable: true,
+            details: <String, dynamic>{
+              'availableUncachedPromptTokens': parentAvailableUncached,
+              'maxUncachedPromptTokens': parent.quota.maxUncachedPromptTokens,
+            },
+          ),
+        );
+      }
+      final int candidate;
+      if (requestedUncachedPromptTokens != null) {
+        if (requestedUncachedPromptTokens > parentAvailableUncached) {
+          return SyscallResult<QuotaDonation>.failure(
+            SyscallError(
+              code: SyscallErrorCode.edquot,
+              reason: 'UNCACHED_TOKEN_QUOTA_EXCEEDED',
+              message:
+                  'Requested child uncached prompt token budget ($requestedUncachedPromptTokens) exceeds parent available uncached prompt tokens ($parentAvailableUncached).',
+              recoverable: true,
+              details: <String, dynamic>{
+                'requestedUncachedPromptTokens': requestedUncachedPromptTokens,
+                'availableUncachedPromptTokens': parentAvailableUncached,
+              },
+            ),
+          );
+        }
+        candidate = requestedUncachedPromptTokens;
+      } else {
+        candidate = requestedTokens != null &&
+                requestedTokens < parentAvailableUncached
+            ? requestedTokens
+            : parentAvailableUncached;
+      }
+      donatedUncached = candidate;
+      childMaxUncached = candidate;
+    } else {
+      childMaxUncached = requestedUncachedPromptTokens;
+    }
+
+    // 3. Validate cost donation against parent's unreserved available cost.
     int donatedCost = 0;
     int? childMaxCost;
     final parentAvailableCost =
@@ -477,8 +603,9 @@ class QuotaLedger {
       childMaxCost = requestedCostMicroUsd;
     }
 
-    // 3. Atomically reserve budget and increment active child count on parent.
+    // 4. Atomically reserve budget and increment active child count on parent.
     parent.quotaUsage.donatedTokensOut += donatedTokens;
+    parent.quotaUsage.donatedUncachedPromptTokensOut += donatedUncached;
     parent.quotaUsage.donatedCostMicroUsdOut += donatedCost;
     parent.quotaUsage.activeChildProcesses += 1;
 
@@ -486,12 +613,14 @@ class QuotaLedger {
       parentPid: parent.pid,
       childPid: childPid,
       donatedTokens: donatedTokens,
+      donatedUncachedPromptTokens: donatedUncached,
       donatedCostMicroUsd: donatedCost,
       childQuota: ResourceQuota(
         maxChildProcesses: 0,
         maxSyscallCountPerTurn: maxSyscallCountPerTurn,
         maxTotalSyscalls: maxTotalSyscalls,
         maxTotalTokens: childMaxTokens,
+        maxUncachedPromptTokens: childMaxUncached,
         maxCostMicroUsd: childMaxCost,
         maxWallTimeMs: maxWallTimeMs,
       ),
@@ -500,7 +629,7 @@ class QuotaLedger {
     return SyscallResult<QuotaDonation>.success(donation);
   }
 
-  /// Settles a terminated child's actual usage back into [parent] exactly once ([D-214] §5.2).
+  /// Settles a terminated child's actual usage back into [parent] exactly once ([D-214] §5.2, [D-907] §6.1).
   ///
   /// Returns `null` if [child] has no active donation or was already settled (idempotent guard).
   QuotaSettlement? settleChildExit({
@@ -514,6 +643,7 @@ class QuotaLedger {
     _settledChildren.add(child.pid);
 
     final consumedTokens = child.quotaUsage.totalTokensUsed;
+    final consumedUncached = child.quotaUsage.uncachedPromptTokensUsed;
     final consumedCost = child.quotaUsage.costMicroUsdUsed;
 
     parent.quotaUsage.donatedTokensOut -= donation.donatedTokens;
@@ -521,6 +651,13 @@ class QuotaLedger {
       parent.quotaUsage.donatedTokensOut = 0;
     }
     parent.quotaUsage.totalTokensUsed += consumedTokens;
+
+    parent.quotaUsage.donatedUncachedPromptTokensOut -=
+        donation.donatedUncachedPromptTokens;
+    if (parent.quotaUsage.donatedUncachedPromptTokensOut < 0) {
+      parent.quotaUsage.donatedUncachedPromptTokensOut = 0;
+    }
+    parent.quotaUsage.uncachedPromptTokensUsed += consumedUncached;
 
     parent.quotaUsage.donatedCostMicroUsdOut -= donation.donatedCostMicroUsd;
     if (parent.quotaUsage.donatedCostMicroUsdOut < 0) {
@@ -535,6 +672,9 @@ class QuotaLedger {
     final returnedTokens = donation.donatedTokens > 0
         ? donation.donatedTokens - consumedTokens
         : 0;
+    final returnedUncached = donation.donatedUncachedPromptTokens > 0
+        ? donation.donatedUncachedPromptTokens - consumedUncached
+        : 0;
     final returnedCost = donation.donatedCostMicroUsd > 0
         ? donation.donatedCostMicroUsd - consumedCost
         : 0;
@@ -545,6 +685,9 @@ class QuotaLedger {
       donatedTokens: donation.donatedTokens,
       consumedTokens: consumedTokens,
       returnedTokens: returnedTokens,
+      donatedUncachedPromptTokens: donation.donatedUncachedPromptTokens,
+      consumedUncachedPromptTokens: consumedUncached,
+      returnedUncachedPromptTokens: returnedUncached,
       donatedCostMicroUsd: donation.donatedCostMicroUsd,
       consumedCostMicroUsd: consumedCost,
       returnedCostMicroUsd: returnedCost,

@@ -885,29 +885,30 @@ class RetrospectiveRunner implements RetrospectiveJobExecutor {
   Future<SyscallResult<String>> _resolveMainlineBaseRevLocked(
     String agentHomeDir,
   ) async {
+    // Always branch `ws-retro-*` from the immutable mainline committed head
+    // (`@- & ~root()`) when present so concurrent snapshots/commits on `default@`
+    // (board card updates, SharedSkillPromoter, or human edits) never create a
+    // divergent change ID or make `ws-retro-*` stale.
+    final parentInfo = await _readCommitInfoLocked(
+      workingDirectory: agentHomeDir,
+      rev: '@- & ~root()',
+      ignoreWorkingCopy: true,
+    );
+    if (parentInfo.ok) {
+      return SyscallResult<String>.success(
+        parentInfo.value!['commit_id'] as String,
+      );
+    }
     final atInfo = await _readCommitInfoLocked(
       workingDirectory: agentHomeDir,
       rev: '@',
-      ignoreWorkingCopy: true,
+      ignoreWorkingCopy: false,
     );
     if (!atInfo.ok) {
       return SyscallResult<String>.failure(atInfo.error!);
     }
-    final isEmpty = atInfo.value!['empty'] == true;
-    if (isEmpty) {
-      final parentInfo = await _readCommitInfoLocked(
-        workingDirectory: agentHomeDir,
-        rev: '@-',
-        ignoreWorkingCopy: true,
-      );
-      if (parentInfo.ok) {
-        return SyscallResult<String>.success(
-          parentInfo.value!['commit_id'] as String,
-        );
-      }
-    }
     return SyscallResult<String>.success(
-      atInfo.value!['commit_id'] as String,
+      atInfo.value!['change_id'] as String,
     );
   }
 

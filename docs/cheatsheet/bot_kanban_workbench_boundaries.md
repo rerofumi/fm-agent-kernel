@@ -1,7 +1,7 @@
 # マルチペルソナ Bot＆カンバン統合ワークベンチ境界リファレンス（Phase 4 設計基盤）
 
-- **確認日**: `2026-11-29`
-- **基準ソース版**: Git `HEAD` commit `90e64b458d1318ff2e45654059387f6f2d6e9e1f` ＋ Phase 1〜3 実装・受入完了済み作業ツリー
+- **確認日**: `2026-11-30`（初版 `2026-11-29`、Phase 4 実装・検証確立知見を §6 へ追記）
+- **基準ソース版**: Git `HEAD` commit `fc5c80e4ff8ef30200560c0beb1e997eaecb5e90` ＋ Phase 4（`WP-1`〜`WP-6`・`WP-7-fix`）実装・受入完了済み作業ツリー（初版調査は `90e64b458d1318ff2e45654059387f6f2d6e9e1f` ＋ Phase 1〜3 完了ツリー）
 - **対象環境**: Windows 11 (`Microsoft Windows NT 10.0.26300.0`) / PowerShell (`pwsh`)
 - **対象技術・版**:
   - Dart SDK `3.14.1 (stable)` (`windows_x64`) / Pub Workspaces（4 パッケージ・3 AOT `.exe` 構成）
@@ -266,11 +266,57 @@
 
 ---
 
-## 6. 未確認事項と再確認条件
+## 6. Phase 4 実装・検証で確立された再利用知見（`WP-2`〜`WP-7-fix` 実測）
+
+確認日 `2026-11-30`（Windows 11 / Dart SDK `3.14.1` / `jj 0.47.1`）の統合テスト（89 ファイル / 543 テスト）および形態 A（`dart run`）・形態 B（単体 AOT `.exe` SDK 除外 `PATH`）双方の E2 実機検証で確立された、再発防止と再利用のための技術知見を以下に整理する。
+
+### 6.1 `card:*` 隔離ワークスペースの `jjWorkspaceName`/`jjContext` バインドと stale 自動回復
+
+- **事象と根本原因**:
+  1. **隔離ワークスペース上での余分な `jj new` 分岐**: カード専用隔離ワークスペース（`ws-card-<cardId>`）に対して `ActorSessionManager.openOrRestoreSession(cwd: card.workspaceRoot, ...)` を呼ぶ際、PCB の `jjWorkspaceName` が既定 `'default'` のままだと `pcb.hasIsolatedJjWorkspace == false` となり、`JjDriver.ensureActiveTransactionForPcb` が既に隔離された `@` 上でさらに `jj new` を発行して新規子チェンジを切ってしまう。その結果、`card.md` 記録の `workingChangeId` とワークスペースの実 `@` が乖離する。
+  2. **複数カード更新・再起動時の `stale working copy` エラー**: モード B/C では `board/cards/<cardId>/card.md` の更新が Bot ホーム本線 `@` へスナップショットされるたびに、本線 `@` を親とする既存カードワークスペース（`ws-card-*`）の作業コピーが `jj` の `stale working copy` 状態になる。この状態でデーモン再起動をまたぎ `board_answer_input` 等で Resume し `sys_write_file` を実行すると、`jj` が `Error: The working copy is stale ... Hint: Run jj workspace update-stale` で失敗する。
+- **確立された対策パターン**:
+  1. **PCB バインドの明示引き回し**: `BoardCoordinator` → `KernelBootstrapConfig`（`jjWorkspaceName`, `jjWorkspaceRoot`, `initialJjTxContext`）および `ActorSessionManager` のスナップショット復元経路で、隔離カードワークスペース（`ws-card-<cardId>`）の `jjWorkspaceName`・`jjWorkspaceRoot` と `TxState.active` / `workingChangeId` を明示的に PCB へバインドする。これにより `pcb.hasIsolatedJjWorkspace == true` が維持され、`ensureActiveTransactionForPcb` は余分な `jj new` を発行せず既存 `workingChangeId` 上へ直接書き込む。
+  2. **単一 `_mutex` 下の自動 `jj workspace update-stale` 回復**:
+     - `JjDriver.ensureActiveTransactionForPcb`（隔離ワークスペース側）、`syncWorkingCopySnapshot`、`_ensureActiveTransactionLocked` において、生 `_runJjRaw` ではなく `_runJjWithAutoUpdateStale` を経由する。
+     - `JjDriver.updateStaleWorkspace({repositoryPath})`（最新時は no-op `exitCode == 0`）を単一 `_mutex` 内で提供し、`BoardCoordinator` の再起動整合復元（`restoreAndReconcile`）およびカード実装・Resume 起動前に必ず適用する。
+- **検証済み結果**: 同一 Bot ホームで複数カードを作成・更新し、プロセス再起動（`daemonPid1 != daemonPid2`）後に `POST /api/board/answer` で Resume しても、`orig == resumed == wsActual` の同一 `workingChangeId` 上で `sys_write_file` が stale エラーなしで完走することを確認済み（`board_persistence_and_restore_test.dart`, `kanban_bot_workbench_e2e_test.dart`, `E2-2`/`E2-3` 形態 A・B 双方）。
+
+### 6.2 パス限定 `[growth:*]` コミットによる未コミット `card.md` 非混入
+
+- **事象と根本原因**:
+  Bot ホーム本線 `@` には、稼働中・待機中カードの `board/cards/<cardId>/card.md` 等の未コミット変更が常時存在し得る。スキル自動昇格（`SkillTelemetryUpdater`）や共有スキル昇格（`SharedSkillPromoter`）で従来の `jj describe -m "..."` ＋ `jj new` を行うと、本線 `@` 上の無関係な未コミット `card.md` まで `[growth:*]` コミットに巻き込まれてしまう（後続の `growth_revert` 時にカード定義まで巻き戻る危険がある）。
+- **確立された対策パターン**:
+  - 変更対象ファイルのみを相対パス指定する **パス限定コミット** を実行する：
+    ```powershell
+    jj --no-pager commit -m "[growth:<personaId>] ..." <relativePath1> [<relativePath2> ...]
+    ```
+  - 確定したコミットのチェンジ ID は直後に `jj --no-pager log --no-graph -r @- --ignore-working-copy -T 'change_id.short(12)'` で取得する（`jj commit` は指定パスのみを `@-` へ確定し、残りの未コミット変更を新しい `@` に自動保持するため追加の `jj new` は不要）。
+- **検証済み結果**: `SkillTelemetryUpdater`（`tentative -> verified` 昇格）および `SharedSkillPromoter`（`shared/skills/<name>/` 昇格）の双方で、本線 `@` の未コミット `card.md` が `[growth:*]` コミットへ一切混入しないことを確認済み。
+
+### 6.3 `RetrospectiveRunner` の不変親 `@- & ~root()` 分岐による並行発散防止
+
+- **事象と根本原因**:
+  `RetrospectiveRunner` が隔離内省ワークスペース `ws-retro-<jobId>` を作成する際、本線 `@`（未コミットの可変チェンジ）を起点にすると、内省の並行実行中に Bot ホーム本線 `@` へカード更新・`SharedSkillPromoter` コミット・ユーザー手編集が走った場合に change ID の発散（divergent change）や `ws-retro-*` の stale 化を引き起こす。
+- **確立された対策パターン**:
+  - `_resolveMainlineBaseRevLocked` において、まず不変の直前確定コミット **`@- & ~root()`** を `--ignore-working-copy` で照会し、存在すればその `commit_id` を `ws-retro-<jobId>` の分岐ベースとして固定する（初回リポジトリ等で `@-` が `root()` のみの場合に限って `@` へフォールバック）。
+- **検証済み結果**: 内省ジョブとカンバン更新・共有スキル昇格が並行稼働する統合テストおよび E2 シナリオで発散・stale 競合ゼロを確認済み。
+
+### 6.4 `KanbanCliRunner.resolveDaemonLaunch` の Dart VM / 単体 AOT `.exe` 分岐
+
+- **確立された対策パターン**:
+  - §1.1 に記した「`dart run` 時に古い `build/agent_os_daemon.exe` を誤って拾う罠」に対し、`Platform.resolvedExecutable` のベース名（拡張子除去・小文字化）が `'dart'` か否かで解決順を明確に分岐させた：
+    - `--daemon <path>` 明示時: 存在しなければ即 Fail-Closed（`exitCode = 64`）。
+    - Dart VM 実行時（`dart run` / `dart test`）: `devScript (packages/agent_acp/bin/agent_os_daemon.dart)` → `build/agent_os_daemon.exe` → 隣接 `agent_os_daemon.exe`。
+    - 単体 AOT `.exe` 実行時（`build/acp_kanban_app.exe`）: 隣接 `agent_os_daemon.exe` → `build/agent_os_daemon.exe`。
+  - これにより、開発時の `dart run` は常に最新ソースのデーモンを起動し、`dart`/`mise` が `PATH` に無い環境での単体 `.exe` 起動は隣接 AOT `agent_os_daemon.exe` を決定論的に起動できる。
+
+---
+
+## 7. 未確認事項と再確認条件
 
 - **未確認事項**:
-  - 今回の調査（`PT-02`）では全 5 問（Q1〜Q5）すべてを実コードと実機 `jj 0.47.1` CLI で確認できたため、Phase 4 詳細設計（`PT-04`）およびワークパッケージ分解（`PT-05`）を阻害する技術的未確認事項は **なし**。
-  - なお、統合後の新しい 3 ペイン Web UI（HTML/CSS/ES2022 JS）における実ブラウザまたはヘッドレス DOM 操作（WebSocket ストリーム描画・メンション送信・カード遷移ボタン操作）の E2E 挙動は、Phase 4 実装後の検証工程で確認する対象となる。
+  - 今回の実装・検証（`WP-1`〜`WP-7-retest`・`ACC-01`）で §1〜§6 の技術境界および形態 A（`dart run`）・形態 B（SDK 除外単体 AOT `.exe`）双方の HTTP/WebSocket・HTML/CSP・実 `jj` E2E 動作は確認済み。なお、実ブラウザ（Chromium/Edge 等）上での対話的視覚レイアウト・レスポンシブ描画確認は今回の自動・CLI E2 検証範囲外（配信 HTML/CSS/JS DOM 構造・XSS エスケープ・`https?://` ゼロ・HTTP/WS 全 API 経路は確認済み）。
 - **再確認トリガー**:
-  - Jujutsu (`jj`) が `0.48+` へ更新された場合（`jj revert` のフラグ体系や出力テンプレート仕様の変更有無）。
+  - Jujutsu (`jj`) が `0.48+` へ更新された場合（`jj revert`・`jj commit <paths>`・`jj workspace update-stale`・`@- & ~root()` revset の仕様変更有無）。
   - `stage3_architecture_and_purity_test.dart` の `E3-1`〜`E3-5` ルールまたは `acp_server_test.dart` の `allowedUpdateKeys` リストが変更された場合。

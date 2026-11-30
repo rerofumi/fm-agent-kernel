@@ -44,6 +44,9 @@ const Map<String, CapRight> defaultSyscallRequiredRights = <String, CapRight>{
   'sys_persona_bootstrap_commit': CapRight.writeCow,
   'sys_request_input': CapRight.llmInfer,
   'sys_report_blocked': CapRight.llmInfer,
+  'sys_ask_persona': CapRight.llmInfer,
+  'sys_dispatch_card': CapRight.vcsTx,
+  'sys_board_transition': CapRight.vcsTx,
 };
 
 /// Exact 5-tool allowlist permitted for the sterile Ring 3 `WebResearcher` profile ([D-218]).
@@ -70,6 +73,7 @@ List<SyscallToolSchema> filterToolSchemasForPcb({
   required List<SyscallToolSchema> allSchemas,
   Map<String, CapRight>? requiredRightsBySyscall,
   bool alwaysExposeSkillReadTools = false,
+  bool isConsultSession = false,
 }) {
   final rightsMap = requiredRightsBySyscall ?? defaultSyscallRequiredRights;
   final cspaceRights = pcb.cspace.allRights;
@@ -87,6 +91,14 @@ List<SyscallToolSchema> filterToolSchemasForPcb({
   for (final schema in allSchemas) {
     final name = schema.name;
     if (!seen.add(name)) {
+      continue;
+    }
+
+    // Short-lived read-only persona consultation session exclusions ([D-909], RV-002).
+    if (isConsultSession &&
+        (name == 'sys_ask_persona' ||
+            name == 'sys_dispatch_card' ||
+            name == 'sys_board_transition')) {
       continue;
     }
 
@@ -122,7 +134,10 @@ List<SyscallToolSchema> filterToolSchemasForPcb({
           name == 'sys_mcp_call' ||
           name == 'sys_persona_bootstrap_commit' ||
           name == 'sys_request_input' ||
-          name == 'sys_report_blocked') {
+          name == 'sys_report_blocked' ||
+          name == 'sys_ask_persona' ||
+          name == 'sys_dispatch_card' ||
+          name == 'sys_board_transition') {
         continue;
       }
       if (pcb.profile == ProcessProfileId.webResearcher &&

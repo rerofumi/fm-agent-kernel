@@ -271,4 +271,108 @@ Rules:
 3. Never attempt to forge YAML frontmatter (`maturity`, `version`, `stats`) or request capabilities outside your persona's normal ceiling.
 4. Keep skills concise, actionable, and grounded strictly in observed evidence from the trajectory.
 ''';
+
+  /// Immutable Segment 0 instruction for short-lived read-only `sys_ask_persona` consultation sessions ([D-909]).
+  static const String personaConsultInstruction = '''
+You are answering a short-lived, strictly read-only specialist consultation (`sys_ask_persona`) inside FM Agent OS.
+You have read-only access to `/workspace` and `/skills` only (`sys_read_lines`, `sys_glob`, `sys_grep`, `sys_jj_status`, `sys_jj_log`, `sys_jj_diff`, `sys_skill_list`, `sys_skill_read`, `sys_mem_pagein`).
+You CANNOT modify files, run shell commands, spawn sub-agents, dispatch/transition board cards, or recursively consult another persona.
+Inspect only the relevant files or skills needed to give a concise, structured, evidence-backed specialist recommendation, then reply directly.
+''';
+
+  /// Builds the structured initial/rework prompt injected into an automated `card:<cardId>` implementation turn ([D-910]).
+  static String buildCardImplementationPrompt({
+    required BoardCard card,
+    String? latestReworkComment,
+    bool isExternalRepo = false,
+  }) {
+    final buf = StringBuffer()
+      ..writeln('# Assigned Board Card: ${card.cardId}')
+      ..writeln('Title: ${card.title}')
+      ..writeln();
+    if (card.description.trim().isNotEmpty) {
+      buf
+        ..writeln('## Description')
+        ..writeln(card.description.trim())
+        ..writeln();
+    }
+    if (card.acceptanceCriteria.trim().isNotEmpty) {
+      buf
+        ..writeln('## Acceptance Criteria')
+        ..writeln(card.acceptanceCriteria.trim())
+        ..writeln();
+    }
+    if (isExternalRepo) {
+      buf
+        ..writeln('## Workspace Instructions')
+        ..writeln(
+          'You are operating inside an isolated Jujutsu workspace for target repository `${card.targetWorkspaceDir}` mounted at `/workspace`. '
+          'Implement the required changes and verify them with tests.',
+        )
+        ..writeln();
+    } else {
+      buf
+        ..writeln('## Workspace & Artifacts Instructions')
+        ..writeln(
+          'You are operating inside an isolated Jujutsu workspace mounted at `/workspace`. '
+          'You may store optional non-code artifacts under `/workspace/board/cards/${card.cardId}/artifacts/`. '
+          'Do NOT attempt to edit `card.md` directly (protected by kernel VFS ACL).',
+        )
+        ..writeln();
+    }
+    if (latestReworkComment != null && latestReworkComment.trim().isNotEmpty) {
+      buf
+        ..writeln('## Rework Feedback (Attempt ${card.reworkCount}/${card.maxReworks})')
+        ..writeln(latestReworkComment.trim())
+        ..writeln()
+        ..writeln('Address all rework feedback thoroughly before finishing.');
+    } else {
+      buf.writeln(
+        'Complete the implementation cleanly. If you require a user decision, call `sys_request_input`. '
+        'If blocked, call `sys_report_blocked`. Otherwise finish with a concise summary of verified changes.',
+      );
+    }
+    return buf.toString().trimRight();
+  }
+
+  /// Builds the structured prompt injected into an automated independent `card:<cardId>:review` turn ([D-910]).
+  static String buildCardReviewPrompt({
+    required BoardCard card,
+    String diffSummary = '',
+  }) {
+    final implementers = card.implementedByPersonaIds.isEmpty
+        ? 'none recorded'
+        : card.implementedByPersonaIds.join(', ');
+    final buf = StringBuffer()
+      ..writeln('# Independent Review Request: ${card.cardId}')
+      ..writeln('Title: ${card.title}')
+      ..writeln('Implemented by: $implementers')
+      ..writeln();
+    if (card.description.trim().isNotEmpty) {
+      buf
+        ..writeln('## Description')
+        ..writeln(card.description.trim())
+        ..writeln();
+    }
+    if (card.acceptanceCriteria.trim().isNotEmpty) {
+      buf
+        ..writeln('## Acceptance Criteria')
+        ..writeln(card.acceptanceCriteria.trim())
+        ..writeln();
+    }
+    if (diffSummary.trim().isNotEmpty) {
+      buf
+        ..writeln('## Workspace Diff Summary')
+        ..writeln('```')
+        ..writeln(diffSummary.trim())
+        ..writeln('```')
+        ..writeln();
+    }
+    buf.writeln(
+      'Review the workspace changes carefully against the acceptance criteria without editing source files unnecessarily. '
+      'Then call `sys_board_transition(cardId: "${card.cardId}", toState: "done", comment: "...")` if approved, '
+      'or `sys_board_transition(cardId: "${card.cardId}", toState: "in_progress", comment: "<concrete rework instructions>")` if changes are required.',
+    );
+    return buf.toString().trimRight();
+  }
 }

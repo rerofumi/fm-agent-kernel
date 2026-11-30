@@ -132,12 +132,26 @@ class IsolateWorkerHost {
     }
     final childCspace = cspaceRes.value!;
 
-    // 5. Allocate strictly monotonic PID and donate quota atomically ([D-211], [D-214]).
+    // 5. Allocate strictly monotonic PID and donate quota atomically ([D-211], [D-214], [D-907]).
     final childPid = processTable.allocateNextPid();
+    final parentAvailUncached =
+        parent.quotaUsage.availableUncachedPromptTokens(parent.quota);
+    int? requestedUncachedForChild;
+    if (parentAvailUncached != null && parentAvailUncached > 1) {
+      final defaultCap = parentAvailUncached > QuotaLedger.defaultChildTokenDonation
+          ? QuotaLedger.defaultChildTokenDonation
+          : (parentAvailUncached - 1);
+      if (spec.maxTotalTokens != null && spec.maxTotalTokens! < defaultCap) {
+        requestedUncachedForChild = spec.maxTotalTokens!;
+      } else {
+        requestedUncachedForChild = defaultCap;
+      }
+    }
     final donationRes = quotaLedger.donateToChild(
       parent: parent,
       childPid: childPid,
       requestedTokens: spec.maxTotalTokens,
+      requestedUncachedPromptTokens: requestedUncachedForChild,
       requestedCostMicroUsd: spec.maxCostMicroUsd,
       maxWallTimeMs: spec.maxWallTimeMs,
       maxTotalSyscalls: maxTotalSyscalls,
@@ -186,6 +200,8 @@ class IsolateWorkerHost {
       policy: policy,
       initialModel: resolvedModel,
       initialTaskMaxTokens: donation.childQuota.maxTotalTokens,
+      initialTaskMaxUncachedPromptTokens:
+          donation.childQuota.maxUncachedPromptTokens,
       initialTaskMaxCostMicroUsd: donation.childQuota.maxCostMicroUsd,
       maxTotalSyscalls: maxTotalSyscalls,
       diagnosticMode: diagnosticMode,
@@ -1766,9 +1782,11 @@ class IsolateWorkerHost {
         cleanupRes?.cleanedUp ?? !child.pcb.hasIsolatedJjWorkspace;
 
     final attemptTokens = child.pcb.quotaUsage.totalTokensUsed;
+    final attemptUncachedTokens = child.pcb.quotaUsage.uncachedPromptTokensUsed;
     final attemptCost = child.pcb.quotaUsage.costMicroUsdUsed;
     final task = child.logicalTask;
     task.cumulativeConsumedTokens += attemptTokens;
+    task.cumulativeConsumedUncachedPromptTokens += attemptUncachedTokens;
     task.cumulativeConsumedCostMicroUsd += attemptCost;
 
     final attemptRecord = SupervisorAttemptRecord(
@@ -1903,10 +1921,15 @@ class IsolateWorkerHost {
       return;
     }
 
-    // Check logical task remaining budget and parent remaining budget ([D-315] §4.3).
+    // Check logical task remaining budget and parent remaining budget ([D-315] §4.3, [D-907] §6.2).
     final int? remainingTokens = task.initialTaskMaxTokens != null
         ? (task.initialTaskMaxTokens! - task.cumulativeConsumedTokens)
         : null;
+    final int? remainingUncachedTokens =
+        task.initialTaskMaxUncachedPromptTokens != null
+            ? (task.initialTaskMaxUncachedPromptTokens! -
+                task.cumulativeConsumedUncachedPromptTokens)
+            : null;
     final int? remainingCost = task.initialTaskMaxCostMicroUsd != null
         ? (task.initialTaskMaxCostMicroUsd! - task.cumulativeConsumedCostMicroUsd)
         : null;
@@ -1920,6 +1943,17 @@ class IsolateWorkerHost {
         finalErrorCode: SyscallErrorCode.edquot.codeName,
         finalSummary:
             '$summary\n[Supervisor stopped: remaining token budget ($remainingTokens) < ${SupervisionPolicy.minRetryTokenReserve}]',
+      );
+      return;
+    }
+    if (remainingUncachedTokens != null && remainingUncachedTokens <= 0) {
+      completeTask(
+        finalOk: false,
+        finalExitCode: 77,
+        finalReason: 'UNCACHED_TOKEN_QUOTA_EXCEEDED',
+        finalErrorCode: SyscallErrorCode.edquot.codeName,
+        finalSummary:
+            '$summary\n[Supervisor stopped: remaining uncached prompt token budget exhausted ($remainingUncachedTokens)]',
       );
       return;
     }
@@ -1947,6 +1981,19 @@ class IsolateWorkerHost {
         finalErrorCode: SyscallErrorCode.edquot.codeName,
         finalSummary:
             '$summary\n[Supervisor stopped: parent available tokens ($parentAvailTokens) < ${SupervisionPolicy.minRetryTokenReserve}]',
+      );
+      return;
+    }
+    final parentAvailUncached =
+        parent.quotaUsage.availableUncachedPromptTokens(parent.quota);
+    if (parentAvailUncached != null && parentAvailUncached <= 0) {
+      completeTask(
+        finalOk: false,
+        finalExitCode: 77,
+        finalReason: 'UNCACHED_TOKEN_QUOTA_EXCEEDED',
+        finalErrorCode: SyscallErrorCode.edquot.codeName,
+        finalSummary:
+            '$summary\n[Supervisor stopped: parent available uncached prompt token budget exhausted ($parentAvailUncached)]',
       );
       return;
     }
@@ -1989,6 +2036,7 @@ class IsolateWorkerHost {
       parent: parent,
       childPid: nextPid,
       requestedTokens: remainingTokens,
+      requestedUncachedPromptTokens: remainingUncachedTokens,
       requestedCostMicroUsd: remainingCost,
       maxWallTimeMs: task.spec.maxWallTimeMs,
       maxTotalSyscalls: task.maxTotalSyscalls,
@@ -2086,6 +2134,7 @@ class IsolateWorkerHost {
       'PARENT_TURN_ENDED',
       'HOST_DISPOSED',
       'TOKEN_QUOTA_EXCEEDED',
+      'UNCACHED_TOKEN_QUOTA_EXCEEDED',
       'COST_QUOTA_EXCEEDED',
       'RETRY_BUDGET_EXHAUSTED',
     };
@@ -2106,6 +2155,20 @@ class IsolateWorkerHost {
         details: <String, dynamic>{
           'totalTokensUsed': usage.totalTokensUsed,
           'maxTotalTokens': quota.maxTotalTokens,
+        },
+      );
+    }
+    if (quota.maxUncachedPromptTokens != null &&
+        usage.uncachedPromptTokensUsed >= quota.maxUncachedPromptTokens!) {
+      return SyscallError(
+        code: SyscallErrorCode.edquot,
+        reason: 'UNCACHED_TOKEN_QUOTA_EXCEEDED',
+        message:
+            'Child uncached prompt token quota reached after inference (${usage.uncachedPromptTokensUsed}/${quota.maxUncachedPromptTokens}).',
+        recoverable: false,
+        details: <String, dynamic>{
+          'uncachedPromptTokensUsed': usage.uncachedPromptTokensUsed,
+          'maxUncachedPromptTokens': quota.maxUncachedPromptTokens,
         },
       );
     }
@@ -2152,6 +2215,7 @@ class _LogicalSupervisedTask {
     required this.policy,
     required this.initialModel,
     required this.initialTaskMaxTokens,
+    this.initialTaskMaxUncachedPromptTokens,
     required this.initialTaskMaxCostMicroUsd,
     required this.maxTotalSyscalls,
     required this.diagnosticMode,
@@ -2166,6 +2230,7 @@ class _LogicalSupervisedTask {
   final SupervisionPolicy policy;
   final ModelIdentifier initialModel;
   final int? initialTaskMaxTokens;
+  final int? initialTaskMaxUncachedPromptTokens;
   final int? initialTaskMaxCostMicroUsd;
   final int? maxTotalSyscalls;
   final String? diagnosticMode;
@@ -2176,6 +2241,7 @@ class _LogicalSupervisedTask {
   String? effectiveBaseChangeId;
   _ManagedChild? currentChild;
   int cumulativeConsumedTokens = 0;
+  int cumulativeConsumedUncachedPromptTokens = 0;
   int cumulativeConsumedCostMicroUsd = 0;
   bool killedBySignal = false;
   bool reapedByWait = false;

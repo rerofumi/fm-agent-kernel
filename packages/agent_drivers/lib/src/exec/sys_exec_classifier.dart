@@ -217,13 +217,15 @@ class SysExecClassifier {
     'write',
   };
 
-  /// Enforces VFS multi-layer Path ACL (`deniedSubpaths` / `readOnlySubpaths`) on `sys_exec` arguments ([D-804]).
+  /// Enforces VFS multi-layer Path ACL (`deniedSubpaths` / `readOnlySubpaths` /
+  /// `readOnlyExceptionSubpaths`) on `sys_exec` arguments ([D-804], [D-904]).
   ///
   /// Returns:
   /// - `EACCES: PROTECTED_PERSONA_PATH` if any path argument resolves into `deniedSubpaths`.
   /// - `EACCES: READ_ONLY_SUBPATH` if an output flag value (`-o`, `--output`, `--out`, `--out-file`)
   ///   or an in-place mutating command target (`dart format` without `--output=none|show|json`,
-  ///   `dart fix --apply`) resolves into `readOnlySubpaths` (including via symlinks/junctions).
+  ///   `dart fix --apply`) resolves into `readOnlySubpaths` without matching
+  ///   `readOnlyExceptionSubpaths` (including via symlinks/NTFS junctions).
   SyscallError? validateCommandAcl({
     required String command,
     required List<String> args,
@@ -237,6 +239,17 @@ class SysExecClassifier {
 
     final normalizedBase = _normalizeExeBase(command);
     final isInPlaceWrite = _isInPlaceMutatingCommand(normalizedBase, args);
+    if (isInPlaceWrite) {
+      final wdErr = _checkArgPathAcl(
+        ns,
+        workingVirtualDir,
+        workingVirtualDir: workingVirtualDir,
+        forWrite: true,
+      );
+      if (wdErr != null) {
+        return wdErr;
+      }
+    }
 
     var expectOutputPath = false;
     for (var i = 0; i < args.length; i++) {

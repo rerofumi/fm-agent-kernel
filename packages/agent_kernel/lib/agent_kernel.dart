@@ -3,6 +3,7 @@ library;
 
 export 'src/approval_gate.dart';
 export 'src/audit_logger.dart';
+export 'src/board_card.dart';
 export 'src/cancellation.dart';
 export 'src/capability.dart';
 export 'src/context_assembler.dart';

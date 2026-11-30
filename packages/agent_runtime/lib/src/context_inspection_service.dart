@@ -2,6 +2,7 @@ import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 
 import 'kernel_bootstrap.dart';
+import 'persona_board_syscalls.dart';
 import 'process_runner.dart';
 import 'process_syscalls.dart';
 import 'prompts/agent_prompts.dart';
@@ -215,6 +216,7 @@ class ContextInspectionService {
       skillsMount: skillRegistry,
       deniedSubpaths: aclPolicy.deniedSubpaths,
       readOnlySubpaths: aclPolicy.readOnlySubpaths,
+      readOnlyExceptionSubpaths: aclPolicy.readOnlyExceptionSubpaths,
       allowedWorkspaceSubpaths: aclPolicy.allowedWorkspaceSubpaths,
     );
 
@@ -561,6 +563,8 @@ class ContextInspectionService {
       if (roots.isBotMode || skillRegistry.isNotEmpty)
         ...SkillSyscallDriver.toolSchemas(),
       if (roots.isBotMode) ...buildStructuredStopToolSchemas(),
+      if (roots.isBotMode && phase == SessionRunPhase.task)
+        ...buildPersonaBoardToolSchemas(),
     ];
   }
 }

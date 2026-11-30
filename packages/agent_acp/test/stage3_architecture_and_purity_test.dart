@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
+import 'package:agent_acp/src/kanban/kanban_ui_assets.dart';
 import 'package:agent_runtime/agent_runtime.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
@@ -307,10 +308,31 @@ void main() {
       expect(visited.length, greaterThanOrEqualTo(8));
       expect(forbiddenHits, isEmpty);
 
-      final uiAssets = File(
-        p.join(acpPkgRoot, 'lib', 'src', 'kanban', 'kanban_ui_assets.dart'),
-      ).readAsStringSync();
-      expect(RegExp(r'https?://', caseSensitive: false).allMatches(uiAssets), isEmpty);
+      // TA-P4-06 / [D-919]: scan ALL UI asset `.dart` files under `lib/src/kanban/` AND the composed `kanbanIndexHtml`.
+      final urlPattern = RegExp(r'https?://', caseSensitive: false);
+      final kanbanDir = Directory(p.join(acpPkgRoot, 'lib', 'src', 'kanban'));
+      final uiFiles = _dartFilesIn(kanbanDir)
+          .where((f) => p.basename(f.path).startsWith('kanban_ui_'))
+          .toList(growable: false);
+      expect(
+        uiFiles,
+        isNotEmpty,
+        reason: 'Expected at least one kanban_ui_*.dart file under lib/src/kanban/',
+      );
+      for (final uiFile in uiFiles) {
+        final content = uiFile.readAsStringSync();
+        expect(
+          urlPattern.allMatches(content),
+          isEmpty,
+          reason:
+              'External http(s):// URL found in ${p.relative(uiFile.path, from: repoRoot)}',
+        );
+      }
+      expect(
+        urlPattern.allMatches(kanbanIndexHtml),
+        isEmpty,
+        reason: 'External http(s):// URL found in composed kanbanIndexHtml',
+      );
 
       final serverCode = File(
         p.join(acpPkgRoot, 'lib', 'src', 'kanban', 'kanban_server.dart'),
