@@ -1131,6 +1131,8 @@ class KernelBootstrap {
           ownedClosers.add(created.close);
         } else if (created is OpenAiCompatDriver) {
           ownedClosers.add(created.close);
+        } else if (created is OpenAiDriver) {
+          ownedClosers.add(created.close);
         } else if (created is GeminiDriver) {
           ownedClosers.add(created.dispose);
         }

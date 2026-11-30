@@ -166,9 +166,12 @@ mise exec -- dart analyze
 mise exec -- dart test packages/agent_kernel/test packages/agent_drivers/test packages/agent_runtime/test packages/agent_acp/test
 
 # 4. ネイティブ実行ファイル（AOT .exe 全 3 本）ビルド
-mise exec -- dart compile exe packages/agent_acp/bin/agent_os_daemon.dart -o build/agent_os_daemon.exe
-mise exec -- dart compile exe packages/agent_acp/bin/acp_cli_client.dart -o build/acp_cli_client.exe
-mise exec -- dart compile exe packages/agent_acp/bin/acp_kanban_app.dart -o build/acp_kanban_app.exe
+mise run build
+
+# 個別にビルドする場合:
+# mise run build:daemon
+# mise run build:cli
+# mise run build:kanban
 ```
 
 - ビルドされた `build/agent_os_daemon.exe`、`build/acp_cli_client.exe`、`build/acp_kanban_app.exe` は、`dart` / `mise` が `PATH` に含まれない環境でも単体で動作します。

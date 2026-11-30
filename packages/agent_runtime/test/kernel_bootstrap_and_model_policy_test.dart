@@ -57,7 +57,7 @@ void main() {
           bootstrap.llmRouter.driverFor(LlmProviderId.openai) as OpenAiDriver;
       expect(
         openAiDriver.resolveEndpoint().toString(),
-        equals('http://127.0.0.1:4101/v1/chat/completions'),
+        equals('http://127.0.0.1:4101/v1/responses'),
       );
 
       final nousDriver = bootstrap.llmRouter.driverFor(LlmProviderId.nousPortal)

@@ -107,35 +107,49 @@ Future<LlmChatResponse> _collectDone(Stream<LlmStreamEvent> stream) async {
 }
 
 void main() {
-  group('OpenAiDriver [D-402], [D-403]', () {
-    test('sends stream_options.include_usage and keeps max_tokens/temperature for non-reasoning model', () async {
+  group('OpenAiDriver (/v1/responses) [D-402], [D-403]', () {
+    test('uses /v1/responses with instructions, max_output_tokens, temperature, and extracts cached_tokens for non-reasoning model', () async {
       final client = _MockHttpClient((req, body) async {
         return _sseResponse(<String>[
+          'event: response.output_text.delta',
           'data: ${jsonEncode(<String, dynamic>{
-                'choices': <Map<String, dynamic>>[
-                  <String, dynamic>{
-                    'delta': <String, dynamic>{'content': 'Hi '},
-                  },
-                ],
+                'type': 'response.output_text.delta',
+                'delta': 'Hi ',
               })}',
+          'event: response.output_text.delta',
           'data: ${jsonEncode(<String, dynamic>{
-                'choices': <Map<String, dynamic>>[
-                  <String, dynamic>{
-                    'delta': <String, dynamic>{'content': 'there!'},
-                    'finish_reason': 'stop',
-                  },
-                ],
+                'type': 'response.output_text.delta',
+                'delta': 'there!',
               })}',
+          'event: response.completed',
           'data: ${jsonEncode(<String, dynamic>{
-                'choices': <Map<String, dynamic>>[],
-                'usage': <String, dynamic>{
-                  'prompt_tokens': 20,
-                  'completion_tokens': 5,
-                  'total_tokens': 25,
-                  'prompt_tokens_details': <String, dynamic>{'cached_tokens': 12},
+                'type': 'response.completed',
+                'response': <String, dynamic>{
+                  'id': 'resp_1',
+                  'status': 'completed',
+                  'output': <Map<String, dynamic>>[
+                    <String, dynamic>{
+                      'id': 'msg_1',
+                      'type': 'message',
+                      'role': 'assistant',
+                      'content': <Map<String, dynamic>>[
+                        <String, dynamic>{
+                          'type': 'output_text',
+                          'text': 'Hi there!',
+                        },
+                      ],
+                    },
+                  ],
+                  'usage': <String, dynamic>{
+                    'input_tokens': 20,
+                    'output_tokens': 5,
+                    'total_tokens': 25,
+                    'input_tokens_details': <String, dynamic>{
+                      'cached_tokens': 12,
+                    },
+                  },
                 },
               })}',
-          'data: [DONE]',
         ]);
       });
 
@@ -160,48 +174,130 @@ void main() {
       expect(done.content, equals('Hi there!'));
       expect(done.usage.promptTokens, equals(20));
       expect(done.usage.completionTokens, equals(5));
+      expect(done.usage.totalTokens, equals(25));
       expect(done.usage.cachedTokens, equals(12));
+      expect(done.rawReasoningDetails, isNull);
 
       final sent = client.requests.single;
-      expect(sent.uri.toString(), equals('https://api.openai.com/v1/chat/completions'));
+      expect(sent.uri.toString(), equals('https://api.openai.com/v1/responses'));
       expect(sent.headers['Authorization'], equals('Bearer sk-openai-secret-123'));
-      expect(
-        sent.jsonBody['stream_options'],
-        equals(<String, dynamic>{'include_usage': true}),
-      );
-      expect(sent.jsonBody['max_tokens'], equals(256));
+      expect(sent.jsonBody['store'], isFalse);
+      expect(sent.jsonBody['stream'], isTrue);
+      expect(sent.jsonBody['instructions'], equals('You are a helpful kernel assistant.'));
+      expect(sent.jsonBody['max_output_tokens'], equals(256));
+      expect(sent.jsonBody.containsKey('max_tokens'), isFalse);
       expect(sent.jsonBody.containsKey('max_completion_tokens'), isFalse);
+      expect(sent.jsonBody.containsKey('stream_options'), isFalse);
+      expect(sent.jsonBody.containsKey('include'), isFalse);
       expect(sent.jsonBody['temperature'], equals(0.3));
     });
 
-    test('converts max_tokens to max_completion_tokens and omits temperature for reasoning models', () async {
+    test('supports function tools + reasoning for o-series, gpt-5, and gpt-6.1-terra via /v1/responses', () async {
       final client = _MockHttpClient((req, body) async {
         return _sseResponse(<String>[
+          'event: response.reasoning_summary_text.delta',
           'data: ${jsonEncode(<String, dynamic>{
-                'choices': <Map<String, dynamic>>[
-                  <String, dynamic>{
-                    'delta': <String, dynamic>{
-                      'tool_calls': <Map<String, dynamic>>[
+                'type': 'response.reasoning_summary_text.delta',
+                'delta': 'Inspecting README.md first.',
+              })}',
+          'event: response.output_item.added',
+          'data: ${jsonEncode(<String, dynamic>{
+                'type': 'response.output_item.added',
+                'output_index': 1,
+                'item': <String, dynamic>{
+                  'id': 'fc_123',
+                  'type': 'function_call',
+                  'call_id': 'call_abc',
+                  'name': 'fs_read',
+                  'arguments': '',
+                },
+              })}',
+          'event: response.function_call_arguments.delta',
+          'data: ${jsonEncode(<String, dynamic>{
+                'type': 'response.function_call_arguments.delta',
+                'output_index': 1,
+                'item_id': 'fc_123',
+                'delta': '{"path":',
+              })}',
+          'event: response.function_call_arguments.delta',
+          'data: ${jsonEncode(<String, dynamic>{
+                'type': 'response.function_call_arguments.delta',
+                'output_index': 1,
+                'item_id': 'fc_123',
+                'delta': '"README.md"}',
+              })}',
+          'event: response.output_item.done',
+          'data: ${jsonEncode(<String, dynamic>{
+                'type': 'response.output_item.done',
+                'output_index': 1,
+                'item': <String, dynamic>{
+                  'id': 'fc_123',
+                  'type': 'function_call',
+                  'call_id': 'call_abc',
+                  'name': 'fs_read',
+                  'arguments': '{"path":"README.md"}',
+                  'status': 'completed',
+                },
+              })}',
+          'event: response.completed',
+          'data: ${jsonEncode(<String, dynamic>{
+                'type': 'response.completed',
+                'response': <String, dynamic>{
+                  'id': 'resp_2',
+                  'status': 'completed',
+                  'output': <Map<String, dynamic>>[
+                    <String, dynamic>{
+                      'id': 'rs_01',
+                      'type': 'reasoning',
+                      'summary': <Map<String, dynamic>>[
                         <String, dynamic>{
-                          'index': 0,
-                          'id': 'call_abc',
-                          'function': <String, dynamic>{
-                            'name': 'fs_read',
-                            'arguments': '{"path":"README.md"}',
-                          },
+                          'type': 'summary_text',
+                          'text': 'Inspecting README.md first.',
                         },
                       ],
+                      'encrypted_content': 'enc_blob_xyz',
                     },
-                    'finish_reason': 'tool_calls',
+                    <String, dynamic>{
+                      'id': 'fc_123',
+                      'type': 'function_call',
+                      'call_id': 'call_abc',
+                      'name': 'fs_read',
+                      'arguments': '{"path":"README.md"}',
+                      'status': 'completed',
+                    },
+                  ],
+                  'usage': <String, dynamic>{
+                    'input_tokens': 40,
+                    'output_tokens': 15,
+                    'total_tokens': 55,
                   },
-                ],
+                },
               })}',
-          'data: [DONE]',
         ]);
       });
 
+      final tools = <SyscallToolSchema>[
+        SyscallToolSchema(
+          name: 'fs_read',
+          description: 'Read a workspace file.',
+          parametersJsonSchema: const <String, dynamic>{
+            'type': 'object',
+            'properties': <String, dynamic>{
+              'path': <String, dynamic>{'type': 'string'},
+            },
+            'required': <String>['path'],
+          },
+        ),
+      ];
+
       final driver = OpenAiDriver(apiKey: 'sk-test', httpClient: client);
-      for (final modelName in const <String>['o3-mini', 'gpt-5', 'o1-preview', 'o4-mini']) {
+      for (final modelName in const <String>[
+        'o3-mini',
+        'gpt-5',
+        'o1-preview',
+        'o4-mini',
+        'gpt-6.1-terra',
+      ]) {
         final req = LlmChatRequest(
           sessionId: 's1',
           sessionUuid: 'u1',
@@ -209,22 +305,220 @@ void main() {
             provider: LlmProviderId.openai,
             modelName: modelName,
           ),
-          prompt: _simplePrompt(),
+          prompt: _simplePrompt(tools: tools),
           temperature: 0.7,
           maxTokens: 1024,
           stream: true,
         );
         final done = await _collectDone(driver.chatStream(req));
+        expect(done.thoughtText, equals('Inspecting README.md first.'));
+        expect(done.finishReason, equals('tool_calls'));
+        expect(done.toolCalls.single.id, equals('call_abc'));
         expect(done.toolCalls.single.name, equals('fs_read'));
-        expect(done.toolCalls.single.arguments, equals(<String, dynamic>{'path': 'README.md'}));
+        expect(
+          done.toolCalls.single.arguments,
+          equals(<String, dynamic>{'path': 'README.md'}),
+        );
+        expect(done.rawReasoningDetails, isA<Map<String, dynamic>>());
       }
 
-      expect(client.requests, hasLength(4));
+      expect(client.requests, hasLength(5));
       for (final sent in client.requests) {
+        expect(sent.uri.path, equals('/v1/responses'));
+        expect(sent.jsonBody['store'], isFalse);
+        expect(sent.jsonBody['max_output_tokens'], equals(1024));
         expect(sent.jsonBody.containsKey('max_tokens'), isFalse);
-        expect(sent.jsonBody['max_completion_tokens'], equals(1024));
+        expect(sent.jsonBody.containsKey('max_completion_tokens'), isFalse);
         expect(sent.jsonBody.containsKey('temperature'), isFalse);
+        expect(
+          sent.jsonBody['include'],
+          equals(const <String>['reasoning.encrypted_content']),
+        );
+        final sentTools = sent.jsonBody['tools'] as List<dynamic>;
+        expect(sentTools.single, equals(<String, dynamic>{
+          'type': 'function',
+          'name': 'fs_read',
+          'description': 'Read a workspace file.',
+          'parameters': <String, dynamic>{
+            'type': 'object',
+            'properties': <String, dynamic>{
+              'path': <String, dynamic>{'type': 'string'},
+            },
+            'required': <String>['path'],
+          },
+          'strict': false,
+        }));
       }
+    });
+
+    test('replays verbatim reasoning.encrypted_content output and aligns normalized call_id on same-model turn, and strips on model switch', () {
+      final driver = OpenAiDriver(apiKey: 'sk-test');
+      addTearDown(driver.close);
+
+      final memory = VirtualContextMemory(
+        sessionId: 'sess-openai-1',
+        systemInstruction: PinnedSystemInstruction(
+          instruction: 'System prompt.',
+          tools: const <SyscallToolSchema>[],
+        ),
+      );
+      memory.appendUserTurn('Read README.md');
+      memory.appendAssistantTurn(
+        CanonicalAssistantTurn(
+          originProvider: LlmProviderId.openai.id,
+          originModel: 'gpt-6.1-terra',
+          content: '',
+          thoughtText: 'Need to read README.md',
+          rawReasoningDetails: <String, dynamic>{
+            'format': OpenAiDriver.reasoningDetailsFormat,
+            'output': <Map<String, dynamic>>[
+              <String, dynamic>{
+                'id': 'rs_01',
+                'type': 'reasoning',
+                'summary': <Map<String, dynamic>>[
+                  <String, dynamic>{
+                    'type': 'summary_text',
+                    'text': 'Need to read README.md',
+                  },
+                ],
+                'encrypted_content': 'enc_payload_exact',
+              },
+              <String, dynamic>{
+                'id': 'fc_01',
+                'type': 'function_call',
+                'call_id': 'call_orig_999',
+                'name': 'fs_read',
+                'arguments': '{"path":"README.md"}',
+              },
+            ],
+          },
+          toolCalls: <CanonicalToolCall>[
+            CanonicalToolCall(
+              canonicalCallId: 'call_orig_999',
+              name: 'fs_read',
+              arguments: const <String, dynamic>{'path': 'README.md'},
+            ),
+          ],
+        ),
+      );
+      memory.appendToolResultTurn(
+        const CanonicalToolResultTurn(
+          canonicalCallId: 'call_orig_999',
+          toolName: 'fs_read',
+          content: '# Title',
+        ),
+      );
+
+      const projector = CanonicalIrProjector();
+
+      // 1) Same model (gpt-6.1-terra): replays reasoning item + aligns function_call_output call_id
+      final samePrompt = projector.project(
+        memory,
+        targetProvider: LlmProviderId.openai.id,
+        targetModel: 'gpt-6.1-terra',
+      );
+      final sameBody = driver.buildRequestBody(
+        LlmChatRequest(
+          sessionId: 'sess-openai-1',
+          sessionUuid: 'uuid-1',
+          model: const ModelIdentifier(
+            provider: LlmProviderId.openai,
+            modelName: 'gpt-6.1-terra',
+          ),
+          prompt: samePrompt,
+        ),
+      );
+      final sameInput = sameBody['input'] as List<dynamic>;
+      expect(sameInput, hasLength(4));
+      expect((sameInput[0] as Map)['role'], equals('user'));
+      expect((sameInput[1] as Map)['type'], equals('reasoning'));
+      expect((sameInput[1] as Map)['id'], equals('rs_01'));
+      expect((sameInput[1] as Map)['encrypted_content'], equals('enc_payload_exact'));
+      expect((sameInput[2] as Map)['type'], equals('function_call'));
+      expect((sameInput[2] as Map)['id'], equals('fc_01'));
+      expect((sameInput[2] as Map)['call_id'], equals('call_orig_999'));
+      expect((sameInput[3] as Map)['type'], equals('function_call_output'));
+      expect((sameInput[3] as Map)['call_id'], equals('call_orig_999'));
+      expect((sameInput[3] as Map)['output'], equals('# Title'));
+
+      // 2) Different OpenAI model (gpt-4o): CanonicalIrProjector strips rawReasoningDetails
+      final diffPrompt = projector.project(
+        memory,
+        targetProvider: LlmProviderId.openai.id,
+        targetModel: 'gpt-4o',
+      );
+      final diffBody = driver.buildRequestBody(
+        LlmChatRequest(
+          sessionId: 'sess-openai-1',
+          sessionUuid: 'uuid-1',
+          model: const ModelIdentifier(
+            provider: LlmProviderId.openai,
+            modelName: 'gpt-4o',
+          ),
+          prompt: diffPrompt,
+        ),
+      );
+      final diffInput = diffBody['input'] as List<dynamic>;
+      expect(diffInput, hasLength(3));
+      expect((diffInput[1] as Map)['type'], equals('function_call'));
+      expect((diffInput[2] as Map)['type'], equals('function_call_output'));
+      expect(
+        (diffInput[2] as Map)['call_id'],
+        equals((diffInput[1] as Map)['call_id']),
+      );
+      expect(diffBody.containsKey('include'), isFalse);
+    });
+
+    test('supports non-streaming /v1/responses and endpoint normalization', () async {
+      final client = _MockHttpClient((req, body) async {
+        return _jsonResponse(<String, dynamic>{
+          'id': 'resp_ns',
+          'status': 'completed',
+          'output': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'id': 'msg_ns',
+              'type': 'message',
+              'role': 'assistant',
+              'content': <Map<String, dynamic>>[
+                <String, dynamic>{'type': 'output_text', 'text': 'Done!'},
+              ],
+            },
+          ],
+          'usage': <String, dynamic>{
+            'input_tokens': 10,
+            'output_tokens': 2,
+            'total_tokens': 12,
+          },
+        });
+      });
+
+      final driver = OpenAiDriver(
+        baseUrl: 'https://proxy.example.com/v1/chat/completions',
+        apiKey: 'sk-test',
+        httpClient: client,
+      );
+      expect(
+        driver.resolveEndpoint().toString(),
+        equals('https://proxy.example.com/v1/responses'),
+      );
+
+      final done = await _collectDone(
+        driver.chatStream(
+          LlmChatRequest(
+            sessionId: 's1',
+            sessionUuid: 'u1',
+            model: const ModelIdentifier(
+              provider: LlmProviderId.openai,
+              modelName: 'gpt-4o-mini',
+            ),
+            prompt: _simplePrompt(),
+            stream: false,
+          ),
+        ),
+      );
+      expect(done.content, equals('Done!'));
+      expect(done.usage.promptTokens, equals(10));
+      expect(done.usage.completionTokens, equals(2));
     });
 
     test('maps HTTP errors to EPROVIDER and redacts API key', () async {
@@ -283,8 +577,9 @@ void main() {
       );
       expect(normalBody['prompt_cache_key'], equals('openai-session-uuid-1'));
       expect(normalBody['temperature'], equals(0.4));
-      expect(normalBody['max_tokens'], equals(300));
-      expect(normalBody.containsKey('max_completion_tokens'), isFalse);
+      expect(normalBody['max_output_tokens'], equals(300));
+      expect(normalBody.containsKey('max_tokens'), isFalse);
+      expect(normalBody.containsKey('include'), isFalse);
 
       // Reasoning model with non-empty sessionUuid
       final reasoningBody = driver.buildRequestBody(
@@ -293,7 +588,7 @@ void main() {
           sessionUuid: 'openai-session-uuid-2',
           model: const ModelIdentifier(
             provider: LlmProviderId.openai,
-            modelName: 'gpt-5-mini',
+            modelName: 'gpt-6.1-terra',
           ),
           prompt: _simplePrompt(),
           temperature: 0.7,
@@ -303,7 +598,11 @@ void main() {
       expect(reasoningBody['prompt_cache_key'], equals('openai-session-uuid-2'));
       expect(reasoningBody.containsKey('temperature'), isFalse);
       expect(reasoningBody.containsKey('max_tokens'), isFalse);
-      expect(reasoningBody['max_completion_tokens'], equals(1024));
+      expect(reasoningBody['max_output_tokens'], equals(1024));
+      expect(
+        reasoningBody['include'],
+        equals(const <String>['reasoning.encrypted_content']),
+      );
 
       // Empty and whitespace-only sessionUuid must omit prompt_cache_key
       for (final blankUuid in const <String>['', '   ']) {
@@ -333,7 +632,7 @@ void main() {
           ),
         );
         expect(blankReasoning.containsKey('prompt_cache_key'), isFalse);
-        expect(blankReasoning['max_completion_tokens'], equals(512));
+        expect(blankReasoning['max_output_tokens'], equals(512));
       }
     });
   });

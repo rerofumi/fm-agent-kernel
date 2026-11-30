@@ -363,6 +363,8 @@ class ContextWindowResolver implements ContextWindowSource {
       knownCtx = 200000;
     } else if (name.startsWith('gpt-5')) {
       knownCtx = 200000;
+    } else if (name.startsWith('gpt-6')) {
+      knownCtx = 272000;
     } else if (name.startsWith('gpt-4o') || name.startsWith('gpt-4-turbo')) {
       knownCtx = 128000;
     }

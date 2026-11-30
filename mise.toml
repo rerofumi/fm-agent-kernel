@@ -3,3 +3,35 @@ dart = "3.14.1"
 
 [env]
 OLLAMA_HOST = "http://192.168.0.5:11434/v1"
+
+[tasks."build:prep"]
+description = "Ensure build output directory exists"
+hide = true
+run = "mkdir -p build"
+run_windows = "if not exist build mkdir build"
+
+[tasks."build:daemon"]
+description = "Build AOT executable: build/agent_os_daemon.exe"
+depends = ["build:prep"]
+sources = ["packages/**/*.dart", "pubspec.yaml", "pubspec.lock"]
+outputs = ["build/agent_os_daemon.exe"]
+run = "dart compile exe packages/agent_acp/bin/agent_os_daemon.dart -o build/agent_os_daemon.exe"
+
+[tasks."build:cli"]
+description = "Build AOT executable: build/acp_cli_client.exe"
+depends = ["build:prep"]
+sources = ["packages/**/*.dart", "pubspec.yaml", "pubspec.lock"]
+outputs = ["build/acp_cli_client.exe"]
+run = "dart compile exe packages/agent_acp/bin/acp_cli_client.dart -o build/acp_cli_client.exe"
+
+[tasks."build:kanban"]
+description = "Build AOT executable: build/acp_kanban_app.exe"
+depends = ["build:prep"]
+sources = ["packages/**/*.dart", "pubspec.yaml", "pubspec.lock"]
+outputs = ["build/acp_kanban_app.exe"]
+run = "dart compile exe packages/agent_acp/bin/acp_kanban_app.dart -o build/acp_kanban_app.exe"
+
+[tasks.build]
+description = "Build all 3 AOT executables into build/"
+alias = "build:exe"
+depends = ["build:daemon", "build:cli", "build:kanban"]
