@@ -705,6 +705,186 @@ void main() {
           await sched.dispose();
         },
       );
+
+      test(
+        'restoring a snapshot does not resurrect stale cliExplicitModel over profile.yaml preferredModel or propagate it to sys_ask_persona',
+        () async {
+          final botHome = p.join(tempRoot.path, 'bot_home_model_precedence');
+          _initJjRepo(botHome);
+          File(p.join(botHome, 'SOUL.md')).writeAsStringSync('# Default Soul');
+          Directory(p.join(botHome, 'profiles', 'kurumi'))
+              .createSync(recursive: true);
+          File(p.join(botHome, 'profiles', 'kurumi', 'SOUL.md'))
+              .writeAsStringSync('# Kurumi');
+          File(p.join(botHome, 'profiles', 'kurumi', 'profile.yaml'))
+              .writeAsStringSync('preferredModel: local-ollama/profile-pref\n');
+          _jjCommit(botHome, '[genesis:default] init');
+
+          // --- Instance 1: started with explicit CLI `--model` ---
+          final repoLocks1 = JjRepositoryLockRegistry();
+          final queue1 = ProviderExecutionQueue();
+          final sched1 = BackgroundJobScheduler(
+            repoLockRegistry: repoLocks1,
+            providerQueue: queue1,
+          );
+          final manager1 = ActorSessionManager(
+            providerQueue: queue1,
+            repoLockRegistry: repoLocks1,
+            jobScheduler: sched1,
+          );
+
+          final driver1 = _CallbackLlmDriver(
+            (req, _) async => <LlmStreamEvent>[_done(content: 'ok-1')],
+          );
+
+          final openDefault1 = await manager1.openOrRestoreSession(
+            cwd: botHome,
+            agentHomeDir: botHome,
+            personaId: 'default',
+            contextId: 'chat:main',
+            customizeConfig: (c) => _withDriver(c, driver1).copyWith(
+              startupModel: 'local-ollama/old-cli',
+            ),
+          );
+          expect(openDefault1.ok, isTrue);
+          // Explicitly select a session model on default (Priority 2) to verify it IS preserved.
+          expect(
+            openDefault1.value!.session.bootstrap.modelResolver
+                .setSessionModel('local-ollama/session-picked')
+                .ok,
+            isTrue,
+          );
+          final turnDefault1 = await manager1.runPrompt(
+            sessionId: openDefault1.value!.session.sessionId,
+            userInput: 'hi default',
+          );
+          expect(turnDefault1.ok, isTrue);
+
+          final openKurumi1 = await manager1.openOrRestoreSession(
+            cwd: botHome,
+            agentHomeDir: botHome,
+            personaId: 'kurumi',
+            contextId: 'chat:main',
+            customizeConfig: (c) => _withDriver(c, driver1).copyWith(
+              startupModel: 'local-ollama/old-cli',
+            ),
+          );
+          expect(openKurumi1.ok, isTrue);
+          final turnKurumi1 = await manager1.runPrompt(
+            sessionId: openKurumi1.value!.session.sessionId,
+            userInput: 'hi kurumi',
+          );
+          expect(turnKurumi1.ok, isTrue);
+          expect(
+            turnKurumi1.value!.turnResult.model?.canonicalId,
+            'local-ollama/old-cli',
+          );
+
+          await manager1.dispose();
+          await sched1.dispose();
+
+          // --- Instance 2: restarted WITHOUT `--model`, WITH `--default-model` ---
+          final repoLocks2 = JjRepositoryLockRegistry();
+          final queue2 = ProviderExecutionQueue();
+          final sched2 = BackgroundJobScheduler(
+            repoLockRegistry: repoLocks2,
+            providerQueue: queue2,
+          );
+          final manager2 = ActorSessionManager(
+            providerQueue: queue2,
+            repoLockRegistry: repoLocks2,
+            jobScheduler: sched2,
+          );
+
+          final observedModels = <String>[];
+          var askStep = 0;
+          final driver2 = _CallbackLlmDriver((req, _) async {
+            observedModels.add(req.model.canonicalId);
+            if (req.prompt.messages.any((m) => m.content == 'ask kurumi')) {
+              askStep += 1;
+              if (askStep == 1) {
+                final askCall = LlmToolCallSpec(
+                  id: 'ask_1',
+                  name: 'sys_ask_persona',
+                  arguments: const <String, dynamic>{
+                    'personaId': 'kurumi',
+                    'question': 'say hello',
+                  },
+                );
+                return <LlmStreamEvent>[
+                  LlmToolCallEvent(askCall),
+                  _done(toolCalls: <LlmToolCallSpec>[askCall]),
+                ];
+              }
+              return <LlmStreamEvent>[_done(content: 'asked kurumi')];
+            }
+            return <LlmStreamEvent>[_done(content: 'hello from kurumi')];
+          });
+
+          // 1) Restored kurumi session must drop stale cliExplicitModel and pick profile.yaml (Priority 4).
+          final openKurumi2 = await manager2.openOrRestoreSession(
+            cwd: botHome,
+            agentHomeDir: botHome,
+            personaId: 'kurumi',
+            contextId: 'chat:main',
+            customizeConfig: (c) => _withDriver(c, driver2).copyWith(
+              startupFallbackModel: 'local-ollama/default-fallback',
+            ),
+          );
+          expect(openKurumi2.ok, isTrue);
+          expect(openKurumi2.value!.restored, isTrue);
+          expect(
+            openKurumi2.value!.session.bootstrap.modelResolver.cliExplicitModel,
+            isNull,
+          );
+          expect(
+            openKurumi2.value!.session.bootstrap.modelResolver
+                .effectiveModelString(),
+            'local-ollama/profile-pref',
+          );
+
+          // 2) Restored default session keeps its sessionSelectedModel (Priority 2),
+          //    has cliExplicitModel == null, and consults kurumi using kurumi's profile.yaml (Priority 4).
+          final openDefault2 = await manager2.openOrRestoreSession(
+            cwd: botHome,
+            agentHomeDir: botHome,
+            personaId: 'default',
+            contextId: 'chat:main',
+            customizeConfig: (c) => _withDriver(c, driver2).copyWith(
+              startupFallbackModel: 'local-ollama/default-fallback',
+            ),
+          );
+          expect(openDefault2.ok, isTrue);
+          expect(openDefault2.value!.restored, isTrue);
+          expect(
+            openDefault2.value!.session.bootstrap.modelResolver.cliExplicitModel,
+            isNull,
+          );
+          expect(
+            openDefault2.value!.session.bootstrap.modelResolver
+                .sessionSelectedModel,
+            'local-ollama/session-picked',
+          );
+
+          final turnDefault2 = await manager2.runPrompt(
+            sessionId: openDefault2.value!.session.sessionId,
+            userInput: 'ask kurumi',
+          );
+          expect(turnDefault2.ok, isTrue);
+          // Call 1: default (session-picked), Call 2: consult kurumi (profile-pref), Call 3: default (session-picked)
+          expect(
+            observedModels,
+            equals(<String>[
+              'local-ollama/session-picked',
+              'local-ollama/profile-pref',
+              'local-ollama/session-picked',
+            ]),
+          );
+
+          await manager2.dispose();
+          await sched2.dispose();
+        },
+      );
     },
   );
 }

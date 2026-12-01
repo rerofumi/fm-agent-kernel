@@ -1064,7 +1064,11 @@ class ActorSessionManager {
       executionRoots: header.executionRoots,
       sessionId: header.sessionId,
       sessionUuid: header.sessionUuid,
-      startupModel: header.modelState.cliExplicitModel,
+      // Do not restore `header.modelState.cliExplicitModel` into `startupModel`:
+      // CLI `--model` is a process-level override for the current launch, not sticky
+      // per-session state. Keeping a stale CLI override across restarts would defeat
+      // `profile.yaml` (`preferredModel`, Priority 4) and propagate to `sys_ask_persona`
+      // even after restarting without `--model` (e.g. with `--default-model`).
       repoLockRegistry: repoLockRegistry,
       providerExecutionQueue: providerQueue,
       clock: _clock,

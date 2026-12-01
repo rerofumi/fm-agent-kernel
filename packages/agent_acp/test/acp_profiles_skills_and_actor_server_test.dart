@@ -555,6 +555,160 @@ Always verify before writing.
       expect(AcpEventMapper.mapToolKind('sys_request_input'), equals('think'));
       expect(AcpEventMapper.mapToolKind('sys_report_blocked'), equals('think'));
     });
+
+    test(
+      'restarting AcpServer with --default-model (no --model) after an earlier --model run uses profile.yaml preferredModel on restored sessions',
+      () async {
+        Directory(p.join(botHomeDir.path, 'profiles', 'kurumi'))
+            .createSync(recursive: true);
+        File(p.join(botHomeDir.path, 'profiles', 'kurumi', 'SOUL.md'))
+            .writeAsStringSync('# Kurumi');
+        File(p.join(botHomeDir.path, 'profiles', 'kurumi', 'profile.yaml'))
+            .writeAsStringSync('preferredModel: local-ollama/profile-pref\n');
+        expect(
+          runJjSync(
+            botHomeDir,
+            <String>['describe', '-m', 'add kurumi profile'],
+          ).exitCode,
+          equals(0),
+        );
+        expect(
+          runJjSync(botHomeDir, <String>['new', '-m', 'wip']).exitCode,
+          equals(0),
+        );
+
+        // Server 1: launched with explicit --model (startupModel).
+        final models1 = <String>[];
+        final pair1 = createStreamPair();
+        final server1 = AcpServer(
+          peer: JsonRpcPeer(input: pair1.serverIn, output: pair1.serverOut),
+          config: AcpServerConfig(
+            startupModel: 'local-ollama/old-cli',
+            bootstrapFactory: (cfg) => KernelBootstrap.create(
+              _withMockDriver(
+                cfg,
+                _ScriptedLlmDriver(
+                  <List<LlmStreamEvent>>[_textEvents('reply-1')],
+                  onRequest: (req) => models1.add(req.model.canonicalId),
+                ),
+              ),
+            ),
+          ),
+        );
+        final client1 =
+            JsonRpcPeer(input: pair1.clientIn, output: pair1.clientOut);
+        await client1.sendRequest('initialize', const <String, dynamic>{
+          'protocolVersion': 1,
+        });
+        final s1 = await client1.sendRequest('session/new', <String, dynamic>{
+          'cwd': botHomeDir.path,
+          '_meta': <String, dynamic>{
+            'fm_agent_os/agentHomeDir': botHomeDir.path,
+            'fm_agent_os/personaId': 'kurumi',
+            'fm_agent_os/contextId': 'chat:main',
+            'fm_agent_os/resume': true,
+          },
+        }) as Map<String, dynamic>;
+        await client1.sendRequest('session/prompt', <String, dynamic>{
+          'sessionId': s1['sessionId'],
+          'prompt': <Map<String, dynamic>>[
+            <String, dynamic>{'type': 'text', 'text': 'turn 1'},
+          ],
+        });
+        expect(models1, equals(<String>['local-ollama/old-cli']));
+        await server1.dispose();
+        await pair1.close();
+
+        // Server 2: restarted WITHOUT --model, WITH --default-model (startupFallbackModel).
+        final models2 = <String>[];
+        final pair2 = createStreamPair();
+        final server2 = AcpServer(
+          peer: JsonRpcPeer(input: pair2.serverIn, output: pair2.serverOut),
+          config: AcpServerConfig(
+            startupFallbackModel: 'local-ollama/default-fallback',
+            bootstrapFactory: (cfg) => KernelBootstrap.create(
+              _withMockDriver(
+                cfg,
+                _ScriptedLlmDriver(
+                  <List<LlmStreamEvent>>[_textEvents('reply-2')],
+                  onRequest: (req) => models2.add(req.model.canonicalId),
+                ),
+              ),
+            ),
+          ),
+        );
+        final client2 =
+            JsonRpcPeer(input: pair2.clientIn, output: pair2.clientOut);
+        await client2.sendRequest('initialize', const <String, dynamic>{
+          'protocolVersion': 1,
+        });
+        final s2 = await client2.sendRequest('session/new', <String, dynamic>{
+          'cwd': botHomeDir.path,
+          '_meta': <String, dynamic>{
+            'fm_agent_os/agentHomeDir': botHomeDir.path,
+            'fm_agent_os/personaId': 'kurumi',
+            'fm_agent_os/contextId': 'chat:main',
+            'fm_agent_os/resume': true,
+          },
+        }) as Map<String, dynamic>;
+        expect((s2['_meta'] as Map)['fm_agent_os/restored'], isTrue);
+        await client2.sendRequest('session/prompt', <String, dynamic>{
+          'sessionId': s2['sessionId'],
+          'prompt': <Map<String, dynamic>>[
+            <String, dynamic>{'type': 'text', 'text': 'turn 2'},
+          ],
+        });
+        expect(models2, equals(<String>['local-ollama/profile-pref']));
+        await server2.dispose();
+        await pair2.close();
+
+        // Server 3: restarted WITH a new --model (startupModel) — new CLI flag beats stale snapshot & profile.yaml.
+        final models3 = <String>[];
+        final pair3 = createStreamPair();
+        final server3 = AcpServer(
+          peer: JsonRpcPeer(input: pair3.serverIn, output: pair3.serverOut),
+          config: AcpServerConfig(
+            startupModel: 'local-ollama/new-cli',
+            startupFallbackModel: 'local-ollama/default-fallback',
+            bootstrapFactory: (cfg) => KernelBootstrap.create(
+              _withMockDriver(
+                cfg,
+                _ScriptedLlmDriver(
+                  <List<LlmStreamEvent>>[_textEvents('reply-3')],
+                  onRequest: (req) => models3.add(req.model.canonicalId),
+                ),
+              ),
+            ),
+          ),
+        );
+        addTearDown(() async {
+          await server3.dispose();
+          await pair3.close();
+        });
+        final client3 =
+            JsonRpcPeer(input: pair3.clientIn, output: pair3.clientOut);
+        await client3.sendRequest('initialize', const <String, dynamic>{
+          'protocolVersion': 1,
+        });
+        final s3 = await client3.sendRequest('session/new', <String, dynamic>{
+          'cwd': botHomeDir.path,
+          '_meta': <String, dynamic>{
+            'fm_agent_os/agentHomeDir': botHomeDir.path,
+            'fm_agent_os/personaId': 'kurumi',
+            'fm_agent_os/contextId': 'chat:main',
+            'fm_agent_os/resume': true,
+          },
+        }) as Map<String, dynamic>;
+        expect((s3['_meta'] as Map)['fm_agent_os/restored'], isTrue);
+        await client3.sendRequest('session/prompt', <String, dynamic>{
+          'sessionId': s3['sessionId'],
+          'prompt': <Map<String, dynamic>>[
+            <String, dynamic>{'type': 'text', 'text': 'turn 3'},
+          ],
+        });
+        expect(models3, equals(<String>['local-ollama/new-cli']));
+      },
+    );
   });
 }
 

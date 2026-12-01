@@ -893,9 +893,9 @@ class AcpServer {
       runPhaseOverride: base.runPhaseOverride,
       sessionId: base.sessionId,
       sessionUuid: base.sessionUuid,
-      startupModel: base.startupModel ?? config.startupModel,
+      startupModel: config.startupModel ?? base.startupModel,
       startupFallbackModel:
-          base.startupFallbackModel ?? config.startupFallbackModel,
+          config.startupFallbackModel ?? base.startupFallbackModel,
       systemInstruction: config.systemInstruction,
       approvalHandler: approvalHandler,
       hooks: mergedHooks,
@@ -1189,9 +1189,12 @@ class AcpServer {
         );
       }
       final route = routeRes.value!;
-      if (route.routedByMention ||
-          route.personaId.toLowerCase() !=
-              session.managed.sessionKey.personaId.toLowerCase()) {
+      final hasExplicitRouting =
+          route.routedByMention || explicitTargetPersonaId != null;
+      if (hasExplicitRouting &&
+          (route.routedByMention ||
+              route.personaId.toLowerCase() !=
+                  session.managed.sessionKey.personaId.toLowerCase())) {
         if (route.personaId.toLowerCase() !=
                 session.managed.sessionKey.personaId.toLowerCase() ||
             route.contextId != session.managed.sessionKey.contextId) {
