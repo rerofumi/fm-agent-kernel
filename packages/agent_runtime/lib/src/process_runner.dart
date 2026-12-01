@@ -270,6 +270,207 @@ class ModelResolver {
   }
 }
 
+/// Precedence layer that supplied the effective reasoning effort in [ReasoningEffortResolver] ([D-1007]).
+enum ReasoningEffortResolutionLayer {
+  turnOverride('turn_override'),
+  sessionSelected('session_selected'),
+  cliExplicit('cli_explicit'),
+  personaPreferred('persona_preferred'),
+  daemonDefault('daemon_default'),
+  unspecified('unspecified');
+
+  const ReasoningEffortResolutionLayer(this.wireValue);
+
+  final String wireValue;
+}
+
+/// Detailed reasoning effort resolution outcome pairing [ReasoningEffort?] with its [ReasoningEffortResolutionLayer] ([D-1007]).
+class ReasoningEffortResolutionDetail {
+  const ReasoningEffortResolutionDetail({
+    required this.effort,
+    required this.layer,
+  });
+
+  /// Resolved effort level, or `null` when unspecified (provider default / wire omitted; `B-01`).
+  final ReasoningEffort? effort;
+  final ReasoningEffortResolutionLayer layer;
+
+  String get wireValueOrDefault =>
+      effort?.wireValue ?? ReasoningEffort.defaultToken;
+}
+
+/// Resolves [ReasoningEffort?] according to 6-stage `[D-1007]` precedence (40_specification.md §3.1(A)):
+/// 1. `turnOverride` (per-turn only, never mutates session selection; `"default"` suppresses lower layers to `null`)
+/// 2. `sessionSelected` (`/effort` or ACP `session/set_config_option`; `"default"` clears to `null` and falls back)
+/// 3. `cliExplicit` (CLI `--reasoning-effort`; alias: `startupReasoningEffort`)
+/// 4. `personaPreferred` (`PersonaManifest.preferredReasoningEffort`)
+/// 5. `daemonDefault` (reserved slot; currently `null`)
+/// 6. `unspecified` (`null`, wire keys omitted per `B-01`)
+class ReasoningEffortResolver {
+  ReasoningEffortResolver({
+    String? startupReasoningEffort,
+    String? cliExplicitReasoningEffort,
+    String? sessionSelectedReasoningEffort,
+    String? personaPreferredReasoningEffort,
+    String? daemonDefaultReasoningEffort,
+  })  : _cliExplicit = ReasoningEffort.tryParse(cliExplicitReasoningEffort) ??
+            ReasoningEffort.tryParse(startupReasoningEffort),
+        _sessionSelected =
+            ReasoningEffort.tryParse(sessionSelectedReasoningEffort),
+        _personaPreferred =
+            ReasoningEffort.tryParse(personaPreferredReasoningEffort),
+        _daemonDefault = ReasoningEffort.tryParse(daemonDefaultReasoningEffort);
+
+  final ReasoningEffort? _cliExplicit;
+  ReasoningEffort? _sessionSelected;
+  ReasoningEffort? _personaPreferred;
+  final ReasoningEffort? _daemonDefault;
+
+  /// Explicit CLI `--reasoning-effort` passed at startup/session creation (Priority 3).
+  ReasoningEffort? get cliExplicitReasoningEffort => _cliExplicit;
+
+  /// Alias for Priority 3 (`cliExplicitReasoningEffort`).
+  ReasoningEffort? get startupReasoningEffort => _cliExplicit;
+
+  /// Currently selected session reasoning effort (Priority 2), if explicitly set.
+  ReasoningEffort? get sessionSelectedReasoningEffort => _sessionSelected;
+
+  /// Persona's preferred reasoning effort from `PersonaManifest` (Priority 4).
+  ReasoningEffort? get personaPreferredReasoningEffort => _personaPreferred;
+
+  /// Reserved daemon-level default reasoning effort (Priority 5).
+  ReasoningEffort? get daemonDefaultReasoningEffort => _daemonDefault;
+
+  /// ACP `configOptions.currentValue` representation (`sessionSelected` or `'default'`).
+  String get sessionSelectedWireValue =>
+      _sessionSelected?.wireValue ?? ReasoningEffort.defaultToken;
+
+  /// Dynamic label for the leading `"default"` option in ACP `configOptions` ([D-1007], [D-1010]).
+  String get defaultOptionLabel {
+    if (_cliExplicit != null) {
+      return 'Default (CLI: ${_cliExplicit.wireValue})';
+    }
+    if (_personaPreferred != null) {
+      return 'Default (Persona: ${_personaPreferred!.wireValue})';
+    }
+    return 'Default (Provider)';
+  }
+
+  /// Resolves the effective reasoning effort with 6-stage layer attribution ([D-1007]).
+  SyscallResult<ReasoningEffortResolutionDetail> resolveDetailed({
+    String? turnOverride,
+    bool hasTurnOverride = false,
+  }) {
+    if (hasTurnOverride || turnOverride != null) {
+      final parsed = ReasoningEffort.parseOptional(
+        turnOverride,
+        fieldName: 'reasoningEffort',
+      );
+      if (!parsed.ok) {
+        return SyscallResult<ReasoningEffortResolutionDetail>.failure(
+          parsed.error!,
+        );
+      }
+      return SyscallResult<ReasoningEffortResolutionDetail>.success(
+        ReasoningEffortResolutionDetail(
+          effort: parsed.value!.effort,
+          layer: ReasoningEffortResolutionLayer.turnOverride,
+        ),
+      );
+    }
+    if (_sessionSelected != null) {
+      return SyscallResult<ReasoningEffortResolutionDetail>.success(
+        ReasoningEffortResolutionDetail(
+          effort: _sessionSelected,
+          layer: ReasoningEffortResolutionLayer.sessionSelected,
+        ),
+      );
+    }
+    if (_cliExplicit != null) {
+      return SyscallResult<ReasoningEffortResolutionDetail>.success(
+        ReasoningEffortResolutionDetail(
+          effort: _cliExplicit,
+          layer: ReasoningEffortResolutionLayer.cliExplicit,
+        ),
+      );
+    }
+    if (_personaPreferred != null) {
+      return SyscallResult<ReasoningEffortResolutionDetail>.success(
+        ReasoningEffortResolutionDetail(
+          effort: _personaPreferred,
+          layer: ReasoningEffortResolutionLayer.personaPreferred,
+        ),
+      );
+    }
+    if (_daemonDefault != null) {
+      return SyscallResult<ReasoningEffortResolutionDetail>.success(
+        ReasoningEffortResolutionDetail(
+          effort: _daemonDefault,
+          layer: ReasoningEffortResolutionLayer.daemonDefault,
+        ),
+      );
+    }
+    return const SyscallResult<ReasoningEffortResolutionDetail>.success(
+      ReasoningEffortResolutionDetail(
+        effort: null,
+        layer: ReasoningEffortResolutionLayer.unspecified,
+      ),
+    );
+  }
+
+  /// Resolves and validates the reasoning effort for a turn boundary ([D-1007]).
+  SyscallResult<ReasoningEffort?> resolveForTurn({
+    String? turnOverride,
+    bool hasTurnOverride = false,
+  }) {
+    final detailed = resolveDetailed(
+      turnOverride: turnOverride,
+      hasTurnOverride: hasTurnOverride,
+    );
+    if (!detailed.ok) {
+      return SyscallResult<ReasoningEffort?>.failure(detailed.error!);
+    }
+    return SyscallResult<ReasoningEffort?>.success(detailed.value!.effort);
+  }
+
+  /// Returns the effective wire value (`'default'` when unspecified) without mutating state.
+  String effectiveEffortWireValue({
+    String? turnOverride,
+    bool hasTurnOverride = false,
+  }) {
+    final detailed = resolveDetailed(
+      turnOverride: turnOverride,
+      hasTurnOverride: hasTurnOverride,
+    );
+    if (detailed.ok) {
+      return detailed.value!.wireValueOrDefault;
+    }
+    return ReasoningEffort.defaultToken;
+  }
+
+  /// Validates and updates Priority 2 (`sessionSelected`) for subsequent turns ([D-1007]).
+  ///
+  /// Passing `null`, `""`, or `"default"` clears `_sessionSelected` to `null` (falling back
+  /// to lower layers). Unknown strings fail closed with `EINVAL: INVALID_REASONING_EFFORT`
+  /// without mutating state.
+  SyscallResult<ReasoningEffort?> setSessionReasoningEffort(String? rawValue) {
+    final parsed = ReasoningEffort.parseOptional(
+      rawValue,
+      fieldName: 'reasoningEffort',
+    );
+    if (!parsed.ok) {
+      return SyscallResult<ReasoningEffort?>.failure(parsed.error!);
+    }
+    _sessionSelected = parsed.value!.effort;
+    return SyscallResult<ReasoningEffort?>.success(_sessionSelected);
+  }
+
+  /// Updates Priority 4 (`personaPreferred`) after `/reload` or Bootstrap transition ([D-1007]).
+  void updatePersonaReasoningEffort(ReasoningEffort? preferredReasoningEffort) {
+    _personaPreferred = preferredReasoningEffort;
+  }
+}
+
 /// Real-time events emitted by [LeadAgent] and [ProcessRunner] ([D-005], [D-019]).
 sealed class AgentLoopEvent {
   const AgentLoopEvent({
@@ -381,12 +582,13 @@ class AgentTurnFailedEvent extends AgentLoopEvent {
   final SyscallError error;
 }
 
-/// Outcome of a single [LeadAgent] user input turn ([D-005], [D-817]).
+/// Outcome of a single [LeadAgent] user input turn ([D-005], [D-817], [D-1007]).
 class AgentTurnResult {
   const AgentTurnResult._({
     required this.ok,
     required this.turnIndex,
     this.model,
+    this.reasoningEffort,
     this.finalText = '',
     this.thoughtText,
     this.steps = 0,
@@ -402,6 +604,7 @@ class AgentTurnResult {
   const AgentTurnResult.success({
     required int turnIndex,
     required ModelIdentifier model,
+    ReasoningEffort? reasoningEffort,
     required String finalText,
     String? thoughtText,
     required int steps,
@@ -415,6 +618,7 @@ class AgentTurnResult {
           ok: true,
           turnIndex: turnIndex,
           model: model,
+          reasoningEffort: reasoningEffort,
           finalText: finalText,
           thoughtText: thoughtText,
           steps: steps,
@@ -429,6 +633,7 @@ class AgentTurnResult {
   const AgentTurnResult.failure({
     required int turnIndex,
     ModelIdentifier? model,
+    ReasoningEffort? reasoningEffort,
     required SyscallError error,
     int steps = 0,
     int toolCallsExecuted = 0,
@@ -438,6 +643,7 @@ class AgentTurnResult {
           ok: false,
           turnIndex: turnIndex,
           model: model,
+          reasoningEffort: reasoningEffort,
           steps: steps,
           toolCallsExecuted: toolCallsExecuted,
           pagingSummary: pagingSummary,
@@ -448,6 +654,7 @@ class AgentTurnResult {
   final bool ok;
   final int turnIndex;
   final ModelIdentifier? model;
+  final ReasoningEffort? reasoningEffort;
   final String finalText;
   final String? thoughtText;
   final int steps;
@@ -472,18 +679,22 @@ class LeadAgent {
     required this.syscallGate,
     required this.capHandle,
     required this.modelResolver,
+    ReasoningEffortResolver? reasoningEffortResolver,
     String? sessionUuid,
     this.maxStepsPerTurn = 64,
     this.onTurnExitCleanup,
     this.onBeforeTurnStart,
     this.dynamicContextNoticeProvider,
     this.onTurnCompleted,
-  }) : sessionUuid = sessionUuid ?? _generateUuidV4();
+  })  : reasoningEffortResolver =
+            reasoningEffortResolver ?? ReasoningEffortResolver(),
+        sessionUuid = sessionUuid ?? _generateUuidV4();
 
   final ProcessControlBlock pcb;
   final SyscallGate syscallGate;
   final CapHandle capHandle;
   final ModelResolver modelResolver;
+  final ReasoningEffortResolver reasoningEffortResolver;
   final String sessionUuid;
   final int maxStepsPerTurn;
 
@@ -506,6 +717,7 @@ class LeadAgent {
   int _turnCounter = 0;
   int _canonicalCallSeq = 0;
   ModelIdentifier? _activeTurnModel;
+  ReasoningEffort? _activeTurnReasoningEffort;
 
   /// Current monotonic turn counter ([D-817]).
   int get turnCounter => _turnCounter;
@@ -534,6 +746,9 @@ class LeadAgent {
 
   /// Model fixed at the current turn boundary, or `null` when idle ([D-203] §3.1(1)).
   ModelIdentifier? get activeTurnModel => _activeTurnModel;
+
+  /// Reasoning effort fixed at the current turn boundary, or `null` when unspecified/idle ([D-1007]).
+  ReasoningEffort? get activeTurnReasoningEffort => _activeTurnReasoningEffort;
 
   /// Broadcast stream of real-time agent loop events.
   Stream<AgentLoopEvent> get events => _eventController.stream;
@@ -566,11 +781,13 @@ class LeadAgent {
     }
   }
 
-  /// Executes one complete user input turn (fixing model at turn boundary across all ReAct steps).
+  /// Executes one complete user input turn (fixing model and reasoning effort at turn boundary across all ReAct steps).
   Future<AgentTurnResult> runTurn({
     required String userInput,
     String? dynamicContextSummary,
     String? modelOverride,
+    String? reasoningEffortOverride,
+    bool hasReasoningEffortOverride = false,
     CancellationToken? cancelToken,
     double? temperature,
     int? maxTokens,
@@ -625,7 +842,32 @@ class LeadAgent {
       return res;
     }
     final resolvedModel = modelRes.value!;
+
+    // Resolve reasoning effort once at user input turn boundary ([D-1007]).
+    final effortRes = reasoningEffortResolver.resolveForTurn(
+      turnOverride: reasoningEffortOverride,
+      hasTurnOverride: hasReasoningEffortOverride,
+    );
+    if (!effortRes.ok) {
+      _emit(
+        AgentTurnFailedEvent(
+          sessionId: sessionId,
+          turnIndex: turnIndex,
+          model: resolvedModel,
+          error: effortRes.error!,
+        ),
+      );
+      final res = AgentTurnResult.failure(
+        turnIndex: turnIndex,
+        model: resolvedModel,
+        error: effortRes.error!,
+      );
+      onTurnCompleted?.call(res);
+      return res;
+    }
+    final resolvedEffort = effortRes.value;
     _activeTurnModel = resolvedModel;
+    _activeTurnReasoningEffort = resolvedEffort;
 
     // Reset per-turn syscall counter while preserving cumulative token/cost counters.
     pcb.quotaUsage.resetTurn();
@@ -698,6 +940,7 @@ class LeadAgent {
           return AgentTurnResult.failure(
             turnIndex: turnIndex,
             model: resolvedModel,
+            reasoningEffort: resolvedEffort,
             error: err,
             steps: steps,
             toolCallsExecuted: toolCallsExecuted,
@@ -728,6 +971,7 @@ class LeadAgent {
             return AgentTurnResult.failure(
               turnIndex: turnIndex,
               model: resolvedModel,
+              reasoningEffort: resolvedEffort,
               error: err,
               steps: steps,
               toolCallsExecuted: toolCallsExecuted,
@@ -768,6 +1012,7 @@ class LeadAgent {
           return AgentTurnResult.failure(
             turnIndex: turnIndex,
             model: resolvedModel,
+            reasoningEffort: resolvedEffort,
             error: quotaCheck,
             steps: steps,
             toolCallsExecuted: toolCallsExecuted,
@@ -796,6 +1041,8 @@ class LeadAgent {
             name: 'sys_llm_chat',
             args: <String, dynamic>{
               'model': resolvedModel.canonicalId,
+              if (resolvedEffort != null)
+                'reasoningEffort': resolvedEffort.wireValue,
               'turnIndex': turnIndex,
               'sessionUuid': sessionUuid,
               'stream': true,
@@ -818,6 +1065,7 @@ class LeadAgent {
           return AgentTurnResult.failure(
             turnIndex: turnIndex,
             model: resolvedModel,
+            reasoningEffort: resolvedEffort,
             error: err,
             steps: steps,
             toolCallsExecuted: toolCallsExecuted,
@@ -936,6 +1184,7 @@ class LeadAgent {
           final turnResult = AgentTurnResult.success(
             turnIndex: turnIndex,
             model: resolvedModel,
+            reasoningEffort: resolvedEffort,
             finalText: content,
             thoughtText: thoughtText,
             steps: steps,
@@ -969,6 +1218,7 @@ class LeadAgent {
             final cancelledRes = AgentTurnResult.failure(
               turnIndex: turnIndex,
               model: resolvedModel,
+              reasoningEffort: resolvedEffort,
               error: err,
               steps: steps,
               toolCallsExecuted: toolCallsExecuted,
@@ -1095,6 +1345,7 @@ class LeadAgent {
             final suspendedRes = AgentTurnResult.success(
               turnIndex: turnIndex,
               model: resolvedModel,
+              reasoningEffort: resolvedEffort,
               finalText: content,
               thoughtText: thoughtText,
               steps: steps,
@@ -1129,6 +1380,7 @@ class LeadAgent {
               return AgentTurnResult.failure(
                 turnIndex: turnIndex,
                 model: resolvedModel,
+                reasoningEffort: resolvedEffort,
                 error: err,
                 steps: steps,
                 toolCallsExecuted: toolCallsExecuted,
@@ -1156,12 +1408,14 @@ class LeadAgent {
       return AgentTurnResult.failure(
         turnIndex: turnIndex,
         model: resolvedModel,
+        reasoningEffort: resolvedEffort,
         error: stepLimitError,
         steps: steps,
         toolCallsExecuted: toolCallsExecuted,
       );
     } finally {
       _activeTurnModel = null;
+      _activeTurnReasoningEffort = null;
       pcb.memory.ephemeralSegment.dynamicContextSummary = null;
       pcb.memory.ephemeralSegment.currentUserInput = null;
       if (pcb.state != ProcessState.terminated) {
@@ -1307,16 +1561,20 @@ class LeadAgent {
   }
 }
 
-/// Abstract process runner boundary allowing Stage 1 green tasks and Stage 2/3 Isolate runners ([D-005]).
+/// Abstract process runner boundary allowing Stage 1 green tasks and Stage 2/3 Isolate runners ([D-005], [D-1007]).
 abstract interface class ProcessRunner {
   Stream<AgentLoopEvent> get events;
 
   ModelResolver get modelResolver;
 
+  ReasoningEffortResolver get reasoningEffortResolver;
+
   Future<AgentTurnResult> submitPrompt({
     required String userInput,
     String? dynamicContextSummary,
     String? modelOverride,
+    String? reasoningEffortOverride,
+    bool hasReasoningEffortOverride = false,
     double? temperature,
     int? maxTokens,
     ExecutionPriority? executionPriority,
@@ -1324,12 +1582,14 @@ abstract interface class ProcessRunner {
 
   SyscallResult<ModelIdentifier> setSessionModel(String rawModel);
 
+  SyscallResult<ReasoningEffort?> setSessionReasoningEffort(String? rawValue);
+
   void cancelActiveTurn([String? reason]);
 
   Future<void> dispose();
 }
 
-/// Stage 1 single-process logical task runner executing [LeadAgent] in the host Isolate ([D-005]).
+/// Stage 1 single-process logical task runner executing [LeadAgent] in the host Isolate ([D-005], [D-1007]).
 class GreenTaskProcessRunner implements ProcessRunner {
   GreenTaskProcessRunner({
     required this.leadAgent,
@@ -1350,10 +1610,16 @@ class GreenTaskProcessRunner implements ProcessRunner {
   ModelResolver get modelResolver => leadAgent.modelResolver;
 
   @override
+  ReasoningEffortResolver get reasoningEffortResolver =>
+      leadAgent.reasoningEffortResolver;
+
+  @override
   Future<AgentTurnResult> submitPrompt({
     required String userInput,
     String? dynamicContextSummary,
     String? modelOverride,
+    String? reasoningEffortOverride,
+    bool hasReasoningEffortOverride = false,
     double? temperature,
     int? maxTokens,
     ExecutionPriority? executionPriority,
@@ -1394,6 +1660,8 @@ class GreenTaskProcessRunner implements ProcessRunner {
           userInput: userInput,
           dynamicContextSummary: dynamicContextSummary,
           modelOverride: modelOverride,
+          reasoningEffortOverride: reasoningEffortOverride,
+          hasReasoningEffortOverride: hasReasoningEffortOverride,
           cancelToken: cancelSource.token,
           temperature: temperature,
           maxTokens: maxTokens,
@@ -1424,6 +1692,13 @@ class GreenTaskProcessRunner implements ProcessRunner {
   @override
   SyscallResult<ModelIdentifier> setSessionModel(String rawModel) {
     return leadAgent.modelResolver.setSessionModel(rawModel);
+  }
+
+  @override
+  SyscallResult<ReasoningEffort?> setSessionReasoningEffort(String? rawValue) {
+    return leadAgent.reasoningEffortResolver.setSessionReasoningEffort(
+      rawValue,
+    );
   }
 
   @override

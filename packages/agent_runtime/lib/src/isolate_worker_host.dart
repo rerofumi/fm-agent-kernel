@@ -25,6 +25,7 @@ class IsolateWorkerHost {
     required this.quotaLedger,
     required this.toolSchemaProvider,
     required this.parentCurrentModelProvider,
+    this.parentCurrentReasoningEffortProvider,
     this.jjDriver,
     this.backend = const IsolateChildWorkerBackend(),
     List<String> additionalExecRuleSummaries = const <String>[],
@@ -45,6 +46,7 @@ class IsolateWorkerHost {
   final QuotaLedger quotaLedger;
   final ToolSchemaFilterForPcb toolSchemaProvider;
   final String Function() parentCurrentModelProvider;
+  final ReasoningEffort? Function()? parentCurrentReasoningEffortProvider;
   final JjDriver? jjDriver;
   final ChildWorkerBackend backend;
   final List<String> additionalExecRuleSummaries;
@@ -119,6 +121,13 @@ class IsolateWorkerHost {
       return SyscallResult<Map<String, dynamic>>.failure(modelRes.error!);
     }
     final resolvedModel = modelRes.value!;
+
+    // 3b. Resolve child reasoning effort ([D-1008], 40_specification.md §3.1(B)):
+    // explicit sys_spawn value (including "default" -> null) > parent turn inheritance > null.
+    final ReasoningEffort? resolvedReasoningEffort =
+        spec.hasExplicitReasoningEffort
+            ? spec.reasoningEffort
+            : parentCurrentReasoningEffortProvider?.call();
 
     // 4. Derive attenuated child CSpace ([D-213], [D-707]).
     final childHandle = CapHandle('cap_${spec.profile.wireValue}');
@@ -199,6 +208,7 @@ class IsolateWorkerHost {
       spec: spec,
       policy: policy,
       initialModel: resolvedModel,
+      initialReasoningEffort: resolvedReasoningEffort,
       initialTaskMaxTokens: donation.childQuota.maxTotalTokens,
       initialTaskMaxUncachedPromptTokens:
           donation.childQuota.maxUncachedPromptTokens,
@@ -234,6 +244,8 @@ class IsolateWorkerHost {
       'name': managed.pcb.name,
       'profile': spec.profile.wireValue,
       'model': resolvedModel.canonicalId,
+      if (resolvedReasoningEffort != null)
+        'reasoningEffort': resolvedReasoningEffort.wireValue,
       if (managed.pcb.jjWorkspaceName != null) ...<String, dynamic>{
         'workspaceName': managed.pcb.jjWorkspaceName,
         'baseChangeId': managed.pcb.jjContext.parentChangeId,
@@ -538,6 +550,7 @@ class IsolateWorkerHost {
       pcb: initializedPcb,
       profile: spec.profile,
       model: model,
+      reasoningEffort: task.initialReasoningEffort,
       taskPrompt: spec.taskPrompt,
       stopwatch: Stopwatch()..start(),
       logicalTask: task,
@@ -566,6 +579,7 @@ class IsolateWorkerHost {
           sessionId: task.sessionId,
           profile: spec.profile.wireValue,
           model: model.canonicalId,
+          reasoningEffort: task.initialReasoningEffort?.wireValue,
           taskPrompt: spec.taskPrompt,
           maxSteps: spec.maxSteps,
           hostPort: _hostPort.sendPort,
@@ -783,6 +797,8 @@ class IsolateWorkerHost {
       profile: task.spec.profile,
       state: state,
       model: child?.model.canonicalId ?? task.initialModel.canonicalId,
+      reasoningEffort:
+          (child?.reasoningEffort ?? task.initialReasoningEffort)?.wireValue,
       attemptIndex: child?.attemptIndex ?? (task.attempts.length + 1),
       maxWallTimeMs: task.spec.maxWallTimeMs,
       workspaceName: child?.pcb.jjWorkspaceName,
@@ -1141,6 +1157,10 @@ class IsolateWorkerHost {
                 : child.pcb.state.name)
             : (task.taskCompleter.isCompleted ? 'terminated' : 'pending'),
         'model': child?.model.canonicalId ?? task.initialModel.canonicalId,
+        if ((child?.reasoningEffort ?? task.initialReasoningEffort) != null)
+          'reasoningEffort':
+              (child?.reasoningEffort ?? task.initialReasoningEffort)!
+                  .wireValue,
         'maxWallTimeMs': task.spec.maxWallTimeMs,
         'workspaceName':
             completed?.workspaceName ?? child?.pcb.jjWorkspaceName,
@@ -2214,6 +2234,7 @@ class _LogicalSupervisedTask {
     required this.spec,
     required this.policy,
     required this.initialModel,
+    this.initialReasoningEffort,
     required this.initialTaskMaxTokens,
     this.initialTaskMaxUncachedPromptTokens,
     required this.initialTaskMaxCostMicroUsd,
@@ -2229,6 +2250,7 @@ class _LogicalSupervisedTask {
   final SpawnSpec spec;
   final SupervisionPolicy policy;
   final ModelIdentifier initialModel;
+  final ReasoningEffort? initialReasoningEffort;
   final int? initialTaskMaxTokens;
   final int? initialTaskMaxUncachedPromptTokens;
   final int? initialTaskMaxCostMicroUsd;
@@ -2256,6 +2278,7 @@ class _ManagedChild {
     required this.pcb,
     required this.profile,
     required this.model,
+    this.reasoningEffort,
     required this.taskPrompt,
     required this.stopwatch,
     required this.logicalTask,
@@ -2273,6 +2296,7 @@ class _ManagedChild {
   final ProcessControlBlock pcb;
   final ProcessProfileId profile;
   final ModelIdentifier model;
+  final ReasoningEffort? reasoningEffort;
   final String taskPrompt;
   final Stopwatch stopwatch;
   final _LogicalSupervisedTask logicalTask;

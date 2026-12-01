@@ -197,6 +197,7 @@ void main() {
       final vmSpec = KanbanCliRunner.resolveDaemonLaunch(
         botHome: botRepo.path,
         defaultModel: 'local-ollama/gemma4:12b',
+        reasoningEffort: 'high',
         resolvedExecutableOverride: r'C:\sdk\bin\dart.exe',
         currentDirectoryOverride: fakeWs.path,
       );
@@ -208,6 +209,10 @@ void main() {
       expect(
         vmSpec.arguments,
         containsAllInOrder(<String>['--default-model', 'local-ollama/gemma4:12b']),
+      );
+      expect(
+        vmSpec.arguments,
+        containsAllInOrder(<String>['--reasoning-effort', 'high']),
       );
 
       // 2. Dart VM without devScript: falls back to buildExe.
@@ -258,6 +263,40 @@ void main() {
 
       var sessionSeq = 0;
       final sessionActorMap = <String, Map<String, String>>{};
+      final sessionEffortBySid = <String, String>{};
+      List<Map<String, dynamic>> buildConfigOptionsFor(String sid) {
+        final currentEffort = sessionEffortBySid[sid] ?? 'default';
+        return <Map<String, dynamic>>[
+          <String, dynamic>{
+            'id': 'model',
+            'currentValue': 'local-ollama/gemma4:12b',
+            'options': <Map<String, dynamic>>[
+              <String, dynamic>{
+                'value': 'local-ollama/gemma4:12b',
+                'name': 'gemma4:12b',
+              },
+            ],
+          },
+          <String, dynamic>{
+            'id': 'reasoning_effort',
+            'category': 'thought_level',
+            'currentValue': currentEffort,
+            'options': <Map<String, dynamic>>[
+              <String, dynamic>{
+                'value': 'default',
+                'name': 'Default (CLI: medium)',
+              },
+              <String, dynamic>{'value': 'off', 'name': 'Off (Disable Thinking)'},
+              <String, dynamic>{'value': 'minimal', 'name': 'Minimal'},
+              <String, dynamic>{'value': 'low', 'name': 'Low'},
+              <String, dynamic>{'value': 'medium', 'name': 'Medium'},
+              <String, dynamic>{'value': 'high', 'name': 'High'},
+              <String, dynamic>{'value': 'xhigh', 'name': 'Extra High (xhigh)'},
+              <String, dynamic>{'value': 'max', 'name': 'Max'},
+            ],
+          },
+        ];
+      }
       final cards = <Map<String, dynamic>>[
         <String, dynamic>{
           'cardId': 'card_01',
@@ -304,18 +343,7 @@ void main() {
               };
               return <String, dynamic>{
                 'sessionId': sid,
-                'configOptions': <Map<String, dynamic>>[
-                  <String, dynamic>{
-                    'id': 'model',
-                    'currentValue': 'local-ollama/gemma4:12b',
-                    'options': <Map<String, dynamic>>[
-                      <String, dynamic>{
-                        'value': 'local-ollama/gemma4:12b',
-                        'name': 'gemma4:12b',
-                      },
-                    ],
-                  },
-                ],
+                'configOptions': buildConfigOptionsFor(sid),
                 '_meta': <String, dynamic>{'fm_agent_os/runPhase': 'task'},
               };
             case '_fm_agent_os/status':
@@ -390,6 +418,8 @@ void main() {
                 'acceptanceCriteria': params['acceptanceCriteria'],
                 'assigneePersonaId': params['assigneePersonaId'],
                 'reviewerPersonaId': params['reviewerPersonaId'],
+                if (params['assignedReasoningEffort'] != null)
+                  'assignedReasoningEffort': params['assignedReasoningEffort'],
                 'state': params['autoStart'] == true ? 'ready' : 'backlog',
                 'budget': params['budget'] ?? <String, dynamic>{},
               };
@@ -493,10 +523,24 @@ void main() {
               return <String, dynamic>{'ok': true};
             case '_fm_agent_os/signal':
               return <String, dynamic>{'ok': true};
+            case '_fm_agent_os/stack_update':
+              return <String, dynamic>{
+                'ok': true,
+                'taskId': params['taskId'],
+                if (params['reasoningEffort'] != null)
+                  'assignedReasoningEffort': params['reasoningEffort'],
+              };
             case '_fm_agent_os/tx_squash':
               return <String, dynamic>{'ok': true};
             case 'session/set_config_option':
-              return <String, dynamic>{'ok': true};
+              final targetSid = params['sessionId'] as String? ?? 'sess_1';
+              if (params['configId'] == 'reasoning_effort') {
+                final val = params['value'] as String? ?? 'default';
+                sessionEffortBySid[targetSid] = val;
+              }
+              return <String, dynamic>{
+                'configOptions': buildConfigOptionsFor(targetSid),
+              };
             default:
               throw WireJsonRpcException(
                 WireJsonRpcErrorCodes.methodNotFound,
@@ -539,6 +583,7 @@ void main() {
         '/api/cards/run',
         '/api/cards/edit',
         '/api/model',
+        '/api/reasoning_effort',
         '/api/signal',
         '/api/diff',
         '/api/permissions/respond',
@@ -835,6 +880,208 @@ void main() {
       );
       expect(promoted.status, equals(200));
       expect(promoted.json!['jjChangeId'], equals('chg_shared_1'));
+    });
+
+    test(
+        'reasoning effort: getState(), POST /api/reasoning_effort (primary, default reset, Bot Mode personaId/contextId, taskId, 400), and card/run/chat propagation [D-1012]',
+        () async {
+      final csrf = <String, String>{'X-CSRF-Token': server.csrfToken};
+
+      // 1. Initial getState() exposes currentReasoningEffort & availableReasoningEfforts
+      final initialState = await _httpCall(server.port, 'GET', '/api/state', headers: csrf);
+      expect(initialState.status, equals(200));
+      final initialSession = initialState.json!['session'] as Map<String, dynamic>;
+      expect(initialSession['currentReasoningEffort'], equals('default'));
+      final efforts = (initialSession['availableReasoningEfforts'] as List)
+          .cast<Map<String, dynamic>>();
+      expect(efforts.length, equals(8));
+      expect(efforts.first['value'], equals('default'));
+      expect(efforts.first['name'], equals('Default (CLI: medium)'));
+
+      // 2. Primary session update to 'xhigh' -> syncs getState()
+      final setHigh = await _httpCall(
+        server.port,
+        'POST',
+        '/api/reasoning_effort',
+        headers: csrf,
+        jsonBody: <String, dynamic>{'reasoningEffort': ' XHIGH '},
+      );
+      expect(setHigh.status, equals(200));
+      final afterHigh = await _httpCall(server.port, 'GET', '/api/state', headers: csrf);
+      expect(
+        (afterHigh.json!['session'] as Map)['currentReasoningEffort'],
+        equals('xhigh'),
+      );
+
+      // 3. Reset to 'default' -> stays 'default' (does NOT roll back to CLI 'medium')
+      final resetDefault = await _httpCall(
+        server.port,
+        'POST',
+        '/api/reasoning_effort',
+        headers: csrf,
+        jsonBody: <String, dynamic>{'reasoningEffort': 'default'},
+      );
+      expect(resetDefault.status, equals(200));
+      final afterDefault = await _httpCall(server.port, 'GET', '/api/state', headers: csrf);
+      expect(
+        (afterDefault.json!['session'] as Map)['currentReasoningEffort'],
+        equals('default'),
+      );
+
+      // 4. Bot Mode optional personaId / contextId targets actor session without clobbering primary
+      final setActorEffort = await _httpCall(
+        server.port,
+        'POST',
+        '/api/reasoning_effort',
+        headers: csrf,
+        jsonBody: <String, dynamic>{
+          'personaId': 'architect',
+          'contextId': 'chat:design',
+          'reasoningEffort': 'high',
+        },
+      );
+      expect(setActorEffort.status, equals(200));
+      final actorSetCalls = rpcLog
+          .where((e) =>
+              e['method'] == 'session/set_config_option' &&
+              (e['params'] as Map)['configId'] == 'reasoning_effort' &&
+              (e['params'] as Map)['value'] == 'high')
+          .toList();
+      expect(actorSetCalls, hasLength(1));
+      expect(
+        (actorSetCalls.first['params'] as Map)['sessionId'],
+        isNot(equals(harness.bridge.sessionId)),
+      );
+      // Primary session remains 'default'
+      expect(harness.bridge.currentReasoningEffort, equals('default'));
+
+      // 5. taskId update delegates to _fm_agent_os/stack_update
+      final setTaskEffort = await _httpCall(
+        server.port,
+        'POST',
+        '/api/reasoning_effort',
+        headers: csrf,
+        jsonBody: <String, dynamic>{
+          'taskId': 'card_01',
+          'reasoningEffort': 'low',
+        },
+      );
+      expect(setTaskEffort.status, equals(200));
+      expect(
+        rpcLog.any((e) =>
+            e['method'] == '_fm_agent_os/stack_update' &&
+            (e['params'] as Map)['taskId'] == 'card_01' &&
+            (e['params'] as Map)['reasoningEffort'] == 'low'),
+        isTrue,
+      );
+
+      // 6. Invalid / missing / non-string reasoningEffort -> 400 Bad Request
+      for (final badBody in <Map<String, dynamic>>[
+        <String, dynamic>{},
+        <String, dynamic>{'reasoningEffort': ''},
+        <String, dynamic>{'reasoningEffort': 42},
+        <String, dynamic>{'reasoningEffort': 'ultra'},
+        <String, dynamic>{'reasoningEffort': 'high', 'personaId': 123},
+      ]) {
+        final badRes = await _httpCall(
+          server.port,
+          'POST',
+          '/api/reasoning_effort',
+          headers: csrf,
+          jsonBody: badBody,
+        );
+        expect(badRes.status, equals(400), reason: 'Expected 400 for $badBody');
+      }
+
+      // 7. Card creation (/api/board/create) propagates assignedReasoningEffort
+      final boardCreated = await _httpCall(
+        server.port,
+        'POST',
+        '/api/board/create',
+        headers: csrf,
+        jsonBody: <String, dynamic>{
+          'title': 'Effort Card',
+          'assignedReasoningEffort': 'high',
+        },
+      );
+      expect(boardCreated.status, equals(200));
+      expect(
+        (boardCreated.json!['card'] as Map)['assignedReasoningEffort'],
+        equals('high'),
+      );
+
+      // 8. Card run (/api/cards/run) propagates reasoningEffort to _meta and rejects invalid with 400
+      final badRun = await _httpCall(
+        server.port,
+        'POST',
+        '/api/cards/run',
+        headers: csrf,
+        jsonBody: <String, dynamic>{
+          'taskId': 'card_01',
+          'reasoningEffort': 'invalid_effort',
+        },
+      );
+      expect(badRun.status, equals(400));
+
+      cardGate.complete();
+      final goodRun = await _httpCall(
+        server.port,
+        'POST',
+        '/api/cards/run',
+        headers: csrf,
+        jsonBody: <String, dynamic>{
+          'taskId': 'card_01',
+          'prompt': 'Run with effort',
+          'reasoningEffort': 'minimal',
+        },
+      );
+      expect(goodRun.status, equals(200));
+      await cardStarted.future.timeout(const Duration(seconds: 3));
+      expect(
+        rpcLog.any((e) =>
+            e['method'] == 'session/prompt' &&
+            ((e['params'] as Map)['_meta'] as Map)['fm_agent_os/reasoningEffortOverride'] ==
+                'minimal'),
+        isTrue,
+      );
+
+      // 9. Chat send (/api/chat/send) propagates reasoningEffortOverride to _meta
+      final chatRes = await _httpCall(
+        server.port,
+        'POST',
+        '/api/chat/send',
+        headers: csrf,
+        jsonBody: <String, dynamic>{
+          'message': 'Quick check',
+          'reasoningEffort': 'off',
+        },
+      );
+      expect(chatRes.status, equals(200));
+      expect(
+        rpcLog.any((e) =>
+            e['method'] == 'session/prompt' &&
+            ((e['params'] as Map)['_meta'] as Map)['fm_agent_os/reasoningEffortOverride'] ==
+                'off'),
+        isTrue,
+      );
+
+      // 10. config_option_update notification syncs currentReasoningEffort
+      harness.daemonPeer.sendNotification('session/update', <String, dynamic>{
+        'sessionId': harness.bridge.sessionId,
+        'update': <String, dynamic>{
+          'sessionUpdate': 'config_option_update',
+          'configOptions': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'id': 'reasoning_effort',
+              'category': 'thought_level',
+              'currentValue': 'max',
+              'options': efforts,
+            },
+          ],
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(harness.bridge.currentReasoningEffort, equals('max'));
     });
 
     test('Mode A transparently falls back to stack_* on -32601 Method not found [D-916]',

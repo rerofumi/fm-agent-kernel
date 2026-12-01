@@ -1,3 +1,5 @@
+import 'reasoning_effort.dart';
+
 /// Pure kernel contract for persona metadata extracted from `profile.yaml` / Frontmatter ([D-805]).
 final class PersonaManifest {
   PersonaManifest({
@@ -5,6 +7,7 @@ final class PersonaManifest {
     this.displayName,
     this.preferredModel,
     this.fallbackModel,
+    this.preferredReasoningEffort,
     this.temperature,
     List<String>? allowedTools,
     List<String>? writableSubpaths,
@@ -22,6 +25,16 @@ final class PersonaManifest {
     if (rawPersonaId is! String || rawPersonaId.trim().isEmpty) {
       throw const FormatException(
         'PersonaManifest.personaId must be a non-empty string.',
+      );
+    }
+
+    final parsedEffortResult = ReasoningEffort.parseOptional(
+      json['preferredReasoningEffort'],
+      fieldName: 'PersonaManifest.preferredReasoningEffort',
+    );
+    if (parsedEffortResult.isFailure) {
+      throw FormatException(
+        'INVALID_REASONING_EFFORT: ${parsedEffortResult.error!.message}',
       );
     }
 
@@ -59,6 +72,7 @@ final class PersonaManifest {
       displayName: json['displayName'] as String?,
       preferredModel: json['preferredModel'] as String?,
       fallbackModel: json['fallbackModel'] as String?,
+      preferredReasoningEffort: parsedEffortResult.value!.effort,
       temperature: parsedTemp,
       allowedTools: parseStringList(json['allowedTools'], 'allowedTools'),
       writableSubpaths: parseStringList(
@@ -77,6 +91,7 @@ final class PersonaManifest {
   final String? displayName;
   final String? preferredModel;
   final String? fallbackModel;
+  final ReasoningEffort? preferredReasoningEffort;
   final double? temperature;
   final List<String>? allowedTools;
   final List<String>? writableSubpaths;
@@ -89,6 +104,8 @@ final class PersonaManifest {
         'displayName': displayName,
         'preferredModel': preferredModel,
         'fallbackModel': fallbackModel,
+        if (preferredReasoningEffort != null)
+          'preferredReasoningEffort': preferredReasoningEffort!.wireValue,
         'temperature': temperature,
         if (allowedTools != null) 'allowedTools': allowedTools,
         if (writableSubpaths != null) 'writableSubpaths': writableSubpaths,

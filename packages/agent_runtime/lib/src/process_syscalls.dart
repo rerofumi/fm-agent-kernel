@@ -450,6 +450,21 @@ List<SyscallToolSchema> buildProcessToolSchemas() {
             'description':
                 'Optional "<providerId>/<modelName>" override for the child; defaults to parent current turn model.',
           },
+          'reasoningEffort': <String, dynamic>{
+            'type': 'string',
+            'enum': <String>[
+              'default',
+              'off',
+              'minimal',
+              'low',
+              'medium',
+              'high',
+              'xhigh',
+              'max',
+            ],
+            'description':
+                'Optional reasoning effort override for the child (omit to inherit parent turn effort; "default" clears to provider default).',
+          },
           'allowedSubpaths': <String, dynamic>{
             'type': 'array',
             'items': <String, dynamic>{'type': 'string'},
@@ -717,6 +732,16 @@ SyscallError? _validateSpawnArgs(Map<String, dynamic> args) {
       return parsed.error;
     }
   }
+  final reasoningEffort = args['reasoningEffort'];
+  if (reasoningEffort != null) {
+    final parsedEffort = ReasoningEffort.parseOptional(
+      reasoningEffort,
+      fieldName: 'reasoningEffort',
+    );
+    if (!parsedEffort.ok) {
+      return parsedEffort.error;
+    }
+  }
   final subpaths = args['allowedSubpaths'];
   if (subpaths != null) {
     if (subpaths is! List || subpaths.any((e) => e is! String)) {
@@ -920,12 +945,22 @@ SyscallResult<SpawnSpec> _parseSpawnSpec(Map<String, dynamic> args) {
     );
   }
 
+  final parsedEffort = ReasoningEffort.parseOptional(
+    args['reasoningEffort'],
+    fieldName: 'reasoningEffort',
+  );
+  if (!parsedEffort.ok) {
+    return SyscallResult<SpawnSpec>.failure(parsedEffort.error!);
+  }
+
   return SyscallResult<SpawnSpec>.success(
     SpawnSpec(
       profile: profile,
       taskPrompt: (args['taskPrompt'] as String).trim(),
       name: args['name'] as String?,
       model: args['model'] as String?,
+      reasoningEffort: parsedEffort.value!.effort,
+      reasoningEffortExplicitDefault: parsedEffort.value!.isExplicitDefault,
       allowedSubpaths: rawSubpaths?.cast<String>(),
       maxTotalTokens: args['maxTotalTokens'] as int?,
       maxCostMicroUsd: args['maxCostMicroUsd'] as int?,

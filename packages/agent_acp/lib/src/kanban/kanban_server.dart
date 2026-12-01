@@ -291,6 +291,8 @@ class KanbanServer {
           parentTaskId: body['parentTaskId'] as String?,
           baseChangeId: body['baseChangeId'] as String?,
           model: body['model'] as String?,
+          reasoningEffort: _optionalString(body, 'reasoningEffort') ??
+              _optionalString(body, 'assignedReasoningEffort'),
           executionMode: (body['executionMode'] as String?) ?? 'single',
           autoStart: body['autoStart'] == true,
           prompt: body['prompt'] as String?,
@@ -307,6 +309,7 @@ class KanbanServer {
           taskId: taskId,
           prompt: body['prompt'] as String?,
           model: body['model'] as String?,
+          reasoningEffort: _optionalString(body, 'reasoningEffort'),
           executionMode: (body['executionMode'] as String?) ?? 'single',
         );
         unawaited(runFuture.catchError((_) => <String, dynamic>{}));
@@ -343,6 +346,22 @@ class KanbanServer {
         final res = await _bridge.setModel(
           taskId: body['taskId'] as String?,
           model: model,
+        );
+        await _sendJson(response, HttpStatus.ok, res);
+        return;
+
+      case '/api/reasoning_effort':
+        final rawEffort = body['reasoningEffort'];
+        if (rawEffort is! String || rawEffort.trim().isEmpty) {
+          throw const FormatException(
+            'Missing or invalid required "reasoningEffort".',
+          );
+        }
+        final res = await _bridge.setReasoningEffort(
+          taskId: _optionalString(body, 'taskId'),
+          personaId: _optionalString(body, 'personaId'),
+          contextId: _optionalString(body, 'contextId'),
+          reasoningEffort: rawEffort,
         );
         await _sendJson(response, HttpStatus.ok, res);
         return;
@@ -417,6 +436,8 @@ class KanbanServer {
           contextId: (body['contextId'] as String?) ?? 'chat:main',
           modelOverride: (body['model'] as String?) ??
               (body['modelOverride'] as String?),
+          reasoningEffortOverride: _optionalString(body, 'reasoningEffort') ??
+              _optionalString(body, 'reasoningEffortOverride'),
         );
         await _sendJson(response, HttpStatus.ok, res);
         return;
@@ -457,6 +478,9 @@ class KanbanServer {
           parentTaskId: body['parentTaskId'] as String?,
           assignedModel: (body['assignedModel'] as String?) ??
               (body['model'] as String?),
+          assignedReasoningEffort:
+              _optionalString(body, 'assignedReasoningEffort') ??
+                  _optionalString(body, 'reasoningEffort'),
           autoStart: body['autoStart'] == true,
           maxReworks: (body['maxReworks'] as num?)?.toInt(),
           maxReplans: (body['maxReplans'] as num?)?.toInt(),
@@ -599,6 +623,17 @@ class KanbanServer {
         _wsClients.remove(ws);
       }
     }
+  }
+
+  String? _optionalString(Map<String, dynamic> body, String key) {
+    final raw = body[key];
+    if (raw == null) {
+      return null;
+    }
+    if (raw is! String) {
+      throw FormatException('Field "$key" must be a string.');
+    }
+    return raw;
   }
 
   Future<Map<String, dynamic>> _readJsonBody(HttpRequest request) async {

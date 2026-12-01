@@ -39,6 +39,11 @@ Future<void> _runDaemon(List<String> args) async {
           'Fallback default model in <provider>/<model> format when persona/CLI model is omitted.',
     )
     ..addOption(
+      'reasoning-effort',
+      help:
+          'Explicit startup reasoning effort (default|off|minimal|low|medium|high|xhigh|max).',
+    )
+    ..addOption(
       'bot-home',
       help: 'Default Bot Home (.jj) repository directory for persona sessions.',
     )
@@ -161,6 +166,23 @@ Future<void> _runDaemon(List<String> args) async {
       exitCode = 64;
       return;
     }
+  }
+
+  String? startupReasoningEffort;
+  final rawReasoningEffort = parsed.option('reasoning-effort');
+  if (rawReasoningEffort != null && rawReasoningEffort.trim().isNotEmpty) {
+    final check = ReasoningEffort.parseOptional(
+      rawReasoningEffort,
+      fieldName: '--reasoning-effort',
+    );
+    if (!check.ok) {
+      stderr.writeln(
+        'Invalid --reasoning-effort "$rawReasoningEffort": ${check.error!.message}',
+      );
+      exitCode = 64;
+      return;
+    }
+    startupReasoningEffort = check.value!.effort?.wireValue;
   }
 
   final rawBotHome = parsed.option('bot-home');
@@ -303,6 +325,7 @@ Future<void> _runDaemon(List<String> args) async {
     config: AcpServerConfig(
       startupModel: startupModel,
       startupFallbackModel: defaultModel,
+      startupReasoningEffort: startupReasoningEffort,
       defaultAgentHomeDir: botHomeDir,
       systemInstruction: systemInstruction,
       localOllamaBaseUrl: parsed.option('ollama-url'),

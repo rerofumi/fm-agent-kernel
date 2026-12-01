@@ -286,6 +286,8 @@ class PersonaContextLoader {
     String? displayName;
     String? preferredModel;
     String? fallbackModel;
+    ReasoningEffort? preferredReasoningEffort;
+    var preferredReasoningEffortResolved = false;
     double? temperature;
     List<String>? allowedTools;
     List<String>? writableSubpaths;
@@ -337,6 +339,25 @@ class PersonaContextLoader {
         fieldSources['fallbackModel'] = label;
       }
 
+      final effort = _extractOptionalReasoningEffort(
+        map,
+        sourceLabel: label,
+      );
+      if (!effort.ok) {
+        return SyscallResult<PersonaManifest>.failure(effort.error!);
+      }
+      final parsedEffort = effort.value!;
+      if (!preferredReasoningEffortResolved) {
+        if (parsedEffort.isExplicitDefault) {
+          preferredReasoningEffort = null;
+          preferredReasoningEffortResolved = true;
+        } else if (parsedEffort.kind == ReasoningEffortParseKind.value) {
+          preferredReasoningEffort = parsedEffort.effort;
+          preferredReasoningEffortResolved = true;
+          fieldSources['preferredReasoningEffort'] = label;
+        }
+      }
+
       final temp = _extractOptionalTemperature(
         map,
         sourceLabel: label,
@@ -384,12 +405,53 @@ class PersonaContextLoader {
         displayName: displayName,
         preferredModel: preferredModel,
         fallbackModel: fallbackModel,
+        preferredReasoningEffort: preferredReasoningEffort,
         temperature: temperature,
         allowedTools: allowedTools,
         writableSubpaths: writableSubpaths,
         fieldSources: fieldSources,
       ),
     );
+  }
+
+  static SyscallResult<ReasoningEffortParseResult>
+      _extractOptionalReasoningEffort(
+    Map<String, Object?> map, {
+    required String sourceLabel,
+  }) {
+    const keys = <String>[
+      'preferredReasoningEffort',
+      'preferred_reasoning_effort',
+    ];
+    ReasoningEffortParseResult firstMatch =
+        const ReasoningEffortParseResult.omitted();
+    var resolved = false;
+    for (final key in keys) {
+      if (!map.containsKey(key)) {
+        continue;
+      }
+      final parsed = ReasoningEffort.parseOptional(
+        map[key],
+        fieldName: 'preferredReasoningEffort',
+      );
+      if (!parsed.ok) {
+        return SyscallResult<ReasoningEffortParseResult>.failure(
+          SyscallError(
+            code: SyscallErrorCode.einval,
+            reason: 'INVALID_PERSONA_MANIFEST',
+            message:
+                'Field "preferredReasoningEffort" in $sourceLabel is invalid: ${parsed.error!.message}',
+            recoverable: true,
+            hint: parsed.error!.hint,
+          ),
+        );
+      }
+      if (!resolved && !parsed.value!.isOmitted) {
+        firstMatch = parsed.value!;
+        resolved = true;
+      }
+    }
+    return SyscallResult<ReasoningEffortParseResult>.success(firstMatch);
   }
 
   static SyscallResult<String?> _extractOptionalString(

@@ -62,6 +62,7 @@ class SubAgentWorker {
     required this.pid,
     required this.profile,
     required this.model,
+    this.reasoningEffort,
     required this.taskPrompt,
     required this.maxSteps,
     required this.invoker,
@@ -72,6 +73,7 @@ class SubAgentWorker {
   final Pid pid;
   final String profile;
   final String model;
+  final String? reasoningEffort;
   final String taskPrompt;
   final int maxSteps;
   final RemoteSyscallInvoker invoker;
@@ -112,6 +114,8 @@ class SubAgentWorker {
         'sys_llm_chat',
         <String, dynamic>{
           'model': model,
+          if (reasoningEffort != null && reasoningEffort!.trim().isNotEmpty)
+            'reasoningEffort': reasoningEffort!.trim(),
           'turnIndex': step,
           if (sessionUuid != null && sessionUuid!.trim().isNotEmpty)
             'sessionUuid': sessionUuid!.trim(),
@@ -464,6 +468,7 @@ Future<void> runSubAgentIsolateWorker(Map<String, Object?> rawInit) async {
   final sessionId = (rawInit['sessionId'] as String?) ?? 'session';
   final profile = (rawInit['profile'] as String?) ?? 'explorer';
   final model = (rawInit['model'] as String?) ?? '';
+  final reasoningEffort = rawInit['reasoningEffort'] as String?;
   final taskPrompt = (rawInit['taskPrompt'] as String?) ?? '';
   final maxSteps = (rawInit['maxSteps'] as int?) ?? SpawnSpec.defaultMaxSteps;
 
@@ -494,6 +499,7 @@ Future<void> runSubAgentIsolateWorker(Map<String, Object?> rawInit) async {
       pid: pid,
       profile: profile,
       model: model,
+      reasoningEffort: reasoningEffort,
       taskPrompt: taskPrompt,
       maxSteps: maxSteps,
       invoker: invoker,
@@ -515,6 +521,7 @@ class ChildWorkerLaunchConfig {
     required this.sessionId,
     required this.profile,
     required this.model,
+    this.reasoningEffort,
     required this.taskPrompt,
     required this.maxSteps,
     required this.hostPort,
@@ -529,6 +536,7 @@ class ChildWorkerLaunchConfig {
   final String sessionId;
   final String profile;
   final String model;
+  final String? reasoningEffort;
   final String taskPrompt;
   final int maxSteps;
   final SendPort hostPort;
@@ -568,6 +576,8 @@ class IsolateChildWorkerBackend implements ChildWorkerBackend {
       'sessionId': config.sessionId,
       'profile': config.profile,
       'model': config.model,
+      if (config.reasoningEffort != null)
+        'reasoningEffort': config.reasoningEffort,
       'taskPrompt': config.taskPrompt,
       'maxSteps': config.maxSteps,
       if (config.diagnosticMode != null)
@@ -700,6 +710,7 @@ class GreenTaskChildWorkerBackend implements ChildWorkerBackend {
             pid: config.pid,
             profile: config.profile,
             model: config.model,
+            reasoningEffort: config.reasoningEffort,
             taskPrompt: config.taskPrompt,
             maxSteps: config.maxSteps,
             invoker: config.directInvoker,

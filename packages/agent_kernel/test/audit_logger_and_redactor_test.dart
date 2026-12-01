@@ -44,6 +44,93 @@ void main() {
       expect(maskedJson['promptTokens'], equals(1200));
       expect(maskedJson['cachedTokens'], equals(900));
     });
+
+    test(
+      'preserves opaque cryptographic reasoning blobs byte-for-byte while redacting adjacent plaintext and secrets',
+      () {
+        final redactor = SecretRedactor()
+          ..registerSecret('my-registered-secret-token');
+
+        const encContentWithSk =
+            'gAAAAABnXYZ_sk-1234567890abcdefghij_my-registered-secret-token_END==';
+        const signatureWithSk =
+            'sig_sk-or-v1-abcdefgh12345678_my-registered-secret-token';
+        const thoughtSigCamel = 'tsig_sk-9876543210zyxwvutsrq_camel';
+        const thoughtSigSnake = 'tsig_sk-1122334455aabbccdd_snake';
+        const reasoningEncryptedData =
+            'encdata_sk-abcdef1234567890_my-registered-secret-token';
+
+        final payload = <String, dynamic>{
+          'rawReasoningDetails': <String, dynamic>{
+            'format': 'openai-responses-v1',
+            'output': <Map<String, dynamic>>[
+              <String, dynamic>{
+                'type': 'reasoning',
+                'id': 'rs_1',
+                'encrypted_content': encContentWithSk,
+                'summary': <Map<String, dynamic>>[
+                  <String, dynamic>{
+                    'type': 'summary_text',
+                    'text':
+                        'Checking key sk-1234567890abcdefghij and my-registered-secret-token',
+                  },
+                ],
+                'api_key': 'raw-adjacent-api-key',
+              },
+              <String, dynamic>{
+                'type': 'reasoning.encrypted',
+                'data': reasoningEncryptedData,
+                'thought': 'Internal thought with sk-1234567890abcdefghij',
+                'api_key': 'secret-in-encrypted-obj',
+              },
+              <String, dynamic>{
+                'type': 'thinking',
+                'signature': signatureWithSk,
+                'thoughtSignature': thoughtSigCamel,
+                'thought_signature': thoughtSigSnake,
+                'text': 'Plaintext with my-registered-secret-token',
+              },
+            ],
+          },
+          // Non-reasoning.encrypted object `data` MUST still be redacted.
+          'otherObject': <String, dynamic>{
+            'type': 'plain',
+            'data': 'Should redact sk-1234567890abcdefghij here',
+          },
+        };
+
+        final redacted = redactor.redactJson(payload) as Map<String, dynamic>;
+        final rawDetails =
+            redacted['rawReasoningDetails'] as Map<String, dynamic>;
+        final output = rawDetails['output'] as List<dynamic>;
+
+        final reasoningItem = output[0] as Map<String, dynamic>;
+        expect(reasoningItem['encrypted_content'], equals(encContentWithSk));
+        final summary0 =
+            (reasoningItem['summary'] as List<dynamic>).first as Map<String, dynamic>;
+        expect(summary0['text'], isNot(contains('sk-1234567890abcdefghij')));
+        expect(summary0['text'], isNot(contains('my-registered-secret-token')));
+        expect(summary0['text'], contains('<REDACTED>'));
+        expect(reasoningItem['api_key'], equals('<REDACTED>'));
+
+        final encryptedObj = output[1] as Map<String, dynamic>;
+        expect(encryptedObj['data'], equals(reasoningEncryptedData));
+        expect(encryptedObj['thought'], isNot(contains('sk-1234567890abcdefghij')));
+        expect(encryptedObj['thought'], contains('<REDACTED>'));
+        expect(encryptedObj['api_key'], equals('<REDACTED>'));
+
+        final thinkingObj = output[2] as Map<String, dynamic>;
+        expect(thinkingObj['signature'], equals(signatureWithSk));
+        expect(thinkingObj['thoughtSignature'], equals(thoughtSigCamel));
+        expect(thinkingObj['thought_signature'], equals(thoughtSigSnake));
+        expect(thinkingObj['text'], isNot(contains('my-registered-secret-token')));
+        expect(thinkingObj['text'], contains('<REDACTED>'));
+
+        final otherObj = redacted['otherObject'] as Map<String, dynamic>;
+        expect(otherObj['data'], isNot(contains('sk-1234567890abcdefghij')));
+        expect(otherObj['data'], contains('<REDACTED>'));
+      },
+    );
   });
 
   group('AuditLogger & .agent_os/.gitignore [D-003], [D-010]', () {

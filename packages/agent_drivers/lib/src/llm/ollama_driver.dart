@@ -6,6 +6,19 @@ import 'package:agent_kernel/agent_kernel.dart';
 import 'package:http/http.dart' as http;
 
 import 'llm_env_loader.dart';
+import 'reasoning_effort_mapper.dart';
+
+final class _OllamaShowCacheEntry {
+  const _OllamaShowCacheEntry({
+    required this.capability,
+    required this.expiresAt,
+    required this.isNegative,
+  });
+
+  final OllamaThinkingCapability? capability;
+  final DateTime expiresAt;
+  final bool isNegative;
+}
 
 /// Native `/api/chat` NDJSON streaming driver for `local-ollama` and `ollama-cloud` ([D-008], OM-07).
 class OllamaDriver implements LlmDriver {
@@ -18,6 +31,7 @@ class OllamaDriver implements LlmDriver {
     http.Client? httpClient,
     this.keepAlive = '15m',
     this.requestTimeout = const Duration(seconds: 120),
+    DateTime Function()? clock,
   })  : assert(
           providerId == LlmProviderId.localOllama ||
               providerId == LlmProviderId.ollamaCloud,
@@ -28,7 +42,8 @@ class OllamaDriver implements LlmDriver {
         _envLoader = envLoader,
         _redactor = redactor ?? envLoader?.redactor ?? SecretRedactor(),
         _httpClient = httpClient ?? http.Client(),
-        _ownsClient = httpClient == null {
+        _ownsClient = httpClient == null,
+        _clock = clock ?? (() => DateTime.now().toUtc()) {
     if (apiKey != null && apiKey.trim().isNotEmpty) {
       _redactor.registerSecret(apiKey);
     }
@@ -42,6 +57,7 @@ class OllamaDriver implements LlmDriver {
     http.Client? httpClient,
     String keepAlive = '15m',
     Duration requestTimeout = const Duration(seconds: 120),
+    DateTime Function()? clock,
   }) {
     return OllamaDriver(
       providerId: LlmProviderId.localOllama,
@@ -51,6 +67,7 @@ class OllamaDriver implements LlmDriver {
       httpClient: httpClient,
       keepAlive: keepAlive,
       requestTimeout: requestTimeout,
+      clock: clock,
     );
   }
 
@@ -63,6 +80,7 @@ class OllamaDriver implements LlmDriver {
     http.Client? httpClient,
     String keepAlive = '15m',
     Duration requestTimeout = const Duration(seconds: 120),
+    DateTime Function()? clock,
   }) {
     return OllamaDriver(
       providerId: LlmProviderId.ollamaCloud,
@@ -73,11 +91,21 @@ class OllamaDriver implements LlmDriver {
       httpClient: httpClient,
       keepAlive: keepAlive,
       requestTimeout: requestTimeout,
+      clock: clock,
     );
   }
 
   static const String defaultLocalBaseUrl = 'http://localhost:11434';
   static const String defaultCloudBaseUrl = 'https://ollama.com';
+
+  /// Positive `/api/show` capability cache TTL ([D-1005]).
+  static const Duration positiveShowCacheTtl = Duration(minutes: 10);
+
+  /// Negative `/api/show` failure cache TTL ([D-1005]).
+  static const Duration negativeShowCacheTtl = Duration(seconds: 30);
+
+  /// Maximum timeout for `/api/show` capability probes ([D-1005]).
+  static const Duration showProbeTimeout = Duration(seconds: 5);
 
   @override
   final LlmProviderId providerId;
@@ -88,6 +116,9 @@ class OllamaDriver implements LlmDriver {
   final SecretRedactor _redactor;
   final http.Client _httpClient;
   final bool _ownsClient;
+  final DateTime Function() _clock;
+  final Map<(String, String), _OllamaShowCacheEntry> _showCapabilityCache =
+      <(String, String), _OllamaShowCacheEntry>{};
 
   /// Keep-alive duration sent to Ollama to prevent premature VRAM KV-cache eviction.
   final String keepAlive;
@@ -185,11 +216,122 @@ class OllamaDriver implements LlmDriver {
     return null;
   }
 
+  /// Derives the normalized root URI (without `/api/chat`) used as cache key and `/api/show` base ([D-1005]).
+  Uri resolveRootUri() {
+    final chatUri = resolveEndpoint();
+    var path = chatUri.path;
+    if (path.endsWith('/api/chat')) {
+      path = path.substring(0, path.length - '/api/chat'.length);
+    }
+    return chatUri.replace(path: path);
+  }
+
+  /// Resolves the target `/api/show` endpoint URI for this driver ([D-1005]).
+  Uri resolveShowEndpoint() {
+    final rootUri = resolveRootUri();
+    return rootUri.replace(path: '${rootUri.path}/api/show');
+  }
+
+  (String, String) _showCacheKey(String modelName) {
+    return (resolveRootUri().toString(), modelName.trim().toLowerCase());
+  }
+
+  /// Returns a warm, unexpired positive `/api/show` capability for [modelName],
+  /// or `null` if uncached, expired, or negatively cached. Never performs HTTP ([D-1004], [D-1005]).
+  OllamaThinkingCapability? cachedThinkingCapability(String modelName) {
+    final key = _showCacheKey(modelName);
+    final entry = _showCapabilityCache[key];
+    if (entry == null) {
+      return null;
+    }
+    final now = _clock().toUtc();
+    if (!now.isBefore(entry.expiresAt)) {
+      _showCapabilityCache.remove(key);
+      return null;
+    }
+    return entry.isNegative ? null : entry.capability;
+  }
+
+  Future<OllamaThinkingCapability?> _resolveThinkingCapability(
+    String modelName, {
+    String? apiKey,
+    CancellationToken? cancelToken,
+  }) async {
+    final key = _showCacheKey(modelName);
+    final now = _clock().toUtc();
+    final existing = _showCapabilityCache[key];
+    if (existing != null) {
+      if (now.isBefore(existing.expiresAt)) {
+        return existing.isNegative ? null : existing.capability;
+      }
+      _showCapabilityCache.remove(key);
+    }
+
+    final showUri = resolveShowEndpoint();
+    final effectiveTimeout = requestTimeout < showProbeTimeout
+        ? requestTimeout
+        : showProbeTimeout;
+    final showRequest = http.Request('POST', showUri)
+      ..headers['Content-Type'] = 'application/json'
+      ..headers['Accept'] = 'application/json'
+      ..body = jsonEncode(<String, dynamic>{'model': modelName});
+    if (apiKey != null && apiKey.isNotEmpty) {
+      showRequest.headers['Authorization'] = 'Bearer $apiKey';
+    }
+
+    try {
+      final response = await _sendWithCancellation(showRequest, cancelToken)
+          .timeout(effectiveTimeout);
+      if (response.statusCode >= 200 && response.statusCode < 300) {
+        final rawBody = await response.stream
+            .transform(utf8.decoder)
+            .join()
+            .timeout(effectiveTimeout);
+        final decoded = jsonDecode(rawBody);
+        if (decoded is Map<String, dynamic>) {
+          final parsed = OllamaThinkingCapability.tryParseShowPayload(decoded);
+          if (parsed != null) {
+            _showCapabilityCache[key] = _OllamaShowCacheEntry(
+              capability: parsed,
+              expiresAt: _clock().toUtc().add(positiveShowCacheTtl),
+              isNegative: false,
+            );
+            return parsed;
+          }
+        }
+      } else {
+        try {
+          await response.stream
+              .drain<void>()
+              .timeout(const Duration(seconds: 2));
+        } catch (_) {
+          // Best-effort drain on non-2xx /api/show response.
+        }
+      }
+    } on LlmDriverException catch (e) {
+      if (e.error.code == SyscallErrorCode.ecancelled) {
+        rethrow;
+      }
+    } catch (_) {
+      // Fall through to negative cache + offline static family fallback.
+    }
+
+    _showCapabilityCache[key] = _OllamaShowCacheEntry(
+      capability: null,
+      expiresAt: _clock().toUtc().add(negativeShowCacheTtl),
+      isNegative: true,
+    );
+    return null;
+  }
+
   /// Builds the native Ollama `/api/chat` JSON payload from a canonical [LlmChatRequest].
   ///
   /// Intentionally never emits per-turn dynamic `options.num_ctx` ([D-209] §4.2) so Ollama
   /// does not reload the model or evict its VRAM KV cache between turns.
-  Map<String, dynamic> buildRequestBody(LlmChatRequest request) {
+  Map<String, dynamic> buildRequestBody(
+    LlmChatRequest request, {
+    OllamaThinkingCapability? thinkingCapability,
+  }) {
     final messages = <Map<String, dynamic>>[];
     for (final msg in request.prompt.messages) {
       switch (msg.role) {
@@ -241,7 +383,7 @@ class OllamaDriver implements LlmDriver {
       if (request.maxTokens != null) 'num_predict': request.maxTokens,
     };
 
-    return <String, dynamic>{
+    final body = <String, dynamic>{
       'model': request.model.modelName,
       'messages': messages,
       if (request.prompt.tools.isNotEmpty)
@@ -252,6 +394,22 @@ class OllamaDriver implements LlmDriver {
       if (keepAlive.trim().isNotEmpty) 'keep_alive': keepAlive,
       if (options.isNotEmpty) 'options': options,
     };
+
+    if (request.reasoningEffort != null) {
+      final effectiveCap = thinkingCapability ??
+          cachedThinkingCapability(request.model.modelName);
+      final resolution = ReasoningEffortMapper.resolveOllama(
+        request.model.modelName,
+        request.reasoningEffort,
+        capability: effectiveCap,
+      );
+      if (resolution.action == ReasoningEffortWireAction.sendEffort ||
+          resolution.action == ReasoningEffortWireAction.sendBoolean) {
+        body['think'] = resolution.wireValue;
+      }
+    }
+
+    return body;
   }
 
   @override
@@ -297,9 +455,23 @@ class OllamaDriver implements LlmDriver {
       }
     }
 
+    OllamaThinkingCapability? resolvedThinkingCap;
+    if (request.reasoningEffort != null) {
+      resolvedThinkingCap = await _resolveThinkingCapability(
+        request.model.modelName,
+        apiKey: apiKey,
+        cancelToken: cancelToken,
+      );
+    }
+
     final endpoint = resolveEndpoint();
     final endpointStr = endpoint.toString();
-    final bodyJson = jsonEncode(buildRequestBody(request));
+    final bodyJson = jsonEncode(
+      buildRequestBody(
+        request,
+        thinkingCapability: resolvedThinkingCap,
+      ),
+    );
     final httpRequest = http.Request('POST', endpoint)
       ..headers['Content-Type'] = 'application/json'
       ..headers['Accept'] = 'application/x-ndjson, application/json'

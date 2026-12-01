@@ -39,6 +39,12 @@ class SecretRedactor {
     'auth_token',
     'bearer_token',
   };
+  static const Set<String> _preservedOpaqueBlobFieldNames = <String>{
+    'signature',
+    'thoughtSignature',
+    'thought_signature',
+    'encrypted_content',
+  };
 
   final Set<String> _registeredSecrets = <String>{};
 
@@ -84,7 +90,22 @@ class SecretRedactor {
   }
 
   /// Recursively redacts strings and known secret keys inside JSON-like structures.
-  dynamic redactJson(dynamic value, {String? keyName}) {
+  ///
+  /// Preserves opaque cryptographic reasoning signatures and encrypted reasoning
+  /// blobs (`signature`, `thoughtSignature`, `thought_signature`,
+  /// `encrypted_content`, and `data` inside `type == 'reasoning.encrypted'`
+  /// objects) byte-for-byte ([D-817] §5.3).
+  dynamic redactJson(
+    dynamic value, {
+    String? keyName,
+    bool inEncryptedReasoningObject = false,
+  }) {
+    if (keyName != null &&
+        (_preservedOpaqueBlobFieldNames.contains(keyName) ||
+            (inEncryptedReasoningObject && keyName == 'data'))) {
+      return value;
+    }
+
     if (keyName != null &&
         _secretJsonFieldNames.contains(keyName.toLowerCase()) &&
         value is String &&
@@ -100,10 +121,15 @@ class SecretRedactor {
       return redactString(value);
     }
     if (value is Map) {
+      final isEncryptedReasoning = value['type'] == 'reasoning.encrypted';
       final out = <String, dynamic>{};
       for (final entry in value.entries) {
         final k = entry.key.toString();
-        out[k] = redactJson(entry.value, keyName: k);
+        out[k] = redactJson(
+          entry.value,
+          keyName: k,
+          inEncryptedReasoningObject: isEncryptedReasoning,
+        );
       }
       return out;
     }
@@ -242,6 +268,9 @@ class LlmIoAuditRecord {
     this.responseDebug,
     this.personaId,
     this.targetWorkspaceDir,
+    this.requestedReasoningEffort,
+    this.effectiveReasoningEffort,
+    this.reasoningEffortShifted,
   });
 
   final int seq;
@@ -279,6 +308,9 @@ class LlmIoAuditRecord {
   final Map<String, dynamic>? responseDebug;
   final String? personaId;
   final String? targetWorkspaceDir;
+  final String? requestedReasoningEffort;
+  final String? effectiveReasoningEffort;
+  final bool? reasoningEffortShifted;
 
   Map<String, dynamic> toJson() {
     return <String, dynamic>{
@@ -317,6 +349,12 @@ class LlmIoAuditRecord {
       if (responseDebug != null) 'responseDebug': responseDebug,
       if (personaId != null) 'personaId': personaId,
       if (targetWorkspaceDir != null) 'targetWorkspaceDir': targetWorkspaceDir,
+      if (requestedReasoningEffort != null)
+        'requestedReasoningEffort': requestedReasoningEffort,
+      if (effectiveReasoningEffort != null)
+        'effectiveReasoningEffort': effectiveReasoningEffort,
+      if (reasoningEffortShifted != null)
+        'reasoningEffortShifted': reasoningEffortShifted,
     };
   }
 }

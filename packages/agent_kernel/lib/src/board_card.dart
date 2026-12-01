@@ -1,4 +1,5 @@
 import 'pcb.dart';
+import 'reasoning_effort.dart';
 import 'stacked_task.dart';
 import 'syscall_error.dart';
 
@@ -578,6 +579,7 @@ class BoardCard {
     this.reviewerPersonaId,
     Iterable<String> implementedByPersonaIds = const <String>[],
     this.assignedModel,
+    this.assignedReasoningEffort,
     this.reworkCount = 0,
     this.maxReworks = defaultMaxReworks,
     this.replanCount = 0,
@@ -622,6 +624,7 @@ class BoardCard {
   String? reviewerPersonaId;
   final List<String> _implementedByPersonaIds;
   String? assignedModel;
+  ReasoningEffort? assignedReasoningEffort;
 
   int reworkCount;
   int maxReworks;
@@ -741,7 +744,7 @@ class BoardCard {
     discussionLog.add(entry);
   }
 
-  /// Projects this card to a Stage 3 [StackedTaskNode] for shared registry sync ([D-905]).
+  /// Projects this card to a Stage 3 [StackedTaskNode] for shared registry sync ([D-905], [D-1003]).
   StackedTaskNode toStackedTaskNode({Pid? activePid}) {
     return StackedTaskNode(
       taskId: cardId,
@@ -754,6 +757,7 @@ class BoardCard {
       workspaceName: workspaceName,
       workspaceRoot: workspaceRoot,
       assignedModel: assignedModel,
+      assignedReasoningEffort: assignedReasoningEffort,
       activePid: activePid,
       state: state.toStackedTaskState(),
       hasConflicts: hasConflicts,
@@ -783,6 +787,8 @@ class BoardCard {
     Iterable<String>? implementedByPersonaIds,
     String? assignedModel,
     bool clearAssignedModel = false,
+    ReasoningEffort? assignedReasoningEffort,
+    bool clearAssignedReasoningEffort = false,
     int? reworkCount,
     int? maxReworks,
     int? replanCount,
@@ -823,6 +829,9 @@ class BoardCard {
           implementedByPersonaIds ?? _implementedByPersonaIds,
       assignedModel:
           clearAssignedModel ? null : (assignedModel ?? this.assignedModel),
+      assignedReasoningEffort: clearAssignedReasoningEffort
+          ? null
+          : (assignedReasoningEffort ?? this.assignedReasoningEffort),
       reworkCount: reworkCount ?? this.reworkCount,
       maxReworks: maxReworks ?? this.maxReworks,
       replanCount: replanCount ?? this.replanCount,
@@ -864,6 +873,8 @@ class BoardCard {
       'reviewerPersonaId': reviewerPersonaId,
       'implementedByPersonaIds': List<String>.from(_implementedByPersonaIds),
       'assignedModel': assignedModel,
+      if (assignedReasoningEffort != null)
+        'assignedReasoningEffort': assignedReasoningEffort!.wireValue,
       'reworkCount': reworkCount,
       'maxReworks': maxReworks,
       'replanCount': replanCount,
@@ -1044,6 +1055,18 @@ class BoardCard {
       throw const FormatException('BoardCard.hasConflicts must be a boolean.');
     }
 
+    final rawAssignedEffort =
+        json['assignedReasoningEffort'] ?? json['assigned_reasoning_effort'];
+    final parsedAssignedEffort = ReasoningEffort.parseOptional(
+      rawAssignedEffort,
+      fieldName: 'BoardCard.assignedReasoningEffort',
+    );
+    if (parsedAssignedEffort.isFailure) {
+      throw FormatException(
+        'INVALID_REASONING_EFFORT: ${parsedAssignedEffort.error!.message}',
+      );
+    }
+
     final nowFallback = DateTime.now().toUtc().toIso8601String();
     final createdAtUtc = readString('createdAtUtc', fallback: nowFallback);
     final updatedAtUtc = readString('updatedAtUtc', fallback: createdAtUtc);
@@ -1067,6 +1090,7 @@ class BoardCard {
       reviewerPersonaId: readNullableString('reviewerPersonaId'),
       implementedByPersonaIds: readStringList('implementedByPersonaIds'),
       assignedModel: readNullableString('assignedModel'),
+      assignedReasoningEffort: parsedAssignedEffort.value!.effort,
       reworkCount: readInt('reworkCount', 0),
       maxReworks: readInt('maxReworks', defaultMaxReworks),
       replanCount: readInt('replanCount', 0),

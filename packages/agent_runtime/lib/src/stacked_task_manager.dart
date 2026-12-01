@@ -95,6 +95,7 @@ class StackedTaskManager {
     String? parentTaskId,
     String? baseChangeId,
     String? model,
+    String? reasoningEffort,
   }) async {
     final trimmedTitle = title.trim();
     if (trimmedTitle.isEmpty) {
@@ -116,6 +117,17 @@ class StackedTaskManager {
       }
       normalizedModel = parsedModel.value!.canonicalId;
     }
+
+    final parsedEffortRes = ReasoningEffort.parseOptional(
+      reasoningEffort,
+      fieldName: 'reasoningEffort',
+    );
+    if (!parsedEffortRes.ok) {
+      return SyscallResult<Map<String, dynamic>>.failure(
+        parsedEffortRes.error!,
+      );
+    }
+    final normalizedEffort = parsedEffortRes.value!.effort;
 
     late final String effectiveTaskId;
     if (taskId != null && taskId.trim().isNotEmpty) {
@@ -204,6 +216,7 @@ class StackedTaskManager {
       workspaceName: ws.workspaceName,
       workspaceRoot: ws.workspaceRoot,
       assignedModel: normalizedModel,
+      assignedReasoningEffort: normalizedEffort,
       lastSyncedOpId: ws.currentOpId.isEmpty ? null : ws.currentOpId,
     );
 
@@ -243,11 +256,14 @@ class StackedTaskManager {
     });
   }
 
-  /// Focuses a task, optionally updating `state` or `assignedModel`, and returns its non-destructive diff (`action: "focus"`).
+  /// Focuses a task, optionally updating `state`, `assignedModel`, or `assignedReasoningEffort`,
+  /// and returns its non-destructive diff (`action: "focus"`).
   Future<SyscallResult<Map<String, dynamic>>> focusTask({
     required String taskId,
     String? state,
     String? model,
+    String? reasoningEffort,
+    bool hasReasoningEffort = false,
   }) async {
     final node = registry.getByTaskId(taskId);
     if (node == null) {
@@ -256,9 +272,9 @@ class StackedTaskManager {
       );
     }
 
-    var mutated = false;
+    StackedTaskState? parsedState;
     if (state != null && state.trim().isNotEmpty) {
-      final parsedState = StackedTaskState.tryParse(state);
+      parsedState = StackedTaskState.tryParse(state);
       if (parsedState == null) {
         return SyscallResult<Map<String, dynamic>>.failure(
           SyscallError(
@@ -269,16 +285,43 @@ class StackedTaskManager {
           ),
         );
       }
-      node.state = parsedState;
-      mutated = true;
     }
 
+    String? normalizedModel;
     if (model != null && model.trim().isNotEmpty) {
       final parsedModel = ModelIdentifier.parse(model.trim());
       if (!parsedModel.ok) {
         return SyscallResult<Map<String, dynamic>>.failure(parsedModel.error!);
       }
-      node.assignedModel = parsedModel.value!.canonicalId;
+      normalizedModel = parsedModel.value!.canonicalId;
+    }
+
+    final shouldUpdateEffort = hasReasoningEffort || reasoningEffort != null;
+    ReasoningEffort? nextEffort;
+    if (shouldUpdateEffort) {
+      final parsedEffort = ReasoningEffort.parseOptional(
+        reasoningEffort,
+        fieldName: 'reasoningEffort',
+      );
+      if (!parsedEffort.ok) {
+        return SyscallResult<Map<String, dynamic>>.failure(
+          parsedEffort.error!,
+        );
+      }
+      nextEffort = parsedEffort.value!.effort;
+    }
+
+    var mutated = false;
+    if (parsedState != null) {
+      node.state = parsedState;
+      mutated = true;
+    }
+    if (normalizedModel != null) {
+      node.assignedModel = normalizedModel;
+      mutated = true;
+    }
+    if (shouldUpdateEffort) {
+      node.assignedReasoningEffort = nextEffort;
       mutated = true;
     }
 
@@ -568,6 +611,7 @@ class StackedTaskManager {
               parentTaskId: exec.args['parentTaskId'] as String?,
               baseChangeId: exec.args['baseChangeId'] as String?,
               model: exec.args['model'] as String?,
+              reasoningEffort: exec.args['reasoningEffort'] as String?,
             );
           case 'list':
             return listTasks();
@@ -576,6 +620,8 @@ class StackedTaskManager {
               taskId: (exec.args['taskId'] as String).trim(),
               state: exec.args['state'] as String?,
               model: exec.args['model'] as String?,
+              reasoningEffort: exec.args['reasoningEffort'] as String?,
+              hasReasoningEffort: exec.args.containsKey('reasoningEffort'),
             );
           case 'edit':
             return editTaskFile(
@@ -661,6 +707,21 @@ class StackedTaskManager {
           'model': <String, dynamic>{
             'type': 'string',
             'description': 'Optional "<providerId>/<modelName>" for "create" or "focus".',
+          },
+          'reasoningEffort': <String, dynamic>{
+            'type': 'string',
+            'enum': <String>[
+              'default',
+              'off',
+              'minimal',
+              'low',
+              'medium',
+              'high',
+              'xhigh',
+              'max',
+            ],
+            'description':
+                'Optional reasoning effort for "create" or "focus" ("default" clears to unspecified).',
           },
           'state': <String, dynamic>{
             'type': 'string',
@@ -797,6 +858,17 @@ class StackedTaskManager {
       case 'list':
       case 'sync':
         break;
+    }
+
+    if (args.containsKey('reasoningEffort') &&
+        args['reasoningEffort'] != null) {
+      final parsedEffort = ReasoningEffort.parseOptional(
+        args['reasoningEffort'],
+        fieldName: 'reasoningEffort',
+      );
+      if (!parsedEffort.ok) {
+        return parsedEffort.error;
+      }
     }
     return null;
   }

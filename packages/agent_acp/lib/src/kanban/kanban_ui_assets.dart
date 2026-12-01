@@ -32,6 +32,9 @@ $kanbanUiStyles
     <label>Model:
       <select id="session-model"></select>
     </label>
+    <label>Effort:
+      <select id="session-reasoning-effort"></select>
+    </label>
     <div id="pane-tabs" class="pane-tabs" role="tablist" aria-label="Workspace Panes">
       <button type="button" data-pane="all" class="active">3-Pane</button>
       <button type="button" data-pane="chat">Chat &amp; Team</button>
@@ -228,6 +231,10 @@ $kanbanUiStyles
         <div class="form-row">
           <label for="nc-model">Assigned Model (optional)</label>
           <select id="nc-model"><option value="">(Persona / Session Default)</option></select>
+        </div>
+        <div class="form-row">
+          <label for="nc-reasoning-effort">Reasoning Effort (optional)</label>
+          <select id="nc-reasoning-effort"><option value="">(Persona / Session Default)</option></select>
         </div>
         <div class="form-row">
           <label for="nc-mode">Mode A Execution Mode</label>

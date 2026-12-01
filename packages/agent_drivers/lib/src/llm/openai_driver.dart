@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 
 import 'llm_env_loader.dart';
 import 'open_ai_compat_driver.dart';
+import 'reasoning_effort_mapper.dart';
 
 /// OpenAI `/v1/responses` SSE streaming driver ([D-402], [D-403], [D-605]).
 ///
@@ -50,11 +51,6 @@ class OpenAiDriver implements LlmDriver {
   /// output replay.
   static const String reasoningDetailsFormat = 'openai-responses-v1';
 
-  static final RegExp _reasoningModelPattern = RegExp(
-    r'^(o1|o3|o4|gpt-[5-9]|gpt-[1-9]\d+)(?:$|[-._])',
-    caseSensitive: false,
-  );
-
   final String? explicitBaseUrl;
   final String? explicitApiKey;
   final LlmEnvLoader? envLoader;
@@ -66,7 +62,7 @@ class OpenAiDriver implements LlmDriver {
   /// Returns `true` when [modelName] belongs to an OpenAI reasoning model family
   /// (`o1`, `o3`, `o4`, `gpt-5`, `gpt-6`, etc., case-insensitive).
   static bool isReasoningModel(String modelName) {
-    return _reasoningModelPattern.hasMatch(modelName.trim());
+    return ReasoningEffortMapper.isOpenAiReasoningModel(modelName);
   }
 
   @override
@@ -153,7 +149,10 @@ class OpenAiDriver implements LlmDriver {
   }
 
   /// Builds the OpenAI `/v1/responses` JSON payload ([D-402], [D-403], [D-605]).
-  Map<String, dynamic> buildRequestBody(LlmChatRequest request) {
+  Map<String, dynamic> buildRequestBody(
+    LlmChatRequest request, {
+    bool stripReasoningReplay = false,
+  }) {
     final instructionParts = <String>[];
     final inputItems = <Map<String, dynamic>>[];
     final callIdAliasMap = <String, String>{};
@@ -182,9 +181,11 @@ class OpenAiDriver implements LlmDriver {
           });
         case ProjectedRole.assistant:
           seenNonSystem = true;
-          final replayed = _extractReplayableOutputItems(
-            msg.rawReasoningDetails,
-          );
+          final replayed = stripReasoningReplay
+              ? null
+              : _extractReplayableOutputItems(
+                  msg.rawReasoningDetails,
+                );
           if (replayed != null && replayed.isNotEmpty) {
             var fcIdx = 0;
             for (final item in replayed) {
@@ -230,6 +231,13 @@ class OpenAiDriver implements LlmDriver {
     }
 
     final reasoningModel = isReasoningModel(request.model.modelName);
+    final effortResolution = ReasoningEffortMapper.resolveOpenAi(
+      request.model.modelName,
+      request.reasoningEffort,
+    );
+    final isReasoningDisabled =
+        effortResolution.action == ReasoningEffortWireAction.sendEffort &&
+            effortResolution.wireValue == 'none';
     final tools = buildTools(request);
     final instructions = instructionParts.join('\n\n');
 
@@ -245,8 +253,12 @@ class OpenAiDriver implements LlmDriver {
       if (request.maxTokens != null) 'max_output_tokens': request.maxTokens,
       if (!reasoningModel && request.temperature != null)
         'temperature': request.temperature,
-      if (reasoningModel)
+      if (reasoningModel && !isReasoningDisabled)
         'include': const <String>['reasoning.encrypted_content'],
+      if (effortResolution.action == ReasoningEffortWireAction.sendEffort)
+        'reasoning': <String, dynamic>{
+          'effort': effortResolution.wireValue,
+        },
     };
   }
 
@@ -322,55 +334,50 @@ class OpenAiDriver implements LlmDriver {
 
     final endpoint = resolveEndpoint();
     final endpointStr = endpoint.toString();
-    final httpRequest = http.Request('POST', endpoint)
-      ..headers.addAll(buildHeaders(request, apiKey: apiKey))
-      ..body = jsonEncode(buildRequestBody(request));
+    final headers = buildHeaders(request, apiKey: apiKey);
+    final initialBody = buildRequestBody(request);
+    final hasReplayedReasoning = _hasReplayedReasoningItem(initialBody);
 
     final stopwatch = Stopwatch()..start();
-    final http.StreamedResponse response;
-    try {
-      response = await _sendWithCancellation(httpRequest, cancelToken)
-          .timeout(requestTimeout);
-    } on LlmDriverException {
-      rethrow;
-    } on TimeoutException {
-      throw LlmDriverException(
-        SyscallError(
-          code: SyscallErrorCode.etimedout,
-          reason: 'PROVIDER_TIMEOUT',
-          message:
-              '$providerDisplayName request to $endpointStr timed out after ${requestTimeout.inMilliseconds}ms.',
-          recoverable: true,
-        ),
-      );
-    } catch (e) {
-      throw LlmDriverException(
-        SyscallError(
-          code: SyscallErrorCode.eprovider,
-          reason: 'PROVIDER_UNREACHABLE',
-          message: redactor.redactString(
-            'Failed to connect to $providerDisplayName ($endpointStr): $e',
-          ),
-          recoverable: true,
-        ),
-      );
-    }
+    var response = await _dispatchHttpRequest(
+      endpoint: endpoint,
+      endpointStr: endpointStr,
+      headers: headers,
+      body: initialBody,
+      cancelToken: cancelToken,
+    );
 
     if (response.statusCode < 200 || response.statusCode >= 300) {
-      String errorBody = '';
-      try {
-        errorBody = await response.stream
-            .transform(utf8.decoder)
-            .join()
-            .timeout(const Duration(seconds: 5));
-      } catch (_) {
-        errorBody = '';
+      var errorBody = await _readErrorBody(response);
+      if (response.statusCode == 400 &&
+          hasReplayedReasoning &&
+          errorBody.contains('invalid_encrypted_content')) {
+        final fallbackBody = buildRequestBody(
+          request,
+          stripReasoningReplay: true,
+        );
+        response = await _dispatchHttpRequest(
+          endpoint: endpoint,
+          endpointStr: endpointStr,
+          headers: headers,
+          body: fallbackBody,
+          cancelToken: cancelToken,
+        );
+        if (response.statusCode < 200 || response.statusCode >= 300) {
+          errorBody = await _readErrorBody(response);
+          throw mapHttpError(
+            statusCode: response.statusCode,
+            errorBody: errorBody,
+            endpointStr: endpointStr,
+          );
+        }
+      } else {
+        throw mapHttpError(
+          statusCode: response.statusCode,
+          errorBody: errorBody,
+          endpointStr: endpointStr,
+        );
       }
-      throw mapHttpError(
-        statusCode: response.statusCode,
-        errorBody: errorBody,
-        endpointStr: endpointStr,
-      );
     }
 
     if (!request.stream) {
@@ -887,6 +894,81 @@ class OpenAiDriver implements LlmDriver {
     }
   }
 
+  static bool _hasReplayedReasoningItem(Map<String, dynamic> requestBody) {
+    final input = requestBody['input'];
+    if (input is! List) {
+      return false;
+    }
+    for (final item in input) {
+      if (item is Map && item['type'] == 'reasoning') {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  Future<http.StreamedResponse> _dispatchHttpRequest({
+    required Uri endpoint,
+    required String endpointStr,
+    required Map<String, String> headers,
+    required Map<String, dynamic> body,
+    CancellationToken? cancelToken,
+  }) async {
+    if (cancelToken?.isCancelled ?? false) {
+      throw const LlmDriverException(
+        SyscallError(
+          code: SyscallErrorCode.ecancelled,
+          reason: 'CANCELLED',
+          message: 'LLM request cancelled before dispatch.',
+          recoverable: true,
+        ),
+      );
+    }
+
+    final httpRequest = http.Request('POST', endpoint)
+      ..headers.addAll(headers)
+      ..body = jsonEncode(body);
+
+    try {
+      return await _sendWithCancellation(httpRequest, cancelToken)
+          .timeout(requestTimeout);
+    } on LlmDriverException {
+      rethrow;
+    } on TimeoutException {
+      throw LlmDriverException(
+        SyscallError(
+          code: SyscallErrorCode.etimedout,
+          reason: 'PROVIDER_TIMEOUT',
+          message:
+              '$providerDisplayName request to $endpointStr timed out after ${requestTimeout.inMilliseconds}ms.',
+          recoverable: true,
+        ),
+      );
+    } catch (e) {
+      throw LlmDriverException(
+        SyscallError(
+          code: SyscallErrorCode.eprovider,
+          reason: 'PROVIDER_UNREACHABLE',
+          message: redactor.redactString(
+            'Failed to connect to $providerDisplayName ($endpointStr): $e',
+          ),
+          recoverable: true,
+        ),
+      );
+    }
+  }
+
+  Future<String> _readErrorBody(http.StreamedResponse response) async {
+    try {
+      return await response.stream
+          .transform(utf8.decoder)
+          .join()
+          .timeout(const Duration(seconds: 5));
+    } catch (_) {
+      return '';
+    }
+  }
+
   static List<Map<String, dynamic>>? _extractReplayableOutputItems(
     Object? rawReasoningDetails,
   ) {
@@ -908,7 +990,9 @@ class OpenAiDriver implements LlmDriver {
       final copy = _deepCopyJsonMap(rawItem);
       if (copy['type'] == 'reasoning') {
         final enc = copy['encrypted_content'];
-        if (enc is! String || enc.isEmpty) {
+        if (enc is! String ||
+            enc.isEmpty ||
+            enc.contains(SecretRedactor.redactedToken)) {
           continue;
         }
       }

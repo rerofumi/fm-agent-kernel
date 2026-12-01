@@ -5,6 +5,7 @@ import 'package:agent_kernel/agent_kernel.dart';
 import 'package:http/http.dart' as http;
 
 import 'llm_env_loader.dart';
+import 'reasoning_effort_mapper.dart';
 
 /// Parsed token, cache, and cost telemetry from an OpenAI-compatible `usage` object ([D-403]).
 class ParsedOpenAiUsage {
@@ -144,9 +145,24 @@ abstract class OpenAiCompatDriver implements LlmDriver {
     return encodedMessages;
   }
 
+  /// Applies provider-specific reasoning effort fields to [body] ([D-1005]).
+  ///
+  /// Default implementation emits top-level `reasoning_effort` when
+  /// `request.reasoningEffort != null` and leaves [body] unchanged otherwise (`B-01`).
+  void applyReasoningEffort(
+    Map<String, dynamic> body,
+    LlmChatRequest request,
+  ) {
+    final resolution =
+        ReasoningEffortMapper.resolveOpenAiCompat(request.reasoningEffort);
+    if (resolution.action == ReasoningEffortWireAction.sendEffort) {
+      body['reasoning_effort'] = resolution.wireValue;
+    }
+  }
+
   /// Builds the JSON payload for `/chat/completions`.
   Map<String, dynamic> buildRequestBody(LlmChatRequest request) {
-    return <String, dynamic>{
+    final body = <String, dynamic>{
       'model': request.model.modelName,
       'messages': buildMessages(request),
       if (request.prompt.tools.isNotEmpty)
@@ -159,6 +175,8 @@ abstract class OpenAiCompatDriver implements LlmDriver {
       if (request.temperature != null) 'temperature': request.temperature,
       if (request.maxTokens != null) 'max_tokens': request.maxTokens,
     };
+    applyReasoningEffort(body, request);
+    return body;
   }
 
   /// Constructs `rawReasoningDetails` for [LlmChatResponse] at stream completion.

@@ -1,5 +1,6 @@
 import 'cancellation.dart';
 import 'context_memory.dart';
+import 'reasoning_effort.dart';
 import 'syscall_error.dart';
 
 /// Supported LLM provider identifiers ([D-002], [D-008], [D-009], [D-402]).
@@ -203,7 +204,7 @@ class LlmDoneEvent extends LlmStreamEvent {
   final LlmChatResponse response;
 }
 
-/// Provider-agnostic request passed to [LlmDriver] ([D-008]).
+/// Provider-agnostic request passed to [LlmDriver] ([D-008], [D-1003]).
 class LlmChatRequest {
   const LlmChatRequest({
     required this.sessionId,
@@ -214,6 +215,7 @@ class LlmChatRequest {
     this.temperature,
     this.maxTokens,
     this.stream = true,
+    this.reasoningEffort,
   });
 
   final String sessionId;
@@ -224,6 +226,7 @@ class LlmChatRequest {
   final double? temperature;
   final int? maxTokens;
   final bool stream;
+  final ReasoningEffort? reasoningEffort;
 }
 
 /// Abstract LLM provider driver interface implemented in `agent_drivers` ([D-008]).

@@ -19,6 +19,11 @@ class ContextInspectionRequest {
     this.cliExplicitModel,
     this.sessionSelectedModel,
     this.startupFallbackModel,
+    this.reasoningEffortOverride,
+    this.hasReasoningEffortOverride = false,
+    this.cliExplicitReasoningEffort,
+    this.sessionSelectedReasoningEffort,
+    this.daemonDefaultReasoningEffort,
     this.skillsDirs = const <String>[],
     this.skillsDirEnv,
     this.environment,
@@ -35,6 +40,11 @@ class ContextInspectionRequest {
   final String? cliExplicitModel;
   final String? sessionSelectedModel;
   final String? startupFallbackModel;
+  final String? reasoningEffortOverride;
+  final bool hasReasoningEffortOverride;
+  final String? cliExplicitReasoningEffort;
+  final String? sessionSelectedReasoningEffort;
+  final String? daemonDefaultReasoningEffort;
   final List<String> skillsDirs;
   final String? skillsDirEnv;
   final Map<String, String>? environment;
@@ -59,6 +69,12 @@ class ContextInspectionReport {
     required this.effectiveModel,
     required this.selectedModelLayer,
     required this.policySourcePath,
+    this.requestedReasoningEffort,
+    this.selectedReasoningEffortLayer =
+        ReasoningEffortResolutionLayer.unspecified,
+    this.predictedReasoningEffortWire =
+        const ReasoningEffortWireResolution.notRequested(),
+    this.reasoningEffortStaticPrediction = true,
     required this.estimatedInstructionTokens,
     required this.estimatedToolSchemaTokens,
     required this.providerMinCacheTokens,
@@ -81,6 +97,10 @@ class ContextInspectionReport {
   final ModelIdentifier effectiveModel;
   final ModelResolutionLayer selectedModelLayer;
   final String? policySourcePath;
+  final ReasoningEffort? requestedReasoningEffort;
+  final ReasoningEffortResolutionLayer selectedReasoningEffortLayer;
+  final ReasoningEffortWireResolution predictedReasoningEffortWire;
+  final bool reasoningEffortStaticPrediction;
   final int estimatedInstructionTokens;
   final int estimatedToolSchemaTokens;
   final int providerMinCacheTokens;
@@ -90,6 +110,18 @@ class ContextInspectionReport {
 
   bool get meetsMinCacheThreshold =>
       estimatedSegment0TotalTokens >= providerMinCacheTokens;
+
+  Map<String, dynamic> get reasoningEffortResolution => <String, dynamic>{
+        'requestedEffort': requestedReasoningEffort?.wireValue,
+        'selectedLayer': selectedReasoningEffortLayer.wireValue,
+        'effectiveModel': effectiveModel.canonicalId,
+        'predictedEffectiveEffort':
+            predictedReasoningEffortWire.effectiveEffort?.wireValue,
+        'predictedWireField': predictedReasoningEffortWire.wireField,
+        'predictedWireValue': predictedReasoningEffortWire.wireValue,
+        'shifted': predictedReasoningEffortWire.shifted,
+        'staticPrediction': reasoningEffortStaticPrediction,
+      };
 
   Map<String, dynamic> toJson() => <String, dynamic>{
         'executionRoots': executionRoots.toJson(),
@@ -113,6 +145,7 @@ class ContextInspectionReport {
           'selectedLayer': selectedModelLayer.wireValue,
           'policySourcePath': policySourcePath,
         },
+        'reasoningEffortResolution': reasoningEffortResolution,
         'cacheEligibility': <String, dynamic>{
           'estimatedInstructionTokens': estimatedInstructionTokens,
           'estimatedToolSchemaTokens': estimatedToolSchemaTokens,
@@ -371,6 +404,27 @@ class ContextInspectionService {
     }
     final detail = modelRes.value!;
 
+    // 8. Resolve effective reasoning effort and static wire prediction (strictly zero HTTP; [D-1007]).
+    final effortResolver = ReasoningEffortResolver(
+      cliExplicitReasoningEffort: request.cliExplicitReasoningEffort,
+      sessionSelectedReasoningEffort: request.sessionSelectedReasoningEffort,
+      personaPreferredReasoningEffort:
+          personaBundle.manifest?.preferredReasoningEffort?.wireValue,
+      daemonDefaultReasoningEffort: request.daemonDefaultReasoningEffort,
+    );
+    final effortRes = effortResolver.resolveDetailed(
+      turnOverride: request.reasoningEffortOverride,
+      hasTurnOverride: request.hasReasoningEffortOverride,
+    );
+    if (!effortRes.ok) {
+      return SyscallResult<ContextInspectionReport>.failure(effortRes.error!);
+    }
+    final effortDetail = effortRes.value!;
+    final predictedWire = ReasoningEffortMapper.resolveStatic(
+      detail.model,
+      effortDetail.effort,
+    );
+
     return SyscallResult<ContextInspectionReport>.success(
       ContextInspectionReport(
         executionRoots: roots,
@@ -409,6 +463,10 @@ class ContextInspectionService {
         effectiveModel: detail.model,
         selectedModelLayer: detail.layer,
         policySourcePath: modelsLoad.sourcePath,
+        requestedReasoningEffort: effortDetail.effort,
+        selectedReasoningEffortLayer: effortDetail.layer,
+        predictedReasoningEffortWire: predictedWire,
+        reasoningEffortStaticPrediction: true,
         estimatedInstructionTokens: instructionTokens,
         estimatedToolSchemaTokens: toolSchemaTokens,
         providerMinCacheTokens: providerMinCacheTokens(detail.model),
@@ -416,11 +474,13 @@ class ContextInspectionService {
     );
   }
 
-  /// Inspects an already running [KernelBootstrap] session, reflecting its live `sessionSelectedModel`
-  /// and `snapshotGeneration` with zero HTTP calls ([D-807] §6.3).
+  /// Inspects an already running [KernelBootstrap] session, reflecting its live `sessionSelectedModel`,
+  /// `sessionSelectedReasoningEffort`, and `snapshotGeneration` with zero HTTP calls ([D-807] §6.3, [D-1007]).
   SyscallResult<ContextInspectionReport> inspectBootstrap(
     KernelBootstrap bootstrap, {
     String? modelOverride,
+    String? reasoningEffortOverride,
+    bool hasReasoningEffortOverride = false,
   }) {
     final modelRes = bootstrap.modelResolver.resolveDetailed(
       turnOverride: modelOverride,
@@ -429,6 +489,18 @@ class ContextInspectionService {
       return SyscallResult<ContextInspectionReport>.failure(modelRes.error!);
     }
     final detail = modelRes.value!;
+    final effortRes = bootstrap.reasoningEffortResolver.resolveDetailed(
+      turnOverride: reasoningEffortOverride,
+      hasTurnOverride: hasReasoningEffortOverride,
+    );
+    if (!effortRes.ok) {
+      return SyscallResult<ContextInspectionReport>.failure(effortRes.error!);
+    }
+    final effortDetail = effortRes.value!;
+    final predictedWire = bootstrap.llmRouter.resolveReasoningEffortStatic(
+      detail.model,
+      effortDetail.effort,
+    );
     final snapshot = bootstrap.contextSnapshot;
     final pinned = bootstrap.pcb.memory.systemSegment.pinned;
     final totalSegment0Tokens =
@@ -504,6 +576,10 @@ class ContextInspectionService {
         effectiveModel: detail.model,
         selectedModelLayer: detail.layer,
         policySourcePath: bootstrap.modelPolicySourcePath,
+        requestedReasoningEffort: effortDetail.effort,
+        selectedReasoningEffortLayer: effortDetail.layer,
+        predictedReasoningEffortWire: predictedWire,
+        reasoningEffortStaticPrediction: true,
         estimatedInstructionTokens: instructionTokens,
         estimatedToolSchemaTokens: toolSchemaTokens,
         providerMinCacheTokens: providerMinCacheTokens(detail.model),

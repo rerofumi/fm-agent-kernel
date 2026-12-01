@@ -6,6 +6,7 @@ import 'package:agent_acp/src/kanban/kanban_acp_bridge.dart';
 import 'package:agent_acp/src/kanban/kanban_cli_runner.dart';
 import 'package:agent_acp/src/kanban/kanban_server.dart';
 import 'package:agent_acp/src/wire/wire_command_splitter.dart';
+import 'package:agent_acp/src/wire/wire_reasoning_effort.dart';
 import 'package:agent_acp/src/wire/wire_redactor.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
@@ -357,6 +358,56 @@ void main() {
         throwsFormatException,
       );
     });
+
+    test(
+        'wire_reasoning_effort validates/normalizes [D-1002] tokens and upholds E3-3/E3-4 purity',
+        () {
+      expect(
+        wireReasoningEffortLevels,
+        equals(<String>['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']),
+      );
+      for (final token in const <String>[
+        'default',
+        'off',
+        'minimal',
+        'low',
+        'medium',
+        'high',
+        'xhigh',
+        'max',
+      ]) {
+        expect(isValidWireReasoningEffort(token), isTrue);
+        expect(isValidWireReasoningEffort('  ${token.toUpperCase()}  '), isTrue);
+        expect(normalizeWireReasoningEffort(' $token '), equals(token));
+        expect(requireValidWireReasoningEffort(' ${token.toUpperCase()} '), equals(token));
+      }
+
+      expect(isValidWireReasoningEffort(null), isFalse);
+      expect(isValidWireReasoningEffort(''), isFalse);
+      expect(isValidWireReasoningEffort('ultra'), isFalse);
+      expect(normalizeWireReasoningEffort(null), isNull);
+      expect(normalizeWireReasoningEffort('   '), isNull);
+      expect(() => normalizeWireReasoningEffort('ultra'), throwsFormatException);
+      expect(() => requireValidWireReasoningEffort(''), throwsFormatException);
+      expect(() => requireValidWireReasoningEffort(123), throwsFormatException);
+      expect(() => requireValidWireReasoningEffort('none'), throwsFormatException);
+
+      // E3-3 (zero stdout references) & E3-4 (zero engine/package imports)
+      final wireFile = File(
+        p.join(pkgRoot, 'lib', 'src', 'wire', 'wire_reasoning_effort.dart'),
+      );
+      expect(wireFile.existsSync(), isTrue);
+      final source = wireFile.readAsStringSync();
+      expect(
+        RegExp(r'\bstdout\s*\.\s*(write|writeln|add|addStream|flush|close)\b|:\s*stdout\b')
+            .allMatches(source),
+        isEmpty,
+      );
+      expect(
+        RegExp(r'''^\s*import\s+['"]package:''', multiLine: true).allMatches(source),
+        isEmpty,
+      );
+    });
   });
 
   group('KanbanServer & KanbanAcpBridge Security, FIFO Queue, and API Tests [D-322], [D-323]',
@@ -655,7 +706,7 @@ void main() {
       expect(exitMarker.existsSync(), isTrue);
     });
 
-    test('KanbanCliRunner rejects invalid port and non-jj cwd with exit code 64',
+    test('KanbanCliRunner rejects invalid port, non-jj cwd, and invalid --reasoning-effort with exit code 64',
         () async {
       final out = StringBuffer();
       final err = StringBuffer();
@@ -669,6 +720,26 @@ void main() {
         await runner.run(<String>['--cwd', repoDir.path, '--max-context-tokens', '0']),
         equals(64),
       );
+
+      final outInvalidEffort = StringBuffer();
+      final errInvalidEffort = StringBuffer();
+      final runnerEffort = KanbanCliRunner(out: outInvalidEffort, err: errInvalidEffort);
+      expect(
+        await runnerEffort.run(<String>[
+          '--cwd',
+          repoDir.path,
+          '--reasoning-effort',
+          'invalid_level',
+        ]),
+        equals(64),
+      );
+      expect(outInvalidEffort.toString(), isEmpty);
+      expect(errInvalidEffort.toString(), contains('--reasoning-effort'));
+
+      final outHelp = StringBuffer();
+      final runnerHelp = KanbanCliRunner(out: outHelp, err: StringBuffer());
+      expect(await runnerHelp.run(<String>['--help']), equals(0));
+      expect(outHelp.toString(), contains('--reasoning-effort'));
     });
   });
 }

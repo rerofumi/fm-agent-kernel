@@ -425,6 +425,21 @@ List<SyscallToolSchema> buildPersonaBoardToolSchemas() {
             'description':
                 'Optional "<provider>/<model>" override dedicated to this card.',
           },
+          'assignedReasoningEffort': <String, dynamic>{
+            'type': 'string',
+            'enum': <String>[
+              'default',
+              'off',
+              'minimal',
+              'low',
+              'medium',
+              'high',
+              'xhigh',
+              'max',
+            ],
+            'description':
+                'Optional reasoning effort override dedicated to this card ("default" clears to unspecified).',
+          },
           'autoStart': <String, dynamic>{
             'type': 'boolean',
             'description':
@@ -970,6 +985,16 @@ List<SyscallDefinition> buildPersonaBoardSyscallDefinitions({
             recoverable: true,
           );
         }
+        final rawReasoningEffort = args['assignedReasoningEffort'];
+        if (rawReasoningEffort != null) {
+          final parsedEffort = ReasoningEffort.parseOptional(
+            rawReasoningEffort,
+            fieldName: 'assignedReasoningEffort',
+          );
+          if (!parsedEffort.ok) {
+            return parsedEffort.error;
+          }
+        }
         return null;
       },
       evaluatePolicy: (_, _) async => RingDecision.allow,
@@ -1076,6 +1101,21 @@ List<SyscallDefinition> buildPersonaBoardSyscallDefinitions({
           assignedModel = parsed.value!.canonicalId;
         }
 
+        String? assignedReasoningEffort;
+        final rawEffort = exec.args['assignedReasoningEffort'];
+        if (rawEffort != null) {
+          final parsedEffort = ReasoningEffort.parseOptional(
+            rawEffort,
+            fieldName: 'assignedReasoningEffort',
+          );
+          if (!parsedEffort.ok) {
+            return SyscallResult<Map<String, dynamic>>.failure(
+              parsedEffort.error!,
+            );
+          }
+          assignedReasoningEffort = parsedEffort.value!.effort?.wireValue;
+        }
+
         CardBudget budget = const CardBudget();
         final rawBudget = exec.args['budget'];
         if (rawBudget is Map) {
@@ -1117,6 +1157,7 @@ List<SyscallDefinition> buildPersonaBoardSyscallDefinitions({
           assigneePersonaId: resolvedAssignee,
           reviewerPersonaId: resolvedReviewer,
           assignedModel: assignedModel,
+          assignedReasoningEffort: assignedReasoningEffort,
           autoStart: autoStart,
           maxReworks:
               (exec.args['maxReworks'] as int?) ?? BoardCard.defaultMaxReworks,

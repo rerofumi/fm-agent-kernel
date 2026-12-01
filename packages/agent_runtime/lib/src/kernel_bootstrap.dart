@@ -233,6 +233,7 @@ class KernelBootstrapConfig {
     this.sessionUuid,
     this.startupModel,
     this.startupFallbackModel,
+    this.startupReasoningEffort,
     this.systemInstruction,
     this.approvalHandler,
     this.hooks = const <SyscallHook>[],
@@ -321,6 +322,9 @@ class KernelBootstrapConfig {
 
   /// Daemon `--default-model` fallback (Priority 5 in 6-stage [ModelResolver], [D-807]).
   final String? startupFallbackModel;
+
+  /// Explicit CLI `--reasoning-effort` override (Priority 3 in 6-stage [ReasoningEffortResolver], [D-1007]).
+  final String? startupReasoningEffort;
 
   final String? systemInstruction;
   final ApprovalHandler? approvalHandler;
@@ -439,6 +443,7 @@ class KernelBootstrapConfig {
     String? sessionUuid,
     String? startupModel,
     String? startupFallbackModel,
+    String? startupReasoningEffort,
     String? systemInstruction,
     ApprovalHandler? approvalHandler,
     List<SyscallHook>? hooks,
@@ -467,6 +472,8 @@ class KernelBootstrapConfig {
       sessionUuid: sessionUuid ?? this.sessionUuid,
       startupModel: startupModel ?? this.startupModel,
       startupFallbackModel: startupFallbackModel ?? this.startupFallbackModel,
+      startupReasoningEffort:
+          startupReasoningEffort ?? this.startupReasoningEffort,
       systemInstruction: systemInstruction ?? this.systemInstruction,
       approvalHandler: approvalHandler ?? this.approvalHandler,
       hooks: hooks ?? this.hooks,
@@ -567,6 +574,7 @@ class KernelBootstrap {
     required this.contextPager,
     required this.syscallGate,
     required this.modelResolver,
+    required this.reasoningEffortResolver,
     required this.leadAgent,
     required this.processRunner,
     required this.quotaLedger,
@@ -651,6 +659,7 @@ class KernelBootstrap {
   final ContextPager contextPager;
   final SyscallGate syscallGate;
   final ModelResolver modelResolver;
+  final ReasoningEffortResolver reasoningEffortResolver;
   final LeadAgent leadAgent;
   final GreenTaskProcessRunner processRunner;
   final QuotaLedger quotaLedger;
@@ -1236,13 +1245,18 @@ class KernelBootstrap {
       jjProcessAuditInfoProvider: jjDriver.getAuditInfoForProcess,
     );
 
-    // 10. 6-stage ModelResolver ([D-807]).
+    // 10. 6-stage ModelResolver ([D-807]) and ReasoningEffortResolver ([D-1007]).
     final modelResolver = ModelResolver(
       cliExplicitModel: config.startupModel,
       personaPreferredModel: personaBundle.manifest?.preferredModel,
       personaFallbackModel: personaBundle.manifest?.fallbackModel,
       startupFallbackModel: config.startupFallbackModel,
       modelValidator: config.modelPolicy?.validateModel,
+    );
+    final reasoningEffortResolver = ReasoningEffortResolver(
+      cliExplicitReasoningEffort: config.startupReasoningEffort,
+      personaPreferredReasoningEffort:
+          personaBundle.manifest?.preferredReasoningEffort?.wireValue,
     );
 
     late final KernelBootstrap bootstrap;
@@ -1275,6 +1289,9 @@ class KernelBootstrap {
         parentCurrentModelProvider: () =>
             leadAgent.activeTurnModel?.canonicalId ??
             modelResolver.effectiveModelString(),
+        parentCurrentReasoningEffortProvider: () =>
+            leadAgent.activeTurnReasoningEffort ??
+            reasoningEffortResolver.resolveDetailed().value?.effort,
         jjDriver: jjDriver,
         backend: config.childWorkerBackend ?? const IsolateChildWorkerBackend(),
         additionalExecRuleSummaries: execRuleSummaries,
@@ -1287,6 +1304,7 @@ class KernelBootstrap {
       syscallGate: syscallGate,
       capHandle: defaultCapHandle,
       modelResolver: modelResolver,
+      reasoningEffortResolver: reasoningEffortResolver,
       sessionUuid: config.sessionUuid,
       maxStepsPerTurn: config.maxStepsPerTurn,
       onTurnExitCleanup: workerHost == null
@@ -1498,6 +1516,8 @@ class KernelBootstrap {
         sessionId: baseConsult.sessionId,
         startupModel: config.startupModel,
         startupFallbackModel: config.startupFallbackModel,
+        // Intentionally omit startupReasoningEffort ([D-1007], 40_specification.md §3.1(C))
+        // so consultation sessions resolve the consulted persona's preferredReasoningEffort.
         systemInstruction: baseConsult.systemInstruction,
         leadCspace: baseConsult.leadCspace,
         quota: baseConsult.quota,
@@ -1576,6 +1596,7 @@ class KernelBootstrap {
       contextPager: effectiveContextPager,
       syscallGate: syscallGate,
       modelResolver: modelResolver,
+      reasoningEffortResolver: reasoningEffortResolver,
       leadAgent: leadAgent,
       processRunner: processRunner,
       quotaLedger: effectiveQuotaLedger,
@@ -1729,6 +1750,9 @@ class KernelBootstrap {
     modelResolver.updatePersonaModels(
       preferredModel: personaBundle.manifest?.preferredModel,
       fallbackModel: personaBundle.manifest?.fallbackModel,
+    );
+    reasoningEffortResolver.updatePersonaReasoningEffort(
+      personaBundle.manifest?.preferredReasoningEffort,
     );
 
     pcb.memory.updateSystemInstructionAtGenerationBoundary(

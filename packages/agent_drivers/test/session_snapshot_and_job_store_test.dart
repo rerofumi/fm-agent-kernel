@@ -427,5 +427,53 @@ void main() {
       expect(badJson.error?.code, equals(SyscallErrorCode.eio));
       expect(badJson.error?.reason, equals('CORRUPTED_SESSION_SNAPSHOT'));
     });
+
+    test('SessionModelState round-trips reasoning effort, omits null keys, and restores legacy/corrupted safely [D-1006]', () {
+      expect(SessionSnapshotHeader.currentSchemaVersion, equals(1));
+
+      // Non-null round-trip
+      const populated = SessionModelState(
+        sessionSelectedModel: 'openai/gpt-5.4',
+        cliExplicitModel: 'local-ollama/gemma4:12b',
+        sessionSelectedReasoningEffort: 'high',
+        cliExplicitReasoningEffort: 'low',
+      );
+      final json = populated.toJson();
+      expect(json['sessionSelectedReasoningEffort'], equals('high'));
+      expect(json['cliExplicitReasoningEffort'], equals('low'));
+
+      final restored = SessionModelState.fromJson(json);
+      expect(restored.sessionSelectedReasoningEffort, equals('high'));
+      expect(restored.cliExplicitReasoningEffort, equals('low'));
+
+      // Null omits reasoning effort keys (B-01)
+      const empty = SessionModelState(sessionSelectedModel: 'openai/gpt-5.4');
+      final emptyJson = empty.toJson();
+      expect(emptyJson.containsKey('sessionSelectedReasoningEffort'), isFalse);
+      expect(emptyJson.containsKey('cliExplicitReasoningEffort'), isFalse);
+
+      // Legacy schemaVersion: 1 JSON missing keys -> null without error
+      final legacy = SessionModelState.fromJson(const <String, dynamic>{
+        'sessionSelectedModel': 'openai/gpt-5.4',
+        'cliExplicitModel': null,
+      });
+      expect(legacy.sessionSelectedReasoningEffort, isNull);
+      expect(legacy.cliExplicitReasoningEffort, isNull);
+
+      // Corrupted / unknown / uppercase normalization without crashing startup
+      final normalized = SessionModelState.fromJson(const <String, dynamic>{
+        'sessionSelectedReasoningEffort': '  XHIGH ',
+        'cliExplicitReasoningEffort': 'unknown_level',
+      });
+      expect(normalized.sessionSelectedReasoningEffort, equals('xhigh'));
+      expect(normalized.cliExplicitReasoningEffort, isNull);
+
+      final wrongType = SessionModelState.fromJson(const <String, dynamic>{
+        'sessionSelectedReasoningEffort': 42,
+        'cliExplicitReasoningEffort': true,
+      });
+      expect(wrongType.sessionSelectedReasoningEffort, isNull);
+      expect(wrongType.cliExplicitReasoningEffort, isNull);
+    });
   });
 }

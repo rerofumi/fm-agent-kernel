@@ -521,6 +521,8 @@ class ActorSessionManager {
     ExecutionPriority? explicitPriority,
     bool hasBoundTask = false,
     String? modelOverride,
+    String? reasoningEffortOverride,
+    bool hasReasoningEffortOverride = false,
     String? dynamicContextSummary,
     CancellationToken? cancelToken,
     String? hintStateRootDir,
@@ -581,6 +583,8 @@ class ActorSessionManager {
         userInput: userInput,
         dynamicContextSummary: dynamicContextSummary,
         modelOverride: modelOverride,
+        reasoningEffortOverride: reasoningEffortOverride,
+        hasReasoningEffortOverride: hasReasoningEffortOverride,
         cancelToken: turnCancelSource.token,
         executionPriority: effectivePriority,
       );
@@ -683,6 +687,9 @@ class ActorSessionManager {
     String? contextId,
     required String answerText,
     String? selectedOption,
+    String? modelOverride,
+    String? reasoningEffortOverride,
+    bool hasReasoningEffortOverride = false,
     ExecutionPriority? explicitPriority,
     CancellationToken? cancelToken,
     KernelBootstrapConfig? Function(KernelBootstrapConfig baseConfig)?
@@ -839,6 +846,9 @@ class ActorSessionManager {
     return runPrompt(
       sessionId: session.sessionId,
       userInput: buf.toString(),
+      modelOverride: modelOverride,
+      reasoningEffortOverride: reasoningEffortOverride,
+      hasReasoningEffortOverride: hasReasoningEffortOverride,
       explicitPriority: explicitPriority,
       cancelToken: cancelToken,
       customizeConfig: customizeConfig,
@@ -884,6 +894,10 @@ class ActorSessionManager {
       modelState: SessionModelState(
         sessionSelectedModel: b.modelResolver.sessionSelectedModel,
         cliExplicitModel: b.modelResolver.cliExplicitModel,
+        sessionSelectedReasoningEffort:
+            b.reasoningEffortResolver.sessionSelectedReasoningEffort?.wireValue,
+        cliExplicitReasoningEffort:
+            b.reasoningEffortResolver.cliExplicitReasoningEffort?.wireValue,
       ),
       quotaUsage: b.pcb.quotaUsage,
       suspendState: session.suspendState,
@@ -1089,10 +1103,16 @@ class ActorSessionManager {
       return SyscallResult<ManagedActorSession>.failure(e.error);
     }
 
-    // Restore session-selected model if any.
+    // Restore session-selected model and reasoning effort if any ([D-1007]).
+    // Note: `cliExplicitReasoningEffort` is intentionally NOT restored across restarts (§3.3).
     if (header.modelState.sessionSelectedModel != null) {
       bootstrap.modelResolver.setSessionModel(
         header.modelState.sessionSelectedModel!,
+      );
+    }
+    if (header.modelState.sessionSelectedReasoningEffort != null) {
+      bootstrap.reasoningEffortResolver.setSessionReasoningEffort(
+        header.modelState.sessionSelectedReasoningEffort!,
       );
     }
 
@@ -1279,6 +1299,7 @@ class ActorSessionManager {
       sessionUuid: c.sessionUuid,
       startupModel: c.startupModel,
       startupFallbackModel: c.startupFallbackModel,
+      startupReasoningEffort: c.startupReasoningEffort,
       systemInstruction: c.systemInstruction,
       approvalHandler: c.approvalHandler,
       hooks: hooks,

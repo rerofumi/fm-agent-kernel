@@ -1,6 +1,7 @@
 import 'context_memory.dart';
 import 'llm_driver.dart';
 import 'pcb.dart';
+import 'reasoning_effort.dart';
 import 'syscall_error.dart';
 import 'vfs_namespace.dart';
 
@@ -133,7 +134,7 @@ abstract interface class TxHook {
   Future<HookBeforeResult> onTxSquash(SyscallHookContext context);
 }
 
-/// Read-only context supplied to [LlmHook] callbacks around `sys_llm_chat` ([D-220]).
+/// Read-only context supplied to [LlmHook] callbacks around `sys_llm_chat` ([D-220], [D-1003]).
 class LlmHookContext {
   const LlmHookContext({
     required this.pid,
@@ -142,6 +143,7 @@ class LlmHookContext {
     required this.turnIndex,
     required this.model,
     required this.prompt,
+    this.reasoningEffort,
   });
 
   final Pid pid;
@@ -150,6 +152,7 @@ class LlmHookContext {
   final int turnIndex;
   final ModelIdentifier model;
   final ProjectedPrompt prompt;
+  final ReasoningEffort? reasoningEffort;
 }
 
 /// Decision returned by [LlmHook.beforeLlmRequest] ([D-220]).

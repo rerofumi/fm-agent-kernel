@@ -95,3 +95,23 @@
 | https://portal.nousresearch.com/ | 公式ポータル | `2026-11-21` | [llm_providers_extended.md](./llm_providers_extended.md) | Nous Research Portal（API キー発行、`inference-api.nousresearch.com/v1` の起点）の確認 |
 | https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md | 公式ドキュメント | `2026-11-21` | [llm_providers_extended.md](./llm_providers_extended.md) | `llama-server` の `/v1/models` (`meta.n_ctx_train`)、`/props` (`default_generation_settings.n_ctx`)、`timings.cache_n` / `cached_tokens` 仕様の確認 |
 | https://stratallm.org/ | 公式ドキュメント | `2026-11-21` | [llm_providers_extended.md](./llm_providers_extended.md) | Strata ローカル LLM サーバーの既定 URL（`http://127.0.0.1:8080/v1`）、OpenAI / Anthropic 互換エンドポイント、ダミー API キー接続の確認 |
+
+## 8. LLM 推論強度制御（Reasoning Effort / Thinking）・ACP `thought_level`
+
+| 出典 URL | 出典種別 | 確認日 | 関連ローカル資料 | 参照理由 |
+| --- | --- | :---: | --- | --- |
+| https://developers.openai.com/api/reference/resources/responses/methods/create.md | 公式 API リファレンス | `2026-12-01` | [llm_reasoning_effort.md](./llm_reasoning_effort.md) | OpenAI Responses API (`POST /v1/responses`) の `reasoning.effort` / `reasoning.summary` スキーマと値域の確認 |
+| https://developers.openai.com/api/docs/guides/reasoning | 公式ドキュメント | `2026-12-01` | [llm_reasoning_effort.md](./llm_reasoning_effort.md) | OpenAI モデル世代別（`o1`/`o3`/`o4`/`gpt-5*`/`gpt-6*`）の対応 `effort` 値域・非対応値 400・非 reasoning モデル省略要件の確認 |
+| https://developers.openai.com/api/docs/guides/latest-model/gpt-5.4.md | 公式ドキュメント | `2026-12-01` | [llm_reasoning_effort.md](./llm_reasoning_effort.md) | `gpt-5.4` / `gpt-5.4-pro` の推論強度対応値域（`none`〜`xhigh`、`pro` は `medium`〜`xhigh`）の確認 |
+| https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create.md | 公式 API リファレンス | `2026-12-01` | [llm_reasoning_effort.md](./llm_reasoning_effort.md) | OpenAI Chat Completions (`POST /v1/chat/completions`) トップレベル `reasoning_effort` スキーマの確認 |
+| https://openrouter.ai/docs/guides/best-practices/reasoning-tokens | 公式ドキュメント | `2026-12-01` | [llm_reasoning_effort.md](./llm_reasoning_effort.md), [llm_providers_and_cache.md](./llm_providers_and_cache.md) | OpenRouter `reasoning`（`effort`, `enabled`, `max_tokens`, `exclude`）および `reasoning.mandatory: true` 制約の確認 |
+| https://openrouter.ai/docs/api/api-reference/chat/create-a-chat-completion | 公式 API リファレンス | `2026-12-01` | [llm_reasoning_effort.md](./llm_reasoning_effort.md) | OpenRouter `POST /api/v1/chat/completions` の `reasoning` オブジェクトおよび `reasoning_effort` ショートハンドの確認 |
+| https://openrouter.ai/docs/api_reference/parameters | 公式 API リファレンス | `2026-12-01` | [llm_reasoning_effort.md](./llm_reasoning_effort.md) | OpenRouter 推論制御パラメータの型・受理値域・無効化表現（`effort: "none"` / `enabled: false`）の確認 |
+| https://aistudio.google.com/api-reference/generate-content/generate-content | 公式 API リファレンス | `2026-12-01` | [llm_reasoning_effort.md](./llm_reasoning_effort.md) | Gemini `v1beta` `generationConfig.thinkingConfig`（`thinkingLevel`, `includeThoughts`）の REST スキーマ確認 |
+| https://aistudio.google.com/docs/thinking.md?generate-content=true | 公式ドキュメント | `2026-12-01` | [llm_reasoning_effort.md](./llm_reasoning_effort.md) | Gemini 3+ モデル別 `thinkingLevel` 対応値域・完全無効化不可・Gemini 2.5 以前への送信エラー仕様の確認 |
+| https://aistudio.google.com/docs/models/gemini-3-pro-preview.md | 公式ドキュメント | `2026-12-01` | [llm_reasoning_effort.md](./llm_reasoning_effort.md) | `gemini-3-pro-preview` の `thinkingLevel` 対応値域（`low` / `high`）の確認 |
+| https://aistudio.google.com/docs/models/gemini-3.1-pro-preview.md | 公式ドキュメント | `2026-12-01` | [llm_reasoning_effort.md](./llm_reasoning_effort.md) | `gemini-3.1-pro-preview` の `thinkingLevel` 対応値域（`low` / `medium` / `high`）の確認 |
+| https://docs.ollama.com/capabilities/thinking | 公式ドキュメント | `2026-12-01` | [llm_reasoning_effort.md](./llm_reasoning_effort.md) | Ollama Thinking 機能（`think` パラメータ、`boolean` vs 文字列レベル対応モデル、`/api/show` メタデータ）の確認 |
+| https://docs.ollama.com/api/chat | 公式 API リファレンス | `2026-12-01` | [llm_reasoning_effort.md](./llm_reasoning_effort.md) | Ollama `POST /api/chat` トップレベル `think: boolean \| string \| null` および非思考モデル 400 仕様の確認 |
+| https://portal.nousresearch.com/api/openapi | 公式 OpenAPI 仕様 | `2026-12-01` | [llm_reasoning_effort.md](./llm_reasoning_effort.md) | Nous Portal 推論 API 上に `reasoning_effort` / `reasoning` パラメータが未定義であることの確認 |
+| https://agentclientprotocol.com/protocol/v1/session-config-options | 公式プロトコル仕様 | `2026-12-01` | [llm_reasoning_effort.md](./llm_reasoning_effort.md), [acp_protocol.md](./acp_protocol.md) | ACP v1 `configOptions` の標準予約カテゴリ `thought_level` および `session/set_config_option` 全配列返却仕様の確認 |

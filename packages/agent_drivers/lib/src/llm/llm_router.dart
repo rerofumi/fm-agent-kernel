@@ -12,6 +12,7 @@ import 'ollama_driver.dart';
 import 'openai_driver.dart';
 import 'openrouter_driver.dart';
 import 'provider_execution_queue.dart';
+import 'reasoning_effort_mapper.dart';
 
 /// Callback notified of incremental [LlmStreamEvent] chunks emitted by `sys_llm_chat`.
 typedef LlmStreamObserver = void Function(
@@ -126,6 +127,29 @@ class LlmRouter {
   /// Looks up the registered driver for [providerId].
   LlmDriver? driverFor(LlmProviderId providerId) => _drivers[providerId];
 
+  /// Resolves wire reasoning effort projection statically without issuing any HTTP calls ([D-1004], §3.2).
+  ///
+  /// For Ollama providers, consults the registered [OllamaDriver]'s warm in-memory `/api/show` cache
+  /// (when unexpired) before falling back to the offline static family table.
+  ReasoningEffortWireResolution resolveReasoningEffortStatic(
+    ModelIdentifier model,
+    ReasoningEffort? requested,
+  ) {
+    OllamaThinkingCapability? cachedCap;
+    if (model.provider == LlmProviderId.localOllama ||
+        model.provider == LlmProviderId.ollamaCloud) {
+      final driver = _drivers[model.provider];
+      if (driver is OllamaDriver) {
+        cachedCap = driver.cachedThinkingCapability(model.modelName);
+      }
+    }
+    return ReasoningEffortMapper.resolveStatic(
+      model,
+      requested,
+      cachedOllamaCapability: cachedCap,
+    );
+  }
+
   /// Dispatches [request] to its configured provider driver.
   Stream<LlmStreamEvent> chatStream(
     LlmChatRequest request, {
@@ -209,6 +233,13 @@ SyscallDefinition buildLlmChatSyscallDefinition({
           recoverable: true,
         );
       }
+      final effortRes = ReasoningEffort.parseOptional(
+        args['reasoningEffort'],
+        fieldName: 'reasoningEffort',
+      );
+      if (!effortRes.ok) {
+        return effortRes.error;
+      }
       return null;
     },
     evaluatePolicy: (_, _) async => RingDecision.allow,
@@ -219,6 +250,17 @@ SyscallDefinition buildLlmChatSyscallDefinition({
         return SyscallResult<Map<String, dynamic>>.failure(modelResult.error!);
       }
       final model = modelResult.value!;
+      final effortResult = ReasoningEffort.parseOptional(
+        args['reasoningEffort'],
+        fieldName: 'reasoningEffort',
+      );
+      if (!effortResult.ok) {
+        return SyscallResult<Map<String, dynamic>>.failure(effortResult.error!);
+      }
+      final reasoningEffort = effortResult.value!.effort;
+      ReasoningEffortWireResolution resolveAuditWire() =>
+          router.resolveReasoningEffortStatic(model, reasoningEffort);
+
       final turnIndex = (args['turnIndex'] as int?) ?? 0;
       final sessionUuid = (args['sessionUuid'] as String?) ??
           execContext.context.sessionId;
@@ -274,6 +316,7 @@ SyscallDefinition buildLlmChatSyscallDefinition({
         if (!pagingRes.ok) {
           final err = pagingRes.error!;
           final llmSeq = ++llmSeqCounter;
+          final wireRes = resolveAuditWire();
           await auditLogger.logLlmIo(
             LlmIoAuditRecord(
               seq: llmSeq,
@@ -302,6 +345,10 @@ SyscallDefinition buildLlmChatSyscallDefinition({
               swappedDirtyPagesTotal:
                   pcb.memory.pageTable.swappedDirtyPagesTotal,
               swappedTurnGroupsInStep: 0,
+              requestedReasoningEffort: wireRes.requested?.wireValue,
+              effectiveReasoningEffort: wireRes.auditEffectiveValue,
+              reasoningEffortShifted:
+                  wireRes.requested == null ? null : wireRes.shifted,
             ),
           );
           return SyscallResult<Map<String, dynamic>>.failure(err);
@@ -353,6 +400,7 @@ SyscallDefinition buildLlmChatSyscallDefinition({
             turnIndex: turnIndex,
             model: model,
             prompt: projected,
+            reasoningEffort: reasoningEffort,
           );
           final beforeRes = await hook.beforeLlmRequest(hookCtx);
           switch (beforeRes) {
@@ -375,6 +423,7 @@ SyscallDefinition buildLlmChatSyscallDefinition({
                   'hookPoint': 'beforeLlmRequest',
                 },
               );
+              final wireRes = resolveAuditWire();
               await auditLogger.logLlmIo(
                 LlmIoAuditRecord(
                   seq: llmSeq,
@@ -402,6 +451,10 @@ SyscallDefinition buildLlmChatSyscallDefinition({
                   swappedDirtyPagesInStep: swappedDirtyPagesInStep,
                   swappedDirtyPagesTotal: swappedDirtyPagesTotal,
                   swappedTurnGroupsInStep: swappedTurnGroupsInStep,
+                  requestedReasoningEffort: wireRes.requested?.wireValue,
+                  effectiveReasoningEffort: wireRes.auditEffectiveValue,
+                  reasoningEffortShifted:
+                      wireRes.requested == null ? null : wireRes.shifted,
                   requestDebug: <String, dynamic>{
                     'messageCount': projected.messages.length,
                     'toolsCount': projected.tools.length,
@@ -423,6 +476,7 @@ SyscallDefinition buildLlmChatSyscallDefinition({
         temperature: temperature,
         maxTokens: maxTokens,
         stream: stream,
+        reasoningEffort: reasoningEffort,
       );
 
       final stopwatch = Stopwatch()..start();
@@ -461,6 +515,7 @@ SyscallDefinition buildLlmChatSyscallDefinition({
         }
       } on LlmDriverException catch (e) {
         stopwatch.stop();
+        final wireRes = resolveAuditWire();
         await auditLogger.logLlmIo(
           LlmIoAuditRecord(
             seq: llmSeq,
@@ -488,6 +543,10 @@ SyscallDefinition buildLlmChatSyscallDefinition({
             swappedDirtyPagesInStep: swappedDirtyPagesInStep,
             swappedDirtyPagesTotal: swappedDirtyPagesTotal,
             swappedTurnGroupsInStep: swappedTurnGroupsInStep,
+            requestedReasoningEffort: wireRes.requested?.wireValue,
+            effectiveReasoningEffort: wireRes.auditEffectiveValue,
+            reasoningEffortShifted:
+                wireRes.requested == null ? null : wireRes.shifted,
             requestDebug: <String, dynamic>{
               'messageCount': projected.messages.length,
               'toolsCount': projected.tools.length,
@@ -503,6 +562,7 @@ SyscallDefinition buildLlmChatSyscallDefinition({
           message: auditLogger.redactor.redactString(e.toString()),
           recoverable: true,
         );
+        final wireRes = resolveAuditWire();
         await auditLogger.logLlmIo(
           LlmIoAuditRecord(
             seq: llmSeq,
@@ -530,6 +590,10 @@ SyscallDefinition buildLlmChatSyscallDefinition({
             swappedDirtyPagesInStep: swappedDirtyPagesInStep,
             swappedDirtyPagesTotal: swappedDirtyPagesTotal,
             swappedTurnGroupsInStep: swappedTurnGroupsInStep,
+            requestedReasoningEffort: wireRes.requested?.wireValue,
+            effectiveReasoningEffort: wireRes.auditEffectiveValue,
+            reasoningEffortShifted:
+                wireRes.requested == null ? null : wireRes.shifted,
             requestDebug: <String, dynamic>{
               'messageCount': projected.messages.length,
               'toolsCount': projected.tools.length,
@@ -549,6 +613,7 @@ SyscallDefinition buildLlmChatSyscallDefinition({
           message: 'LLM stream completed without a terminal LlmDoneEvent.',
           recoverable: true,
         );
+        final wireRes = resolveAuditWire();
         await auditLogger.logLlmIo(
           LlmIoAuditRecord(
             seq: llmSeq,
@@ -576,6 +641,10 @@ SyscallDefinition buildLlmChatSyscallDefinition({
             swappedDirtyPagesInStep: swappedDirtyPagesInStep,
             swappedDirtyPagesTotal: swappedDirtyPagesTotal,
             swappedTurnGroupsInStep: swappedTurnGroupsInStep,
+            requestedReasoningEffort: wireRes.requested?.wireValue,
+            effectiveReasoningEffort: wireRes.auditEffectiveValue,
+            reasoningEffortShifted:
+                wireRes.requested == null ? null : wireRes.shifted,
           ),
         );
         return const SyscallResult<Map<String, dynamic>>.failure(err);
@@ -594,6 +663,7 @@ SyscallDefinition buildLlmChatSyscallDefinition({
           turnIndex: turnIndex,
           model: model,
           prompt: projected,
+          reasoningEffort: reasoningEffort,
         );
         for (final hook in effectiveLlmHooks) {
           final afterRes = await hook.afterLlmResponse(
@@ -641,6 +711,7 @@ SyscallDefinition buildLlmChatSyscallDefinition({
                   'hookPoint': 'afterLlmResponse',
                 },
               );
+              final wireRes = resolveAuditWire();
               await auditLogger.logLlmIo(
                 LlmIoAuditRecord(
                   seq: llmSeq,
@@ -674,6 +745,10 @@ SyscallDefinition buildLlmChatSyscallDefinition({
                   swappedDirtyPagesInStep: swappedDirtyPagesInStep,
                   swappedDirtyPagesTotal: swappedDirtyPagesTotal,
                   swappedTurnGroupsInStep: swappedTurnGroupsInStep,
+                  requestedReasoningEffort: wireRes.requested?.wireValue,
+                  effectiveReasoningEffort: wireRes.auditEffectiveValue,
+                  reasoningEffortShifted:
+                      wireRes.requested == null ? null : wireRes.shifted,
                   requestDebug: <String, dynamic>{
                     'messageCount': projected.messages.length,
                     'toolsCount': projected.tools.length,
@@ -722,6 +797,7 @@ SyscallDefinition buildLlmChatSyscallDefinition({
         }
       }
 
+      final wireRes = resolveAuditWire();
       await auditLogger.logLlmIo(
         LlmIoAuditRecord(
           seq: llmSeq,
@@ -754,6 +830,10 @@ SyscallDefinition buildLlmChatSyscallDefinition({
           swappedDirtyPagesInStep: swappedDirtyPagesInStep,
           swappedDirtyPagesTotal: swappedDirtyPagesTotal,
           swappedTurnGroupsInStep: swappedTurnGroupsInStep,
+          requestedReasoningEffort: wireRes.requested?.wireValue,
+          effectiveReasoningEffort: wireRes.auditEffectiveValue,
+          reasoningEffortShifted:
+              wireRes.requested == null ? null : wireRes.shifted,
           requestDebug: <String, dynamic>{
             'messageCount': projected.messages.length,
             'toolsCount': projected.tools.length,

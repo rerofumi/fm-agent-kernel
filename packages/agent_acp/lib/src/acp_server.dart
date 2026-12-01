@@ -44,6 +44,7 @@ class AcpServerConfig {
   const AcpServerConfig({
     this.startupModel,
     this.startupFallbackModel,
+    this.startupReasoningEffort,
     this.defaultAgentHomeDir,
     this.systemInstruction,
     this.localOllamaBaseUrl,
@@ -78,6 +79,9 @@ class AcpServerConfig {
 
   /// Daemon-level fallback default model (`--default-model`, Priority 5 in [ModelResolver]; [D-807]).
   final String? startupFallbackModel;
+
+  /// Explicit startup reasoning effort (`--reasoning-effort`, Priority 3 in [ReasoningEffortResolver]; [D-1010]).
+  final String? startupReasoningEffort;
 
   /// Optional default Bot Home directory (`--bot-home`; [D-802]).
   final String? defaultAgentHomeDir;
@@ -896,6 +900,8 @@ class AcpServer {
       startupModel: config.startupModel ?? base.startupModel,
       startupFallbackModel:
           config.startupFallbackModel ?? base.startupFallbackModel,
+      startupReasoningEffort:
+          config.startupReasoningEffort ?? base.startupReasoningEffort,
       systemInstruction: config.systemInstruction,
       approvalHandler: approvalHandler,
       hooks: mergedHooks,
@@ -987,37 +993,79 @@ class AcpServer {
     return session;
   }
 
-  Map<String, dynamic> _onSetConfigOption(Map<String, dynamic> params) {
+  Future<Map<String, dynamic>> _onSetConfigOption(
+    Map<String, dynamic> params,
+  ) async {
     final session = _requireSession(params);
     final configId = params['configId'];
-    if (configId != 'model') {
-      throw JsonRpcException(
-        JsonRpcErrorCodes.invalidParams,
-        'Invalid params: unsupported configId "$configId".',
-      );
-    }
-
     final value = params['value'];
-    if (value is! String || value.trim().isEmpty) {
-      throw const JsonRpcException(
-        JsonRpcErrorCodes.invalidParams,
-        'Invalid params: value must be a non-empty "<providerId>/<modelName>" string.',
-      );
+
+    if (configId == 'model') {
+      if (value is! String || value.trim().isEmpty) {
+        throw const JsonRpcException(
+          JsonRpcErrorCodes.invalidParams,
+          'Invalid params: value must be a non-empty "<providerId>/<modelName>" string.',
+        );
+      }
+
+      final res = session.bootstrap.processRunner.setSessionModel(value);
+      if (!res.ok) {
+        throw JsonRpcException(
+          JsonRpcErrorCodes.invalidParams,
+          res.error!.message,
+          data: res.error!.toJson(),
+        );
+      }
+
+      session.ensureModelInOptions(res.value!.canonicalId);
+      if (session.bootstrap.executionRoots.isBotMode ||
+          session.managed.isSuspended) {
+        await actorManager.saveSessionSnapshot(session.managed);
+      }
+      return <String, dynamic>{
+        'configOptions': session.buildConfigOptions(),
+      };
     }
 
-    final res = session.bootstrap.processRunner.setSessionModel(value);
-    if (!res.ok) {
-      throw JsonRpcException(
-        JsonRpcErrorCodes.invalidParams,
-        res.error!.message,
-        data: res.error!.toJson(),
-      );
+    if (configId == 'reasoning_effort') {
+      if (value is! String || value.trim().isEmpty) {
+        throw const JsonRpcException(
+          JsonRpcErrorCodes.invalidParams,
+          'Invalid params: value must be "default" or a valid reasoning effort level.',
+        );
+      }
+      final parsed = ReasoningEffort.parseOptional(value, fieldName: 'value');
+      if (!parsed.ok) {
+        throw JsonRpcException(
+          JsonRpcErrorCodes.invalidParams,
+          parsed.error!.message,
+          data: parsed.error!.toJson(),
+        );
+      }
+
+      final res = session.bootstrap.processRunner
+          .setSessionReasoningEffort(value);
+      if (!res.ok) {
+        throw JsonRpcException(
+          JsonRpcErrorCodes.invalidParams,
+          res.error!.message,
+          data: res.error!.toJson(),
+        );
+      }
+
+      if (session.bootstrap.executionRoots.isBotMode ||
+          session.managed.isSuspended) {
+        await actorManager.saveSessionSnapshot(session.managed);
+      }
+      return <String, dynamic>{
+        'configOptions': session.buildConfigOptions(),
+      };
     }
 
-    session.ensureModelInOptions(res.value!.canonicalId);
-    return <String, dynamic>{
-      'configOptions': session.buildConfigOptions(),
-    };
+    throw JsonRpcException(
+      JsonRpcErrorCodes.invalidParams,
+      'Invalid params: unsupported configId "$configId".',
+    );
   }
 
   Map<String, dynamic> _onSetMode(Map<String, dynamic> params) {
@@ -1065,6 +1113,9 @@ class AcpServer {
     }
 
     String? modelOverride;
+    String? reasoningEffortOverride;
+    var hasReasoningEffortOverride = false;
+    var hasMetaReasoningEffortOverride = false;
     String? taskId;
     String? explicitTargetPersonaId;
     String? metaContextId;
@@ -1102,6 +1153,32 @@ class AcpServer {
           );
         }
         modelOverride = check.value!.canonicalId;
+      }
+
+      final effortOverrideVal = rawMeta['fm_agent_os/reasoningEffortOverride'];
+      if (effortOverrideVal != null) {
+        if (effortOverrideVal is! String || effortOverrideVal.trim().isEmpty) {
+          throw const JsonRpcException(
+            JsonRpcErrorCodes.invalidParams,
+            'Invalid params: _meta["fm_agent_os/reasoningEffortOverride"] must be a non-empty string.',
+          );
+        }
+        final effortCheck = ReasoningEffort.parseOptional(
+          effortOverrideVal,
+          fieldName: '_meta["fm_agent_os/reasoningEffortOverride"]',
+        );
+        if (!effortCheck.ok) {
+          throw JsonRpcException(
+            JsonRpcErrorCodes.invalidParams,
+            effortCheck.error!.message,
+            data: effortCheck.error!.toJson(),
+          );
+        }
+        hasMetaReasoningEffortOverride = true;
+        hasReasoningEffortOverride = true;
+        reasoningEffortOverride = effortCheck.value!.isExplicitDefault
+            ? ReasoningEffort.defaultToken
+            : effortCheck.value!.effort?.wireValue;
       }
 
       final rawPriority = rawMeta['fm_agent_os/priority'];
@@ -1320,6 +1397,15 @@ class AcpServer {
       });
     }
 
+    if (boundTask != null) {
+      modelOverride ??= boundTask.assignedModel;
+      if (!hasMetaReasoningEffortOverride &&
+          boundTask.assignedReasoningEffort != null) {
+        hasReasoningEffortOverride = true;
+        reasoningEffortOverride = boundTask.assignedReasoningEffort!.wireValue;
+      }
+    }
+
     AgentTurnResult? result;
     try {
       final execRes = await actorManager.runPrompt(
@@ -1328,6 +1414,8 @@ class AcpServer {
         explicitPriority: explicitPriority,
         hasBoundTask: boundTask != null,
         modelOverride: modelOverride,
+        reasoningEffortOverride: reasoningEffortOverride,
+        hasReasoningEffortOverride: hasReasoningEffortOverride,
         dynamicContextSummary: dynamicContextSummary,
       );
       if (!execRes.ok) {
@@ -1440,6 +1528,7 @@ class AcpServer {
       'snapshotGeneration': session.bootstrap.snapshotGeneration,
       'activePages': session.bootstrap.pcb.memory.pageTable.pages.length,
       'model': result.model?.canonicalId,
+      'reasoningEffort': result.reasoningEffort?.wireValue,
       'steps': result.steps,
       'toolCallsExecuted': result.toolCallsExecuted,
       'jjChangeId': jjInfo.jjChangeId,
@@ -1613,6 +1702,8 @@ class AcpServer {
     final session = await _requireOrReloadSession(params);
     final jjInfo = await session.bootstrap.jjDriver.getAuditInfo();
     final tx = session.bootstrap.pcb.jjContext;
+    final effortResolver = session.bootstrap.reasoningEffortResolver;
+    final effortDetail = effortResolver.resolveDetailed().value;
     return <String, dynamic>{
       'daemonPid': pid,
       'sessionId': session.sessionId,
@@ -1624,6 +1715,11 @@ class AcpServer {
       'pendingInput': session.managed.pendingInput?.toJson(),
       'blockReport': session.managed.blockReport?.toJson(),
       'model': session.bootstrap.modelResolver.effectiveModelString(),
+      'selectedReasoningEffort': effortResolver.sessionSelectedWireValue,
+      'reasoningEffort': effortDetail?.effort?.wireValue,
+      'reasoningEffortLayer':
+          (effortDetail?.layer ?? ReasoningEffortResolutionLayer.unspecified)
+              .wireValue,
       'modeId': session.modeId,
       'jjChangeId': jjInfo.jjChangeId,
       'jjOpId': jjInfo.jjOpId,
@@ -1840,6 +1936,26 @@ class AcpServer {
         'Invalid params: title must be a non-empty string.',
       );
     }
+    final rawReasoningEffort = params['reasoningEffort'];
+    if (rawReasoningEffort != null) {
+      if (rawReasoningEffort is! String) {
+        throw const JsonRpcException(
+          JsonRpcErrorCodes.invalidParams,
+          'Invalid params: reasoningEffort must be a string.',
+        );
+      }
+      final check = ReasoningEffort.parseOptional(
+        rawReasoningEffort,
+        fieldName: 'reasoningEffort',
+      );
+      if (!check.ok) {
+        throw JsonRpcException(
+          JsonRpcErrorCodes.invalidParams,
+          check.error!.message,
+          data: check.error!.toJson(),
+        );
+      }
+    }
     final res = await stackMgr.createTask(
       taskId: params['taskId'] as String?,
       title: title,
@@ -1847,6 +1963,7 @@ class AcpServer {
       parentTaskId: params['parentTaskId'] as String?,
       baseChangeId: params['baseChangeId'] as String?,
       model: params['model'] as String?,
+      reasoningEffort: rawReasoningEffort as String?,
     );
     if (!res.ok) {
       _throwSyscallRpcError(session, res.error!);
@@ -1892,6 +2009,7 @@ class AcpServer {
       );
     }
 
+    String? nextModel;
     final rawModel = params['model'];
     if (rawModel != null) {
       if (rawModel is! String || rawModel.trim().isEmpty) {
@@ -1907,9 +2025,10 @@ class AcpServer {
           check.error!.message,
         );
       }
-      node.assignedModel = check.value!.canonicalId;
+      nextModel = check.value!.canonicalId;
     }
 
+    StackedTaskState? nextState;
     final rawState = params['state'];
     if (rawState != null) {
       if (rawState is! String || rawState.trim().isEmpty) {
@@ -1925,16 +2044,80 @@ class AcpServer {
           'Invalid params: unknown StackedTaskState "$rawState".',
         );
       }
-      node.state = parsedState;
+      nextState = parsedState;
     }
 
-    final rawTitle = params['title'];
-    if (rawTitle is String && rawTitle.trim().isNotEmpty) {
-      node.title = rawTitle.trim();
+    var shouldUpdateEffort = false;
+    ReasoningEffort? nextEffort;
+    if (params.containsKey('reasoningEffort')) {
+      final rawEffort = params['reasoningEffort'];
+      if (rawEffort != null) {
+        if (rawEffort is! String) {
+          throw const JsonRpcException(
+            JsonRpcErrorCodes.invalidParams,
+            'Invalid params: reasoningEffort must be a string.',
+          );
+        }
+        final check = ReasoningEffort.parseOptional(
+          rawEffort,
+          fieldName: 'reasoningEffort',
+        );
+        if (!check.ok) {
+          throw JsonRpcException(
+            JsonRpcErrorCodes.invalidParams,
+            check.error!.message,
+            data: check.error!.toJson(),
+          );
+        }
+        shouldUpdateEffort = true;
+        nextEffort = check.value!.effort;
+      } else {
+        shouldUpdateEffort = true;
+        nextEffort = null;
+      }
     }
+
+    String? nextTitle;
+    final rawTitle = params['title'];
+    if (rawTitle != null) {
+      if (rawTitle is! String) {
+        throw const JsonRpcException(
+          JsonRpcErrorCodes.invalidParams,
+          'Invalid params: title must be a string.',
+        );
+      }
+      if (rawTitle.trim().isNotEmpty) {
+        nextTitle = rawTitle.trim();
+      }
+    }
+
+    String? nextDesc;
     final rawDesc = params['description'];
-    if (rawDesc is String) {
-      node.description = rawDesc;
+    if (rawDesc != null) {
+      if (rawDesc is! String) {
+        throw const JsonRpcException(
+          JsonRpcErrorCodes.invalidParams,
+          'Invalid params: description must be a string.',
+        );
+      }
+      nextDesc = rawDesc;
+    }
+
+    // Apply all mutations only after every parameter passes validation (0 side effects on error; [D-1010]).
+    if (nextModel != null) {
+      node.assignedModel = nextModel;
+    }
+    if (nextState != null) {
+      node.state = nextState;
+    }
+    if (shouldUpdateEffort) {
+      node.assignedReasoningEffort = nextEffort;
+    }
+    if (nextTitle != null) {
+      node.title = nextTitle;
+    }
+    if (nextDesc != null) {
+      node.description = nextDesc;
     }
 
     await session.bootstrap.boardCoordinator?.syncFromTaskNode(node.taskId);
@@ -2163,6 +2346,7 @@ class AcpServer {
     final rawAgentHomeDir = params['agentHomeDir'];
     final rawPersonaId = params['personaId'];
     final rawModelOverride = params['modelOverride'];
+    final rawEffortOverride = params['reasoningEffortOverride'];
 
     if (rawSessionId != null && rawSessionId is! String) {
       throw const JsonRpcException(
@@ -2195,6 +2379,34 @@ class AcpServer {
       );
     }
 
+    String? reasoningEffortOverride;
+    var hasReasoningEffortOverride = false;
+    if (rawEffortOverride != null) {
+      if (rawEffortOverride is! String) {
+        throw const JsonRpcException(
+          JsonRpcErrorCodes.invalidParams,
+          'Invalid params: reasoningEffortOverride must be a string.',
+        );
+      }
+      if (rawEffortOverride.trim().isNotEmpty) {
+        final check = ReasoningEffort.parseOptional(
+          rawEffortOverride,
+          fieldName: 'reasoningEffortOverride',
+        );
+        if (!check.ok) {
+          throw JsonRpcException(
+            JsonRpcErrorCodes.invalidParams,
+            check.error!.message,
+            data: check.error!.toJson(),
+          );
+        }
+        hasReasoningEffortOverride = true;
+        reasoningEffortOverride = check.value!.isExplicitDefault
+            ? ReasoningEffort.defaultToken
+            : check.value!.effort?.wireValue;
+      }
+    }
+
     final ContextInspectionRequest req;
     final sessionIdStr = (rawSessionId as String?)?.trim() ?? '';
     if (sessionIdStr.isNotEmpty) {
@@ -2212,6 +2424,14 @@ class AcpServer {
         cliExplicitModel: b.modelResolver.cliExplicitModel,
         sessionSelectedModel: b.modelResolver.sessionSelectedModel,
         startupFallbackModel: b.modelResolver.startupFallbackModel,
+        reasoningEffortOverride: reasoningEffortOverride,
+        hasReasoningEffortOverride: hasReasoningEffortOverride,
+        cliExplicitReasoningEffort:
+            b.reasoningEffortResolver.cliExplicitReasoningEffort?.wireValue,
+        sessionSelectedReasoningEffort: b
+            .reasoningEffortResolver.sessionSelectedReasoningEffort?.wireValue,
+        daemonDefaultReasoningEffort:
+            b.reasoningEffortResolver.daemonDefaultReasoningEffort?.wireValue,
         skillsDirs: config.skillsDirs,
         skillsDirEnv: config.skillsDirEnv,
         snapshotGeneration: b.snapshotGeneration,
@@ -2235,6 +2455,9 @@ class AcpServer {
             : null,
         cliExplicitModel: config.startupModel,
         startupFallbackModel: config.startupFallbackModel,
+        reasoningEffortOverride: reasoningEffortOverride,
+        hasReasoningEffortOverride: hasReasoningEffortOverride,
+        cliExplicitReasoningEffort: config.startupReasoningEffort,
         skillsDirs: config.skillsDirs,
         skillsDirEnv: config.skillsDirEnv,
         explicitOpenAiCompatBaseUrl: config.openAiCompatBaseUrl,
@@ -2625,6 +2848,8 @@ class AcpServer {
       String effectiveModel = config.startupModel ??
           config.startupFallbackModel ??
           ModelResolver.stage1DefaultModelId;
+      String? effectiveReasoningEffort =
+          ReasoningEffort.tryParse(config.startupReasoningEffort)?.wireValue;
       final inspectRes = const ContextInspectionService().inspect(
         ContextInspectionRequest(
           cwd: homeDir,
@@ -2632,6 +2857,7 @@ class AcpServer {
           personaId: personaId,
           cliExplicitModel: config.startupModel,
           startupFallbackModel: config.startupFallbackModel,
+          cliExplicitReasoningEffort: config.startupReasoningEffort,
           skillsDirs: config.skillsDirs,
           skillsDirEnv: config.skillsDirEnv,
           explicitOpenAiCompatBaseUrl: config.openAiCompatBaseUrl,
@@ -2640,6 +2866,8 @@ class AcpServer {
       if (inspectRes.ok && inspectRes.value != null) {
         manifest = inspectRes.value!.personaManifest;
         effectiveModel = inspectRes.value!.effectiveModel.canonicalId;
+        effectiveReasoningEffort =
+            inspectRes.value!.requestedReasoningEffort?.wireValue;
       }
 
       final personalRegistry = skillLoader.loadFromScopedRoots(
@@ -2693,6 +2921,8 @@ class AcpServer {
             : (personaId == 'default' ? 'Partner Lead' : personaId),
         'roleDescription': _extractPersonaRoleSummary(personaDir, personaId),
         'effectiveModel': effectiveModel,
+        'preferredReasoningEffort': manifest?.preferredReasoningEffort?.wireValue,
+        'effectiveReasoningEffort': effectiveReasoningEffort,
         'manifest': manifest?.toJson(),
         'personalSkillCount': personalSkills.length,
         'verifiedSkillCount': verifiedCount,
@@ -2757,6 +2987,7 @@ class AcpServer {
         personaId: canonicalPersonaId,
         cliExplicitModel: config.startupModel,
         startupFallbackModel: config.startupFallbackModel,
+        cliExplicitReasoningEffort: config.startupReasoningEffort,
         skillsDirs: config.skillsDirs,
         skillsDirEnv: config.skillsDirEnv,
         explicitOpenAiCompatBaseUrl: config.openAiCompatBaseUrl,
@@ -2832,6 +3063,7 @@ class AcpServer {
       'manifest': report.personaManifest?.toJson(),
       'effectiveModel': report.effectiveModel.canonicalId,
       'modelResolutionReason': report.selectedModelLayer.wireValue,
+      'reasoningEffortResolution': report.reasoningEffortResolution,
       'files': filesMap,
       'personalSkills': personalSkills,
       'sharedSkills': sharedSkills,
@@ -2893,6 +3125,31 @@ class AcpServer {
     final parentTaskId = _parseOptionalNonEmptyString(params, 'parentTaskId');
     final assignedModel = _parseOptionalNonEmptyString(params, 'assignedModel') ??
         _parseOptionalNonEmptyString(params, 'model');
+
+    String? assignedReasoningEffort;
+    final rawAssignedEffort = params.containsKey('assignedReasoningEffort')
+        ? params['assignedReasoningEffort']
+        : params['reasoningEffort'];
+    if (rawAssignedEffort != null) {
+      if (rawAssignedEffort is! String) {
+        throw const JsonRpcException(
+          JsonRpcErrorCodes.invalidParams,
+          'Invalid params: assignedReasoningEffort must be a string.',
+        );
+      }
+      final check = ReasoningEffort.parseOptional(
+        rawAssignedEffort,
+        fieldName: 'assignedReasoningEffort',
+      );
+      if (!check.ok) {
+        throw JsonRpcException(
+          JsonRpcErrorCodes.invalidParams,
+          check.error!.message,
+          data: check.error!.toJson(),
+        );
+      }
+      assignedReasoningEffort = check.value!.effort?.wireValue;
+    }
 
     final rawAutoStart = params['autoStart'];
     if (rawAutoStart != null && rawAutoStart is! bool) {
@@ -2982,6 +3239,7 @@ class AcpServer {
       assigneePersonaId: canonicalAssignee,
       reviewerPersonaId: canonicalReviewer,
       assignedModel: assignedModel,
+      assignedReasoningEffort: assignedReasoningEffort,
       autoStart: autoStart,
       maxReworks: (rawMaxReworks as int?) ?? BoardCard.defaultMaxReworks,
       maxReplans: (rawMaxReplans as int?) ?? BoardCard.defaultMaxReplans,
@@ -3562,6 +3820,8 @@ class AcpServer {
     final rawAnswerText = params['answerText'];
     final rawSelectedOption = params['selectedOption'];
     final rawPriority = params['priority'];
+    final rawModelOverride = params['modelOverride'];
+    final rawEffortOverride = params['reasoningEffortOverride'];
 
     if (rawCwd != null && rawCwd is! String) {
       throw const JsonRpcException(
@@ -3623,6 +3883,51 @@ class AcpServer {
       }
     }
 
+    String? modelOverride;
+    if (rawModelOverride != null) {
+      if (rawModelOverride is! String || rawModelOverride.trim().isEmpty) {
+        throw const JsonRpcException(
+          JsonRpcErrorCodes.invalidParams,
+          'Invalid params: modelOverride must be a non-empty string.',
+        );
+      }
+      final check = ModelIdentifier.parse(rawModelOverride.trim());
+      if (!check.ok) {
+        throw JsonRpcException(
+          JsonRpcErrorCodes.invalidParams,
+          check.error!.message,
+          data: check.error!.toJson(),
+        );
+      }
+      modelOverride = check.value!.canonicalId;
+    }
+
+    String? reasoningEffortOverride;
+    var hasReasoningEffortOverride = false;
+    if (rawEffortOverride != null) {
+      if (rawEffortOverride is! String || rawEffortOverride.trim().isEmpty) {
+        throw const JsonRpcException(
+          JsonRpcErrorCodes.invalidParams,
+          'Invalid params: reasoningEffortOverride must be a non-empty string.',
+        );
+      }
+      final check = ReasoningEffort.parseOptional(
+        rawEffortOverride,
+        fieldName: 'reasoningEffortOverride',
+      );
+      if (!check.ok) {
+        throw JsonRpcException(
+          JsonRpcErrorCodes.invalidParams,
+          check.error!.message,
+          data: check.error!.toJson(),
+        );
+      }
+      hasReasoningEffortOverride = true;
+      reasoningEffortOverride = check.value!.isExplicitDefault
+          ? ReasoningEffort.defaultToken
+          : check.value!.effort?.wireValue;
+    }
+
     final effectiveAgentHomeDir =
         (rawAgentHomeDir as String?)?.trim().isNotEmpty == true
             ? rawAgentHomeDir!.trim()
@@ -3640,6 +3945,9 @@ class AcpServer {
       contextId: (rawContextId as String?)?.trim(),
       answerText: (rawAnswerText as String?) ?? '',
       selectedOption: (rawSelectedOption as String?)?.trim(),
+      modelOverride: modelOverride,
+      reasoningEffortOverride: reasoningEffortOverride,
+      hasReasoningEffortOverride: hasReasoningEffortOverride,
       explicitPriority: explicitPriority,
       customizeConfig: (base) {
         final effectivePolicy = _resolvePolicyForConfig(base);
@@ -4026,6 +4334,7 @@ class _AcpSession {
   List<Map<String, dynamic>> buildConfigOptions() {
     final current = bootstrap.modelResolver.effectiveModelString();
     ensureModelInOptions(current);
+    final effortResolver = bootstrap.reasoningEffortResolver;
     return <Map<String, dynamic>>[
       <String, dynamic>{
         'id': 'model',
@@ -4035,6 +4344,34 @@ class _AcpSession {
         'type': 'select',
         'currentValue': current,
         'options': _modelOptions.map((o) => o.toJson()).toList(growable: false),
+      },
+      <String, dynamic>{
+        'id': 'reasoning_effort',
+        'name': 'Reasoning Effort',
+        'description':
+            'Reasoning intensity for subsequent turns (auto-shifted to nearest supported level per model)',
+        'category': 'thought_level',
+        'type': 'select',
+        'currentValue': effortResolver.sessionSelectedWireValue,
+        'options': <Map<String, dynamic>>[
+          <String, dynamic>{
+            'value': ReasoningEffort.defaultToken,
+            'name': effortResolver.defaultOptionLabel,
+          },
+          const <String, dynamic>{
+            'value': 'off',
+            'name': 'Off (Disable Thinking)',
+          },
+          const <String, dynamic>{'value': 'minimal', 'name': 'Minimal'},
+          const <String, dynamic>{'value': 'low', 'name': 'Low'},
+          const <String, dynamic>{'value': 'medium', 'name': 'Medium'},
+          const <String, dynamic>{'value': 'high', 'name': 'High'},
+          const <String, dynamic>{
+            'value': 'xhigh',
+            'name': 'Extra High (xhigh)',
+          },
+          const <String, dynamic>{'value': 'max', 'name': 'Max'},
+        ],
       },
     ];
   }

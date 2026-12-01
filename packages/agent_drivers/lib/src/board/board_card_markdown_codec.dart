@@ -130,6 +130,9 @@ final class BoardCardMarkdownCodec {
 
     buf
       ..writeln('assignedModel: ${_yamlNullableScalar(safe.assignedModel)}')
+      ..writeln(
+        'assigned_reasoning_effort: ${_yamlNullableScalar(safe.assignedReasoningEffort?.wireValue)}',
+      )
       ..writeln('reworkCount: ${safe.reworkCount}')
       ..writeln('maxReworks: ${safe.maxReworks}')
       ..writeln('replanCount: ${safe.replanCount}')

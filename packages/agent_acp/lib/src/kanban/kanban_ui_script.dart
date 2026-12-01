@@ -148,6 +148,36 @@ const String kanbanUiScript = r'''
         if (s.currentModel) {
           modelSel.value = s.currentModel;
         }
+
+        const efforts = s.availableReasoningEfforts || [];
+        const effortSel = document.getElementById('session-reasoning-effort');
+        const ncEffortSel = document.getElementById('nc-reasoning-effort');
+        if (effortSel && efforts.length > 0) {
+          effortSel.textContent = '';
+          for (const ef of efforts) {
+            const opt1 = document.createElement('option');
+            opt1.value = ef.value;
+            opt1.textContent = ef.name || ef.value;
+            effortSel.appendChild(opt1);
+          }
+          effortSel.value = s.currentReasoningEffort || 'default';
+        }
+        if (ncEffortSel && efforts.length > 0) {
+          const prevNcEffort = ncEffortSel.value;
+          ncEffortSel.textContent = '';
+          const defaultOpt = document.createElement('option');
+          defaultOpt.value = '';
+          defaultOpt.textContent = '(Persona / Session Default)';
+          ncEffortSel.appendChild(defaultOpt);
+          for (const ef of efforts) {
+            if (ef.value === 'default') continue;
+            const opt2 = document.createElement('option');
+            opt2.value = ef.value;
+            opt2.textContent = ef.name || ef.value;
+            ncEffortSel.appendChild(opt2);
+          }
+          ncEffortSel.value = prevNcEffort;
+        }
       }
 
       function renderPermissions() {
@@ -511,6 +541,12 @@ const String kanbanUiScript = r'''
           rb.textContent = 'rework ' + card.reworkCount + '/' + (card.maxReworks ?? 3);
           badges.appendChild(rb);
         }
+        if (card.assignedReasoningEffort) {
+          const eb = document.createElement('span');
+          eb.className = 'badge';
+          eb.textContent = 'effort: ' + card.assignedReasoningEffort;
+          badges.appendChild(eb);
+        }
         div.appendChild(badges);
 
         return div;
@@ -630,7 +666,8 @@ const String kanbanUiScript = r'''
               api('/api/cards/run', 'POST', {
                 taskId: cid,
                 prompt: card.description || card.title,
-                model: card.assignedModel || undefined
+                model: card.assignedModel || undefined,
+                reasoningEffort: card.assignedReasoningEffort || undefined
               }).then(refresh).catch(err => showToast(err.message, 'error'));
             }
           });
@@ -646,7 +683,8 @@ const String kanbanUiScript = r'''
               taskId: cid,
               prompt: card.description || card.title,
               executionMode: card.executionMode || 'single',
-              model: card.assignedModel || undefined
+              model: card.assignedModel || undefined,
+              reasoningEffort: card.assignedReasoningEffort || undefined
             }).then(refresh).catch(err => showToast(err.message, 'error'));
           });
           actionsEl.appendChild(runBtn);
@@ -1290,6 +1328,11 @@ const String kanbanUiScript = r'''
           .then(refresh).catch(err => showToast(err.message, 'error'));
       });
 
+      document.getElementById('session-reasoning-effort').addEventListener('change', (e) => {
+        api('/api/reasoning_effort', 'POST', { reasoningEffort: e.target.value })
+          .then(refresh).catch(err => showToast(err.message, 'error'));
+      });
+
       document.getElementById('btn-new-card').addEventListener('click', () => {
         document.getElementById('new-card-dialog').showModal();
       });
@@ -1308,6 +1351,7 @@ const String kanbanUiScript = r'''
         const targetWorkspaceDir = document.getElementById('nc-target-workspace').value.trim() || undefined;
         const parentTaskId = document.getElementById('nc-parent').value || undefined;
         const assignedModel = document.getElementById('nc-model').value || undefined;
+        const assignedReasoningEffort = document.getElementById('nc-reasoning-effort').value || undefined;
         const executionMode = document.getElementById('nc-mode').value || 'single';
         const autoStart = document.getElementById('nc-autostart').checked;
 
@@ -1330,6 +1374,7 @@ const String kanbanUiScript = r'''
               targetWorkspaceDir,
               parentTaskId,
               assignedModel,
+              assignedReasoningEffort,
               autoStart,
               budget: Object.keys(budget).length > 0 ? budget : undefined
             });
@@ -1341,6 +1386,7 @@ const String kanbanUiScript = r'''
               executionMode,
               parentTaskId,
               model: assignedModel,
+              reasoningEffort: assignedReasoningEffort,
               autoStart
             });
           }

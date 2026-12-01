@@ -5,6 +5,7 @@ import 'package:args/args.dart';
 import 'package:path/path.dart' as p;
 
 import '../wire/wire_command_splitter.dart';
+import '../wire/wire_reasoning_effort.dart';
 import '../wire/wire_redactor.dart';
 import 'kanban_acp_bridge.dart';
 import 'kanban_server.dart';
@@ -45,6 +46,7 @@ class KanbanCliRunner {
     String? botHome,
     String? defaultModel,
     String? model,
+    String? reasoningEffort,
     String? ollamaUrl,
     int? maxSteps,
     int? maxSyscalls,
@@ -65,6 +67,10 @@ class KanbanCliRunner {
       if (model != null && model.trim().isNotEmpty) ...<String>[
         '--model',
         model.trim(),
+      ],
+      if (reasoningEffort != null && reasoningEffort.trim().isNotEmpty) ...<String>[
+        '--reasoning-effort',
+        reasoningEffort.trim(),
       ],
       if (ollamaUrl != null && ollamaUrl.trim().isNotEmpty) ...<String>[
         '--ollama-url',
@@ -224,6 +230,11 @@ class KanbanCliRunner {
         'model',
         abbr: 'm',
         help: 'Initial model in <provider>/<model> format.',
+      )
+      ..addOption(
+        'reasoning-effort',
+        help:
+            'Explicit startup reasoning effort (default|off|minimal|low|medium|high|xhigh|max).',
       )
       ..addOption(
         'ollama-url',
@@ -387,6 +398,16 @@ class KanbanCliRunner {
     }
 
     final startupModel = parsed.option('model');
+    String? reasoningEffort;
+    final rawReasoningEffort = parsed.option('reasoning-effort');
+    if (rawReasoningEffort != null && rawReasoningEffort.trim().isNotEmpty) {
+      try {
+        reasoningEffort = requireValidWireReasoningEffort(rawReasoningEffort);
+      } on FormatException catch (e) {
+        _err.writeln('Invalid --reasoning-effort: ${e.message}');
+        return 64;
+      }
+    }
     final defaultModel = parsed.option('default-model');
     final ollamaUrl = parsed.option('ollama-url');
     final skillsDirs = parsed
@@ -400,6 +421,7 @@ class KanbanCliRunner {
       botHome: paths.botHome,
       defaultModel: defaultModel,
       model: startupModel,
+      reasoningEffort: reasoningEffort,
       ollamaUrl: ollamaUrl,
       maxSteps: maxSteps,
       maxSyscalls: maxSyscalls,

@@ -42,7 +42,7 @@ Rules:
 $leadStep1Instruction
 Available Stage 2/3 virtual memory, multi-process, merge, and skill syscalls:
 - `sys_mem_pagein`: Reload an evicted Clean Page by `pageId` from Segment 2's Page Directory Summary.
-- `sys_spawn`: Spawn sandboxed Ring 3 child Isolate workers (`explorer` for read-only inspection, `web_researcher` for sterile web research, `workspace_worker` for isolated `jj workspace` parallel editing/testing, `conflict_resolver` for resolving First-Class Conflicts on a merge commit; optional `allowUserApproval: true` opts `workspace_worker` / `conflict_resolver` into user approval requests [default off]; `maxWallTimeMs` default `600000` / max `3600000` ms, `maxSteps` default `32` / max `128`, `heartbeatTimeoutMs` default `300000` / max `600000` ms, paused during `SIGSTOP` and `waitingApproval`).
+- `sys_spawn`: Spawn sandboxed Ring 3 child Isolate workers (`explorer` for read-only inspection, `web_researcher` for sterile web research, `workspace_worker` for isolated `jj workspace` parallel editing/testing, `conflict_resolver` for resolving First-Class Conflicts on a merge commit; optional `allowUserApproval: true` opts `workspace_worker` / `conflict_resolver` into user approval requests [default off]; optional `reasoningEffort` overrides child reasoning intensity [omit to inherit parent turn, `"default"` clears]; `maxWallTimeMs` default `600000` / max `3600000` ms, `maxSteps` default `32` / max `128`, `heartbeatTimeoutMs` default `300000` / max `600000` ms, paused during `SIGSTOP` and `waitingApproval`).
 - `sys_wait`: Wait for spawned child processes and receive their exit summaries and `workingChangeId`s in `children`. Non-destructive on timeout (`timeoutMs` default `120000`, max `600000`): unfinished children continue running and are returned with `timedOut: true` and live `heartbeat` progress snapshots in `running` so you can re-wait with `sys_wait` or intervene with `sys_kill` if stalled/looping.
 - `sys_request_approval`: Pre-validate a target `syscall` and `args` (with optional `reason`) and request user approval to obtain a one-time approval ticket bound to `(pid, syscall, normalizedArgs)`.
 - `sys_jj_merge`: Merge 2+ completed worker `changeIds` into a multi-parent commit (never aborts on First-Class Conflicts; returns `mergeChangeId`, `hasConflicts`, and `conflictedFiles`).
@@ -63,7 +63,7 @@ Multi-process and isolation rules:
 $leadStage2Instruction
 Available Stage 3 team, signal, dirty-swap, MCP, and stacked-task syscalls:
 - `sys_kill`: Send `SIGSTOP`, `SIGCONT` (with optional `constraintMessage`), or `SIGKILL` to a running child process (`pid`).
-- `sys_task_stack`: Manage Stacked Changes task trees (`create`, `list`, `focus`, `edit`, `integrate_worker`, `sync`, `remove`).
+- `sys_task_stack`: Manage Stacked Changes task trees (`create`, `list`, `focus`, `edit`, `integrate_worker`, `sync`, `remove`; optional `reasoningEffort` overrides task reasoning intensity, `"default"` clears).
 - `sys_mcp_list_tools`: List available tools from connected stdio MCP servers.
 - `sys_mcp_call`: Invoke a tool on a connected stdio MCP server (requires Ring 2 user approval).
 - `sys_mem_pagein`: Also restores evicted Dirty Page Turn Groups (`source: "dirty_swap"`) by `pageId` or `summaryPageId`.

@@ -219,6 +219,73 @@ void main() {
       expect(loaded.updatedAtUtc, equals(card.updatedAtUtc));
     });
 
+    test('BoardCardMarkdownCodec round-trips assigned_reasoning_effort, accepts legacy missing key, and rejects invalid values [D-1006]', () {
+      final cardWithEffort = BoardCard(
+        cardId: 'card_effort_1',
+        title: 'Effort Roundtrip',
+        state: BoardCardState.ready,
+        targetWorkspaceDir: 'E:/repo',
+        workspaceName: 'ws-card-card_effort_1',
+        workspaceRoot: 'E:/repo/.agent_os/ws/card_card_effort_1',
+        assignedModel: 'openai/gpt-5.4',
+        assignedReasoningEffort: ReasoningEffort.xhigh,
+        createdAtUtc: '2026-12-01T00:00:00.000Z',
+        updatedAtUtc: '2026-12-01T00:00:00.000Z',
+      );
+
+      final encoded = BoardCardMarkdownCodec.encode(cardWithEffort);
+      expect(encoded, contains('assigned_reasoning_effort: "xhigh"'));
+      final decoded = BoardCardMarkdownCodec.decode(encoded);
+      expect(decoded.assignedReasoningEffort, equals(ReasoningEffort.xhigh));
+
+      // Legacy card.md without assigned_reasoning_effort -> null
+      const legacyMd = '''
+---
+schemaVersion: 1
+cardId: card_legacy_effort
+title: Legacy Effort Card
+state: ready
+targetWorkspaceDir: E:/repo
+workspaceRoot: E:/repo/.agent_os/ws/card_card_legacy_effort
+createdAtUtc: "2026-12-01T00:00:00.000Z"
+updatedAtUtc: "2026-12-01T00:00:00.000Z"
+---
+## Description
+
+Legacy body
+''';
+      final decodedLegacy = BoardCardMarkdownCodec.decode(legacyMd);
+      expect(decodedLegacy.assignedReasoningEffort, isNull);
+
+      // Invalid assigned_reasoning_effort -> FormatException('INVALID_REASONING_EFFORT...')
+      const invalidMd = '''
+---
+schemaVersion: 1
+cardId: card_invalid_effort
+title: Invalid Effort Card
+state: ready
+targetWorkspaceDir: E:/repo
+workspaceRoot: E:/repo/.agent_os/ws/card_card_invalid_effort
+assigned_reasoning_effort: turbo
+createdAtUtc: "2026-12-01T00:00:00.000Z"
+updatedAtUtc: "2026-12-01T00:00:00.000Z"
+---
+## Description
+
+Invalid effort
+''';
+      expect(
+        () => BoardCardMarkdownCodec.decode(invalidMd),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            contains('INVALID_REASONING_EFFORT'),
+          ),
+        ),
+      );
+    });
+
     test('card.md supports heading-only fallback without HTML markers and legacy todo/running aliases', () {
       const handEditedTodo = '''
 ---

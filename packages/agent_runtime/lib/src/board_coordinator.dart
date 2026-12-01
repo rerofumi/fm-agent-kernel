@@ -511,6 +511,7 @@ class BoardCoordinator {
     String? assigneePersonaId,
     String? reviewerPersonaId,
     String? assignedModel,
+    String? assignedReasoningEffort,
     BoardCardState? initialState,
     bool autoStart = false,
     int maxReworks = BoardCard.defaultMaxReworks,
@@ -559,6 +560,15 @@ class BoardCoordinator {
         }
         normalizedModel = parsedModel.value!.canonicalId;
       }
+
+      final parsedEffortRes = ReasoningEffort.parseOptional(
+        assignedReasoningEffort,
+        fieldName: 'assignedReasoningEffort',
+      );
+      if (!parsedEffortRes.ok) {
+        return SyscallResult<BoardCard>.failure(parsedEffortRes.error!);
+      }
+      final normalizedEffort = parsedEffortRes.value!.effort;
 
       final cleanAssignee = _normalizeOptional(assigneePersonaId);
       final cleanReviewer = _normalizeOptional(reviewerPersonaId);
@@ -690,6 +700,7 @@ class BoardCoordinator {
         assigneePersonaId: cleanAssignee,
         reviewerPersonaId: cleanReviewer,
         assignedModel: normalizedModel,
+        assignedReasoningEffort: normalizedEffort,
         maxReworks: maxReworks,
         maxReplans: maxReplans,
         budget: budget,
@@ -1793,6 +1804,7 @@ class BoardCoordinator {
           hasConflicts: node.hasConflicts,
           conflictedFiles: List<String>.from(node.conflictedFiles),
           assignedModel: node.assignedModel,
+          assignedReasoningEffort: node.assignedReasoningEffort,
           implementedByPersonaIds: shouldRecordBotImplementer
               ? <String>[cleanActor]
               : const <String>[],
@@ -1824,6 +1836,7 @@ class BoardCoordinator {
       existing.workingChangeId = node.workingChangeId;
       existing.commitId = node.commitId;
       existing.assignedModel = node.assignedModel;
+      existing.assignedReasoningEffort = node.assignedReasoningEffort;
       existing.hasConflicts = node.hasConflicts;
       existing.conflictedFiles = List<String>.from(node.conflictedFiles);
       existing.lastSyncedOpId = node.lastSyncedOpId;
@@ -2081,6 +2094,8 @@ class BoardCoordinator {
       userInput: prompt,
       explicitPriority: ExecutionPriority.normal,
       modelOverride: card.assignedModel,
+      reasoningEffortOverride: card.assignedReasoningEffort?.wireValue,
+      hasReasoningEffortOverride: card.assignedReasoningEffort != null,
     );
 
     await _finalizeImplementationOutcome(
@@ -2164,6 +2179,9 @@ class BoardCoordinator {
             contextId: target.contextId,
             answerText: answerText,
             selectedOption: selectedOption,
+            modelOverride: card.assignedModel,
+            reasoningEffortOverride: card.assignedReasoningEffort?.wireValue,
+            hasReasoningEffortOverride: card.assignedReasoningEffort != null,
             explicitPriority: ExecutionPriority.normal,
           );
           if (!res.ok) {
@@ -2200,6 +2218,8 @@ class BoardCoordinator {
         userInput: buf.toString(),
         explicitPriority: ExecutionPriority.normal,
         modelOverride: card.assignedModel,
+        reasoningEffortOverride: card.assignedReasoningEffort?.wireValue,
+        hasReasoningEffortOverride: card.assignedReasoningEffort != null,
       );
     }
 
@@ -2501,6 +2521,8 @@ class BoardCoordinator {
       userInput: prompt,
       explicitPriority: ExecutionPriority.normal,
       modelOverride: card.assignedModel,
+      reasoningEffortOverride: card.assignedReasoningEffort?.wireValue,
+      hasReasoningEffortOverride: card.assignedReasoningEffort != null,
     );
 
     final finalCard = _cards[card.cardId];
@@ -3353,6 +3375,8 @@ class BoardExecutionRunner {
     required String userInput,
     ExecutionPriority? explicitPriority,
     String? modelOverride,
+    String? reasoningEffortOverride,
+    bool hasReasoningEffortOverride = false,
     String? dynamicContextSummary,
     CancellationToken? cancelToken,
     bool transitionToNeedsInputOnQuotaExceeded = true,
@@ -3372,6 +3396,8 @@ class BoardExecutionRunner {
           explicitPriority: explicitPriority ?? ExecutionPriority.normal,
           hasBoundTask: true,
           modelOverride: modelOverride,
+          reasoningEffortOverride: reasoningEffortOverride,
+          hasReasoningEffortOverride: hasReasoningEffortOverride,
           dynamicContextSummary: dynamicContextSummary,
           cancelToken: cancelToken,
         );

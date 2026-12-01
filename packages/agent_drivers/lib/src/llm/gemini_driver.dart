@@ -7,6 +7,7 @@ import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 
 import 'llm_env_loader.dart';
+import 'reasoning_effort_mapper.dart';
 
 class _GeminiCachedContentEntry {
   _GeminiCachedContentEntry({
@@ -433,11 +434,21 @@ class GeminiDriver implements LlmDriver {
       }
     }
 
-    if (request.temperature != null || request.maxTokens != null) {
-      body['generationConfig'] = <String, dynamic>{
-        if (request.temperature != null) 'temperature': request.temperature,
-        if (request.maxTokens != null) 'maxOutputTokens': request.maxTokens,
-      };
+    final effortResolution = ReasoningEffortMapper.resolveGemini(
+      request.model.modelName,
+      request.reasoningEffort,
+    );
+
+    final generationConfig = <String, dynamic>{
+      if (request.temperature != null) 'temperature': request.temperature,
+      if (request.maxTokens != null) 'maxOutputTokens': request.maxTokens,
+      if (effortResolution.action == ReasoningEffortWireAction.sendEffort)
+        'thinkingConfig': <String, dynamic>{
+          'thinkingLevel': effortResolution.wireValue,
+        },
+    };
+    if (generationConfig.isNotEmpty) {
+      body['generationConfig'] = generationConfig;
     }
 
     return body;

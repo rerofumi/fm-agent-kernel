@@ -438,12 +438,17 @@ class RetrospectiveRunner implements RetrospectiveJobExecutor {
         startupFallbackModel: startupFallbackModel,
         modelValidator: modelPolicy?.validateModel,
       );
+      final reasoningEffortResolver = ReasoningEffortResolver(
+        personaPreferredReasoningEffort:
+            personaBundle.manifest?.preferredReasoningEffort?.wireValue,
+      );
 
       final leadAgent = LeadAgent(
         pcb: pcb,
         syscallGate: syscallGate,
         capHandle: capHandle,
         modelResolver: modelResolver,
+        reasoningEffortResolver: reasoningEffortResolver,
         maxStepsPerTurn: maxStepsPerTurn,
       );
 

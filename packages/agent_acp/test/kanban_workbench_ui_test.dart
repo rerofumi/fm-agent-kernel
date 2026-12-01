@@ -127,6 +127,21 @@ void main() {
             case 'session/new':
               return <String, dynamic>{
                 'sessionId': 'sess_ui_1',
+                'configOptions': <Map<String, dynamic>>[
+                  <String, dynamic>{
+                    'id': 'reasoning_effort',
+                    'category': 'thought_level',
+                    'currentValue': 'default',
+                    'options': <Map<String, dynamic>>[
+                      <String, dynamic>{
+                        'value': 'default',
+                        'name': 'Default (Persona: high)',
+                      },
+                      <String, dynamic>{'value': 'off', 'name': 'Off (Disable Thinking)'},
+                      <String, dynamic>{'value': 'high', 'name': 'High'},
+                    ],
+                  },
+                ],
                 '_meta': <String, dynamic>{'fm_agent_os/runPhase': 'bootstrap'},
               };
             case '_fm_agent_os/processes':
@@ -182,6 +197,7 @@ void main() {
                     'title': 'Card $xssScript',
                     'description': 'Desc $xssImg',
                     'acceptanceCriteria': 'AC $xssSvg',
+                    'assignedReasoningEffort': 'high',
                     'state': 'needs_input',
                     'implementedByPersonaIds': <String>['implementer'],
                     'reworkCount': 2,
@@ -317,6 +333,8 @@ void main() {
 
       // Pane 2: Kanban Task Board & Governance
       for (final anchor in const <String>[
+        'id="session-reasoning-effort"',
+        'id="nc-reasoning-effort"',
         'id="pane-kanban-board"',
         'id="kanban-lanes"',
         'data-lane="backlog"',
@@ -366,6 +384,19 @@ void main() {
       expect(html, isNot(contains(xssScript)));
       expect(html, isNot(contains(xssImg)));
       expect(html, isNot(contains(xssSvg)));
+
+      // Reasoning effort UI bindings ([D-1012])
+      expect(kanbanUiScript, contains("api('/api/reasoning_effort', 'POST'"));
+      expect(kanbanUiScript, contains("s.currentReasoningEffort || 'default'"));
+      expect(kanbanUiScript, contains("document.getElementById('nc-reasoning-effort')"));
+      expect(kanbanUiScript, contains("'effort: ' + card.assignedReasoningEffort"));
+      // Both [Start Card]/[Resume Card] and [Run] Mode A buttons propagate card.assignedReasoningEffort
+      expect(
+        RegExp(r'reasoningEffort:\s*card\.assignedReasoningEffort\s*\|\|\s*undefined')
+            .allMatches(kanbanUiScript)
+            .length,
+        greaterThanOrEqualTo(2),
+      );
     });
 
     test('API JSON responses carry malicious strings as safe application/json with nosniff',
@@ -392,8 +423,15 @@ void main() {
       final stateJson =
           jsonDecode(await utf8.decoder.bind(stateResp).join()) as Map<String, dynamic>;
       expect(stateJson['needsBootstrap'], isTrue);
+      final sessionJson = stateJson['session'] as Map<String, dynamic>;
+      expect(sessionJson['currentReasoningEffort'], equals('default'));
+      final availEfforts = (sessionJson['availableReasoningEfforts'] as List)
+          .cast<Map<String, dynamic>>();
+      expect(availEfforts.first['value'], equals('default'));
+      expect(availEfforts.first['name'], equals('Default (Persona: high)'));
       final card = (stateJson['cards'] as List).first as Map<String, dynamic>;
       expect(card['title'], equals('Card $xssScript'));
+      expect(card['assignedReasoningEffort'], equals('high'));
       expect((card['pendingInput'] as Map)['question'], equals('Choose safely $xssScript'));
 
       final inspectResp = await call('GET', '/api/personas/inspect?personaId=default');

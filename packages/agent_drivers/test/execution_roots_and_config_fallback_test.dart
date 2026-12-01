@@ -327,6 +327,79 @@ Soul body here.
       expect(badFm.ok, isFalse);
       expect(badFm.error!.reason, equals('INVALID_PERSONA_MANIFEST'));
     });
+
+    test('extracts preferredReasoningEffort (camelCase/snake_case) first-win, supports explicit "default" suppression, and fails closed on invalid values [D-1006]', () async {
+      final botHome = Directory(p.join(tempRoot.path, 'bot_effort'))..createSync();
+      await _runJj(botHome.path, <String>['git', 'init', '--colocate']);
+      final roots = ExecutionRootsResolver.resolve(agentHomeDir: botHome.path).value!;
+
+      // 1. profile.yaml (snake_case) beats AGENTS.md and SOUL.md
+      File(p.join(botHome.path, 'profile.yaml')).writeAsStringSync(
+        'preferred_reasoning_effort: high\n',
+      );
+      File(p.join(botHome.path, 'AGENTS.md')).writeAsStringSync(
+        '---\npreferredReasoningEffort: low\n---\nRole\n',
+      );
+      File(p.join(botHome.path, 'SOUL.md')).writeAsStringSync(
+        '---\npreferred_reasoning_effort: minimal\n---\nSoul\n',
+      );
+
+      final res1 = const PersonaContextLoader().load(roots);
+      expect(res1.ok, isTrue, reason: '${res1.error}');
+      expect(
+        res1.value!.manifest!.preferredReasoningEffort,
+        equals(ReasoningEffort.high),
+      );
+      expect(
+        res1.value!.manifest!.fieldSources['preferredReasoningEffort'],
+        equals('profile.yaml'),
+      );
+
+      // 2. Explicit "default" in profile.yaml suppresses fallback to AGENTS.md / SOUL.md
+      File(p.join(botHome.path, 'profile.yaml')).writeAsStringSync(
+        'preferredReasoningEffort: default\n',
+      );
+      final res2 = const PersonaContextLoader().load(roots);
+      expect(res2.ok, isTrue, reason: '${res2.error}');
+      expect(res2.value!.manifest!.preferredReasoningEffort, isNull);
+      expect(
+        res2.value!.manifest!.fieldSources.containsKey('preferredReasoningEffort'),
+        isFalse,
+      );
+
+      // 3. Fallback to AGENTS.md when profile.yaml omits preferredReasoningEffort
+      File(p.join(botHome.path, 'profile.yaml')).writeAsStringSync(
+        'displayName: FallbackTest\n',
+      );
+      final res3 = const PersonaContextLoader().load(roots);
+      expect(res3.ok, isTrue, reason: '${res3.error}');
+      expect(
+        res3.value!.manifest!.preferredReasoningEffort,
+        equals(ReasoningEffort.low),
+      );
+      expect(
+        res3.value!.manifest!.fieldSources['preferredReasoningEffort'],
+        equals('AGENTS.md'),
+      );
+
+      // 4. Fail-Closed on invalid value in lower source (SOUL.md) even if profile.yaml is valid
+      File(p.join(botHome.path, 'SOUL.md')).writeAsStringSync(
+        '---\npreferred_reasoning_effort: turbo\n---\nSoul\n',
+      );
+      final resBadToken = const PersonaContextLoader().load(roots);
+      expect(resBadToken.ok, isFalse);
+      expect(resBadToken.error!.code, equals(SyscallErrorCode.einval));
+      expect(resBadToken.error!.reason, equals('INVALID_PERSONA_MANIFEST'));
+
+      // 5. Fail-Closed on non-string YAML type
+      File(p.join(botHome.path, 'SOUL.md')).writeAsStringSync(
+        '---\npreferredReasoningEffort: 99\n---\nSoul\n',
+      );
+      final resBadType = const PersonaContextLoader().load(roots);
+      expect(resBadType.ok, isFalse);
+      expect(resBadType.error!.code, equals(SyscallErrorCode.einval));
+      expect(resBadType.error!.reason, equals('INVALID_PERSONA_MANIFEST'));
+    });
   });
 
   group('Two-layer config fallback & exec_policy isolation ([D-803], [D-816])', () {

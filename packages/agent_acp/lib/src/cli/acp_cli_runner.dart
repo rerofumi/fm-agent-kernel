@@ -126,17 +126,21 @@ class AcpCliRunner {
     Stream<List<int>>? stdinStream,
     bool? useAnsiColor,
     bool? stdinHasTerminal,
+    DaemonLaunchSpec? Function(DaemonLaunchSpec resolved)? daemonLaunchOverride,
   })  : _out = out ?? stdout,
         _err = err ?? stderr,
         _stdinStream = stdinStream,
         _useAnsiColor = useAnsiColor ?? _safeStdoutSupportsAnsi(),
-        _stdinHasTerminal = stdinHasTerminal ?? _safeStdinHasTerminal();
+        _stdinHasTerminal = stdinHasTerminal ?? _safeStdinHasTerminal(),
+        _daemonLaunchOverride = daemonLaunchOverride;
 
   final StringSink _out;
   final StringSink _err;
   final Stream<List<int>>? _stdinStream;
   final bool _useAnsiColor;
   final bool _stdinHasTerminal;
+  final DaemonLaunchSpec? Function(DaemonLaunchSpec resolved)?
+      _daemonLaunchOverride;
 
   static bool _safeStdoutSupportsAnsi() {
     try {
@@ -159,6 +163,7 @@ class AcpCliRunner {
     String? explicitDaemonPath,
     String? model,
     String? defaultModel,
+    String? reasoningEffort,
     String? botHome,
     String? ollamaUrl,
     int? maxSteps,
@@ -176,6 +181,11 @@ class AcpCliRunner {
         '--default-model',
         defaultModel.trim(),
       ],
+      if (reasoningEffort != null && reasoningEffort.trim().isNotEmpty)
+        ...<String>[
+          '--reasoning-effort',
+          reasoningEffort.trim(),
+        ],
       if (botHome != null && botHome.trim().isNotEmpty) ...<String>[
         '--bot-home',
         botHome.trim(),
@@ -259,6 +269,11 @@ class AcpCliRunner {
         'default-model',
         help:
             'Fallback default model in <provider>/<model> format when persona/CLI model is omitted.',
+      )
+      ..addOption(
+        'reasoning-effort',
+        help:
+            'Initial reasoning effort (default|off|minimal|low|medium|high|xhigh|max).',
       )
       ..addOption(
         'bot-home',
@@ -350,7 +365,7 @@ class AcpCliRunner {
         return _runContextInspectSubcommand(args.sublist(2));
       }
       _err.writeln(
-        'Usage: acp_cli_client context inspect [--cwd <dir>] [--bot-home <dir>] [--persona <id>] [--model <id>] [--json]',
+        'Usage: acp_cli_client context inspect [--cwd <dir>] [--bot-home <dir>] [--persona <id>] [--model <id>] [--reasoning-effort <level>] [--json]',
       );
       return 64;
     }
@@ -368,7 +383,7 @@ class AcpCliRunner {
     if (parsed.flag('help')) {
       _out.writeln('FM Agent OS — ACP v1 CLI Client (acp_cli_client)');
       _out.writeln(
-        'Subcommands:\n  context inspect [--cwd <dir>] [--bot-home <dir>] [--persona <id>] [--model <id>] [--json]\n',
+        'Subcommands:\n  context inspect [--cwd <dir>] [--bot-home <dir>] [--persona <id>] [--model <id>] [--reasoning-effort <level>] [--json]\n',
       );
       _out.writeln(parser.usage);
       return 0;
@@ -419,6 +434,24 @@ class AcpCliRunner {
         );
         return 64;
       }
+    }
+
+    String? startupReasoningEffort;
+    final rawReasoningEffort = parsed.option('reasoning-effort');
+    if (rawReasoningEffort != null && rawReasoningEffort.trim().isNotEmpty) {
+      final check = ReasoningEffort.parseOptional(
+        rawReasoningEffort,
+        fieldName: '--reasoning-effort',
+      );
+      if (!check.ok) {
+        _err.writeln(
+          'Invalid --reasoning-effort "$rawReasoningEffort": ${check.error!.message}',
+        );
+        return 64;
+      }
+      startupReasoningEffort = check.value!.isExplicitDefault
+          ? ReasoningEffort.defaultToken
+          : check.value!.effort?.wireValue;
     }
 
     final maxSteps = int.tryParse(parsed.option('max-steps') ?? '64');
@@ -508,10 +541,11 @@ class AcpCliRunner {
         .where((s) => s.isNotEmpty)
         .toList(growable: false);
 
-    final launchSpec = resolveDaemonLaunch(
+    final resolvedLaunchSpec = resolveDaemonLaunch(
       explicitDaemonPath: parsed.option('daemon'),
       model: startupModel,
       defaultModel: defaultModel,
+      reasoningEffort: startupReasoningEffort,
       botHome: botHome,
       ollamaUrl: ollamaUrl,
       maxSteps: maxSteps,
@@ -520,6 +554,10 @@ class AcpCliRunner {
       maxContextTokens: maxContextTokens,
       mcpServerArgs: mcpServerArgs,
     );
+    final launchSpec = resolvedLaunchSpec == null
+        ? null
+        : (_daemonLaunchOverride?.call(resolvedLaunchSpec) ??
+            resolvedLaunchSpec);
     if (launchSpec == null) {
       _err.writeln(
         'Could not locate agent_os_daemon executable. Pass --daemon <path>.',
@@ -785,6 +823,7 @@ class AcpCliRunner {
     _out.writeln('Workspace  : $cwd');
     _out.writeln('Session ID : ${state.sessionId ?? '(none)'}');
     _out.writeln('Model      : ${state.currentModel ?? '(default)'}');
+    _out.writeln('Effort     : ${state.formatEffortBannerSummary()}');
     _out.writeln(
       'jj Head    : change=${state.jjChangeId ?? '(none)'} op=${state.jjOpId ?? '(none)'} tx=${state.txState ?? 'readOnly'}',
     );
@@ -804,10 +843,11 @@ class AcpCliRunner {
 
     if (trimmed == '/help') {
       _out.writeln(
-        'Commands: /model [<provider>/<model>] | /models | /rollback [opId] | '
-        '/status | /context [--json] | /reload | /skills | /growth | /reflect [--no-wait] | '
-        '/answer <text> | /cancel | /pause | /resume [msg] | /kill [pid] | /ps | '
-        '/stack list|create|edit|sync | /diff [revOrTaskId] | /permission <policy> | /quit',
+        'Commands: /model [<provider>/<model>] | /models | /effort [<level|default>] | '
+        '/rollback [opId] | /status | /context [--json] | /reload | /skills | /growth | '
+        '/reflect [--no-wait] | /answer <text> | /cancel | /pause | /resume [msg] | '
+        '/kill [pid] | /ps | /stack list|create|edit|sync | /diff [revOrTaskId] | '
+        '/permission <policy> | /quit',
       );
       return const _LineAction();
     }
@@ -839,6 +879,86 @@ class AcpCliRunner {
         return const _LineAction();
       } on JsonRpcException catch (e) {
         _out.writeln('[Model Error] (${e.code}) ${e.message}');
+        return const _LineAction(failed: true);
+      }
+    }
+
+    if (trimmed == '/effort' ||
+        trimmed == '/reasoning' ||
+        trimmed.startsWith('/effort ') ||
+        trimmed.startsWith('/reasoning ')) {
+      final prefix = trimmed.startsWith('/reasoning') ? '/reasoning' : '/effort';
+      final arg = trimmed.length > prefix.length
+          ? trimmed.substring(prefix.length).trim()
+          : '';
+      if (arg.isEmpty) {
+        String? effectiveEffort;
+        String? effectiveLayer;
+        var hasStatus = false;
+        if (state.sessionId != null) {
+          try {
+            final statusRaw = await peer.sendRequest(
+              '_fm_agent_os/status',
+              <String, dynamic>{'sessionId': state.sessionId},
+            );
+            final statusMap = _asStringMap(statusRaw);
+            effectiveEffort = statusMap['reasoningEffort'] as String?;
+            effectiveLayer = statusMap['reasoningEffortLayer'] as String?;
+            final sel = statusMap['selectedReasoningEffort'] as String?;
+            if (sel != null && sel.isNotEmpty) {
+              state.currentReasoningEffort = sel;
+            }
+            hasStatus = true;
+          } on JsonRpcException {
+            hasStatus = false;
+          }
+        }
+        if (hasStatus) {
+          final effDisplay = effectiveEffort ?? ReasoningEffort.defaultToken;
+          final layerDisplay = effectiveLayer ?? 'unspecified';
+          _out.writeln(
+            'Selected reasoning effort: ${state.currentReasoningEffort} '
+            '| Effective: $effDisplay ($layerDisplay)',
+          );
+        } else {
+          final defaultLabel = state.defaultEffortLabel;
+          final suffix = defaultLabel != null ? ' ($defaultLabel)' : '';
+          _out.writeln(
+            'Selected reasoning effort: ${state.currentReasoningEffort}$suffix',
+          );
+        }
+        _out.writeln('Available reasoning efforts:');
+        for (final opt in state.reasoningEffortOptions) {
+          final marker = opt['value'] == state.currentReasoningEffort ? '*' : ' ';
+          _out.writeln('  $marker ${opt['value']} (${opt['name']})');
+        }
+        return const _LineAction();
+      }
+
+      try {
+        final raw = await peer.sendRequest(
+          'session/set_config_option',
+          <String, dynamic>{
+            'sessionId': state.sessionId,
+            'configId': 'reasoning_effort',
+            'value': arg,
+          },
+        );
+        final map = _asStringMap(raw);
+        state.updateConfigOptions(map['configOptions']);
+        if (state.currentReasoningEffort == ReasoningEffort.defaultToken) {
+          final label = state.defaultEffortLabel ?? 'Default (Provider)';
+          _out.writeln(
+            '[Reasoning Effort] Switched to ${state.currentReasoningEffort} ($label)',
+          );
+        } else {
+          _out.writeln(
+            '[Reasoning Effort] Switched to ${state.currentReasoningEffort}',
+          );
+        }
+        return const _LineAction();
+      } on JsonRpcException catch (e) {
+        _out.writeln('[Reasoning Effort Error] (${e.code}) ${e.message}');
         return const _LineAction(failed: true);
       }
     }
@@ -903,9 +1023,17 @@ class AcpCliRunner {
         state.txState = map['txState'] as String?;
         state.totalTokensUsed =
             (map['totalTokensUsed'] as num?)?.toInt() ?? state.totalTokensUsed;
+        final selEffort = (map['selectedReasoningEffort'] as String?) ??
+            state.currentReasoningEffort;
+        state.currentReasoningEffort = selEffort;
+        final effEffort =
+            (map['reasoningEffort'] as String?) ?? ReasoningEffort.defaultToken;
+        final effLayer =
+            (map['reasoningEffortLayer'] as String?) ?? 'unspecified';
         _out.writeln(
           '[Status] session=${map['sessionId']} '
           'model=${map['model']} '
+          'effort=$selEffort(effective=$effEffort, layer=$effLayer) '
           'jjChange=${map['jjChangeId'] ?? '(none)'} '
           'jjOp=${map['jjOpId'] ?? '(none)'} '
           'tx=${map['txState']} '
@@ -917,6 +1045,7 @@ class AcpCliRunner {
         _out.writeln(
           '[Status] session=${state.sessionId} '
           'model=${state.currentModel} '
+          'effort=${state.currentReasoningEffort} '
           'jjChange=${state.jjChangeId ?? '(none)'} '
           'jjOp=${state.jjOpId ?? '(none)'} '
           'tx=${state.txState ?? 'unknown'} '
@@ -1054,9 +1183,12 @@ class AcpCliRunner {
       final hbSuffix = hb is Map
           ? ' step=${hb['currentStep']}/${hb['maxSteps']} idle=${hb['idleMs']}ms'
           : '';
+      final effortSuffix = pItem['reasoningEffort'] != null
+          ? ' effort=${pItem['reasoningEffort']}'
+          : '';
       _out.writeln(
         '  pid=${pItem['pid']} profile=${pItem['profile']} '
-        'state=${pItem['state']} model=${pItem['model']} '
+        'state=${pItem['state']} model=${pItem['model']}$effortSuffix '
         'ws=${pItem['workspaceName'] ?? '(none)'} '
         'change=${pItem['workingChangeId'] ?? '(none)'}$hbSuffix',
       );
@@ -1226,19 +1358,23 @@ class AcpCliRunner {
         case 'create':
           if (tokens.length < 2) {
             _out.writeln(
-              '[Stack Error] Usage: /stack create <taskId> [--parent <parentId>] [--model <m>] <title>',
+              '[Stack Error] Usage: /stack create <taskId> [--parent <parentId>] [--model <m>] [--reasoning-effort <level>] <title>',
             );
             return const _LineAction(failed: true);
           }
           final taskId = tokens[1];
           String? parentId;
           String? model;
+          String? reasoningEffort;
           final titleParts = <String>[];
           for (var i = 2; i < tokens.length; i++) {
             if (tokens[i] == '--parent' && i + 1 < tokens.length) {
               parentId = tokens[++i];
             } else if (tokens[i] == '--model' && i + 1 < tokens.length) {
               model = tokens[++i];
+            } else if (tokens[i] == '--reasoning-effort' &&
+                i + 1 < tokens.length) {
+              reasoningEffort = tokens[++i];
             } else {
               titleParts.add(tokens[i]);
             }
@@ -1252,6 +1388,7 @@ class AcpCliRunner {
               'title': title,
               'parentTaskId': ?parentId,
               'model': ?model,
+              'reasoningEffort': ?reasoningEffort,
             },
           );
           final map = _asStringMap(raw);
@@ -1371,6 +1508,11 @@ class AcpCliRunner {
         'default-model',
         help: 'Fallback default model in <provider>/<model> format.',
       )
+      ..addOption(
+        'reasoning-effort',
+        help:
+            'Explicit CLI reasoning effort (default|off|minimal|low|medium|high|xhigh|max).',
+      )
       ..addMultiOption(
         'skills-dir',
         splitCommas: false,
@@ -1399,7 +1541,7 @@ class AcpCliRunner {
 
     if (parsed.flag('help')) {
       _out.writeln(
-        'Usage: acp_cli_client context inspect [--cwd <dir>] [--bot-home <dir>] [--persona <id>] [--model <id>] [--json]',
+        'Usage: acp_cli_client context inspect [--cwd <dir>] [--bot-home <dir>] [--persona <id>] [--model <id>] [--reasoning-effort <level>] [--json]',
       );
       _out.writeln(parser.usage);
       return 0;
@@ -1410,6 +1552,21 @@ class AcpCliRunner {
     final rawPersona = parsed.option('persona');
     final rawModel = parsed.option('model');
     final rawDefaultModel = parsed.option('default-model');
+    final rawReasoningEffort = parsed.option('reasoning-effort');
+    String? cliExplicitReasoningEffort;
+    if (rawReasoningEffort != null && rawReasoningEffort.trim().isNotEmpty) {
+      final check = ReasoningEffort.parseOptional(
+        rawReasoningEffort,
+        fieldName: '--reasoning-effort',
+      );
+      if (!check.ok) {
+        _err.writeln(
+          'Invalid --reasoning-effort "$rawReasoningEffort": ${check.error!.message}',
+        );
+        return 64;
+      }
+      cliExplicitReasoningEffort = check.value!.effort?.wireValue;
+    }
     final skillsDirs = parsed
         .multiOption('skills-dir')
         .map((s) => s.trim())
@@ -1435,6 +1592,7 @@ class AcpCliRunner {
           (rawDefaultModel != null && rawDefaultModel.trim().isNotEmpty)
               ? rawDefaultModel.trim()
               : null,
+      cliExplicitReasoningEffort: cliExplicitReasoningEffort,
       skillsDirs: skillsDirs,
       skillsDirEnv: Platform.environment['AGENT_OS_SKILLS_DIR'],
     );
@@ -1708,6 +1866,8 @@ class _CliSessionState {
   String? sessionId;
   String? currentModel;
   List<Map<String, dynamic>> modelOptions = <Map<String, dynamic>>[];
+  String currentReasoningEffort = ReasoningEffort.defaultToken;
+  List<Map<String, dynamic>> reasoningEffortOptions = <Map<String, dynamic>>[];
   String? jjChangeId;
   String? jjOpId;
   String? txState;
@@ -1782,6 +1942,26 @@ class _CliSessionState {
     }
   }
 
+  String? get defaultEffortLabel {
+    for (final opt in reasoningEffortOptions) {
+      if (opt['value'] == ReasoningEffort.defaultToken) {
+        final name = opt['name'];
+        if (name is String && name.trim().isNotEmpty) {
+          return name.trim();
+        }
+      }
+    }
+    return null;
+  }
+
+  String formatEffortBannerSummary() {
+    if (currentReasoningEffort == ReasoningEffort.defaultToken) {
+      final label = defaultEffortLabel;
+      return label != null ? 'default ($label)' : 'default';
+    }
+    return currentReasoningEffort;
+  }
+
   void updateConfigOptions(Object? rawOptions) {
     if (rawOptions is! List) {
       return;
@@ -1796,6 +1976,18 @@ class _CliSessionState {
         final rawList = opt['options'];
         if (rawList is List) {
           modelOptions = rawList
+              .whereType<Map<dynamic, dynamic>>()
+              .map((m) => Map<String, dynamic>.from(m))
+              .toList(growable: false);
+        }
+      } else if (opt['id'] == 'reasoning_effort') {
+        final val = opt['currentValue'] as String?;
+        if (val != null && val.trim().isNotEmpty) {
+          currentReasoningEffort = val.trim();
+        }
+        final rawList = opt['options'];
+        if (rawList is List) {
+          reasoningEffortOptions = rawList
               .whereType<Map<dynamic, dynamic>>()
               .map((m) => Map<String, dynamic>.from(m))
               .toList(growable: false);

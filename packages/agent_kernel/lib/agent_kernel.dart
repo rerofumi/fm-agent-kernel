@@ -20,6 +20,7 @@ export 'src/pcb.dart';
 export 'src/persona_manifest.dart';
 export 'src/process_profile.dart';
 export 'src/quota.dart';
+export 'src/reasoning_effort.dart';
 export 'src/session_key.dart';
 export 'src/skill_registry.dart';
 export 'src/stacked_task.dart';

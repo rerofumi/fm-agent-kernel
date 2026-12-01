@@ -1,5 +1,6 @@
 import 'capability.dart';
 import 'pcb.dart';
+import 'reasoning_effort.dart';
 import 'supervision.dart';
 
 /// Sandboxed Ring 3 child process profiles ([D-211], [D-306]).
@@ -112,13 +113,15 @@ enum ProcessProfileId {
   }
 }
 
-/// Validated specification for spawning a Ring 3 child process via `sys_spawn` ([D-211], [D-307], [D-315], [D-502]).
+/// Validated specification for spawning a Ring 3 child process via `sys_spawn` ([D-211], [D-307], [D-315], [D-502], [D-1003]).
 class SpawnSpec {
   SpawnSpec({
     required this.profile,
     required this.taskPrompt,
     this.name,
     this.model,
+    this.reasoningEffort,
+    this.reasoningEffortExplicitDefault = false,
     List<String>? allowedSubpaths,
     this.maxTotalTokens,
     this.maxCostMicroUsd,
@@ -130,7 +133,8 @@ class SpawnSpec {
     this.baseChangeId,
     this.logicalTaskId,
     this.supervision,
-  })  : assert(maxWallTimeMs > 0 && maxWallTimeMs <= maxAllowedWallTimeMs),
+  })  : assert(!(reasoningEffortExplicitDefault && reasoningEffort != null)),
+        assert(maxWallTimeMs > 0 && maxWallTimeMs <= maxAllowedWallTimeMs),
         assert(maxSteps > 0 && maxSteps <= maxAllowedSteps),
         assert(
           heartbeatTimeoutMs > 0 &&
@@ -154,6 +158,8 @@ class SpawnSpec {
   final String taskPrompt;
   final String? name;
   final String? model;
+  final ReasoningEffort? reasoningEffort;
+  final bool reasoningEffortExplicitDefault;
   final List<String>? allowedSubpaths;
   final int? maxTotalTokens;
   final int? maxCostMicroUsd;
@@ -166,12 +172,21 @@ class SpawnSpec {
   final String? logicalTaskId;
   final SupervisionPolicy? supervision;
 
+  /// Whether this spawn explicitly specified a reasoning effort value or `"default"`
+  /// (as opposed to omitting it and inheriting from the parent turn).
+  bool get hasExplicitReasoningEffort =>
+      reasoningEffort != null || reasoningEffortExplicitDefault;
+
   Map<String, dynamic> toJson() {
     return <String, dynamic>{
       'profile': profile.wireValue,
       'taskPrompt': taskPrompt,
       if (name != null) 'name': name,
       if (model != null) 'model': model,
+      if (reasoningEffort != null)
+        'reasoningEffort': reasoningEffort!.wireValue
+      else if (reasoningEffortExplicitDefault)
+        'reasoningEffort': ReasoningEffort.defaultToken,
       if (allowedSubpaths != null) 'allowedSubpaths': allowedSubpaths,
       if (maxTotalTokens != null) 'maxTotalTokens': maxTotalTokens,
       if (maxCostMicroUsd != null) 'maxCostMicroUsd': maxCostMicroUsd,
@@ -234,7 +249,7 @@ class ChildHeartbeatSnapshot {
       };
 }
 
-/// Non-destructive progress snapshot for an active or retrying child returned in `sys_wait.running` ([D-504]).
+/// Non-destructive progress snapshot for an active or retrying child returned in `sys_wait.running` ([D-504], [D-1003]).
 class ChildRunningSnapshot {
   const ChildRunningSnapshot({
     required this.pid,
@@ -243,6 +258,7 @@ class ChildRunningSnapshot {
     required this.profile,
     required this.state,
     required this.model,
+    this.reasoningEffort,
     required this.attemptIndex,
     required this.maxWallTimeMs,
     this.workspaceName,
@@ -259,6 +275,7 @@ class ChildRunningSnapshot {
   final ProcessProfileId profile;
   final String state;
   final String model;
+  final String? reasoningEffort;
   final int attemptIndex;
   final int maxWallTimeMs;
   final String? workspaceName;
@@ -275,6 +292,7 @@ class ChildRunningSnapshot {
         'profile': profile.wireValue,
         'state': state,
         'model': model,
+        if (reasoningEffort != null) 'reasoningEffort': reasoningEffort,
         'attemptIndex': attemptIndex,
         'maxWallTimeMs': maxWallTimeMs,
         'workspaceName': workspaceName,

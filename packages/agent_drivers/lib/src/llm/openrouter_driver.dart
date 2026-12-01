@@ -4,6 +4,7 @@ import 'package:agent_kernel/agent_kernel.dart';
 
 import 'gateway_cache_policy.dart';
 import 'open_ai_compat_driver.dart';
+import 'reasoning_effort_mapper.dart';
 
 /// OpenRouter `/api/v1/chat/completions` SSE streaming driver ([D-009], [D-403], [D-602]).
 ///
@@ -118,6 +119,25 @@ class OpenRouterDriver extends OpenAiCompatDriver {
       }
     }
     return encoded;
+  }
+
+  /// Emits OpenRouter `reasoning: {"effort": ...}` with zero-HTTP subfamily nearest-shift ([D-1005] §5.2).
+  ///
+  /// Never emits top-level `reasoning_effort` or Gemini `thinkingBudget` (`B-01`, `B-02`, `B-03`).
+  @override
+  void applyReasoningEffort(
+    Map<String, dynamic> body,
+    LlmChatRequest request,
+  ) {
+    final resolution = ReasoningEffortMapper.resolveOpenRouter(
+      request.model.modelName,
+      request.reasoningEffort,
+    );
+    if (resolution.action == ReasoningEffortWireAction.sendEffort) {
+      body['reasoning'] = <String, dynamic>{
+        'effort': resolution.wireValue,
+      };
+    }
   }
 
   /// Builds the OpenRouter `/chat/completions` JSON payload ([D-009], [D-602]).

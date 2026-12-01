@@ -15,3 +15,4 @@ export 'src/llm/open_ai_compat_driver.dart';
 export 'src/llm/openai_driver.dart';
 export 'src/llm/openrouter_driver.dart';
 export 'src/llm/provider_execution_queue.dart';
+export 'src/llm/reasoning_effort_mapper.dart';

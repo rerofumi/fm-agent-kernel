@@ -5,6 +5,7 @@ import 'dart:io';
 
 import '../wire/wire_command_splitter.dart';
 import '../wire/wire_json_rpc_peer.dart';
+import '../wire/wire_reasoning_effort.dart';
 import '../wire/wire_redactor.dart';
 
 /// A queued `session/prompt` execution item in [KanbanAcpBridge]'s FIFO queue ([D-323] §4.3).
@@ -13,6 +14,7 @@ class KanbanQueuedRun {
     required this.taskId,
     required this.prompt,
     this.model,
+    this.reasoningEffort,
     this.executionMode = 'single',
     DateTime? queuedAt,
   }) : queuedAt = queuedAt ?? DateTime.now().toUtc();
@@ -20,6 +22,7 @@ class KanbanQueuedRun {
   final String taskId;
   final String prompt;
   final String? model;
+  final String? reasoningEffort;
   final String executionMode;
   final DateTime queuedAt;
   final Completer<Map<String, dynamic>> completer =
@@ -30,6 +33,7 @@ class KanbanQueuedRun {
       'taskId': taskId,
       'prompt': prompt,
       'model': ?model,
+      'reasoningEffort': ?reasoningEffort,
       'executionMode': executionMode,
       'queuedAt': queuedAt.toIso8601String(),
       'queuePosition': queuePosition,
@@ -224,6 +228,9 @@ class KanbanAcpBridge {
   String? _sessionId;
   String? _currentModel;
   List<Map<String, dynamic>> _availableModels = <Map<String, dynamic>>[];
+  String _currentReasoningEffort = 'default';
+  List<Map<String, dynamic>> _availableReasoningEfforts =
+      <Map<String, dynamic>>[];
   String? _jjChangeId;
   String? _jjOpId;
   int _swappedDirtyPagesTotal = 0;
@@ -251,6 +258,9 @@ class KanbanAcpBridge {
       <String, KanbanPendingPermission>{};
 
   String? get sessionId => _sessionId;
+  String get currentReasoningEffort => _currentReasoningEffort;
+  List<Map<String, dynamic>> get availableReasoningEfforts =>
+      _availableReasoningEfforts;
   bool get isBotMode => botHome != null && botHome!.trim().isNotEmpty;
   int? get daemonPid => _daemonProcess?.pid ?? _daemonPidFromStatus;
   bool get needsBootstrap => _needsBootstrap;
@@ -420,6 +430,7 @@ class KanbanAcpBridge {
     String? targetPersonaId,
     String contextId = 'chat:main',
     String? modelOverride,
+    String? reasoningEffortOverride,
   }) async {
     _requireSessionId();
     final trimmedMessage = message.trim();
@@ -429,6 +440,10 @@ class KanbanAcpBridge {
         'Chat message must not be empty.',
       );
     }
+
+    final normalizedEffort = _validateOptionalReasoningEffort(
+      reasoningEffortOverride,
+    );
 
     final effectiveContextId =
         contextId.trim().isEmpty ? 'chat:main' : contextId.trim();
@@ -474,6 +489,7 @@ class KanbanAcpBridge {
         'fm_agent_os/targetPersonaId': explicitTarget,
       if (modelOverride != null && modelOverride.trim().isNotEmpty)
         'fm_agent_os/modelOverride': modelOverride.trim(),
+      'fm_agent_os/reasoningEffortOverride': ?normalizedEffort,
     };
 
     final raw = await _peer.sendRequest(
@@ -657,12 +673,16 @@ class KanbanAcpBridge {
     String? targetWorkspaceDir,
     String? parentTaskId,
     String? assignedModel,
+    String? assignedReasoningEffort,
     bool autoStart = false,
     int? maxReworks,
     int? maxReplans,
     Map<String, dynamic>? budget,
   }) async {
     final sid = _requireSessionId();
+    final normalizedEffort = _validateOptionalReasoningEffort(
+      assignedReasoningEffort,
+    );
     if (!_supportsBoardRpc) {
       return createCard(
         taskId: cardId,
@@ -670,6 +690,7 @@ class KanbanAcpBridge {
         description: description,
         parentTaskId: parentTaskId,
         model: assignedModel,
+        reasoningEffort: normalizedEffort,
         autoStart: autoStart,
       );
     }
@@ -701,6 +722,7 @@ class KanbanAcpBridge {
             'parentTaskId': parentTaskId.trim(),
           if (assignedModel != null && assignedModel.trim().isNotEmpty)
             'assignedModel': assignedModel.trim(),
+          'assignedReasoningEffort': ?normalizedEffort,
           'autoStart': autoStart,
           'maxReworks': ?maxReworks,
           'maxReplans': ?maxReplans,
@@ -737,6 +759,7 @@ class KanbanAcpBridge {
           description: description,
           parentTaskId: parentTaskId,
           model: assignedModel,
+          reasoningEffort: normalizedEffort,
           autoStart: autoStart,
         );
       }
@@ -1063,6 +1086,8 @@ class KanbanAcpBridge {
         'cwd': cwd,
         'currentModel': _currentModel,
         'availableModels': _availableModels,
+        'currentReasoningEffort': _currentReasoningEffort,
+        'availableReasoningEfforts': _availableReasoningEfforts,
         'jjChangeId': _jjChangeId,
         'jjOpId': _jjOpId,
         'swappedDirtyPagesTotal': _swappedDirtyPagesTotal,
@@ -1099,10 +1124,12 @@ class KanbanAcpBridge {
     String? parentTaskId,
     String? baseChangeId,
     String? model,
+    String? reasoningEffort,
     String executionMode = 'single',
     bool autoStart = false,
     String? prompt,
   }) async {
+    final normalizedEffort = _validateOptionalReasoningEffort(reasoningEffort);
     if (isBotMode && _supportsBoardRpc) {
       return createBoardCard(
         cardId: taskId,
@@ -1111,6 +1138,7 @@ class KanbanAcpBridge {
         acceptanceCriteria: description ?? prompt ?? title,
         parentTaskId: parentTaskId,
         assignedModel: model,
+        assignedReasoningEffort: normalizedEffort,
         autoStart: autoStart,
       );
     }
@@ -1128,6 +1156,7 @@ class KanbanAcpBridge {
         if (baseChangeId != null && baseChangeId.isNotEmpty)
           'baseChangeId': baseChangeId,
         if (model != null && model.isNotEmpty) 'model': model,
+        'reasoningEffort': ?normalizedEffort,
       },
     );
 
@@ -1148,6 +1177,7 @@ class KanbanAcpBridge {
                 ? description.trim()
                 : title),
         model: model,
+        reasoningEffort: normalizedEffort,
         executionMode: executionMode,
       );
       unawaited(runFuture.catchError((_) => <String, dynamic>{}));
@@ -1163,9 +1193,11 @@ class KanbanAcpBridge {
     required String taskId,
     String? prompt,
     String? model,
+    String? reasoningEffort,
     String executionMode = 'single',
   }) {
     _requireSessionId();
+    final normalizedEffort = _validateOptionalReasoningEffort(reasoningEffort);
     if (_disposed) {
       return Future<Map<String, dynamic>>.error(
         const WireJsonRpcPeerClosedException(),
@@ -1178,6 +1210,7 @@ class KanbanAcpBridge {
           ? prompt.trim()
           : 'Execute task $taskId',
       model: model,
+      reasoningEffort: normalizedEffort,
       executionMode: executionMode,
     );
     _queuedRuns.addLast(item);
@@ -1214,6 +1247,8 @@ class KanbanAcpBridge {
             'fm_agent_os/executionMode': next.executionMode,
             if (next.model != null && next.model!.isNotEmpty)
               'fm_agent_os/modelOverride': next.model,
+            if (next.reasoningEffort != null && next.reasoningEffort!.isNotEmpty)
+              'fm_agent_os/reasoningEffortOverride': next.reasoningEffort,
           };
           final raw = await _peer.sendRequest(
             'session/prompt',
@@ -1312,6 +1347,96 @@ class KanbanAcpBridge {
         : <String, dynamic>{'ok': true, 'model': _currentModel ?? model};
   }
 
+  /// Changes the session or card reasoning effort ([D-1012]).
+  Future<Map<String, dynamic>> setReasoningEffort({
+    String? taskId,
+    String? personaId,
+    String? contextId,
+    required String reasoningEffort,
+  }) async {
+    final String normalized;
+    try {
+      normalized = requireValidWireReasoningEffort(reasoningEffort);
+    } on FormatException catch (e) {
+      throw WireJsonRpcException(
+        WireJsonRpcErrorCodes.invalidParams,
+        e.message,
+      );
+    }
+
+    final primarySid = _requireSessionId();
+    final trimmedTaskId = taskId?.trim();
+    if (trimmedTaskId != null && trimmedTaskId.isNotEmpty) {
+      final raw = await _peer.sendRequest(
+        '_fm_agent_os/stack_update',
+        <String, dynamic>{
+          'sessionId': primarySid,
+          'taskId': trimmedTaskId,
+          'reasoningEffort': normalized,
+        },
+      );
+      _emitEvent(<String, dynamic>{
+        'type': 'reasoning_effort_updated',
+        'reasoningEffort': normalized,
+        'taskId': trimmedTaskId,
+      });
+      return raw is Map
+          ? Map<String, dynamic>.from(raw)
+          : <String, dynamic>{
+              'ok': true,
+              'taskId': trimmedTaskId,
+              'reasoningEffort': normalized,
+            };
+    }
+
+    final trimmedPersonaId = personaId?.trim();
+    final trimmedContextId = contextId?.trim();
+    final String targetSid;
+    if (isBotMode && trimmedPersonaId != null && trimmedPersonaId.isNotEmpty) {
+      targetSid = await ensureActorSession(
+        personaId: trimmedPersonaId,
+        contextId: (trimmedContextId != null && trimmedContextId.isNotEmpty)
+            ? trimmedContextId
+            : 'chat:main',
+      );
+    } else {
+      targetSid = primarySid;
+    }
+
+    final raw = await _peer.sendRequest(
+      'session/set_config_option',
+      <String, dynamic>{
+        'sessionId': targetSid,
+        'configId': 'reasoning_effort',
+        'value': normalized,
+      },
+    );
+    if (targetSid == _sessionId) {
+      _currentReasoningEffort = normalized;
+      if (raw is Map) {
+        _applyConfigOptions(raw['configOptions']);
+      }
+    }
+    final reportedEffort =
+        targetSid == _sessionId ? _currentReasoningEffort : normalized;
+    _emitEvent(<String, dynamic>{
+      'type': 'reasoning_effort_updated',
+      'reasoningEffort': reportedEffort,
+      'sessionId': targetSid,
+      if (trimmedPersonaId != null && trimmedPersonaId.isNotEmpty)
+        'personaId': trimmedPersonaId,
+      if (trimmedContextId != null && trimmedContextId.isNotEmpty)
+        'contextId': trimmedContextId,
+    });
+    return raw is Map
+        ? Map<String, dynamic>.from(raw)
+        : <String, dynamic>{
+            'ok': true,
+            'sessionId': targetSid,
+            'reasoningEffort': reportedEffort,
+          };
+  }
+
   void _applyConfigOptions(Object? configOptions) {
     if (configOptions is! List) {
       return;
@@ -1325,6 +1450,18 @@ class KanbanAcpBridge {
         final rawOpts = opt['options'];
         if (rawOpts is List) {
           _availableModels = rawOpts
+              .whereType<Map<dynamic, dynamic>>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList(growable: false);
+        }
+      } else if (opt is Map && opt['id'] == 'reasoning_effort') {
+        final current = opt['currentValue'];
+        if (current is String && current.isNotEmpty) {
+          _currentReasoningEffort = current;
+        }
+        final rawOpts = opt['options'];
+        if (rawOpts is List) {
+          _availableReasoningEfforts = rawOpts
               .whereType<Map<dynamic, dynamic>>()
               .map((e) => Map<String, dynamic>.from(e))
               .toList(growable: false);
@@ -1744,6 +1881,10 @@ class KanbanAcpBridge {
       final sid = params['sessionId'] as String?;
       final update = params['update'];
       if (update is Map) {
+        if (update['sessionUpdate'] == 'config_option_update' &&
+            (sid == null || sid == _sessionId)) {
+          _applyConfigOptions(update['configOptions']);
+        }
         final meta = update['_meta'];
         if (meta is Map) {
           final telemetry = meta['fm_agent_os/llmTelemetry'];
@@ -1824,6 +1965,17 @@ class KanbanAcpBridge {
   void _emitEvent(Map<String, dynamic> event) {
     if (!_disposed && !_eventsController.isClosed) {
       _eventsController.add(redactor.redactJson(event) as Map<String, dynamic>);
+    }
+  }
+
+  String? _validateOptionalReasoningEffort(String? raw) {
+    try {
+      return normalizeWireReasoningEffort(raw);
+    } on FormatException catch (e) {
+      throw WireJsonRpcException(
+        WireJsonRpcErrorCodes.invalidParams,
+        e.message,
+      );
     }
   }
 

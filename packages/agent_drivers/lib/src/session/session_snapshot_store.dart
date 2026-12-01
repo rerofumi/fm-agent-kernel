@@ -262,26 +262,45 @@ class SessionWorkspaceBinding {
       };
 }
 
-/// Persisted model selection state for a session ([D-817] §5.3).
+/// Persisted model and reasoning effort selection state for a session ([D-817] §5.3, [D-1006]).
 class SessionModelState {
   const SessionModelState({
     this.sessionSelectedModel,
     this.cliExplicitModel,
+    this.sessionSelectedReasoningEffort,
+    this.cliExplicitReasoningEffort,
   });
 
   factory SessionModelState.fromJson(Map<String, dynamic> json) {
     return SessionModelState(
       sessionSelectedModel: json['sessionSelectedModel'] as String?,
       cliExplicitModel: json['cliExplicitModel'] as String?,
+      sessionSelectedReasoningEffort:
+          _normalizeOptionalReasoningEffort(json['sessionSelectedReasoningEffort']),
+      cliExplicitReasoningEffort:
+          _normalizeOptionalReasoningEffort(json['cliExplicitReasoningEffort']),
     );
+  }
+
+  static String? _normalizeOptionalReasoningEffort(Object? raw) {
+    if (raw is! String) {
+      return null;
+    }
+    return ReasoningEffort.tryParse(raw)?.wireValue;
   }
 
   final String? sessionSelectedModel;
   final String? cliExplicitModel;
+  final String? sessionSelectedReasoningEffort;
+  final String? cliExplicitReasoningEffort;
 
   Map<String, dynamic> toJson() => <String, dynamic>{
         'sessionSelectedModel': sessionSelectedModel,
         'cliExplicitModel': cliExplicitModel,
+        if (sessionSelectedReasoningEffort != null)
+          'sessionSelectedReasoningEffort': sessionSelectedReasoningEffort,
+        if (cliExplicitReasoningEffort != null)
+          'cliExplicitReasoningEffort': cliExplicitReasoningEffort,
       };
 }
 

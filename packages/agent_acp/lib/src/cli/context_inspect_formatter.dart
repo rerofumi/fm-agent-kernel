@@ -43,6 +43,9 @@ final class ContextInspectFormatter {
       if (manifest['fallbackModel'] != null) {
         buf.writeln('Fallback Model : ${manifest['fallbackModel']}');
       }
+      if (manifest['preferredReasoningEffort'] != null) {
+        buf.writeln('Preferred Effort: ${manifest['preferredReasoningEffort']}');
+      }
       if (manifest['temperature'] != null) {
         buf.writeln('Temperature    : ${manifest['temperature']}');
       }
@@ -53,6 +56,24 @@ final class ContextInspectFormatter {
     buf.writeln('Effective Model: ${modelRes['effectiveModel'] ?? '(unknown)'}');
     buf.writeln('Selected Layer : ${modelRes['selectedLayer'] ?? '(unknown)'}');
     buf.writeln('Policy Source  : ${modelRes['policySourcePath'] ?? '(defaults)'}');
+
+    final effortRes = _asMap(report['reasoningEffortResolution']);
+    if (effortRes.isNotEmpty) {
+      final requested = effortRes['requestedEffort'] ?? 'default (unset)';
+      final selectedLayer = effortRes['selectedLayer'] ?? 'unspecified';
+      final wireField = effortRes['predictedWireField'];
+      final wireValue = effortRes['predictedWireValue'];
+      final predictedWire = wireField != null
+          ? '$wireField=$wireValue'
+          : '(omitted)';
+      final shifted = effortRes['shifted'] == true;
+      buf.writeln('');
+      buf.writeln('--- Reasoning Effort ---');
+      buf.writeln('Requested      : $requested');
+      buf.writeln('Selected Layer : $selectedLayer');
+      buf.writeln('Predicted Wire : $predictedWire');
+      buf.writeln('Shifted        : $shifted');
+    }
 
     buf.writeln('');
     buf.writeln('--- Context Slots (Segment 0) ---');

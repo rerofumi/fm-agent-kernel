@@ -1,6 +1,7 @@
 import 'dart:collection';
 
 import 'pcb.dart';
+import 'reasoning_effort.dart';
 import 'syscall_error.dart';
 
 /// Lifecycle state of a Kanban / Stacked Changes task node ([D-311]).
@@ -33,7 +34,7 @@ enum StackedTaskState {
   }
 }
 
-/// Pure Ring 0 descriptor for a Stacked Changes task node (`c_A -> c_B`) ([D-311]).
+/// Pure Ring 0 descriptor for a Stacked Changes task node (`c_A -> c_B`) ([D-311], [D-1003]).
 class StackedTaskNode {
   StackedTaskNode({
     required this.taskId,
@@ -46,6 +47,7 @@ class StackedTaskNode {
     required this.workspaceName,
     required this.workspaceRoot,
     this.assignedModel,
+    this.assignedReasoningEffort,
     this.activePid,
     this.state = StackedTaskState.todo,
     this.hasConflicts = false,
@@ -63,6 +65,7 @@ class StackedTaskNode {
   final String workspaceName;
   final String workspaceRoot;
   String? assignedModel;
+  ReasoningEffort? assignedReasoningEffort;
   Pid? activePid;
   StackedTaskState state;
   bool hasConflicts;
@@ -81,6 +84,8 @@ class StackedTaskNode {
       'workspaceName': workspaceName,
       'workspaceRoot': workspaceRoot,
       'assignedModel': assignedModel,
+      if (assignedReasoningEffort != null)
+        'assignedReasoningEffort': assignedReasoningEffort!.wireValue,
       'activePid': activePid,
       'state': state.wireValue,
       'hasConflicts': hasConflicts,
@@ -130,6 +135,7 @@ class StackedTaskRegistry {
     existing.workingChangeId = node.workingChangeId;
     existing.commitId = node.commitId;
     existing.assignedModel = node.assignedModel;
+    existing.assignedReasoningEffort = node.assignedReasoningEffort;
     if (node.activePid != null) {
       existing.activePid = node.activePid;
     }
