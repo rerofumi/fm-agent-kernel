@@ -963,7 +963,211 @@ void main() {
         expect(childBUuid, startsWith('$parentSessionId:child:'));
       }
     });
+
+    test('IsolateWorkerHost commits and clears child dynamicContextSummary on Step 1 to match [D-606] prefix [D-1101], RV-002', () async {
+      final childPrompts = <ProjectedPrompt>[];
+      var leadStep = 0;
+      var childStep = 0;
+
+      final fakeLlm = _RoutingFakeLlmDriver(
+        onRequest: (req) {
+          final isChild =
+              req.prompt.messages.first.content.contains('Ring 3 Explorer');
+          if (!isChild) {
+            leadStep += 1;
+            if (leadStep == 1) {
+              return LlmChatResponse(
+                content: '',
+                toolCalls: <LlmToolCallSpec>[
+                  LlmToolCallSpec(
+                    id: 'sp_rv2',
+                    name: 'sys_spawn',
+                    arguments: const <String, dynamic>{
+                      'profile': 'explorer',
+                      'name': 'exp-rv2',
+                      'taskPrompt': 'Inspect pkg_a for RV-002',
+                      'allowedSubpaths': <String>['/workspace/packages/pkg_a'],
+                    },
+                  ),
+                ],
+                usage: const LlmUsageTelemetry(
+                  promptTokens: 100,
+                  completionTokens: 20,
+                  durationMs: 5,
+                ),
+              );
+            }
+            if (leadStep == 2) {
+              return LlmChatResponse(
+                content: '',
+                toolCalls: <LlmToolCallSpec>[
+                  LlmToolCallSpec(
+                    id: 'wt_rv2',
+                    name: 'sys_wait',
+                    arguments: const <String, dynamic>{'timeoutMs': 15000},
+                  ),
+                ],
+                usage: const LlmUsageTelemetry(
+                  promptTokens: 120,
+                  completionTokens: 15,
+                  durationMs: 5,
+                ),
+              );
+            }
+            return LlmChatResponse(
+              content: 'Parent finished RV-002.',
+              usage: const LlmUsageTelemetry(
+                promptTokens: 140,
+                completionTokens: 15,
+                durationMs: 5,
+              ),
+            );
+          }
+
+          childPrompts.add(req.prompt);
+          childStep += 1;
+          if (childStep == 1) {
+            return LlmChatResponse(
+              content: '',
+              toolCalls: <LlmToolCallSpec>[
+                LlmToolCallSpec(
+                  id: 'child_read_rv2',
+                  name: 'sys_read_lines',
+                  arguments: const <String, dynamic>{
+                    'path': '/workspace/packages/pkg_a/info.txt',
+                  },
+                ),
+              ],
+              usage: const LlmUsageTelemetry(
+                promptTokens: 80,
+                completionTokens: 15,
+                durationMs: 5,
+              ),
+            );
+          }
+          return LlmChatResponse(
+            content: '',
+            toolCalls: <LlmToolCallSpec>[
+              LlmToolCallSpec(
+                id: 'child_exit_rv2',
+                name: 'sys_exit',
+                arguments: const <String, dynamic>{
+                  'exitCode': 0,
+                  'summary': 'RV-002 done',
+                },
+              ),
+            ],
+            usage: const LlmUsageTelemetry(
+              promptTokens: 110,
+              completionTokens: 15,
+              durationMs: 5,
+            ),
+          );
+        },
+      );
+
+      // Inject dynamicContextSummary onto child's Segment 2 right before its Step 1 sys_llm_chat,
+      // and capture its Segment 2 state after Step 1 completes.
+      var injected = false;
+      String? dynSummaryAfterStep1;
+      String? firstHistoryUserTurn;
+      late final KernelBootstrap bootstrap;
+      final hook = _ChildStep1DynSummaryHook(
+        processTableProvider: () => bootstrap.processTable,
+        onBeforeChildStep1: (childPcb) {
+          if (!injected) {
+            injected = true;
+            childPcb.memory.ephemeralSegment.dynamicContextSummary =
+                '  [Child Step 1 Dynamic Summary]  ';
+          }
+        },
+        onBeforeChildStep2: (childPcb) {
+          dynSummaryAfterStep1 =
+              childPcb.memory.ephemeralSegment.dynamicContextSummary;
+          final firstTurn = childPcb.memory.historySegment.turns.first;
+          if (firstTurn is CanonicalUserTurn) {
+            firstHistoryUserTurn = firstTurn.text;
+          }
+        },
+      );
+
+      bootstrap = KernelBootstrap.create(
+        KernelBootstrapConfig(
+          workspaceHostRoot: repoDir.path,
+          sessionId: 'sess_rv002_child_step1',
+          startupModel: 'local-ollama/gemma4:12b',
+          quota: ResourceQuota.stage2Default,
+          enableStage2Multiprocess: true,
+          childWorkerBackend: const IsolateChildWorkerBackend(),
+          contextWindowSource: _StaticWindowSource(32768),
+          hooks: <SyscallHook>[hook],
+          llmDrivers: <LlmProviderId, LlmDriver>{
+            LlmProviderId.localOllama: fakeLlm,
+          },
+        ),
+      );
+      addTearDown(bootstrap.dispose);
+
+      final turnRes = await bootstrap.processRunner.submitPrompt(
+        userInput: 'Run child RV-002 check',
+      );
+      expect(turnRes.ok, isTrue, reason: '${turnRes.error}');
+      expect(childPrompts, hasLength(2));
+
+      final step1Msgs = childPrompts[0].messages;
+      final step2Msgs = childPrompts[1].messages;
+
+      expect(
+        step1Msgs.last.content,
+        equals('[Child Step 1 Dynamic Summary]\n\nInspect pkg_a for RV-002'),
+      );
+      expect(dynSummaryAfterStep1, isNull);
+      expect(
+        firstHistoryUserTurn,
+        equals('[Child Step 1 Dynamic Summary]\n\nInspect pkg_a for RV-002'),
+      );
+
+      // Step 2 prefix must match Step 1 byte-for-byte with no leftover Segment 2 tail.
+      expect(step2Msgs.length, greaterThan(step1Msgs.length));
+      for (var i = 0; i < step1Msgs.length; i++) {
+        expect(step2Msgs[i].role, equals(step1Msgs[i].role));
+        expect(step2Msgs[i].content, equals(step1Msgs[i].content));
+      }
+      expect(step2Msgs.last.segmentIndex, equals(1));
+    });
   });
+}
+
+class _ChildStep1DynSummaryHook extends BaseSyscallHook {
+  _ChildStep1DynSummaryHook({
+    required this.processTableProvider,
+    required this.onBeforeChildStep1,
+    required this.onBeforeChildStep2,
+  });
+
+  final KernelProcessTable Function() processTableProvider;
+  final void Function(ProcessControlBlock childPcb) onBeforeChildStep1;
+  final void Function(ProcessControlBlock childPcb) onBeforeChildStep2;
+  int _childLlmCalls = 0;
+
+  @override
+  String get name => 'child_step1_dyn_summary_hook';
+
+  @override
+  Future<HookBeforeResult> beforeSyscall(SyscallHookContext context) async {
+    if (context.syscallName == 'sys_llm_chat' && context.pid != 1) {
+      final childPcb = processTableProvider().getProcess(context.pid);
+      if (childPcb != null) {
+        _childLlmCalls += 1;
+        if (_childLlmCalls == 1) {
+          onBeforeChildStep1(childPcb);
+        } else if (_childLlmCalls == 2) {
+          onBeforeChildStep2(childPcb);
+        }
+      }
+    }
+    return const HookAllow();
+  }
 }
 
 class _ChildExitObserver extends BaseSyscallHook {

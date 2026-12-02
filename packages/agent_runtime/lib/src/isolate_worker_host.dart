@@ -1556,10 +1556,19 @@ class IsolateWorkerHost {
         res.value ?? const <String, dynamic>{},
       );
       if (!child.userTurnCommitted) {
-        final committedInput =
+        final dynSummary =
+            child.pcb.memory.ephemeralSegment.dynamicContextSummary?.trim();
+        final baseInput =
             child.pcb.memory.ephemeralSegment.currentUserInput ??
                 child.taskPrompt;
+        final committedInput =
+            (dynSummary != null && dynSummary.isNotEmpty)
+                ? (baseInput.isNotEmpty
+                    ? '$dynSummary\n\n$baseInput'
+                    : dynSummary)
+                : baseInput;
         child.pcb.memory.appendUserTurn(committedInput);
+        child.pcb.memory.ephemeralSegment.dynamicContextSummary = null;
         child.pcb.memory.ephemeralSegment.currentUserInput = null;
         child.userTurnCommitted = true;
       }

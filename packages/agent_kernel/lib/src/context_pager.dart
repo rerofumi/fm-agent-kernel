@@ -947,6 +947,78 @@ class ContextPager {
     return lines.join('\n');
   }
 
+  /// Removes recovered or disappeared Clean Page entries from [VirtualContextMemory.notifiedPageDirectoryStates] ([D-1101], RV-001).
+  void pruneRecoveredNotifiedPageStates(VirtualContextMemory memory) {
+    final trackedPageIds = memory.notifiedPageDirectoryStates.keys.toList(
+      growable: false,
+    );
+    for (final pageId in trackedPageIds) {
+      final page = memory.pageTable.lookup(pageId);
+      if (page == null ||
+          !page.isClean ||
+          (page.resident && page.freshness == PageFreshnessStatus.fresh)) {
+        memory.removeNotifiedPageDirectoryState(pageId);
+      }
+    }
+  }
+
+  /// Builds a one-shot delta notice for Clean Pages whose `(resident, freshness)` state has not yet been notified ([D-1101]).
+  ///
+  /// Returns `null` when no unnotified evicted/stale/deleted Clean Pages exist.
+  ({
+    String text,
+    Map<String, ({bool resident, PageFreshnessStatus freshness})> nextStates,
+  })?
+  buildPendingPageDirectoryDelta(VirtualContextMemory memory) {
+    final notified = memory.notifiedPageDirectoryStates;
+    final pendingEntries = <ContextPage>[];
+    for (final page in memory.pageTable.cleanPages) {
+      if (page.resident && page.freshness == PageFreshnessStatus.fresh) {
+        continue;
+      }
+      final currentState = (resident: page.resident, freshness: page.freshness);
+      if (notified[page.pageId] == currentState) {
+        continue;
+      }
+      pendingEntries.add(page);
+    }
+
+    if (pendingEntries.isEmpty) {
+      return null;
+    }
+
+    final lines = <String>['[Context Page Directory Update]'];
+    final nextStates =
+        <String, ({bool resident, PageFreshnessStatus freshness})>{};
+    for (final page in pendingEntries) {
+      final meta = page.cleanSource!;
+      final label = _formatPageDirectoryLabel(meta);
+      final status = _formatPageDirectoryStatus(page, meta);
+      lines.add('- ${page.pageId}: $label $status');
+      nextStates[page.pageId] = (
+        resident: page.resident,
+        freshness: page.freshness,
+      );
+    }
+
+    return (text: lines.join('\n'), nextStates: nextStates);
+  }
+
+  /// Commits notified Clean Page states into [memory] and prunes recovered entries ([D-1101]).
+  void commitNotifiedPageDirectoryStates(
+    VirtualContextMemory memory,
+    Map<String, ({bool resident, PageFreshnessStatus freshness})> nextStates,
+  ) {
+    for (final entry in nextStates.entries) {
+      memory.setNotifiedPageDirectoryState(
+        entry.key,
+        resident: entry.value.resident,
+        freshness: entry.value.freshness,
+      );
+    }
+    pruneRecoveredNotifiedPageStates(memory);
+  }
+
   /// Refreshes Clean Page freshness via [freshnessChecker] (if provided) and updates Segment 2 summary ([D-208], [D-316]).
   Future<void> refreshFreshness(
     VirtualContextMemory memory, {

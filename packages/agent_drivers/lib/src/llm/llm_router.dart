@@ -189,9 +189,11 @@ SyscallDefinition buildLlmChatSyscallDefinition({
   PagingReportObserver? onPagingReport,
   List<LlmHook> llmHooks = const <LlmHook>[],
   ProviderExecutionQueue? executionQueue,
+  PromptCacheMissMonitor? cacheMissMonitor,
 }) {
   final effectiveExecutionQueue = executionQueue ?? router.executionQueue;
   final effectiveLlmHooks = List<LlmHook>.unmodifiable(llmHooks);
+  final effectiveCacheMissMonitor = cacheMissMonitor ?? PromptCacheMissMonitor();
   final effectivePager =
       (dirtySwapBackend != null && contextPager.dirtySwapBackend == null)
           ? ContextPager(
@@ -363,6 +365,45 @@ SyscallDefinition buildLlmChatSyscallDefinition({
         );
       }
 
+      // 2.5. Prune recovered notified Clean Page states and apply one-shot delta notice ([D-1101], RV-001, RV-003).
+      effectivePager.pruneRecoveredNotifiedPageStates(pcb.memory);
+      final pendingPageDelta =
+          effectivePager.buildPendingPageDirectoryDelta(pcb.memory);
+      Map<String, ({bool resident, PageFreshnessStatus freshness})>?
+          caseAPendingNextStates;
+      String? prevDynamicContextSummary;
+      var didMutateCaseADynamicContextSummary = false;
+
+      void restoreCaseADynamicContextSummary() {
+        if (didMutateCaseADynamicContextSummary) {
+          pcb.memory.ephemeralSegment.dynamicContextSummary =
+              prevDynamicContextSummary;
+          didMutateCaseADynamicContextSummary = false;
+        }
+      }
+
+      if (pendingPageDelta != null) {
+        if (pcb.memory.ephemeralSegment.currentUserInput != null) {
+          // Case A (Step 1): append into Segment 2 dynamicContextSummary so Step 1 commit matches byte-for-byte.
+          prevDynamicContextSummary =
+              pcb.memory.ephemeralSegment.dynamicContextSummary;
+          final existingSummary = prevDynamicContextSummary?.trim();
+          pcb.memory.ephemeralSegment.dynamicContextSummary =
+              (existingSummary != null && existingSummary.isNotEmpty)
+                  ? '$existingSummary\n\n${pendingPageDelta.text}'
+                  : pendingPageDelta.text;
+          didMutateCaseADynamicContextSummary = true;
+          caseAPendingNextStates = pendingPageDelta.nextStates;
+        } else {
+          // Case B (Step 2+): commit directly to Segment 1 tail for strictly monotonic prefix growth.
+          pcb.memory.appendContextNoticeTurn(pendingPageDelta.text);
+          effectivePager.commitNotifiedPageDirectoryStates(
+            pcb.memory,
+            pendingPageDelta.nextStates,
+          );
+        }
+      }
+
       final baselineEstimatedTokens =
           effectivePager.estimator.estimateMemoryHeuristicTotal(pcb.memory);
 
@@ -462,6 +503,7 @@ SyscallDefinition buildLlmChatSyscallDefinition({
                   },
                 ),
               );
+              restoreCaseADynamicContextSummary();
               return SyscallResult<Map<String, dynamic>>.failure(err);
           }
         }
@@ -496,25 +538,47 @@ SyscallDefinition buildLlmChatSyscallDefinition({
           chatRequest,
           cancelToken: execContext.context.cancelToken,
         )) {
+          LlmStreamEvent emittedEvent = event;
+          if (event is LlmDoneEvent) {
+            final warning = effectiveCacheMissMonitor.observe(
+              sessionId: execContext.context.sessionId,
+              pid: pid,
+              model: model,
+              usage: event.response.usage,
+            );
+            if (warning != null) {
+              final enrichedResponse = LlmChatResponse(
+                content: event.response.content,
+                thoughtText: event.response.thoughtText,
+                rawReasoningDetails: event.response.rawReasoningDetails,
+                toolCalls: event.response.toolCalls,
+                usage: event.response.usage.withCacheMissWarning(warning),
+                finishReason: event.response.finishReason,
+                endpoint: event.response.endpoint,
+              );
+              doneResponse = enrichedResponse;
+              emittedEvent = LlmDoneEvent(enrichedResponse);
+            } else {
+              doneResponse = event.response;
+            }
+          }
           onProcessStreamEvent?.call(
             execContext.context.sessionId,
             turnIndex,
-            event,
+            emittedEvent,
             pid: pid,
           );
           if (pid == 1) {
             onStreamEvent?.call(
               execContext.context.sessionId,
               turnIndex,
-              event,
+              emittedEvent,
             );
-          }
-          if (event is LlmDoneEvent) {
-            doneResponse = event.response;
           }
         }
       } on LlmDriverException catch (e) {
         stopwatch.stop();
+        restoreCaseADynamicContextSummary();
         final wireRes = resolveAuditWire();
         await auditLogger.logLlmIo(
           LlmIoAuditRecord(
@@ -556,6 +620,7 @@ SyscallDefinition buildLlmChatSyscallDefinition({
         return SyscallResult<Map<String, dynamic>>.failure(e.error);
       } catch (e) {
         stopwatch.stop();
+        restoreCaseADynamicContextSummary();
         final err = SyscallError(
           code: SyscallErrorCode.eprovider,
           reason: 'LLM_DRIVER_ERROR',
@@ -607,6 +672,7 @@ SyscallDefinition buildLlmChatSyscallDefinition({
 
       stopwatch.stop();
       if (doneResponse == null) {
+        restoreCaseADynamicContextSummary();
         const err = SyscallError(
           code: SyscallErrorCode.eprovider,
           reason: 'EMPTY_STREAM',
@@ -749,6 +815,7 @@ SyscallDefinition buildLlmChatSyscallDefinition({
                   effectiveReasoningEffort: wireRes.auditEffectiveValue,
                   reasoningEffortShifted:
                       wireRes.requested == null ? null : wireRes.shifted,
+                  cacheMissWarning: usage.cacheMissWarning,
                   requestDebug: <String, dynamic>{
                     'messageCount': projected.messages.length,
                     'toolsCount': projected.tools.length,
@@ -759,9 +826,18 @@ SyscallDefinition buildLlmChatSyscallDefinition({
                   },
                 ),
               );
+              restoreCaseADynamicContextSummary();
               return SyscallResult<Map<String, dynamic>>.failure(err);
           }
         }
+      }
+
+      if (caseAPendingNextStates != null) {
+        effectivePager.commitNotifiedPageDirectoryStates(
+          pcb.memory,
+          caseAPendingNextStates,
+        );
+        didMutateCaseADynamicContextSummary = false;
       }
 
       pcb.quotaUsage.recordUsage(
@@ -834,6 +910,7 @@ SyscallDefinition buildLlmChatSyscallDefinition({
           effectiveReasoningEffort: wireRes.auditEffectiveValue,
           reasoningEffortShifted:
               wireRes.requested == null ? null : wireRes.shifted,
+          cacheMissWarning: usage.cacheMissWarning,
           requestDebug: <String, dynamic>{
             'messageCount': projected.messages.length,
             'toolsCount': projected.tools.length,
@@ -876,6 +953,8 @@ SyscallDefinition buildLlmChatSyscallDefinition({
           'cacheDiscountUsd': usage.cacheDiscountUsd,
           'ttftMs': usage.ttftMs,
           'durationMs': usage.durationMs,
+          if (usage.cacheMissWarning != null)
+            'cacheMissWarning': usage.cacheMissWarning!.toJson(),
         },
         if (pagingReport != null)
           'paging': <String, dynamic>{

@@ -67,7 +67,9 @@
 
 ### 3.1 エンドポイント・認証・Usage / Cache 取得フィールド
 - **エンドポイント**: `POST https://openrouter.ai/api/v1/chat/completions`
-- **認証方式**: `Authorization: Bearer <OPENROUTER_API_KEY>`（任意で識別用 `HTTP-Referer`, `X-Title` ヘッダ付与可）
+- **認証方式・App Attribution ヘッダ**:
+  - 認証: `Authorization: Bearer <OPENROUTER_API_KEY>`
+  - App Attribution（アプリ識別表示）: OpenRouter 上でアプリ名を表示するには **`HTTP-Referer` が必須**、表示名は **`X-Title` / `X-OpenRouter-Title`** を送出する（`OpenRouterDriver` 既定値: `HTTP-Referer: https://github.com/rerofumi/fm-agent-kernel`、`X-Title` / `X-OpenRouter-Title: fm-agent-kernel`。コンストラクタ引数で明示上書き、`null`・空文字・空白指定で送出抑止可）。
 - **Usage Accounting（自動返却）**:
   - 現行の OpenRouter Chat Completions API では、非ストリーミングおよびストリーミング最終チャンクの両方で **`usage` オブジェクトがデフォルトで自動返却される**（旧来の `usage: {"include": true}` や `stream_options: {"include_usage": true}` は不要化されたが、互換性のために `stream_options: {"include_usage": true}` を送っても無害）。
   - 返却される主要テレメトリ項目:

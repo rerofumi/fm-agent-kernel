@@ -516,6 +516,8 @@ class AcpEventMapper {
             'swappedDirtyPagesTotal': _lastPagingReport!.swappedDirtyPagesTotal,
           },
           if (_lastPagingSummary != null) 'paging': _lastPagingSummary,
+          if (usage.cacheMissWarning != null)
+            'cacheMissWarning': usage.cacheMissWarning!.toJson(),
         },
       },
     };

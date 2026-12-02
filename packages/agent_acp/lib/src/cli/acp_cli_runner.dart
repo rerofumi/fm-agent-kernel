@@ -2087,6 +2087,12 @@ class _CliSessionState {
             '[Usage] $provider/$model | prompt=$prompt (cached=$cachedStr, $pctStr) | completion=$completion | ${durationMs}ms$costPart';
         lastUsageSummary = line;
         out.writeln(line);
+        final cacheWarn = _asStringMap(meta['cacheMissWarning']);
+        if (cacheWarn.isNotEmpty) {
+          final warnMsg = (cacheWarn['message'] as String?) ??
+              'Prompt cache miss streak (${cacheWarn['consecutiveMisses']} consecutive steps, prompt=${cacheWarn['promptTokens']}) on $provider/$model.';
+          out.writeln('[WARN:CacheMiss] $warnMsg');
+        }
 
       case 'config_option_update':
         updateConfigOptions(update['configOptions']);

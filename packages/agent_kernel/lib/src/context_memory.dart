@@ -344,7 +344,7 @@ class AppendOnlyHistorySegment {
   }
 }
 
-/// Segment 2 of [VirtualContextMemory]: per-turn dynamic tail context ([D-007], [D-208]).
+/// Segment 2 of [VirtualContextMemory]: per-turn dynamic tail context ([D-007], [D-208], [D-1101]).
 class EphemeralTailSegment {
   EphemeralTailSegment({
     this.dynamicContextSummary,
@@ -354,20 +354,19 @@ class EphemeralTailSegment {
 
   String? dynamicContextSummary;
 
-  /// Dynamic `[Context Page Directory]` listing evicted or stale Clean Pages ([D-208]).
+  /// Latest diagnostic snapshot of `[Context Page Directory]` listing evicted or stale Clean Pages ([D-208], [D-1101]).
+  ///
+  /// Kept for inspection/diagnostics only and intentionally excluded from [renderTailContent] so Segment 2
+  /// does not inject per-step disposable user messages that break prompt cache prefixes.
   String? pageDirectorySummary;
   String? currentUserInput;
 
-  /// Renders the dynamic context, page directory, and user prompt into a single tail message, or null if empty.
+  /// Renders the dynamic context and user prompt into a single tail message, or null if empty ([D-1101]).
   String? renderTailContent() {
     final parts = <String>[];
     if (dynamicContextSummary != null &&
         dynamicContextSummary!.trim().isNotEmpty) {
       parts.add(dynamicContextSummary!.trim());
-    }
-    if (pageDirectorySummary != null &&
-        pageDirectorySummary!.trim().isNotEmpty) {
-      parts.add(pageDirectorySummary!.trim());
     }
     if (currentUserInput != null && currentUserInput!.isNotEmpty) {
       parts.add(currentUserInput!);
@@ -444,6 +443,7 @@ class VirtualContextMemory {
       nextSwapSeq: nextSwapSeq,
       swappedDirtyPagesTotal: swappedDirtyPagesTotal,
     );
+    _notifiedPageDirectoryStates.clear();
     invalidateTokenAnchor();
   }
 
@@ -451,6 +451,39 @@ class VirtualContextMemory {
   ModelIdentifier? _lastAnchoredModel;
   int? _lastActualPromptTokens;
   int? _anchorEstimatedBaselineTokens;
+  final Map<String, ({bool resident, PageFreshnessStatus freshness})>
+  _notifiedPageDirectoryStates =
+      <String, ({bool resident, PageFreshnessStatus freshness})>{};
+
+  /// Non-persistent map of Clean Page states already notified to the model ([D-1101]).
+  UnmodifiableMapView<String, ({bool resident, PageFreshnessStatus freshness})>
+  get notifiedPageDirectoryStates =>
+      UnmodifiableMapView<
+        String,
+        ({bool resident, PageFreshnessStatus freshness})
+      >(_notifiedPageDirectoryStates);
+
+  /// Records a notified Clean Page state for delta deduplication ([D-1101]).
+  void setNotifiedPageDirectoryState(
+    String pageId, {
+    required bool resident,
+    required PageFreshnessStatus freshness,
+  }) {
+    _notifiedPageDirectoryStates[pageId] = (
+      resident: resident,
+      freshness: freshness,
+    );
+  }
+
+  /// Removes a Clean Page entry from the notified state map ([D-1101]).
+  void removeNotifiedPageDirectoryState(String pageId) {
+    _notifiedPageDirectoryStates.remove(pageId);
+  }
+
+  /// Clears all notified Clean Page state entries ([D-1101]).
+  void clearNotifiedPageDirectoryStates() {
+    _notifiedPageDirectoryStates.clear();
+  }
 
   /// Current logical turn counter (incremented on each user turn).
   int get currentTurnNumber => _currentTurnNumber;
@@ -508,6 +541,20 @@ class VirtualContextMemory {
   /// Appends a user turn to Segment 1 and registers a Dirty [ContextPage].
   void appendUserTurn(String text) {
     _currentTurnNumber += 1;
+    final turn = CanonicalUserTurn(text: text);
+    final turnIndex = historySegment.turns.length;
+    historySegment.append(turn);
+    pageTable.registerHistoryPage(
+      kind: PageKind.conversation,
+      historyTurnIndex: turnIndex,
+      currentTurn: _currentTurnNumber,
+      dirty: true,
+      estimatedTokens: _estimator.estimateTurnTokens(turn),
+    );
+  }
+
+  /// Appends a system/context notice user turn to Segment 1 without incrementing [currentTurnNumber] ([D-1101]).
+  void appendContextNoticeTurn(String text) {
     final turn = CanonicalUserTurn(text: text);
     final turnIndex = historySegment.turns.length;
     historySegment.append(turn);

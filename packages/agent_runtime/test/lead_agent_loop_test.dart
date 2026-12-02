@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:agent_runtime/src/process_runner.dart';
 import 'package:path/path.dart' as p;
@@ -1106,5 +1107,312 @@ void main() {
           pcb.memory.historySegment.turns.whereType<CanonicalUserTurn>().toList();
       expect(userTurnsAfter3.last.text, equals('Plain prompt'));
     });
+
+    test('maintains strictly monotonic Prefix across 6-step ReAct with STALE Clean Page and Case A pre-existing STALE [D-1101]', () async {
+      final capturedPrompts = <ProjectedPrompt>[];
+      var isFileStale = false;
+      var step = 0;
+
+      final fakeDriver = _CaptureLlmDriver(
+        providerId: LlmProviderId.openRouter,
+        onChat: (req) {
+          capturedPrompts.add(req.prompt);
+          step += 1;
+          if (step == 1) {
+            return LlmChatResponse(
+              content: '',
+              toolCalls: <LlmToolCallSpec>[
+                LlmToolCallSpec(
+                  id: 'c_read',
+                  name: 'sys_read_lines',
+                  arguments: const <String, dynamic>{'path': '/workspace/app.dart'},
+                ),
+              ],
+              usage: const LlmUsageTelemetry(
+                promptTokens: 500,
+                completionTokens: 20,
+                durationMs: 10,
+              ),
+            );
+          }
+          if (step == 2) {
+            return LlmChatResponse(
+              content: '',
+              toolCalls: <LlmToolCallSpec>[
+                LlmToolCallSpec(
+                  id: 'c_edit',
+                  name: 'sys_edit_block',
+                  arguments: const <String, dynamic>{'path': '/workspace/app.dart'},
+                ),
+              ],
+              usage: const LlmUsageTelemetry(
+                promptTokens: 600,
+                completionTokens: 20,
+                durationMs: 10,
+              ),
+            );
+          }
+          if (step >= 3 && step <= 5) {
+            return LlmChatResponse(
+              content: '',
+              toolCalls: <LlmToolCallSpec>[
+                LlmToolCallSpec(
+                  id: 'c_noop_$step',
+                  name: 'sys_read_lines',
+                  arguments: <String, dynamic>{'path': '/workspace/other_$step.dart'},
+                ),
+              ],
+              usage: LlmUsageTelemetry(
+                promptTokens: 600 + step * 50,
+                completionTokens: 20,
+                durationMs: 10,
+              ),
+            );
+          }
+          return LlmChatResponse(
+            content: 'Completed 6-step ReAct turn.',
+            usage: const LlmUsageTelemetry(
+              promptTokens: 900,
+              completionTokens: 20,
+              durationMs: 10,
+            ),
+          );
+        },
+      );
+
+      final router = LlmRouter(
+        drivers: <LlmProviderId, LlmDriver>{
+          LlmProviderId.openRouter: fakeDriver,
+        },
+      );
+
+      final freshnessChecker = _ToggleFreshnessChecker(
+        check: (pages) {
+          final out = <String, PageFreshnessStatus>{};
+          for (final pg in pages) {
+            if (pg.cleanSource?.virtualPath == '/workspace/app.dart' &&
+                isFileStale) {
+              out[pg.pageId] = PageFreshnessStatus.stale;
+            } else {
+              out[pg.pageId] = PageFreshnessStatus.fresh;
+            }
+          }
+          return out;
+        },
+      );
+
+      // Use dedicated PCB + SyscallGate with sufficient maxSyscallCountPerTurn for 6-step ReAct (11 syscalls).
+      final localTable = KernelProcessTable();
+      final localPcb = ProcessControlBlock(
+        pid: 1,
+        name: 'lead-agent-d1101',
+        ring: ProtectionRing.ring2,
+        cspace: CapabilityTable.stage1LeadAgent(),
+        quota: ResourceQuota.stage1Default,
+        namespace: VfsNamespace(workspaceHostRoot: tempRoot.path),
+        memory: VirtualContextMemory(
+          sessionId: 'sess_loop',
+          systemInstruction: PinnedSystemInstruction(
+            instruction: 'OS Rules',
+            tools: <SyscallToolSchema>[
+              SyscallToolSchema(
+                name: 'sys_read_lines',
+                description: 'Read lines',
+                parametersJsonSchema: const <String, dynamic>{'type': 'object'},
+              ),
+              SyscallToolSchema(
+                name: 'sys_edit_block',
+                description: 'Edit block',
+                parametersJsonSchema: const <String, dynamic>{'type': 'object'},
+              ),
+            ],
+          ),
+        ),
+      );
+      localTable.registerProcess(localPcb);
+      final localGate = SyscallGate(
+        processTable: localTable,
+        approvalGate: ApprovalGate(handler: PolicyApprovalHandler.alwaysAllow()),
+        ioCapper: IoPayloadCapper(
+          workspaceHostRoot: tempRoot.path,
+          config: const IoCapConfig(),
+        ),
+        auditLogger: auditLogger,
+      );
+
+      localGate.registerSyscall(
+        buildLlmChatSyscallDefinition(
+          router: router,
+          auditLogger: auditLogger,
+          freshnessChecker: freshnessChecker,
+        ),
+      );
+
+      String? appPageId;
+      localGate.registerSyscall(
+        SyscallDefinition(
+          name: 'sys_read_lines',
+          requiredRight: CapRight.read,
+          kind: 'read',
+          handler: (ctx) async {
+            final path = ctx.args['path'] as String;
+            if (path == '/workspace/app.dart') {
+              return SyscallResult<Map<String, dynamic>>.success(
+                <String, dynamic>{
+                  'path': path,
+                  'startLine': 1,
+                  'endLine': 1,
+                  'sha256': 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+                  'content': 'void main() {}',
+                },
+              );
+            }
+            return SyscallResult<Map<String, dynamic>>.success(
+              <String, dynamic>{'path': path, 'content': 'other content'},
+            );
+          },
+        ),
+      );
+      localGate.registerSyscall(
+        SyscallDefinition(
+          name: 'sys_edit_block',
+          requiredRight: CapRight.writeCow,
+          kind: 'edit',
+          handler: (_) async {
+            isFileStale = true;
+            return const SyscallResult<Map<String, dynamic>>.success(
+              <String, dynamic>{'edited': true},
+            );
+          },
+        ),
+      );
+
+      modelResolver.setSessionModel('openrouter/amazon/ergo-1.0');
+      final agent = LeadAgent(
+        pcb: localPcb,
+        syscallGate: localGate,
+        capHandle: const CapHandle('cap_workspace_rw'),
+        modelResolver: modelResolver,
+      );
+      addTearDown(agent.dispose);
+
+      final res = await agent.runTurn(userInput: 'Read, edit, and verify app.dart');
+      expect(res.ok, isTrue, reason: '${res.error}');
+      expect(capturedPrompts, hasLength(6));
+
+      appPageId = localPcb.memory.pageTable.cleanPages
+          .firstWhere((p) => p.cleanSource?.virtualPath == '/workspace/app.dart')
+          .pageId;
+      expect(localPcb.memory.pageTable.stalePagesCount, equals(1));
+
+      // Verify strict byte-for-byte monotonic prefix across all 6 steps.
+      for (var k = 0; k < capturedPrompts.length - 1; k++) {
+        final prev = capturedPrompts[k].messages;
+        final next = capturedPrompts[k + 1].messages;
+        expect(
+          next.length,
+          greaterThan(prev.length),
+          reason: 'Step ${k + 2} should grow strictly past Step ${k + 1}',
+        );
+        for (var i = 0; i < prev.length; i++) {
+          expect(next[i].role, equals(prev[i].role), reason: 'step $k -> ${k + 1} msg[$i].role');
+          expect(next[i].content, equals(prev[i].content), reason: 'step $k -> ${k + 1} msg[$i].content');
+          expect(next[i].toolCallId, equals(prev[i].toolCallId));
+          expect(next[i].toolName, equals(prev[i].toolName));
+          expect(next[i].toolCalls.length, equals(prev[i].toolCalls.length));
+          for (var t = 0; t < prev[i].toolCalls.length; t++) {
+            expect(next[i].toolCalls[t].id, equals(prev[i].toolCalls[t].id));
+            expect(next[i].toolCalls[t].name, equals(prev[i].toolCalls[t].name));
+            expect(next[i].toolCalls[t].arguments, equals(prev[i].toolCalls[t].arguments));
+          }
+        }
+      }
+
+      // Verify [Context Page Directory Update] with appPageId was delivered exactly once (on Step 3).
+      final step3NoticeCount = capturedPrompts[2]
+          .messages
+          .where((m) => m.content.contains('[Context Page Directory Update]'))
+          .length;
+      final step6NoticeCount = capturedPrompts[5]
+          .messages
+          .where((m) => m.content.contains('[Context Page Directory Update]'))
+          .length;
+      expect(step3NoticeCount, equals(1));
+      expect(step6NoticeCount, equals(1));
+      expect(
+        capturedPrompts[2]
+            .messages
+            .any((m) => m.content.contains(appPageId!)),
+        isTrue,
+      );
+
+      // Verify llm_io.jsonl recorded stalePagesCount == 1 from Step 3 onward.
+      await auditLogger.flush();
+      final auditLines = File(auditLogger.llmIoLogPath).readAsLinesSync();
+      expect(auditLines, hasLength(6));
+      final rec3 = jsonDecode(auditLines[2]) as Map<String, dynamic>;
+      expect(rec3['stalePagesCount'], equals(1));
+
+      // Case A (pre-existing STALE before Step 1 of a new turn): Step 1 -> Step 2 prefix exact match.
+      localPcb.memory.clearNotifiedPageDirectoryStates();
+      capturedPrompts.clear();
+      step = 4; // Step 1 of turn 2 calls sys_read_lines (step==5), Step 2 returns final text (step==6).
+      final resTurn2 = await agent.runTurn(
+        userInput: 'Follow-up turn with pre-existing stale page',
+        dynamicContextSummary: '[Turn 2 Context]',
+      );
+      expect(resTurn2.ok, isTrue);
+      expect(capturedPrompts, hasLength(2));
+      final t2s1 = capturedPrompts[0].messages;
+      final t2s2 = capturedPrompts[1].messages;
+      expect(t2s2.length, greaterThan(t2s1.length));
+      for (var i = 0; i < t2s1.length; i++) {
+        expect(t2s2[i].role, equals(t2s1[i].role));
+        expect(t2s2[i].content, equals(t2s1[i].content));
+      }
+      expect(
+        t2s1.last.content,
+        contains('[Context Page Directory Update]'),
+      );
+    });
   });
+}
+
+class _CaptureLlmDriver implements LlmDriver {
+  _CaptureLlmDriver({
+    required this.providerId,
+    required this.onChat,
+  });
+
+  @override
+  final LlmProviderId providerId;
+  final LlmChatResponse Function(LlmChatRequest request) onChat;
+
+  @override
+  Stream<LlmStreamEvent> chatStream(
+    LlmChatRequest request, {
+    CancellationToken? cancelToken,
+  }) async* {
+    final resp = onChat(request);
+    if (resp.content.isNotEmpty) {
+      yield LlmTextDelta(resp.content);
+    }
+    for (final tc in resp.toolCalls) {
+      yield LlmToolCallEvent(tc);
+    }
+    yield LlmDoneEvent(resp);
+  }
+}
+
+class _ToggleFreshnessChecker implements PageFreshnessChecker {
+  _ToggleFreshnessChecker({required this.check});
+
+  final Map<String, PageFreshnessStatus> Function(Iterable<ContextPage> pages)
+      check;
+
+  @override
+  Future<Map<String, PageFreshnessStatus>> checkFreshness(
+    Iterable<ContextPage> cleanPages,
+  ) async =>
+      check(cleanPages);
 }

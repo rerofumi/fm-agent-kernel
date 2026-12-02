@@ -659,4 +659,104 @@ void main() {
       );
     });
   });
+
+  group('Segment 2 Page Directory Exclusion & One-Shot Delta [D-1101]', () {
+    test('EphemeralTailSegment.renderTailContent excludes pageDirectorySummary while keeping dynamicContextSummary and currentUserInput', () {
+      final tailOnlyDir = EphemeralTailSegment(
+        pageDirectorySummary: '[Context Page Directory]\n- pg_0001: /workspace/a.dart [RESIDENT | STALE]',
+      );
+      expect(tailOnlyDir.renderTailContent(), isNull);
+
+      final tailAll = EphemeralTailSegment(
+        dynamicContextSummary: '  [Dynamic]  ',
+        pageDirectorySummary: '[Context Page Directory]\n- pg_0001: /workspace/a.dart [RESIDENT | STALE]',
+        currentUserInput: 'Fix bug',
+      );
+      expect(tailAll.renderTailContent(), equals('[Dynamic]\n\nFix bug'));
+      expect(tailAll.pageDirectorySummary, contains('[Context Page Directory]'));
+    });
+
+    test('buildPendingPageDirectoryDelta emits once per state change, prunes recovered entries on delta-free steps (RV-001), and clears on restoreFromSnapshot', () {
+      final memory = _createMemory();
+      const pager = ContextPager();
+
+      memory.appendUserTurn('Read a.dart');
+      final page = memory.appendToolResultTurn(
+        const CanonicalToolResultTurn(
+          canonicalCallId: 'c_delta_1',
+          toolName: 'sys_read_lines',
+          content: 'line 1',
+        ),
+        cleanSource: CleanPageSourceMeta(
+          sourceKind: CleanSourceKind.workspaceFile,
+          syscallName: 'sys_read_lines',
+          replayArgs: const <String, dynamic>{'path': '/workspace/a.dart'},
+          virtualPath: '/workspace/a.dart',
+          startLine: 1,
+          endLine: 1,
+          readSha256: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        ),
+      );
+
+      // Initially fresh -> no delta.
+      expect(pager.buildPendingPageDirectoryDelta(memory), isNull);
+
+      // Transition to STALE -> emits one-shot delta.
+      page.freshness = PageFreshnessStatus.stale;
+      final delta1 = pager.buildPendingPageDirectoryDelta(memory);
+      expect(delta1, isNotNull);
+      expect(delta1!.text, startsWith('[Context Page Directory Update]'));
+      expect(delta1.text, contains(page.pageId));
+      expect(delta1.text, contains('STALE'));
+
+      // Commit notified state -> unchanged state returns null.
+      pager.commitNotifiedPageDirectoryStates(memory, delta1.nextStates);
+      expect(pager.buildPendingPageDirectoryDelta(memory), isNull);
+
+      // RV-001: Recover to FRESH, run pruneRecoveredNotifiedPageStates on a delta-free step,
+      // then transition to STALE again -> MUST re-notify!
+      page.freshness = PageFreshnessStatus.fresh;
+      pager.pruneRecoveredNotifiedPageStates(memory);
+      expect(memory.notifiedPageDirectoryStates.containsKey(page.pageId), isFalse);
+      expect(pager.buildPendingPageDirectoryDelta(memory), isNull);
+
+      page.freshness = PageFreshnessStatus.stale;
+      final delta2 = pager.buildPendingPageDirectoryDelta(memory);
+      expect(delta2, isNotNull);
+      expect(delta2!.text, contains(page.pageId));
+      pager.commitNotifiedPageDirectoryStates(memory, delta2.nextStates);
+
+      // State transition STALE -> DELETED re-notifies.
+      page.freshness = PageFreshnessStatus.deleted;
+      final delta3 = pager.buildPendingPageDirectoryDelta(memory);
+      expect(delta3, isNotNull);
+      expect(delta3!.text, contains('DELETED'));
+      pager.commitNotifiedPageDirectoryStates(memory, delta3.nextStates);
+      expect(pager.buildPendingPageDirectoryDelta(memory), isNull);
+
+      // appendContextNoticeTurn appends without incrementing currentTurnNumber.
+      final turnNumBefore = memory.currentTurnNumber;
+      memory.appendContextNoticeTurn(delta3.text);
+      expect(memory.currentTurnNumber, equals(turnNumBefore));
+      expect(
+        (memory.historySegment.turns.last as CanonicalUserTurn).text,
+        equals(delta3.text),
+      );
+
+      // restoreFromSnapshot clears notifiedPageDirectoryStates.
+      expect(memory.notifiedPageDirectoryStates, isNotEmpty);
+      memory.restoreFromSnapshot(
+        currentTurnNumber: memory.currentTurnNumber,
+        turns: memory.historySegment.turns.toList(growable: false),
+        historyPages: memory.pageTable.pages
+            .where((p) => p.pageId != 'pg_0000')
+            .toList(growable: false),
+        nextHistorySeq: memory.pageTable.nextHistorySeq,
+        nextSwapSeq: memory.pageTable.nextSwapSeq,
+        swappedDirtyPagesTotal: memory.pageTable.swappedDirtyPagesTotal,
+      );
+      expect(memory.notifiedPageDirectoryStates, isEmpty);
+      expect(pager.buildPendingPageDirectoryDelta(memory), isNotNull);
+    });
+  });
 }

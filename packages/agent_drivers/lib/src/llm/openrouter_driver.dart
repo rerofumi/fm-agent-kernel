@@ -20,12 +20,15 @@ class OpenRouterDriver extends OpenAiCompatDriver {
     super.envLoader,
     super.redactor,
     super.httpClient,
-    this.httpReferer,
-    this.xTitle = 'FM Agent OS',
+    this.httpReferer = defaultHttpReferer,
+    this.xTitle = defaultXTitle,
     super.requestTimeout,
   });
 
   static const String defaultBaseUrl = 'https://openrouter.ai/api/v1';
+  static const String defaultHttpReferer =
+      'https://github.com/rerofumi/fm-agent-kernel';
+  static const String defaultXTitle = 'fm-agent-kernel';
 
   final String? httpReferer;
   final String? xTitle;
@@ -87,19 +90,24 @@ class OpenRouterDriver extends OpenAiCompatDriver {
     return null;
   }
 
-  /// Builds the OpenRouter request headers including Sticky Routing `x-session-id` ([D-009], [D-602]).
+  /// Builds the OpenRouter request headers including Sticky Routing `x-session-id`
+  /// and App Attribution (`HTTP-Referer`, `X-Title`, `X-OpenRouter-Title`) ([D-009], [D-602], [D-1104]).
   @override
   Map<String, String> buildHeaders(
     LlmChatRequest request, {
     String? apiKey,
   }) {
+    final referer = httpReferer?.trim();
+    final title = xTitle?.trim();
     return <String, String>{
       ...super.buildHeaders(request, apiKey: apiKey),
       if (request.sessionUuid.trim().isNotEmpty)
         'x-session-id': request.sessionUuid,
-      if (httpReferer != null && httpReferer!.isNotEmpty)
-        'HTTP-Referer': httpReferer!,
-      if (xTitle != null && xTitle!.isNotEmpty) 'X-Title': xTitle!,
+      if (referer != null && referer.isNotEmpty) 'HTTP-Referer': referer,
+      if (title != null && title.isNotEmpty) ...<String, String>{
+        'X-Title': title,
+        'X-OpenRouter-Title': title,
+      },
     };
   }
 

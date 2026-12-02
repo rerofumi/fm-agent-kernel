@@ -19,6 +19,7 @@ export 'src/mcp_contract.dart';
 export 'src/pcb.dart';
 export 'src/persona_manifest.dart';
 export 'src/process_profile.dart';
+export 'src/prompt_cache_miss_monitor.dart';
 export 'src/quota.dart';
 export 'src/reasoning_effort.dart';
 export 'src/session_key.dart';

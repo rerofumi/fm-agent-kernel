@@ -1328,6 +1328,121 @@ void main() {
         ),
       );
     });
+
+    test('AcpEventMapper emits cacheMissWarning under usage_update._meta without custom root keys and omits when null [D-1103]', () async {
+      final c2s = StreamController<List<int>>();
+      final s2c = StreamController<List<int>>();
+      addTearDown(() async {
+        await c2s.close();
+        await s2c.close();
+      });
+
+      final receivedUpdates = <Map<String, dynamic>>[];
+      final serverPeer = JsonRpcPeer(input: c2s.stream, output: s2c.sink);
+      final clientPeer = JsonRpcPeer(
+        input: s2c.stream,
+        output: c2s.sink,
+        onNotification: (method, params) {
+          if (method == 'session/update' && params['update'] is Map) {
+            receivedUpdates.add(
+              Map<String, dynamic>.from(params['update'] as Map),
+            );
+          }
+        },
+      );
+      addTearDown(() async {
+        await serverPeer.close();
+        await clientPeer.close();
+      });
+
+      final namespace = VfsNamespace(workspaceHostRoot: repoDir.path);
+      final jjCtx = JjTxContext();
+      final mapper = AcpEventMapper(
+        sessionId: 'sess_warn_map',
+        peer: serverPeer,
+        namespace: namespace,
+        jjContext: jjCtx,
+      );
+
+      const model = ModelIdentifier(
+        provider: LlmProviderId.openRouter,
+        modelName: 'amazon/ergo-1.0',
+      );
+      mapper.onAgentLoopEvent(
+        const AgentTurnStartedEvent(
+          sessionId: 'sess_warn_map',
+          turnIndex: 1,
+          model: model,
+          userInput: 'Check cache warning',
+        ),
+      );
+
+      // 1) No warning -> cacheMissWarning key omitted.
+      mapper.onLlmStreamEvent(
+        'sess_warn_map',
+        1,
+        LlmDoneEvent(
+          LlmChatResponse(
+            content: 'step 1',
+            usage: const LlmUsageTelemetry(
+              promptTokens: 20000,
+              completionTokens: 50,
+              cachedTokens: 0,
+              durationMs: 100,
+            ),
+          ),
+        ),
+      );
+
+      // 2) With warning -> included under _meta['fm_agent_os/llmTelemetry']['cacheMissWarning'], no extra root keys.
+      const warning = PromptCacheMissWarning(
+        provider: 'openrouter',
+        model: 'amazon/ergo-1.0',
+        promptTokens: 20000,
+        consecutiveMisses: 3,
+        minPromptTokensThreshold: 16384,
+        consecutiveThreshold: 3,
+        cacheWriteTokens: 19996,
+      );
+      mapper.onLlmStreamEvent(
+        'sess_warn_map',
+        1,
+        LlmDoneEvent(
+          LlmChatResponse(
+            content: 'step 3',
+            usage: const LlmUsageTelemetry(
+              promptTokens: 20000,
+              completionTokens: 50,
+              cachedTokens: 0,
+              cacheWriteTokens: 19996,
+              durationMs: 100,
+              cacheMissWarning: warning,
+            ),
+          ),
+        ),
+      );
+
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(receivedUpdates, hasLength(2));
+
+      final u1 = receivedUpdates[0];
+      final t1 = (u1['_meta'] as Map<String, dynamic>)['fm_agent_os/llmTelemetry']
+          as Map<String, dynamic>;
+      expect(t1.containsKey('cacheMissWarning'), isFalse);
+
+      final u2 = receivedUpdates[1];
+      expect(
+        u2.keys.toSet(),
+        equals(<String>{'sessionUpdate', 'used', 'size', '_meta'}),
+      );
+      final t2 = (u2['_meta'] as Map<String, dynamic>)['fm_agent_os/llmTelemetry']
+          as Map<String, dynamic>;
+      final warnJson = t2['cacheMissWarning'] as Map<String, dynamic>;
+      expect(warnJson['code'], equals('CONSECUTIVE_PROMPT_CACHE_MISS'));
+      expect(warnJson['consecutiveMisses'], equals(3));
+      expect(warnJson['promptTokens'], equals(20000));
+      expect(warnJson['cacheWriteTokens'], equals(19996));
+    });
   });
 }
 

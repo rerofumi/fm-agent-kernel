@@ -1,5 +1,6 @@
 import 'cancellation.dart';
 import 'context_memory.dart';
+import 'prompt_cache_miss_monitor.dart';
 import 'reasoning_effort.dart';
 import 'syscall_error.dart';
 
@@ -116,7 +117,7 @@ class LlmToolCallSpec {
   final Map<String, dynamic> arguments;
 }
 
-/// Token, KV-cache, cost, and latency telemetry emitted on LLM completion ([D-008], [D-010]).
+/// Token, KV-cache, cost, and latency telemetry emitted on LLM completion ([D-008], [D-010], [D-1103]).
 class LlmUsageTelemetry {
   const LlmUsageTelemetry({
     required this.promptTokens,
@@ -128,6 +129,7 @@ class LlmUsageTelemetry {
     this.cacheDiscountUsd,
     this.ttftMs,
     required this.durationMs,
+    this.cacheMissWarning,
   }) : totalTokens = totalTokens ?? (promptTokens + completionTokens);
 
   final int promptTokens;
@@ -139,6 +141,23 @@ class LlmUsageTelemetry {
   final double? cacheDiscountUsd;
   final int? ttftMs;
   final int durationMs;
+  final PromptCacheMissWarning? cacheMissWarning;
+
+  /// Returns a copy of this telemetry with [cacheMissWarning] attached ([D-1103]).
+  LlmUsageTelemetry withCacheMissWarning(PromptCacheMissWarning? warning) {
+    return LlmUsageTelemetry(
+      promptTokens: promptTokens,
+      completionTokens: completionTokens,
+      totalTokens: totalTokens,
+      cachedTokens: cachedTokens,
+      cacheWriteTokens: cacheWriteTokens,
+      costMicroUsd: costMicroUsd,
+      cacheDiscountUsd: cacheDiscountUsd,
+      ttftMs: ttftMs,
+      durationMs: durationMs,
+      cacheMissWarning: warning,
+    );
+  }
 
   /// Cache hit rate rounded to 4 decimal places (`null` when [cachedTokens] is null or `promptTokens <= 0`).
   double? get cacheHitRate {

@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 
 import 'io_payload_capper.dart';
 import 'pcb.dart';
+import 'prompt_cache_miss_monitor.dart';
 
 /// Redacts API keys, Bearer tokens, and secret fields before logging or reporting ([D-004]).
 class SecretRedactor {
@@ -271,6 +272,7 @@ class LlmIoAuditRecord {
     this.requestedReasoningEffort,
     this.effectiveReasoningEffort,
     this.reasoningEffortShifted,
+    this.cacheMissWarning,
   });
 
   final int seq;
@@ -311,6 +313,7 @@ class LlmIoAuditRecord {
   final String? requestedReasoningEffort;
   final String? effectiveReasoningEffort;
   final bool? reasoningEffortShifted;
+  final PromptCacheMissWarning? cacheMissWarning;
 
   Map<String, dynamic> toJson() {
     return <String, dynamic>{
@@ -355,6 +358,8 @@ class LlmIoAuditRecord {
         'effectiveReasoningEffort': effectiveReasoningEffort,
       if (reasoningEffortShifted != null)
         'reasoningEffortShifted': reasoningEffortShifted,
+      if (cacheMissWarning != null)
+        'cacheMissWarning': cacheMissWarning!.toJson(),
     };
   }
 }

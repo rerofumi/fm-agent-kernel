@@ -571,6 +571,99 @@ void main() {
       );
     });
 
+    test('sends default App Attribution headers (HTTP-Referer, X-Title, X-OpenRouter-Title) and supports explicit override or suppression [D-1104]', () async {
+      final receivedHeaders = <String, String?>{};
+      server.listen((req) async {
+        receivedHeaders['http-referer'] = req.headers.value('http-referer');
+        receivedHeaders['x-title'] = req.headers.value('x-title');
+        receivedHeaders['x-openrouter-title'] =
+            req.headers.value('x-openrouter-title');
+        req.response.statusCode = 200;
+        req.response.headers.contentType = ContentType('text', 'event-stream');
+        req.response.write(
+          'data: ${jsonEncode(<String, dynamic>{
+            'choices': <Map<String, dynamic>>[
+              <String, dynamic>{
+                'delta': <String, dynamic>{'content': 'ok'},
+                'finish_reason': 'stop',
+              },
+            ],
+            'usage': <String, dynamic>{
+              'prompt_tokens': 10,
+              'completion_tokens': 2,
+              'total_tokens': 12,
+            },
+          })}\n\n',
+        );
+        req.response.write('data: [DONE]\n\n');
+        await req.response.close();
+      });
+
+      final req = LlmChatRequest(
+        sessionId: 's_attr',
+        sessionUuid: 'uuid_attr',
+        model: const ModelIdentifier(
+          provider: LlmProviderId.openRouter,
+          modelName: 'openai/gpt-4o',
+        ),
+        prompt: _simplePrompt(),
+      );
+
+      // (a) Default driver: buildHeaders + actual HTTP request headers.
+      final defaultDriver = OpenRouterDriver(
+        baseUrl: baseUrl,
+        apiKey: 'sk-or-v1-attr-test-key',
+      );
+      addTearDown(defaultDriver.close);
+
+      final defaultHeaders = defaultDriver.buildHeaders(req, apiKey: 'k');
+      expect(
+        defaultHeaders['HTTP-Referer'],
+        equals(OpenRouterDriver.defaultHttpReferer),
+      );
+      expect(defaultHeaders['X-Title'], equals('fm-agent-kernel'));
+      expect(defaultHeaders['X-OpenRouter-Title'], equals('fm-agent-kernel'));
+
+      await defaultDriver.chatStream(req).toList();
+      expect(
+        receivedHeaders['http-referer'],
+        equals('https://github.com/rerofumi/fm-agent-kernel'),
+      );
+      expect(receivedHeaders['x-title'], equals('fm-agent-kernel'));
+      expect(receivedHeaders['x-openrouter-title'], equals('fm-agent-kernel'));
+
+      // (b) Explicit override with trimming.
+      final customDriver = OpenRouterDriver(
+        baseUrl: baseUrl,
+        apiKey: 'sk-or-v1-attr-test-key',
+        httpReferer: '  https://example.com/custom-app  ',
+        xTitle: '  Custom App  ',
+      );
+      addTearDown(customDriver.close);
+      final customHeaders = customDriver.buildHeaders(req, apiKey: 'k');
+      expect(
+        customHeaders['HTTP-Referer'],
+        equals('https://example.com/custom-app'),
+      );
+      expect(customHeaders['X-Title'], equals('Custom App'));
+      expect(customHeaders['X-OpenRouter-Title'], equals('Custom App'));
+
+      // (c) Explicit suppression with '', '   ', and null.
+      for (final suppressed in <String?>['', '   ', null]) {
+        final suppressedDriver = OpenRouterDriver(
+          baseUrl: baseUrl,
+          apiKey: 'sk-or-v1-attr-test-key',
+          httpReferer: suppressed,
+          xTitle: suppressed,
+        );
+        addTearDown(suppressedDriver.close);
+        final headers = suppressedDriver.buildHeaders(req, apiKey: 'k');
+        expect(headers.containsKey('HTTP-Referer'), isFalse);
+        expect(headers.containsKey('X-Title'), isFalse);
+        expect(headers.containsKey('X-OpenRouter-Title'), isFalse);
+      }
+    });
+
     test('applies GatewayExplicitCachePolicy top-level cache_control and sessionUuid boundaries [D-602]', () {
       // Policy whitelist boundary checks
       const expectedTrue = <String>[
@@ -860,8 +953,447 @@ export OPENROUTER_API_KEY='sk-or-v1-from-session-env'
       expect(record['model'], equals('gemma4:12b'));
       expect(record['cachedTokens'], equals(80));
       expect(record['ok'], isTrue);
+      expect(record.containsKey('cacheMissWarning'), isFalse);
+    });
+
+    test('emits PromptCacheMissWarning on 3 consecutive large-context misses via audit log and stream while continuing inference [D-1102], [D-1103]', () async {
+      final tempRoot = Directory.systemTemp.createTempSync('fm_cache_miss_warn_');
+      addTearDown(() {
+        if (tempRoot.existsSync()) {
+          tempRoot.deleteSync(recursive: true);
+        }
+      });
+
+      final usages = <LlmUsageTelemetry>[
+        const LlmUsageTelemetry(
+          promptTokens: 20000,
+          completionTokens: 50,
+          cachedTokens: 0,
+          cacheWriteTokens: 19996,
+          durationMs: 100,
+        ),
+        const LlmUsageTelemetry(
+          promptTokens: 20500,
+          completionTokens: 50,
+          cachedTokens: 0,
+          cacheWriteTokens: 20496,
+          durationMs: 100,
+        ),
+        const LlmUsageTelemetry(
+          promptTokens: 21000,
+          completionTokens: 50,
+          cachedTokens: 0,
+          cacheWriteTokens: 20996,
+          durationMs: 100,
+        ),
+      ];
+      var callIdx = 0;
+
+      final fakeDriver = _ScriptedStreamDriver(
+        providerId: LlmProviderId.openRouter,
+        onChat: (_) async* {
+          final u = usages[callIdx++];
+          yield const LlmTextDelta('ok');
+          yield LlmDoneEvent(
+            LlmChatResponse(content: 'ok', usage: u),
+          );
+        },
+      );
+
+      final router = LlmRouter(
+        drivers: <LlmProviderId, LlmDriver>{LlmProviderId.openRouter: fakeDriver},
+      );
+      final redactor = SecretRedactor();
+      final auditLogger = AuditLogger(
+        workspaceHostRoot: tempRoot.path,
+        sessionId: 'sess_miss_warn',
+        redactor: redactor,
+      );
+
+      final processTable = KernelProcessTable();
+      final pcb = ProcessControlBlock(
+        pid: 1,
+        name: 'lead-agent',
+        ring: ProtectionRing.ring2,
+        cspace: CapabilityTable.stage1LeadAgent(),
+        quota: ResourceQuota.stage1Default,
+        namespace: VfsNamespace(workspaceHostRoot: tempRoot.path),
+        memory: VirtualContextMemory(
+          sessionId: 'sess_miss_warn',
+          systemInstruction: PinnedSystemInstruction(
+            instruction: 'System',
+            tools: const <SyscallToolSchema>[],
+          ),
+        ),
+      );
+      processTable.registerProcess(pcb);
+
+      final doneEvents = <LlmDoneEvent>[];
+      final gate = SyscallGate(
+        processTable: processTable,
+        approvalGate: ApprovalGate(handler: PolicyApprovalHandler.alwaysAllow()),
+        ioCapper: IoPayloadCapper(
+          workspaceHostRoot: tempRoot.path,
+          config: const IoCapConfig(),
+        ),
+        auditLogger: auditLogger,
+        redactor: redactor,
+      );
+      gate.registerSyscall(
+        buildLlmChatSyscallDefinition(
+          router: router,
+          auditLogger: auditLogger,
+          onStreamEvent: (_, _, event) {
+            if (event is LlmDoneEvent) {
+              doneEvents.add(event);
+            }
+          },
+        ),
+      );
+
+      for (var step = 1; step <= 3; step++) {
+        final res = await gate.invoke(
+          const SyscallContext(
+            pid: 1,
+            capHandle: CapHandle('cap_workspace_rw'),
+            sessionId: 'sess_miss_warn',
+          ),
+          SyscallRequest(
+            name: 'sys_llm_chat',
+            args: <String, dynamic>{
+              'model': 'openrouter/amazon/ergo-1.0',
+              'turnIndex': step,
+            },
+          ),
+        );
+        expect(res.ok, isTrue);
+        final usageMap = res.value!['usage'] as Map<String, dynamic>;
+        if (step < 3) {
+          expect(usageMap.containsKey('cacheMissWarning'), isFalse);
+        } else {
+          final warn = usageMap['cacheMissWarning'] as Map<String, dynamic>;
+          expect(warn['code'], equals('CONSECUTIVE_PROMPT_CACHE_MISS'));
+          expect(warn['consecutiveMisses'], equals(3));
+          expect(warn['promptTokens'], equals(21000));
+          expect(warn['cacheWriteTokens'], equals(20996));
+        }
+      }
+
+      expect(doneEvents, hasLength(3));
+      expect(doneEvents[0].response.usage.cacheMissWarning, isNull);
+      expect(doneEvents[1].response.usage.cacheMissWarning, isNull);
+      expect(doneEvents[2].response.usage.cacheMissWarning, isNotNull);
+      expect(
+        doneEvents[2].response.usage.cacheMissWarning!.consecutiveMisses,
+        equals(3),
+      );
+
+      await auditLogger.flush();
+      final lines = File(auditLogger.llmIoLogPath).readAsLinesSync();
+      expect(lines, hasLength(3));
+      final rec1 = jsonDecode(lines[0]) as Map<String, dynamic>;
+      final rec2 = jsonDecode(lines[1]) as Map<String, dynamic>;
+      final rec3 = jsonDecode(lines[2]) as Map<String, dynamic>;
+      expect(rec1.containsKey('cacheMissWarning'), isFalse);
+      expect(rec2.containsKey('cacheMissWarning'), isFalse);
+      final rec3Warn = rec3['cacheMissWarning'] as Map<String, dynamic>;
+      expect(rec3Warn['consecutiveMisses'], equals(3));
+      expect(rec3Warn['promptTokens'], equals(21000));
+    });
+
+    test('does not fire PromptCacheMissWarning on sub-threshold, null cachedTokens, model switch, recovery, or interleaved LLM error [D-1102]', () async {
+      final tempRoot = Directory.systemTemp.createTempSync('fm_cache_miss_nofire_');
+      addTearDown(() {
+        if (tempRoot.existsSync()) {
+          tempRoot.deleteSync(recursive: true);
+        }
+      });
+
+      final steps = <({String model, LlmUsageTelemetry? usage, bool fail})>[
+        // Sub-threshold 3x
+        (model: 'openrouter/amazon/ergo-1.0', usage: const LlmUsageTelemetry(promptTokens: 16383, completionTokens: 10, cachedTokens: 0, durationMs: 10), fail: false),
+        (model: 'openrouter/amazon/ergo-1.0', usage: const LlmUsageTelemetry(promptTokens: 16383, completionTokens: 10, cachedTokens: 0, durationMs: 10), fail: false),
+        (model: 'openrouter/amazon/ergo-1.0', usage: const LlmUsageTelemetry(promptTokens: 16383, completionTokens: 10, cachedTokens: 0, durationMs: 10), fail: false),
+        // 2 misses + null cachedTokens + 2 misses
+        (model: 'openrouter/amazon/ergo-1.0', usage: const LlmUsageTelemetry(promptTokens: 20000, completionTokens: 10, cachedTokens: 0, durationMs: 10), fail: false),
+        (model: 'openrouter/amazon/ergo-1.0', usage: const LlmUsageTelemetry(promptTokens: 20000, completionTokens: 10, cachedTokens: 0, durationMs: 10), fail: false),
+        (model: 'openrouter/amazon/ergo-1.0', usage: const LlmUsageTelemetry(promptTokens: 20000, completionTokens: 10, cachedTokens: null, durationMs: 10), fail: false),
+        (model: 'openrouter/amazon/ergo-1.0', usage: const LlmUsageTelemetry(promptTokens: 20000, completionTokens: 10, cachedTokens: 0, durationMs: 10), fail: false),
+        (model: 'openrouter/amazon/ergo-1.0', usage: const LlmUsageTelemetry(promptTokens: 20000, completionTokens: 10, cachedTokens: 0, durationMs: 10), fail: false),
+        // Model switch after 2 misses + 1 miss
+        (model: 'openrouter/anthropic/claude-sonnet-4', usage: const LlmUsageTelemetry(promptTokens: 20000, completionTokens: 10, cachedTokens: 0, durationMs: 10), fail: false),
+        // 1 more miss (total 2 on claude) + recovery hit + 1 miss + LLM error + 1 miss (total 2 after hit)
+        (model: 'openrouter/anthropic/claude-sonnet-4', usage: const LlmUsageTelemetry(promptTokens: 20000, completionTokens: 10, cachedTokens: 0, durationMs: 10), fail: false),
+        (model: 'openrouter/anthropic/claude-sonnet-4', usage: const LlmUsageTelemetry(promptTokens: 20000, completionTokens: 10, cachedTokens: 1000, durationMs: 10), fail: false),
+        (model: 'openrouter/anthropic/claude-sonnet-4', usage: const LlmUsageTelemetry(promptTokens: 20000, completionTokens: 10, cachedTokens: 0, durationMs: 10), fail: false),
+        (model: 'openrouter/anthropic/claude-sonnet-4', usage: null, fail: true),
+        (model: 'openrouter/anthropic/claude-sonnet-4', usage: const LlmUsageTelemetry(promptTokens: 20000, completionTokens: 10, cachedTokens: 0, durationMs: 10), fail: false),
+      ];
+      var idx = 0;
+
+      final fakeDriver = _ScriptedStreamDriver(
+        providerId: LlmProviderId.openRouter,
+        onChat: (_) async* {
+          final s = steps[idx++];
+          if (s.fail) {
+            throw const LlmDriverException(
+              SyscallError(
+                code: SyscallErrorCode.eprovider,
+                reason: 'TRANSIENT',
+                message: 'Transient failure',
+                recoverable: true,
+              ),
+            );
+          }
+          yield LlmDoneEvent(LlmChatResponse(content: 'ok', usage: s.usage!));
+        },
+      );
+
+      final router = LlmRouter(
+        drivers: <LlmProviderId, LlmDriver>{LlmProviderId.openRouter: fakeDriver},
+      );
+      final redactor = SecretRedactor();
+      final auditLogger = AuditLogger(
+        workspaceHostRoot: tempRoot.path,
+        sessionId: 'sess_nofire',
+        redactor: redactor,
+      );
+      final processTable = KernelProcessTable();
+      final pcb = ProcessControlBlock(
+        pid: 1,
+        name: 'lead-agent',
+        ring: ProtectionRing.ring2,
+        cspace: CapabilityTable.stage1LeadAgent(),
+        quota: ResourceQuota.stage1Default,
+        namespace: VfsNamespace(workspaceHostRoot: tempRoot.path),
+        memory: VirtualContextMemory(
+          sessionId: 'sess_nofire',
+          systemInstruction: PinnedSystemInstruction(
+            instruction: 'System',
+            tools: const <SyscallToolSchema>[],
+          ),
+        ),
+      );
+      processTable.registerProcess(pcb);
+
+      final observedWarnings = <PromptCacheMissWarning>[];
+      final gate = SyscallGate(
+        processTable: processTable,
+        approvalGate: ApprovalGate(handler: PolicyApprovalHandler.alwaysAllow()),
+        ioCapper: IoPayloadCapper(
+          workspaceHostRoot: tempRoot.path,
+          config: const IoCapConfig(),
+        ),
+        auditLogger: auditLogger,
+        redactor: redactor,
+      );
+      gate.registerSyscall(
+        buildLlmChatSyscallDefinition(
+          router: router,
+          auditLogger: auditLogger,
+          onStreamEvent: (_, _, event) {
+            if (event is LlmDoneEvent &&
+                event.response.usage.cacheMissWarning != null) {
+              observedWarnings.add(event.response.usage.cacheMissWarning!);
+            }
+          },
+        ),
+      );
+
+      for (var i = 0; i < steps.length; i++) {
+        final res = await gate.invoke(
+          const SyscallContext(
+            pid: 1,
+            capHandle: CapHandle('cap_workspace_rw'),
+            sessionId: 'sess_nofire',
+          ),
+          SyscallRequest(
+            name: 'sys_llm_chat',
+            args: <String, dynamic>{'model': steps[i].model, 'turnIndex': i},
+          ),
+        );
+        expect(res.ok, equals(!steps[i].fail));
+        if (res.ok) {
+          final usageMap = res.value!['usage'] as Map<String, dynamic>;
+          expect(usageMap.containsKey('cacheMissWarning'), isFalse);
+        }
+      }
+      expect(observedWarnings, isEmpty);
+    });
+
+    test('restores ephemeralSegment.dynamicContextSummary on Step 1 Case A failure to prevent duplicate delta on retry [D-1101], RV-003', () async {
+      final tempRoot = Directory.systemTemp.createTempSync('fm_case_a_retry_');
+      addTearDown(() {
+        if (tempRoot.existsSync()) {
+          tempRoot.deleteSync(recursive: true);
+        }
+      });
+
+      final capturedPrompts = <ProjectedPrompt>[];
+      var attempt = 0;
+      final fakeDriver = _ScriptedStreamDriver(
+        providerId: LlmProviderId.openRouter,
+        onChat: (req) async* {
+          capturedPrompts.add(req.prompt);
+          attempt += 1;
+          if (attempt == 1) {
+            throw const LlmDriverException(
+              SyscallError(
+                code: SyscallErrorCode.etimedout,
+                reason: 'TIMEOUT',
+                message: 'Simulated timeout',
+                recoverable: true,
+              ),
+            );
+          }
+          yield LlmDoneEvent(
+            LlmChatResponse(
+              content: 'Recovered',
+              usage: const LlmUsageTelemetry(
+                promptTokens: 100,
+                completionTokens: 10,
+                durationMs: 10,
+              ),
+            ),
+          );
+        },
+      );
+
+      final router = LlmRouter(
+        drivers: <LlmProviderId, LlmDriver>{LlmProviderId.openRouter: fakeDriver},
+      );
+      final redactor = SecretRedactor();
+      final auditLogger = AuditLogger(
+        workspaceHostRoot: tempRoot.path,
+        sessionId: 'sess_retry',
+        redactor: redactor,
+      );
+      final processTable = KernelProcessTable();
+      final memory = VirtualContextMemory(
+        sessionId: 'sess_retry',
+        systemInstruction: PinnedSystemInstruction(
+          instruction: 'System',
+          tools: const <SyscallToolSchema>[],
+        ),
+      );
+      memory.appendUserTurn('Turn 1');
+      final cleanPage = memory.appendToolResultTurn(
+        const CanonicalToolResultTurn(
+          canonicalCallId: 'c1',
+          toolName: 'sys_read_lines',
+          content: 'v1',
+        ),
+        cleanSource: CleanPageSourceMeta(
+          sourceKind: CleanSourceKind.workspaceFile,
+          syscallName: 'sys_read_lines',
+          replayArgs: const <String, dynamic>{'path': '/workspace/a.dart'},
+          virtualPath: '/workspace/a.dart',
+          startLine: 1,
+          endLine: 1,
+          readSha256: '11111111111111111111111111111111',
+        ),
+      );
+      cleanPage.freshness = PageFreshnessStatus.stale;
+      memory.ephemeralSegment.dynamicContextSummary = '[Original Dynamic]';
+      memory.ephemeralSegment.currentUserInput = 'Next user prompt';
+
+      final pcb = ProcessControlBlock(
+        pid: 1,
+        name: 'lead-agent',
+        ring: ProtectionRing.ring2,
+        cspace: CapabilityTable.stage1LeadAgent(),
+        quota: ResourceQuota.stage1Default,
+        namespace: VfsNamespace(workspaceHostRoot: tempRoot.path),
+        memory: memory,
+      );
+      processTable.registerProcess(pcb);
+
+      final gate = SyscallGate(
+        processTable: processTable,
+        approvalGate: ApprovalGate(handler: PolicyApprovalHandler.alwaysAllow()),
+        ioCapper: IoPayloadCapper(
+          workspaceHostRoot: tempRoot.path,
+          config: const IoCapConfig(),
+        ),
+        auditLogger: auditLogger,
+        redactor: redactor,
+      );
+      gate.registerSyscall(
+        buildLlmChatSyscallDefinition(
+          router: router,
+          auditLogger: auditLogger,
+        ),
+      );
+
+      // Attempt 1 fails -> dynamicContextSummary must be restored, notified state not committed.
+      final res1 = await gate.invoke(
+        const SyscallContext(
+          pid: 1,
+          capHandle: CapHandle('cap_workspace_rw'),
+          sessionId: 'sess_retry',
+        ),
+        SyscallRequest(
+          name: 'sys_llm_chat',
+          args: const <String, dynamic>{
+            'model': 'openrouter/amazon/ergo-1.0',
+            'turnIndex': 1,
+          },
+        ),
+      );
+      expect(res1.ok, isFalse);
+      expect(
+        memory.ephemeralSegment.dynamicContextSummary,
+        equals('[Original Dynamic]'),
+      );
+      expect(memory.notifiedPageDirectoryStates, isEmpty);
+
+      // Attempt 2 succeeds -> delta appears exactly once (no duplication).
+      final res2 = await gate.invoke(
+        const SyscallContext(
+          pid: 1,
+          capHandle: CapHandle('cap_workspace_rw'),
+          sessionId: 'sess_retry',
+        ),
+        SyscallRequest(
+          name: 'sys_llm_chat',
+          args: const <String, dynamic>{
+            'model': 'openrouter/amazon/ergo-1.0',
+            'turnIndex': 1,
+          },
+        ),
+      );
+      expect(res2.ok, isTrue);
+      expect(capturedPrompts, hasLength(2));
+      final tail2 = capturedPrompts[1].messages.last.content;
+      expect(
+        '[Context Page Directory Update]'.allMatches(tail2).length,
+        equals(1),
+      );
+      expect(
+        '[Original Dynamic]'.allMatches(tail2).length,
+        equals(1),
+      );
+      expect(memory.notifiedPageDirectoryStates.containsKey(cleanPage.pageId), isTrue);
     });
   });
+}
+
+class _ScriptedStreamDriver implements LlmDriver {
+  _ScriptedStreamDriver({
+    required this.providerId,
+    required this.onChat,
+  });
+
+  @override
+  final LlmProviderId providerId;
+  final Stream<LlmStreamEvent> Function(LlmChatRequest request) onChat;
+
+  @override
+  Stream<LlmStreamEvent> chatStream(
+    LlmChatRequest request, {
+    CancellationToken? cancelToken,
+  }) =>
+      onChat(request);
 }
 
 VirtualContextMemory _buildMemoryWithToolHistory() {
