@@ -7,6 +7,8 @@ import 'package:agent_runtime/agent_runtime.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/runtime_test_support.dart';
+
 void _runJjSync(String dirPath, List<String> args) {
   final res = Process.runSync(
     'jj',
@@ -73,19 +75,7 @@ void _initBotHome(String botHomePath) {
   _runJjSync(botHomePath, const <String>['commit', '-m', '[genesis:default] init']);
 }
 
-void _safeDeleteDir(Directory dir) {
-  if (!dir.existsSync()) {
-    return;
-  }
-  for (var i = 0; i < 4; i++) {
-    try {
-      dir.deleteSync(recursive: true);
-      return;
-    } on FileSystemException {
-      sleep(const Duration(milliseconds: 50));
-    }
-  }
-}
+Future<void> _safeDeleteDir(Directory dir) => safeDeleteDir(dir);
 
 class _DeterministicLlmDriver implements LlmDriver {
   _DeterministicLlmDriver(this._responses);
@@ -125,9 +115,7 @@ void main() {
         _initJjRepo(externalRepo, initialFile: 'app.txt');
       });
 
-      tearDown(() {
-        _safeDeleteDir(tempRoot);
-      });
+      tearDown(() => _safeDeleteDir(tempRoot));
 
       test(
         'shares BoardCoordinator via registry, supports mixed Bot Home & external .jj cards without advancing main @, rejects non-jj/cross-repo, and preserves workspaces on dispose() and sweepIdleSessions()',
@@ -440,7 +428,7 @@ void main() {
               .writeAsStringSync('important work preserved in jj store\n');
           await coord1.syncCardAndCascade('card_reattach');
           // Simulate external manual deletion of the workspace directory.
-          _safeDeleteDir(Directory(reattachCard.workspaceRoot));
+          await _safeDeleteDir(Directory(reattachCard.workspaceRoot));
           expect(Directory(reattachCard.workspaceRoot).existsSync(), isFalse);
 
           // 5. Card whose target repository no longer exists (Case C: blocked WORKSPACE_MISSING_ON_RESTORE).
@@ -1206,4 +1194,260 @@ void main() {
       );
     },
   );
+
+  group(
+    '[D-1323] Single SSOT WorkspaceTaskLedger, Forward-Locked HostFs Auto Cascade & Partial Failure Invalidation',
+    () {
+      late Directory tempRoot;
+      late String repoDir;
+
+      setUp(() {
+        tempRoot = Directory.systemTemp.createTempSync('fm_wp10_ledger_');
+        repoDir = p.join(tempRoot.path, 'repo');
+        _initJjRepo(repoDir);
+      });
+
+      tearDown(() => _safeDeleteDir(tempRoot));
+
+      test(
+        'HostFsDriver sys_write_file on parent card auto-cascades to stacked descendants via Level 1 -> Level 2 forward lock and persists latest commits',
+        () async {
+          final repoLockRegistry = JjRepositoryLockRegistry();
+          final coord = BoardCoordinator(
+            defaultTargetWorkspaceDir: repoDir,
+            repoLockRegistry: repoLockRegistry,
+          );
+          addTearDown(coord.dispose);
+
+          final parent = (await coord.createCard(
+            cardId: 'stack_p',
+            title: 'Parent card',
+            targetWorkspaceDir: repoDir,
+          ))
+              .value!;
+          final child = (await coord.createCard(
+            cardId: 'stack_c',
+            title: 'Child card',
+            parentTaskId: parent.cardId,
+            targetWorkspaceDir: repoDir,
+          ))
+              .value!;
+          final grand = (await coord.createCard(
+            cardId: 'stack_g',
+            title: 'Grandchild card',
+            parentTaskId: child.cardId,
+            targetWorkspaceDir: repoDir,
+          ))
+              .value!;
+
+          final origChildCommit = child.commitId;
+          final origGrandCommit = grand.commitId;
+
+          // Wire KernelBootstrap with boardCoordinator so HostFsDriver uses
+          // WorkspaceTaskLedger.syncWorkingCopyAndCascadeForPcb (Level 1 -> Level 2).
+          final boot = KernelBootstrap.create(
+            KernelBootstrapConfig(
+              workspaceHostRoot: parent.workspaceRoot,
+              jjWorkspaceName: parent.workspaceName,
+              jjWorkspaceRoot: parent.workspaceRoot,
+              initialJjTxContext: JjTxContext(
+                state: TxState.active,
+                baseOpId: parent.lastSyncedOpId,
+                parentChangeId: parent.baseChangeId,
+                workingChangeId: parent.workingChangeId,
+                currentOpId: parent.lastSyncedOpId,
+                anchorWorkingChangeId: parent.workingChangeId,
+              ),
+              boardCoordinator: coord,
+              repoLockRegistry: repoLockRegistry,
+              enableStage3Team: true,
+            ),
+          );
+          addTearDown(boot.dispose);
+
+          final writeRes = await boot.syscallGate.invoke(
+            SyscallContext(
+              pid: boot.pcb.pid,
+              capHandle: boot.capHandle,
+              sessionId: boot.sessionId,
+            ),
+            SyscallRequest(
+              name: 'sys_write_file',
+              args: const <String, dynamic>{
+                'path': '/workspace/from_parent.txt',
+                'content': 'auto cascaded via forward lock\n',
+              },
+            ),
+          );
+          expect(writeRes.ok, isTrue, reason: '${writeRes.error}');
+
+          // Descendant workspaces on disk received parent's write automatically!
+          expect(
+            File(p.join(child.workspaceRoot, 'from_parent.txt'))
+                .readAsStringSync(),
+            equals('auto cascaded via forward lock\n'),
+          );
+          expect(
+            File(p.join(grand.workspaceRoot, 'from_parent.txt'))
+                .readAsStringSync(),
+            equals('auto cascaded via forward lock\n'),
+          );
+
+          // Single SSOT ledger and persisted Mode A JSON both reflect refreshed commitIds.
+          final updatedChild = coord.getCard('stack_c')!;
+          final updatedGrand = coord.getCard('stack_g')!;
+          expect(updatedChild.commitId, isNot(equals(origChildCommit)));
+          expect(updatedGrand.commitId, isNot(equals(origGrandCommit)));
+          expect(updatedChild.hasConflicts, isFalse);
+          expect(updatedGrand.hasConflicts, isFalse);
+
+          final persistedChild = (await coord.store.load('stack_c')).value!;
+          expect(persistedChild.commitId, equals(updatedChild.commitId));
+          expect(
+            coord.stackedTaskManager.getTask('stack_c')!.commitId,
+            equals(updatedChild.commitId),
+          );
+        },
+      );
+
+      test(
+        'partial cascade command failure preserves committed parent/upper descendants and marks failed + downstream descendants with diagnosticReason',
+        () async {
+          final coord = BoardCoordinator(
+            defaultTargetWorkspaceDir: repoDir,
+          );
+          addTearDown(coord.dispose);
+
+          final cardA = (await coord.createCard(
+            cardId: 'node_a',
+            title: 'Root A',
+            targetWorkspaceDir: repoDir,
+          ))
+              .value!;
+          final cardB = (await coord.createCard(
+            cardId: 'node_b',
+            title: 'Child B',
+            parentTaskId: cardA.cardId,
+            targetWorkspaceDir: repoDir,
+          ))
+              .value!;
+          final cardD = (await coord.createCard(
+            cardId: 'node_d',
+            title: 'Broken Grandchild D',
+            parentTaskId: cardB.cardId,
+            targetWorkspaceDir: repoDir,
+          ))
+              .value!;
+          final cardE = (await coord.createCard(
+            cardId: 'node_e',
+            title: 'Downstream Great-Grandchild E',
+            parentTaskId: cardD.cardId,
+            targetWorkspaceDir: repoDir,
+          ))
+              .value!;
+
+          final prevCommitA = cardA.commitId;
+          final prevCommitB = cardB.commitId;
+
+          // Corrupt D's working copy directory so `jj workspace update-stale` fails on D.
+          await _safeDeleteDir(Directory(cardD.workspaceRoot));
+          expect(Directory(cardD.workspaceRoot).existsSync(), isFalse);
+
+          // Edit A and trigger cascade.
+          File(p.join(cardA.workspaceRoot, 'a_edit.txt'))
+              .writeAsStringSync('parent change before D fails\n');
+          final cascadeRes = await coord.syncCardAndCascade(cardA.cardId);
+          expect(cascadeRes.ok, isFalse);
+          expect(
+            cascadeRes.error!.details?['failedTaskId'],
+            equals('node_d'),
+          );
+          expect(
+            cascadeRes.error!.details?['succeededCascadedTaskIds'],
+            equals(<String>['node_b']),
+          );
+          expect(
+            cascadeRes.error!.details?['invalidatedTaskIds'],
+            equals(<String>['node_d', cardE.cardId]),
+          );
+
+          // Parent A and upper descendant B keep their persisted latest commits.
+          final savedA = (await coord.store.load('node_a')).value!;
+          final savedB = (await coord.store.load('node_b')).value!;
+          expect(savedA.commitId, isNot(equals(prevCommitA)));
+          expect(savedB.commitId, isNot(equals(prevCommitB)));
+          expect(savedA.diagnosticReason, isNull);
+          expect(savedB.diagnosticReason, isNull);
+          expect(
+            File(p.join(cardB.workspaceRoot, 'a_edit.txt')).readAsStringSync(),
+            equals('parent change before D fails\n'),
+          );
+
+          // Failed D and downstream E are persisted with diagnosticReason so stale commits are never treated as fresh.
+          final savedD = (await coord.store.load('node_d')).value!;
+          final savedE = (await coord.store.load('node_e')).value!;
+          expect(
+            savedD.diagnosticReason,
+            startsWith('CASCADE_SYNC_FAILED:'),
+          );
+          expect(
+            savedE.diagnosticReason,
+            startsWith('CASCADE_ANCESTOR_SYNC_FAILED: node_d:'),
+          );
+        },
+      );
+
+      test(
+        'createCard/createTask performs compensation workspace rollback and emits zero events when store persistence fails',
+        () async {
+          final failingStore = _FailingBoardCardStore(
+            targetWorkspaceDir: repoDir,
+          );
+          final emittedEvents = <BoardEvent>[];
+          final coord = BoardCoordinator(
+            defaultTargetWorkspaceDir: repoDir,
+            store: failingStore,
+          );
+          final sub = coord.events.listen(emittedEvents.add);
+          addTearDown(() async {
+            await sub.cancel();
+            await coord.dispose();
+          });
+
+          final createRes = await coord.createCard(
+            cardId: 'card_fail_save',
+            title: 'Should roll back workspace',
+            targetWorkspaceDir: repoDir,
+          );
+          expect(createRes.ok, isFalse);
+          expect(createRes.error!.reason, equals('CARD_WRITE_FAILED'));
+          expect(coord.getCard('card_fail_save'), isNull);
+          expect(coord.stackedTaskManager.getTask('card_fail_save'), isNull);
+          expect(emittedEvents, isEmpty);
+
+          final expectedWsRoot = JjWorkspaceOps.cardWorkspaceRoot(
+            repoDir,
+            'card_fail_save',
+          );
+          expect(Directory(expectedWsRoot).existsSync(), isFalse);
+        },
+      );
+    },
+  );
+}
+
+class _FailingBoardCardStore extends InMemoryBoardCardStore {
+  _FailingBoardCardStore({super.targetWorkspaceDir});
+
+  @override
+  Future<SyscallResult<BoardCard>> save(BoardCard card) async {
+    return SyscallResult<BoardCard>.failure(
+      SyscallError(
+        code: SyscallErrorCode.eio,
+        reason: 'CARD_WRITE_FAILED',
+        message: 'Injected persistence failure for "${card.cardId}".',
+        recoverable: true,
+      ),
+    );
+  }
 }

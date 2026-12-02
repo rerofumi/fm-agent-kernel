@@ -5,10 +5,13 @@ environment:
   sdk: ^3.10.0
 
 workspace:
+  - packages/agent_wire
   - packages/agent_kernel
+  - packages/agent_domain
   - packages/agent_drivers
   - packages/agent_runtime
   - packages/agent_acp
+  - packages/agent_workbench
 
 dev_dependencies:
   lints: ">=5.0.0 <7.0.0"

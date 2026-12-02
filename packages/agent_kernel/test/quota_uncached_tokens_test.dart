@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:test/test.dart';
 
+import 'support/kernel_test_support.dart';
+
 void main() {
   group('ProcessControlBlock.updateQuota & uncachedPromptTokens conservation ([D-907], [D-908], TA-P4-04)',
       () {
@@ -13,11 +15,7 @@ void main() {
       tempDir = Directory.systemTemp.createTempSync('fm_quota_uncached_');
     });
 
-    tearDown(() {
-      if (tempDir.existsSync()) {
-        tempDir.deleteSync(recursive: true);
-      }
-    });
+    tearDown(() => safeDeleteDir(tempDir));
 
     ProcessControlBlock buildPcb(Pid pid, {required ResourceQuota quota}) {
       return ProcessControlBlock(

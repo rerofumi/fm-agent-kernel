@@ -8,6 +8,8 @@ import 'package:agent_runtime/agent_runtime.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/acp_test_support.dart';
+
 void main() {
   group('WP-6 ACP Profiles, Skills, Actor Server & Extensions', () {
     late Directory botHomeDir;
@@ -85,22 +87,9 @@ Always verify before writing.
       );
     });
 
-    tearDown(() {
-      if (botHomeDir.existsSync()) {
-        botHomeDir.deleteSync(recursive: true);
-      }
-    });
+    tearDown(() => safeDeleteDir(botHomeDir));
 
-    _StreamPair createStreamPair() {
-      final c2s = StreamController<List<int>>();
-      final s2c = StreamController<List<int>>();
-      return _StreamPair(
-        clientIn: s2c.stream,
-        clientOut: c2s.sink,
-        serverIn: c2s.stream,
-        serverOut: s2c.sink,
-      );
-    }
+    InMemoryAcpStreamPair createStreamPair() => InMemoryAcpStreamPair();
 
     test(
       'context_inspect, context_reload, skills_list, growth_timeline, reflect(wait:true), and growth_event',
@@ -810,21 +799,4 @@ class _FakeRetrospectiveExecutor implements RetrospectiveJobExecutor {
   }
 }
 
-class _StreamPair {
-  _StreamPair({
-    required this.clientIn,
-    required this.clientOut,
-    required this.serverIn,
-    required this.serverOut,
-  });
 
-  final Stream<List<int>> clientIn;
-  final StreamSink<List<int>> clientOut;
-  final Stream<List<int>> serverIn;
-  final StreamSink<List<int>> serverOut;
-
-  Future<void> close() async {
-    await clientOut.close();
-    await serverOut.close();
-  }
-}

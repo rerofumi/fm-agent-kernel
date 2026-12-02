@@ -4,6 +4,8 @@ import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/kernel_test_support.dart';
+
 void main() {
   group('VfsNamespace /workspace/board ACL & readOnlyExceptionSubpaths ([D-904], TA-P4-06)',
       () {
@@ -44,15 +46,7 @@ void main() {
         ..writeAsStringSync('void main() {}');
     });
 
-    tearDown(() {
-      if (tempRoot.existsSync()) {
-        try {
-          tempRoot.deleteSync(recursive: true);
-        } catch (_) {
-          // Best-effort cleanup on Windows after junction teardown.
-        }
-      }
-    });
+    tearDown(() => safeDeleteDir(tempRoot));
 
     VfsNamespace buildBoardNamespace() {
       return VfsNamespace(

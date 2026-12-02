@@ -8,6 +8,8 @@ import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/acp_test_support.dart';
+
 void main() {
   group('ACP CLI Runner, PermissionPolicy, Wire Redaction, and Stdout Purity [D-018], [D-021]',
       () {
@@ -35,11 +37,7 @@ void main() {
       expect(runJjSync(<String>['new', '-m', 'wip']).exitCode, equals(0));
     });
 
-    tearDown(() {
-      if (repoDir.existsSync()) {
-        repoDir.deleteSync(recursive: true);
-      }
-    });
+    tearDown(() => safeDeleteDir(repoDir));
 
     test('CliPermissionPolicy parses interactive, fixed, sequence, and rule specs',
         () {

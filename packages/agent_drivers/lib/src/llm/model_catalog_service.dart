@@ -6,8 +6,7 @@ import 'package:agent_kernel/agent_kernel.dart';
 import 'package:http/http.dart' as http;
 
 import 'models_config.dart';
-import 'ollama_driver.dart';
-import 'openrouter_driver.dart';
+import 'provider_endpoint_registry.dart';
 
 /// A single chat-capable model entry resolved by [ModelCatalogService] ([D-409]).
 class ModelCatalogEntry {
@@ -49,7 +48,7 @@ class ModelCatalogEntry {
 }
 
 /// Fetches chat-capable models once at startup with in-memory caching,
-/// single-flight deduplication, and per-provider fault isolation ([D-409]).
+/// single-flight deduplication, and per-provider fault isolation ([D-409], [D-1304]).
 class ModelCatalogService {
   ModelCatalogService({
     http.Client? httpClient,
@@ -69,11 +68,12 @@ class ModelCatalogService {
         _redactor = redactor ?? SecretRedactor(),
         _onWarning = onWarning;
 
-  static const String defaultOpenAiBaseUrl = 'https://api.openai.com/v1';
+  static const String defaultOpenAiBaseUrl =
+      ProviderEndpointRegistry.defaultOpenAiBaseUrl;
   static const String defaultGeminiBaseUrl =
-      'https://generativelanguage.googleapis.com';
+      ProviderEndpointRegistry.defaultGeminiBaseUrl;
   static const String defaultNousPortalBaseUrl =
-      'https://inference-api.nousresearch.com/v1';
+      ProviderEndpointRegistry.defaultNousPortalBaseUrl;
 
   static const List<String> _openAiExcludedPrefixes = <String>[
     'whisper-',
@@ -483,52 +483,37 @@ class ModelCatalogService {
     return entries;
   }
 
+  String? _explicitBaseUrlFor(LlmProviderId provider) {
+    return switch (provider) {
+      LlmProviderId.localOllama => localOllamaBaseUrl,
+      LlmProviderId.ollamaCloud => ollamaCloudBaseUrl,
+      LlmProviderId.openRouter => openRouterBaseUrl,
+      LlmProviderId.openai => openAiBaseUrl,
+      LlmProviderId.gemini => geminiBaseUrl,
+      LlmProviderId.nousPortal => nousPortalBaseUrl,
+      LlmProviderId.openaiCompat => openAiCompatBaseUrl,
+    };
+  }
+
   Uri _resolveModelsUri(LlmProviderId provider, ModelPolicy policy) {
-    final cfgUrl = policy.configFor(provider).baseUrl;
-    switch (provider) {
-      case LlmProviderId.localOllama:
-        final raw = localOllamaBaseUrl ??
-            cfgUrl ??
-            policy.envLoader.get('OLLAMA_HOST') ??
-            OllamaDriver.defaultLocalBaseUrl;
-        return _normalizeOllamaTagsUri(raw);
-      case LlmProviderId.ollamaCloud:
-        final raw = ollamaCloudBaseUrl ??
-            cfgUrl ??
-            policy.envLoader.get('OLLAMA_CLOUD_HOST') ??
-            OllamaDriver.defaultCloudBaseUrl;
-        return _normalizeOllamaTagsUri(raw);
-      case LlmProviderId.openRouter:
-        final raw = openRouterBaseUrl ??
-            cfgUrl ??
-            policy.envLoader.get('OPENROUTER_BASE_URL') ??
-            OpenRouterDriver.defaultBaseUrl;
-        return _normalizeV1ModelsUri(raw);
-      case LlmProviderId.openai:
-        final raw = openAiBaseUrl ??
-            cfgUrl ??
-            policy.envLoader.get('OPENAI_BASE_URL') ??
-            defaultOpenAiBaseUrl;
-        return _normalizeV1ModelsUri(raw);
-      case LlmProviderId.gemini:
-        final raw = geminiBaseUrl ??
-            cfgUrl ??
-            policy.envLoader.get('GEMINI_BASE_URL') ??
-            defaultGeminiBaseUrl;
-        return _normalizeGeminiModelsUri(raw);
-      case LlmProviderId.nousPortal:
-        final raw = nousPortalBaseUrl ??
-            cfgUrl ??
-            policy.envLoader.get('NOUS_BASE_URL') ??
-            defaultNousPortalBaseUrl;
-        return _normalizeV1ModelsUri(raw);
-      case LlmProviderId.openaiCompat:
-        final raw = openAiCompatBaseUrl ?? policy.resolveOpenAiCompatBaseUrl();
-        if (raw == null || raw.trim().isEmpty) {
-          throw StateError('openai-compat baseUrl is not configured.');
-        }
-        return _normalizeV1ModelsUri(raw);
+    if (provider == LlmProviderId.openaiCompat) {
+      final raw = openAiCompatBaseUrl ?? policy.resolveOpenAiCompatBaseUrl();
+      if (raw == null || raw.trim().isEmpty) {
+        throw StateError('openai-compat baseUrl is not configured.');
+      }
+      return ProviderEndpointRegistry.normalizeModelsCatalogUri(provider, raw);
     }
+    final raw = ProviderEndpointRegistry.resolveRawBaseUrl(
+      provider,
+      explicitBaseUrl: _explicitBaseUrlFor(provider),
+      configBaseUrl: policy.configFor(provider).baseUrl,
+      configBeforeEnv: true,
+      envLoader: policy.envLoader,
+    );
+    if (raw == null || raw.trim().isEmpty) {
+      throw StateError('${provider.id} baseUrl is not configured.');
+    }
+    return ProviderEndpointRegistry.normalizeModelsCatalogUri(provider, raw);
   }
 
   Map<String, String> _buildHeaders(
@@ -538,41 +523,21 @@ class ModelCatalogService {
     final headers = <String, String>{
       'Accept': 'application/json',
     };
-    switch (provider) {
-      case LlmProviderId.localOllama:
-        break;
-      case LlmProviderId.ollamaCloud:
-        final key = policy.envLoader.get('OLLAMA_API_KEY') ??
-            policy.envLoader.get('OLLAMA_CLOUD_API_KEY');
-        if (key != null) {
-          headers['Authorization'] = 'Bearer $key';
-        }
-      case LlmProviderId.openRouter:
-        final key = policy.envLoader.get('OPENROUTER_API_KEY');
-        if (key != null) {
-          headers['Authorization'] = 'Bearer $key';
-        }
-      case LlmProviderId.openai:
-        final key = policy.envLoader.get('OPENAI_API_KEY');
-        if (key != null) {
-          headers['Authorization'] = 'Bearer $key';
-        }
-      case LlmProviderId.gemini:
-        final key = policy.envLoader.get('GEMINI_API_KEY') ??
-            policy.envLoader.get('GOOGLE_API_KEY');
-        if (key != null) {
-          headers['x-goog-api-key'] = key;
-        }
-      case LlmProviderId.nousPortal:
-        final key = policy.envLoader.get('NOUS_API_KEY');
-        if (key != null) {
-          headers['Authorization'] = 'Bearer $key';
-        }
-      case LlmProviderId.openaiCompat:
-        final key = policy.envLoader.get('OPENAI_COMPAT_API_KEY');
-        if (key != null) {
-          headers['Authorization'] = 'Bearer $key';
-        }
+    if (provider == LlmProviderId.localOllama) {
+      return headers;
+    }
+    final key = ProviderEndpointRegistry.resolveApiKey(
+      provider,
+      envLoader: policy.envLoader,
+      redactor: _redactor,
+    );
+    if (key == null) {
+      return headers;
+    }
+    if (provider == LlmProviderId.gemini) {
+      headers['x-goog-api-key'] = key;
+    } else {
+      headers['Authorization'] = 'Bearer $key';
     }
     return headers;
   }
@@ -580,58 +545,6 @@ class ModelCatalogService {
   static bool _isLocalProvider(LlmProviderId provider) {
     return provider == LlmProviderId.localOllama ||
         provider == LlmProviderId.openaiCompat;
-  }
-
-  static Uri _normalizeOllamaTagsUri(String rawBaseUrl) {
-    final chatUri = OllamaDriver.normalizeChatEndpoint(rawBaseUrl);
-    var path = chatUri.path;
-    if (path.endsWith('/api/chat')) {
-      path = path.substring(0, path.length - '/api/chat'.length);
-    }
-    return chatUri.replace(path: '$path/api/tags');
-  }
-
-  static Uri _normalizeV1ModelsUri(String rawBaseUrl) {
-    var trimmed = rawBaseUrl.trim();
-    final hasScheme = RegExp(r'^[a-zA-Z][a-zA-Z0-9+.-]*://').hasMatch(trimmed);
-    if (!hasScheme) {
-      trimmed = 'http://$trimmed';
-    }
-    final uri = Uri.parse(trimmed);
-    var path = uri.path;
-    while (path.endsWith('/')) {
-      path = path.substring(0, path.length - 1);
-    }
-    if (path.endsWith('/chat/completions')) {
-      path = path.substring(0, path.length - '/chat/completions'.length);
-    }
-    if (path.endsWith('/models')) {
-      return uri.replace(path: path);
-    }
-    if (!path.endsWith('/v1')) {
-      path = '$path/v1';
-    }
-    return uri.replace(path: '$path/models');
-  }
-
-  static Uri _normalizeGeminiModelsUri(String rawBaseUrl) {
-    var trimmed = rawBaseUrl.trim();
-    final hasScheme = RegExp(r'^[a-zA-Z][a-zA-Z0-9+.-]*://').hasMatch(trimmed);
-    if (!hasScheme) {
-      trimmed = 'https://$trimmed';
-    }
-    final uri = Uri.parse(trimmed);
-    var path = uri.path;
-    while (path.endsWith('/')) {
-      path = path.substring(0, path.length - 1);
-    }
-    if (path.endsWith('/v1beta/models')) {
-      return uri.replace(path: path);
-    }
-    if (!path.endsWith('/v1beta')) {
-      path = '$path/v1beta';
-    }
-    return uri.replace(path: '$path/models');
   }
 
   String _redactText(String input, ModelPolicy policy) {

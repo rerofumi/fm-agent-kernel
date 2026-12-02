@@ -437,7 +437,7 @@ class ActorSessionManager {
     final effectiveHooks = effectiveConfig.hooks.contains(collector)
         ? effectiveConfig.hooks
         : <SyscallHook>[collector, ...effectiveConfig.hooks];
-    final finalConfig = _cloneConfigWithHooks(effectiveConfig, effectiveHooks);
+    final finalConfig = effectiveConfig.copyWith(hooks: effectiveHooks);
 
     final KernelBootstrap bootstrap;
     try {
@@ -622,6 +622,21 @@ class ActorSessionManager {
         jjDiffStat = await _readDiffStatSafe(session.bootstrap.workspaceHostRoot);
       }
 
+      // Normalize per-turn trajectory telemetry through the unified TrajectoryAccumulator ([D-1313]).
+      final turnTrajectory = TrajectoryAccumulator(
+        initialUserPrompt: userInput,
+        firstTurnIndex: turnResult.turnIndex,
+      )..addTurn(
+          turnIndex: turnResult.turnIndex,
+          finalResponse: turnResult.finalText,
+          overwriteFinalResponseIfEmpty: true,
+          outcome: turnResult.ok ? 'succeeded' : 'failed',
+          activatedSkills: activatedSkills,
+          frictionEvents: activity.frictionEvents,
+          editedFiles: activity.editedFiles,
+          jjDiffStat: jjDiffStat,
+        );
+
       if (session.isCardBoundSession) {
         // Defer skill telemetry & 3-minute idle retrospective until confirmed board transition ([D-911] §3.1).
         final cardId = session.boundCardId;
@@ -635,13 +650,13 @@ class ActorSessionManager {
             sessionId: session.sessionId,
             turnIndex: turnResult.turnIndex,
             userInput: userInput,
-            finalResponse: turnResult.finalText,
+            finalResponse: turnTrajectory.finalResponseSummary,
             succeeded: turnResult.ok,
             suspended: turnResult.isSuspended,
-            activatedSkills: activatedSkills,
-            frictionEvents: activity.frictionEvents,
-            editedFiles: activity.editedFiles,
-            jjDiffStat: jjDiffStat,
+            activatedSkills: turnTrajectory.activatedSkills,
+            frictionEvents: turnTrajectory.frictionEvents,
+            editedFiles: turnTrajectory.editedFiles,
+            jjDiffStat: turnTrajectory.jjDiffStat,
           );
           session.bootstrap.boardCoordinator?.recordCardTurnTrajectory(record);
           onCardTurnTrajectory?.call(record);
@@ -653,15 +668,15 @@ class ActorSessionManager {
           sessionId: session.sessionId,
           turnIndex: turnResult.turnIndex,
           userInput: userInput,
-          finalResponse: turnResult.finalText,
+          finalResponse: turnTrajectory.finalResponseSummary,
           succeeded: turnResult.ok,
           suspended: turnResult.isSuspended,
           toolCallsExecuted: turnResult.toolCallsExecuted,
           mutatingOrExecCount: activity.mutatingOrExecCount,
-          activatedSkills: activatedSkills,
-          frictionEvents: activity.frictionEvents,
-          editedFiles: activity.editedFiles,
-          jjDiffStat: jjDiffStat,
+          activatedSkills: turnTrajectory.activatedSkills,
+          frictionEvents: turnTrajectory.frictionEvents,
+          editedFiles: turnTrajectory.editedFiles,
+          jjDiffStat: turnTrajectory.jjDiffStat,
         );
       }
 
@@ -1094,7 +1109,7 @@ class ActorSessionManager {
     final effectiveHooks = effectiveConfig.hooks.contains(collector)
         ? effectiveConfig.hooks
         : <SyscallHook>[collector, ...effectiveConfig.hooks];
-    final finalConfig = _cloneConfigWithHooks(effectiveConfig, effectiveHooks);
+    final finalConfig = effectiveConfig.copyWith(hooks: effectiveHooks);
 
     final KernelBootstrap bootstrap;
     try {
@@ -1226,23 +1241,13 @@ class ActorSessionManager {
   Future<String> _readDiffStatSafe(String workspaceRoot) async {
     try {
       final mutex = repoLockRegistry.mutexForWorkspace(workspaceRoot);
+      final runner = JjCliRunner(jjExecutable: jjExecutable);
       return await mutex.synchronized(() async {
-        final proc = await Process.run(
-          jjExecutable,
-          const <String>[
-            '--no-pager',
-            'diff',
-            '--stat',
-            '--ignore-working-copy',
-          ],
+        final res = await runner.diffStat(
           workingDirectory: workspaceRoot,
-          runInShell: false,
-          environment: JjDriver.buildNonInteractiveEnvironment(),
+          ignoreWorkingCopy: true,
         );
-        if (proc.exitCode != 0) {
-          return '';
-        }
-        return (proc.stdout as String).trim();
+        return res.ok ? res.value! : '';
       });
     } on Object {
       return '';
@@ -1283,88 +1288,5 @@ class ActorSessionManager {
     final norm = p.normalize(p.absolute(stateRootDir));
     final rootKey = Platform.isWindows ? norm.toLowerCase() : norm;
     return '$rootKey::$canonicalKey';
-  }
-
-  static KernelBootstrapConfig _cloneConfigWithHooks(
-    KernelBootstrapConfig c,
-    List<SyscallHook> hooks,
-  ) {
-    return KernelBootstrapConfig(
-      workspaceHostRoot: c.workspaceHostRoot,
-      agentHomeDir: c.agentHomeDir,
-      personaId: c.personaId,
-      executionRoots: c.executionRoots,
-      runPhaseOverride: c.runPhaseOverride,
-      sessionId: c.sessionId,
-      sessionUuid: c.sessionUuid,
-      startupModel: c.startupModel,
-      startupFallbackModel: c.startupFallbackModel,
-      startupReasoningEffort: c.startupReasoningEffort,
-      systemInstruction: c.systemInstruction,
-      approvalHandler: c.approvalHandler,
-      hooks: hooks,
-      enableAntiGitHabitGuard: c.enableAntiGitHabitGuard,
-      llmDrivers: c.llmDrivers,
-      llmRouter: c.llmRouter,
-      envLoader: c.envLoader,
-      redactor: c.redactor,
-      localOllamaBaseUrl: c.localOllamaBaseUrl,
-      ollamaCloudBaseUrl: c.ollamaCloudBaseUrl,
-      openRouterBaseUrl: c.openRouterBaseUrl,
-      openAiBaseUrl: c.openAiBaseUrl,
-      geminiBaseUrl: c.geminiBaseUrl,
-      nousPortalBaseUrl: c.nousPortalBaseUrl,
-      openAiCompatBaseUrl: c.openAiCompatBaseUrl,
-      modelPolicy: c.modelPolicy,
-      execPolicy: c.execPolicy,
-      onExecPolicyWarning: c.onExecPolicyWarning,
-      keepAlive: c.keepAlive,
-      requestTimeout: c.requestTimeout,
-      ioCapConfig: c.ioCapConfig,
-      quota: c.quota,
-      maxStepsPerTurn: c.maxStepsPerTurn,
-      jjExecutable: c.jjExecutable,
-      projector: c.projector,
-      extraSyscalls: c.extraSyscalls,
-      extraToolSchemas: c.extraToolSchemas,
-      onLlmStreamEvent: c.onLlmStreamEvent,
-      onProcessLlmStreamEvent: c.onProcessLlmStreamEvent,
-      contextWindowSource: c.contextWindowSource,
-      contextWindowConfig: c.contextWindowConfig,
-      pagerWatermarkConfig: c.pagerWatermarkConfig,
-      pageFreshnessChecker: c.pageFreshnessChecker,
-      onPagingReport: c.onPagingReport,
-      enableStage2Multiprocess: c.enableStage2Multiprocess,
-      enableStage3Team: c.enableStage3Team,
-      maxContextTokens: c.maxContextTokens,
-      dirtySwapBackend: c.dirtySwapBackend,
-      mcpServers: c.mcpServers,
-      mcpServerManager: c.mcpServerManager,
-      stackedTaskManager: c.stackedTaskManager,
-      childWorkerBackend: c.childWorkerBackend,
-      quotaLedger: c.quotaLedger,
-      leadCspace: c.leadCspace,
-      maxActiveProcesses: c.maxActiveProcesses,
-      skillsDirs: c.skillsDirs,
-      skillsDirEnv: c.skillsDirEnv,
-      llmHooks: c.llmHooks,
-      txHooks: c.txHooks,
-      webSearchBackend: c.webSearchBackend,
-      repoLockRegistry: c.repoLockRegistry,
-      providerExecutionQueue: c.providerExecutionQueue,
-      clock: c.clock,
-      contextReloadIdleThreshold: c.contextReloadIdleThreshold,
-      enableStructuredStopSyscalls: c.enableStructuredStopSyscalls,
-      executionPriority: c.executionPriority,
-      boardCoordinator: c.boardCoordinator,
-      isConsultSession: c.isConsultSession,
-      consultBudget: c.consultBudget,
-      onTeamEvent: c.onTeamEvent,
-      jjWorkspaceName: c.jjWorkspaceName,
-      jjWorkspaceRoot: c.jjWorkspaceRoot,
-      initialJjTxContext: c.initialJjTxContext,
-      // ignore: invalid_use_of_visible_for_testing_member
-      webFetchTransport: c.webFetchTransport,
-    );
   }
 }

@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:test/test.dart';
 
+import 'support/kernel_test_support.dart';
+
 void main() {
   group('CapabilityTable (CSpace) [D-005]', () {
     test('stage1LeadAgent grants expected workspace rights and rejects missing rights', () {
@@ -160,11 +162,7 @@ void main() {
       tempDir = Directory.systemTemp.createTempSync('agent_kernel_pcb_');
     });
 
-    tearDown(() {
-      if (tempDir.existsSync()) {
-        tempDir.deleteSync(recursive: true);
-      }
-    });
+    tearDown(() => safeDeleteDir(tempDir));
 
     ProcessControlBlock buildPcb(Pid pid, {ResourceQuota? quota}) {
       return ProcessControlBlock(

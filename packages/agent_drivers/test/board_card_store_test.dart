@@ -5,75 +5,34 @@ import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
-Directory _createTempDir(String prefix) {
-  final dir = Directory.systemTemp.createTempSync(prefix);
-  addTearDown(() async {
-    for (var i = 0; i < 8 && dir.existsSync(); i++) {
-      try {
-        dir.deleteSync(recursive: true);
-        break;
-      } on FileSystemException {
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-      }
-    }
-  });
-  return dir;
-}
+import 'support/driver_test_support.dart';
+
+Directory _createTempDir(String prefix) => createTempTestDir(prefix);
 
 void _initJjRepo(String repoDir) {
-  final env = JjDriver.buildNonInteractiveEnvironment();
-  void run(List<String> args) {
-    final res = Process.runSync(
-      'jj',
-      <String>['--no-pager', ...args],
-      workingDirectory: repoDir,
-      environment: env,
-    );
-    expect(
-      res.exitCode,
-      equals(0),
-      reason: 'jj ${args.join(' ')} failed: ${res.stderr}',
-    );
-  }
-
-  run(const <String>['git', 'init', '--colocate']);
-  run(const <String>['config', 'set', '--repo', 'user.name', 'WP2 Test']);
-  run(
-    const <String>[
-      'config',
-      'set',
-      '--repo',
-      'user.email',
-      'wp2@example.com',
-    ],
+  initJjRepoAt(
+    repoDir,
+    userName: 'WP2 Test',
+    userEmail: 'wp2@example.com',
+    initialFiles: const <String, String>{'README.md': '# Test Repo\n'},
   );
-  File(p.join(repoDir, 'README.md')).writeAsStringSync('# Test Repo\n');
-  run(const <String>['describe', '-m', 'initial seed']);
-  run(const <String>['new', '-m', 'working copy']);
+  mustRunJjSync(repoDir, const <String>['describe', '-m', 'initial seed']);
+  mustRunJjSync(repoDir, const <String>['new', '-m', 'working copy']);
 }
 
-class _FixedUsageLlmDriver implements LlmDriver {
-  _FixedUsageLlmDriver(this.usage);
-
-  final LlmUsageTelemetry usage;
-
-  @override
-  LlmProviderId get providerId => LlmProviderId.localOllama;
-
-  @override
-  Stream<LlmStreamEvent> chatStream(
-    LlmChatRequest request, {
-    CancellationToken? cancelToken,
-  }) async* {
-    yield LlmDoneEvent(
-      LlmChatResponse(
-        content: 'ok',
-        usage: usage,
-        finishReason: 'stop',
-        endpoint: 'http://127.0.0.1:11434/api/chat',
+LlmDriver _fixedUsageLlmDriver(LlmUsageTelemetry usage) {
+  return FakeLlmDriver(
+    onChat: (_, _) => <LlmStreamEvent>[
+      LlmDoneEvent(
+        LlmChatResponse(
+          content: 'ok',
+          usage: usage,
+          finishReason: 'stop',
+          endpoint: 'http://127.0.0.1:11434/api/chat',
+        ),
       ),
-    );
-  }
+    ],
+  );
 }
 
 class _BlockingAfterLlmHook extends BaseLlmHook {
@@ -664,7 +623,7 @@ Manually edited description without section comments.
     }) async {
       final router = LlmRouter(
         drivers: <LlmProviderId, LlmDriver>{
-          LlmProviderId.localOllama: _FixedUsageLlmDriver(telemetry),
+          LlmProviderId.localOllama: _fixedUsageLlmDriver(telemetry),
         },
       );
       final auditDir = _createTempDir('fm_wp2_llm_audit_');

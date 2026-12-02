@@ -159,6 +159,7 @@ class BackgroundJobScheduler {
     this.onSkillsLearned,
     DateTime Function()? clock,
   })  : _clock = clock ?? DateTime.now,
+        _jjCliRunner = JjCliRunner(jjExecutable: jjExecutable),
         _executor = executor ??
             RetrospectiveRunner(
               repoLockRegistry: repoLockRegistry,
@@ -174,6 +175,7 @@ class BackgroundJobScheduler {
   final TrajectoryDistiller distiller;
   final Duration retrospectiveIdleDelay;
   final String jjExecutable;
+  final JjCliRunner _jjCliRunner;
   final SecretRedactor? redactor;
   final void Function(GrowthEvent event)? onGrowthEvent;
   final SkillsLearnedCallback? onSkillsLearned;
@@ -290,15 +292,16 @@ class BackgroundJobScheduler {
         initialUserPrompt: userInput,
       ),
     );
-    buffer.lastTurnIndex = turnIndex;
-    buffer.finalResponseSummary = finalResponse;
-    buffer.outcome = succeeded ? 'succeeded' : 'failed';
-    buffer.activatedSkills.addAll(activatedSkills);
-    buffer.frictionEvents.addAll(frictionEvents);
-    buffer.editedFiles.addAll(editedFiles);
-    if (jjDiffStat.trim().isNotEmpty) {
-      buffer.jjDiffStat = jjDiffStat;
-    }
+    buffer.accumulator.addTurn(
+      turnIndex: turnIndex,
+      finalResponse: finalResponse,
+      overwriteFinalResponseIfEmpty: true,
+      outcome: succeeded ? 'succeeded' : 'failed',
+      activatedSkills: activatedSkills,
+      frictionEvents: frictionEvents,
+      editedFiles: editedFiles,
+      jjDiffStat: jjDiffStat,
+    );
 
     _idleTimers.remove(sessionId)?.cancel();
     _idleTimers[sessionId] = Timer(retrospectiveIdleDelay, () {
@@ -338,9 +341,10 @@ class BackgroundJobScheduler {
     _idleTimers.remove(sessionId)?.cancel();
 
     final buffer = _pendingBuffers.remove(sessionId);
+    final acc = buffer?.accumulator;
     final skills = activatedSkillsOverride ??
-        (buffer != null && buffer.activatedSkills.isNotEmpty
-            ? buffer.activatedSkills
+        (acc != null && acc.activatedSkills.isNotEmpty
+            ? acc.activatedSkills
             : (_lastTurnSkillsBySession[sessionId] ??
                 const <ActivatedSkillRecord>[]));
 
@@ -362,7 +366,7 @@ class BackgroundJobScheduler {
         .toList(growable: false);
 
     final frictions = <TrajectoryFrictionEvent>[
-      ...?buffer?.frictionEvents,
+      ...?acc?.frictionEvents,
       TrajectoryFrictionEvent(
         kind: 'syscall_error',
         syscallName: 'sys_tx_rollback',
@@ -372,18 +376,20 @@ class BackgroundJobScheduler {
     ];
 
     final distilled = distiller.distill(
-      TrajectoryDistillInput(
-        initialUserPrompt:
-            buffer?.initialUserPrompt ?? userPromptSummary ?? 'Rolled back task',
-        finalResponseSummary:
-            buffer?.finalResponseSummary ?? rollbackReason ?? 'Task rolled back.',
-        outcome: 'rolled_back',
-        activatedSkills: skills,
-        suspectTentativeSkills: suspectTentative,
-        frictionEvents: frictions,
-        editedFiles: buffer?.editedFiles ?? const <String>[],
-        jjDiffStat: buffer?.jjDiffStat ?? '',
-      ),
+      acc != null
+          ? acc.toDistillInput(
+              outcomeOverride: 'rolled_back',
+              suspectTentativeSkills: suspectTentative,
+              frictionEventsOverride: frictions,
+            )
+          : TrajectoryDistillInput(
+              initialUserPrompt: userPromptSummary ?? 'Rolled back task',
+              finalResponseSummary: rollbackReason ?? 'Task rolled back.',
+              outcome: 'rolled_back',
+              activatedSkills: skills,
+              suspectTentativeSkills: suspectTentative,
+              frictionEvents: frictions,
+            ),
       redactor: redactor,
     );
 
@@ -391,9 +397,9 @@ class BackgroundJobScheduler {
       agentHomeDir: normalizedHome,
       personaId: personaId,
       originSessionId: sessionId,
-      originTurnRange: buffer == null
+      originTurnRange: acc == null
           ? const <int>[]
-          : <int>[buffer.firstTurnIndex, buffer.lastTurnIndex],
+          : <int>[acc.firstTurnIndex, acc.lastTurnIndex],
       triggerReason: 'rollback',
       trajectory: distilled,
     );
@@ -424,18 +430,13 @@ class BackgroundJobScheduler {
 
     if (buffer != null) {
       distilled = distiller.distill(
-        TrajectoryDistillInput(
-          initialUserPrompt: buffer.initialUserPrompt,
-          finalResponseSummary: buffer.finalResponseSummary,
-          outcome: buffer.outcome,
-          activatedSkills: buffer.activatedSkills,
-          frictionEvents: buffer.frictionEvents,
-          editedFiles: buffer.editedFiles,
-          jjDiffStat: buffer.jjDiffStat,
-        ),
+        buffer.accumulator.toDistillInput(),
         redactor: redactor,
       );
-      turnRange = <int>[buffer.firstTurnIndex, buffer.lastTurnIndex];
+      turnRange = <int>[
+        buffer.accumulator.firstTurnIndex,
+        buffer.accumulator.lastTurnIndex,
+      ];
     } else if (fallbackInput != null) {
       distilled = distiller.distill(fallbackInput, redactor: redactor);
       turnRange = const <int>[];
@@ -747,56 +748,36 @@ class BackgroundJobScheduler {
             r'",\"description\":" ++ json(description) ++ '
             r'",\"timestamp\":" ++ json(committer.timestamp()) ++ '
             r'"}\n"';
-        final proc = await Process.run(
-          jjExecutable,
-          const <String>[
-            '--no-pager',
-            'log',
-            '--no-graph',
-            '--ignore-working-copy',
-            '-r',
-            'description(substring:"[growth:") | description(substring:"[genesis:")',
-            '-T',
-            timelineTemplate,
-          ],
+        final logRes = await _jjCliRunner.logJson(
+          revset:
+              'description(substring:"[growth:") | description(substring:"[genesis:")',
+          template: timelineTemplate,
+          ignoreWorkingCopy: true,
           workingDirectory: normalizedHome,
-          runInShell: false,
-          environment: JjDriver.buildNonInteractiveEnvironment(),
         );
-        if (proc.exitCode == 0) {
-          final lines = const LineSplitter()
-              .convert(proc.stdout as String)
-              .where((l) => l.trim().isNotEmpty);
-          for (final line in lines) {
-            try {
-              final decoded = jsonDecode(line);
-              if (decoded is Map<String, dynamic>) {
-                final changeId = (decoded['change_id'] as String?) ?? '';
-                final commitId = (decoded['commit_id'] as String?) ?? '';
-                final description =
-                    ((decoded['description'] as String?) ?? '').trim();
-                final timestamp =
-                    ((decoded['timestamp'] as String?) ?? '').trim();
-                final changedFiles = changeId.isEmpty
-                    ? const <String>[]
-                    : await _readChangedFilesLocked(normalizedHome, changeId);
-                final diffStat = changeId.isEmpty
-                    ? ''
-                    : await _readDiffStatLocked(normalizedHome, changeId);
-                commits.add(
-                  GrowthTimelineEntry(
-                    changeId: changeId,
-                    commitId: commitId,
-                    description: description,
-                    timestamp: timestamp,
-                    changedFiles: changedFiles,
-                    diffStat: diffStat,
-                  ),
-                );
-              }
-            } on FormatException {
-              // Skip unparseable lines.
-            }
+        if (logRes.ok && logRes.value != null) {
+          for (final decoded in logRes.value!) {
+            final changeId = (decoded['change_id'] as String?) ?? '';
+            final commitId = (decoded['commit_id'] as String?) ?? '';
+            final description =
+                ((decoded['description'] as String?) ?? '').trim();
+            final timestamp = ((decoded['timestamp'] as String?) ?? '').trim();
+            final changedFiles = changeId.isEmpty
+                ? const <String>[]
+                : await _readChangedFilesLocked(normalizedHome, changeId);
+            final diffStat = changeId.isEmpty
+                ? ''
+                : await _readDiffStatLocked(normalizedHome, changeId);
+            commits.add(
+              GrowthTimelineEntry(
+                changeId: changeId,
+                commitId: commitId,
+                description: description,
+                timestamp: timestamp,
+                changedFiles: changedFiles,
+                diffStat: diffStat,
+              ),
+            );
           }
         }
       });
@@ -819,25 +800,16 @@ class BackgroundJobScheduler {
     String normalizedHome,
     String rev,
   ) async {
-    final proc = await Process.run(
-      jjExecutable,
-      <String>[
-        '--no-pager',
-        'diff',
-        '--summary',
-        '--ignore-working-copy',
-        '-r',
-        rev,
-      ],
+    final res = await _jjCliRunner.diffSummary(
+      rev: rev,
+      ignoreWorkingCopy: true,
       workingDirectory: normalizedHome,
-      runInShell: false,
-      environment: JjDriver.buildNonInteractiveEnvironment(),
     );
-    if (proc.exitCode != 0) {
+    if (!res.ok) {
       return const <String>[];
     }
     final files = <String>[];
-    for (final line in const LineSplitter().convert(proc.stdout as String)) {
+    for (final line in const LineSplitter().convert(res.value!)) {
       final trimmed = line.trim();
       if (trimmed.isEmpty) {
         continue;
@@ -857,24 +829,12 @@ class BackgroundJobScheduler {
     String normalizedHome,
     String rev,
   ) async {
-    final proc = await Process.run(
-      jjExecutable,
-      <String>[
-        '--no-pager',
-        'diff',
-        '--stat',
-        '--ignore-working-copy',
-        '-r',
-        rev,
-      ],
+    final res = await _jjCliRunner.diffStat(
+      rev: rev,
+      ignoreWorkingCopy: true,
       workingDirectory: normalizedHome,
-      runInShell: false,
-      environment: JjDriver.buildNonInteractiveEnvironment(),
     );
-    if (proc.exitCode != 0) {
-      return '';
-    }
-    return (proc.stdout as String).trim();
+    return res.ok ? res.value! : '';
   }
 
   Future<List<Map<String, dynamic>>> _loadSharedSkillProposals(
@@ -985,15 +945,7 @@ class BackgroundJobScheduler {
     }
 
     final distilled = distiller.distill(
-      TrajectoryDistillInput(
-        initialUserPrompt: buffer.initialUserPrompt,
-        finalResponseSummary: buffer.finalResponseSummary,
-        outcome: buffer.outcome,
-        activatedSkills: buffer.activatedSkills,
-        frictionEvents: buffer.frictionEvents,
-        editedFiles: buffer.editedFiles,
-        jjDiffStat: buffer.jjDiffStat,
-      ),
+      buffer.accumulator.toDistillInput(),
       redactor: redactor,
     );
 
@@ -1001,7 +953,10 @@ class BackgroundJobScheduler {
       agentHomeDir: buffer.agentHomeDir,
       personaId: buffer.personaId,
       originSessionId: buffer.originSessionId,
-      originTurnRange: <int>[buffer.firstTurnIndex, buffer.lastTurnIndex],
+      originTurnRange: <int>[
+        buffer.accumulator.firstTurnIndex,
+        buffer.accumulator.lastTurnIndex,
+      ],
       triggerReason: triggerReason,
       trajectory: distilled,
     );
@@ -1195,31 +1150,16 @@ class BackgroundJobScheduler {
     }
     final repoMutex = repoLockRegistry.mutexForWorkspace(agentHomeDir);
     return repoMutex.synchronized(() async {
-      final proc = await Process.run(
-        jjExecutable,
-        <String>[
-          '--no-pager',
-          'log',
-          '--no-graph',
-          '--ignore-working-copy',
-          '-r',
-          'description(substring:"job: ${job.jobId}")',
-          '-T',
-          r'change_id.short(12) ++ "\n"',
-        ],
+      final res = await _jjCliRunner.logLines(
+        revset: 'description(substring:"job: ${job.jobId}")',
+        template: r'change_id.short(12) ++ "\n"',
+        ignoreWorkingCopy: true,
         workingDirectory: agentHomeDir,
-        runInShell: false,
-        environment: JjDriver.buildNonInteractiveEnvironment(),
       );
-      if (proc.exitCode != 0) {
+      if (!res.ok || res.value == null || res.value!.isEmpty) {
         return null;
       }
-      final lines = const LineSplitter()
-          .convert(proc.stdout as String)
-          .map((l) => l.trim())
-          .where((l) => l.isNotEmpty)
-          .toList(growable: false);
-      return lines.isEmpty ? null : lines.first;
+      return res.value!.first;
     });
   }
 
@@ -1237,45 +1177,22 @@ class BackgroundJobScheduler {
         String? changeIdToAbandon;
         if (abandonUnintegratedChange &&
             Directory(p.join(wsRoot, '.jj')).existsSync()) {
-          final idProc = await Process.run(
-            jjExecutable,
-            const <String>[
-              '--no-pager',
-              'log',
-              '--no-graph',
-              '--ignore-working-copy',
-              '-r',
-              '@',
-              '-T',
-              'change_id.short(12)',
-            ],
+          changeIdToAbandon = await _jjCliRunner.readShortChangeId(
+            rev: '@',
+            ignoreWorkingCopy: true,
             workingDirectory: wsRoot,
-            runInShell: false,
-            environment: JjDriver.buildNonInteractiveEnvironment(),
           );
-          if (idProc.exitCode == 0) {
-            final cid = (idProc.stdout as String).trim();
-            if (cid.isNotEmpty) {
-              changeIdToAbandon = cid;
-            }
-          }
         }
 
-        await Process.run(
-          jjExecutable,
-          <String>['--no-pager', 'workspace', 'forget', wsName],
+        await _jjCliRunner.workspaceForget(
+          wsName,
           workingDirectory: agentHomeDir,
-          runInShell: false,
-          environment: JjDriver.buildNonInteractiveEnvironment(),
         );
 
         if (changeIdToAbandon != null) {
-          await Process.run(
-            jjExecutable,
-            <String>['--no-pager', 'abandon', changeIdToAbandon],
+          await _jjCliRunner.abandon(
+            <String>[changeIdToAbandon],
             workingDirectory: agentHomeDir,
-            runInShell: false,
-            environment: JjDriver.buildNonInteractiveEnvironment(),
           );
         }
       });
@@ -1365,21 +1282,15 @@ class _PendingSessionTrajectory {
     required this.agentHomeDir,
     required this.personaId,
     required this.originSessionId,
-    required this.firstTurnIndex,
-    required this.initialUserPrompt,
-  }) : lastTurnIndex = firstTurnIndex;
+    required int firstTurnIndex,
+    required String initialUserPrompt,
+  }) : accumulator = TrajectoryAccumulator(
+          firstTurnIndex: firstTurnIndex,
+          initialUserPrompt: initialUserPrompt,
+        );
 
   final String agentHomeDir;
   final String personaId;
   final String originSessionId;
-  final int firstTurnIndex;
-  int lastTurnIndex;
-  final String initialUserPrompt;
-  String finalResponseSummary = '';
-  String outcome = 'succeeded';
-  final List<ActivatedSkillRecord> activatedSkills = <ActivatedSkillRecord>[];
-  final List<TrajectoryFrictionEvent> frictionEvents =
-      <TrajectoryFrictionEvent>[];
-  final List<String> editedFiles = <String>[];
-  String jjDiffStat = '';
+  final TrajectoryAccumulator accumulator;
 }

@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 
 import '../common/host_path_utils.dart';
 import 'llm_env_loader.dart';
+import 'provider_endpoint_registry.dart';
 
 /// Per-provider configuration loaded from `.agent_os/models.json` ([D-406], [D-407], [D-816]).
 class ProviderModelsConfig {
@@ -403,14 +404,13 @@ class ModelPolicy {
   /// Resolves `openai-compat` baseUrl by precedence:
   /// explicit arg > `OPENAI_COMPAT_BASE_URL` > `models.json` `baseUrl`.
   String? resolveOpenAiCompatBaseUrl() {
-    if (explicitOpenAiCompatBaseUrl != null) {
-      return explicitOpenAiCompatBaseUrl;
-    }
-    final envUrl = envLoader.get('OPENAI_COMPAT_BASE_URL');
-    if (envUrl != null) {
-      return envUrl;
-    }
-    return configFor(LlmProviderId.openaiCompat).baseUrl;
+    return ProviderEndpointRegistry.resolveRawBaseUrl(
+      LlmProviderId.openaiCompat,
+      explicitBaseUrl: explicitOpenAiCompatBaseUrl,
+      configBaseUrl: configFor(LlmProviderId.openaiCompat).baseUrl,
+      configBeforeEnv: false,
+      envLoader: envLoader,
+    );
   }
 
   /// Returns whether [provider] is enabled after applying `enable` and credential/URL rules ([D-407]).
@@ -418,24 +418,16 @@ class ModelPolicy {
     if (!configFor(provider).enable) {
       return false;
     }
-    switch (provider) {
-      case LlmProviderId.localOllama:
-        return true;
-      case LlmProviderId.ollamaCloud:
-        return envLoader.isConfigured('OLLAMA_API_KEY') ||
-            envLoader.isConfigured('OLLAMA_CLOUD_API_KEY');
-      case LlmProviderId.openRouter:
-        return envLoader.isConfigured('OPENROUTER_API_KEY');
-      case LlmProviderId.openai:
-        return envLoader.isConfigured('OPENAI_API_KEY');
-      case LlmProviderId.gemini:
-        return envLoader.isConfigured('GEMINI_API_KEY') ||
-            envLoader.isConfigured('GOOGLE_API_KEY');
-      case LlmProviderId.nousPortal:
-        return envLoader.isConfigured('NOUS_API_KEY');
-      case LlmProviderId.openaiCompat:
-        return resolveOpenAiCompatBaseUrl() != null;
+    if (provider == LlmProviderId.localOllama) {
+      return true;
     }
+    if (provider == LlmProviderId.openaiCompat) {
+      return resolveOpenAiCompatBaseUrl() != null;
+    }
+    return ProviderEndpointRegistry.hasConfiguredApiKey(
+      provider,
+      envLoader: envLoader,
+    );
   }
 
   /// Validates whether [model] is allowed under this policy, returning `EINVAL` if rejected ([D-407]).

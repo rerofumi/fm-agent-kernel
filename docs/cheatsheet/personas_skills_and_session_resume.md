@@ -159,6 +159,18 @@ agent_acp     (依存: agent_kernel, agent_drivers, agent_runtime + args, path �
 | **`E3-4`** | `agent_acp/bin/acp_kanban_app.dart` および `agent_acp/lib/src/kanban/**/*.dart` から辿れる**全推移的 import 先ファイル** | 1. 推移的 import に `package:agent_kernel*`, `package:agent_drivers*`, `package:agent_runtime*`, `package:agent_acp/agent_acp.dart` が **0 件** であること（訪問ファイル数 `>= 8`）。<br>2. `kanban_ui_assets.dart` に `https?://` が **0 件**（SVG `xmlns` やコメント含む）。<br>3. `kanban_server.dart` が `InternetAddress.loopbackIPv4` を含み `anyIPv4` / `0.0.0.0` を含まないこと。 | - Phase 1〜3 で `packages/agent_acp/lib/src/wire/*` に共通ヘルパを追加する場合、そこから `agent_kernel` / `agent_drivers` / `agent_runtime` や `agent_acp.dart` を絶対に import しないこと（1 本でも繋がると `acp_kanban_app` の推移的グラフに混入して `E3-4` が失敗する）。 |
 | **`E3-5`** & **AOT 単体起動** | `bin/{agent_os_daemon,acp_cli_client,acp_kanban_app}.dart`, `lib/src/cli/acp_cli_runner.dart`, `lib/src/kanban/kanban_cli_runner.dart` ＋ ビルド済み 3 `.exe` | 1. 生ファイル全文（`--help` 文言・コメント含む）に `allow[-_]?private[-_]?ip`, `disable[-_]?ssrf`, `no[-_]?ssrf`, `inject[-_]?crash`, `fault[-_]?inject`, `crash[-_]?inject` が **0 件**。<br>2. `PATH` から `dart` と `mise` を完全除外した環境で 3 `.exe` の `--help`、`agent_os_daemon.exe` の引数なし `initialize` 往復、`acp_kanban_app.exe` の `KANBAN_READY` 起動がすべて成功すること。 | - CLI のヘルプ文字列やコメント内にも禁止語（例: `"no-ssrf"` 等）を含めないこと。<br>- `acp_cli_client.exe context inspect` は `dart` が `PATH` に無い単体 AOT 環境でも動作するよう、`acp_cli_client` プロセス内での直接実行または隣接 `agent_os_daemon.exe` の `_fm_agent_os/context_inspect` RPC 呼び出しで完結させ、`dart run` に依存させないこと。<br>- `agent_os_daemon.exe` は `--bot-home` 未指定（引数なし）でも従来どおり起動・`initialize` 応答できる状態を維持すること。 |
 
+### 3.3 7 パッケージ再編後の依存グラフと `E3-1`〜`E3-5` 現行対象範囲（`2026-12-03` 更新）
+
+`2026-12-03` の 7 パッケージ再編後（`agent_wire <- agent_kernel <- agent_domain <- agent_drivers <- agent_runtime <- agent_acp` および `agent_workbench -> agent_wire`、`stage3_architecture_and_purity_test.dart` 8/8 pass 確認済み）、純度検査の対象境界は以下の通り拡張されている。
+
+- **`E3-1`（純粋基盤 3 層）**:
+  - `packages/agent_wire`（`path` 依存のみ）、`packages/agent_kernel`（Ring 0 TCB：`agent_domain` 依存 0 件、`lib/` 内 `dart:io` import は `vfs_namespace.dart` の読取専用シンボリックリンク／NTFS ジャンクション実体解決のみ唯一例外）、`packages/agent_domain`（8 上位ドメイン要素分離先：`dart:io` import 0 件、`stdout` 0 件）の 3 パッケージに純度制約を適用する。
+  - なお `ExecutionPriority` は `pcb.dart` / `syscall_gate.dart` が直接参照するため `agent_kernel` に残留し、`AuditLogger` / `IoPayloadCapper` の具体ファイル書込実装（`FileAuditLogSink` / `FilePayloadSpillBackend`）は `agent_drivers` へ分離された。
+- **`E3-2`（`JjDriver` 単一ミューテックス）**: 生 `jj` 実行は `packages/agent_drivers/lib/src/jj/jj_cli_runner.dart` に単一集約され、ホスト側の単一 `JjDriver._mutex` 直列化と子 Isolate 非複製を維持する。
+- **`E3-3`（`stdout` 単一境界）**: デーモン／エンジン経路で `stdout` 出力を許可する単一 JSON-RPC ピア実装は `packages/agent_wire/lib/src/json_rpc_peer.dart`（および `agent_acp/bin/agent_os_daemon.dart` の初期化渡し）へ一本化された。
+- **`E3-4`（`agent_workbench` Pure-Wire 二段強制）**: `packages/agent_workbench/pubspec.yaml` のエンジン 5 パッケージ非依存＋推移的 import 0 件、`packages/agent_acp` に `acp_kanban_app` 転送シムなし、`packages/agent_workbench/web/**` および生成済み `kanban_ui_assets.dart` 内の外部 `https?://` 0 件、`kanban_server.dart` の `loopbackIPv4` 限定を検査する。
+- **`E3-5`（CLI バックドア語ゼロ）**: `packages/agent_acp/bin/{agent_os_daemon,acp_cli_client}.dart`、`packages/agent_acp/lib/src/cli/**/*.dart`（4 分割後全モジュール）、`packages/agent_workbench/bin/acp_kanban_app.dart`、`packages/agent_workbench/lib/src/kanban_cli_runner.dart` を対象とする。
+
 ---
 
 ## 4. 未確認事項と再確認条件

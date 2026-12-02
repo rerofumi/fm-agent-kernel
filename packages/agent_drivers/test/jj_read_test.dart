@@ -2,10 +2,12 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:agent_drivers/fs_jj_drivers.dart';
+import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
+
+import 'support/driver_test_support.dart';
 
 void main() {
   group('AsyncMutex [D-014]', () {
@@ -104,11 +106,7 @@ void main() {
       jjDriver = JjDriver(namespace: namespace);
     });
 
-    tearDown(() {
-      if (repoDir.existsSync()) {
-        repoDir.deleteSync(recursive: true);
-      }
-    });
+    tearDown(() => safeDeleteDir(repoDir));
 
     test('TxState.readOnly keeps head op_id 100% invariant even with unsnapshotted edits', () async {
       final opBefore = readHeadOpId();
@@ -293,6 +291,7 @@ void main() {
       final auditLogger = AuditLogger(
         workspaceHostRoot: repoDir.path,
         sessionId: 'sess_jj',
+        sink: FileAuditLogSink(workspaceHostRoot: repoDir.path),
       );
       final gate = SyscallGate(
         processTable: processTable,
@@ -300,9 +299,12 @@ void main() {
         ioCapper: IoPayloadCapper(
           config: const IoCapConfig(maxLines: 10, headLines: 5, tailLines: 3),
           workspaceHostRoot: repoDir.path,
+          spillBackend: FilePayloadSpillBackend(
+            workspaceHostRoot: repoDir.path,
+          ),
         ),
         auditLogger: auditLogger,
-        jjAuditInfoProvider: jjDriver.getAuditInfo,
+        jjAuditInfoProvider: ({pcb}) => jjDriver.getAuditInfoForProcess(pcb),
       );
       jjDriver.registerReadSyscalls(gate);
 
@@ -363,8 +365,34 @@ void main() {
         expect(res.error!.code, equals(SyscallErrorCode.einval));
         expect(res.error!.reason, equals('NOT_A_JJ_REPO'));
       } finally {
-        nonRepoDir.deleteSync(recursive: true);
+        await safeDeleteDir(nonRepoDir);
       }
     });
+
+    test(
+      'JjCliRunner executes lock-free inside runSerialized without deadlocking, and diffStatSnapshot/diffSummarySnapshot work non-destructively ([D-1307])',
+      () async {
+        final beforeOp = readHeadOpId();
+
+        final nestedResult = await jjDriver.runSerialized(() async {
+          final opRes = await jjDriver.cliRunner.readCurrentOpId();
+          final commitId = await jjDriver.cliRunner.readCurrentCommitId();
+          final changeId = await jjDriver.cliRunner.readShortChangeId();
+          return (opId: opRes.value, commitId: commitId, changeId: changeId);
+        }).timeout(const Duration(seconds: 5));
+
+        expect(nestedResult.opId, equals(beforeOp));
+        expect(nestedResult.commitId, isNotNull);
+        expect(nestedResult.changeId, isNotNull);
+
+        final statRes = await jjDriver.diffStatSnapshot();
+        expect(statRes.ok, isTrue, reason: '${statRes.error}');
+
+        final summaryRes = await jjDriver.diffSummarySnapshot(rev: '@-');
+        expect(summaryRes.ok, isTrue, reason: '${summaryRes.error}');
+        expect(summaryRes.value, contains('README.md'));
+        expect(readHeadOpId(), equals(beforeOp));
+      },
+    );
   });
 }

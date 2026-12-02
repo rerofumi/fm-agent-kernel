@@ -467,6 +467,144 @@ class TrajectoryDistiller {
   }
 }
 
+/// Unified mutable accumulator for multi-turn task trajectories shared by
+/// `BackgroundJobScheduler`, `BoardLearningHooks` / `BoardCoordinator`, and
+/// `ActorSessionManager` ([D-1313]).
+///
+/// Deduplicates [ActivatedSkillRecord]s case-insensitively by skill name and
+/// [editedFiles], appends [TrajectoryFrictionEvent]s in order, and tracks the
+/// latest non-empty [jjDiffStat] and [finalResponseSummary].
+class TrajectoryAccumulator {
+  TrajectoryAccumulator({
+    this.initialUserPrompt = '',
+    this.outcome = 'succeeded',
+    this.firstTurnIndex = 0,
+    int? lastTurnIndex,
+  }) : lastTurnIndex = lastTurnIndex ?? firstTurnIndex;
+
+  String initialUserPrompt;
+  int firstTurnIndex;
+  int lastTurnIndex;
+  String finalResponseSummary = '';
+  String outcome;
+  String jjDiffStat = '';
+
+  final List<ActivatedSkillRecord> _activatedSkills = <ActivatedSkillRecord>[];
+  final Set<String> _seenSkillNamesLower = <String>{};
+  final List<TrajectoryFrictionEvent> _frictionEvents =
+      <TrajectoryFrictionEvent>[];
+  final List<String> _editedFiles = <String>[];
+  final Set<String> _seenEditedFiles = <String>{};
+
+  /// Case-insensitively deduplicated activated skills in first-seen order.
+  List<ActivatedSkillRecord> get activatedSkills =>
+      List<ActivatedSkillRecord>.unmodifiable(_activatedSkills);
+
+  /// Friction events accumulated across turns in arrival order.
+  List<TrajectoryFrictionEvent> get frictionEvents =>
+      List<TrajectoryFrictionEvent>.unmodifiable(_frictionEvents);
+
+  /// Deduplicated edited file paths in first-seen order.
+  List<String> get editedFiles => List<String>.unmodifiable(_editedFiles);
+
+  /// Whether any skills, friction events, or edited files have been recorded.
+  bool get hasActivity =>
+      _activatedSkills.isNotEmpty ||
+      _frictionEvents.isNotEmpty ||
+      _editedFiles.isNotEmpty;
+
+  /// Absorbs a single completed turn's telemetry into this accumulator.
+  void addTurn({
+    int? turnIndex,
+    String? userPrompt,
+    String? finalResponse,
+    String? outcome,
+    Iterable<ActivatedSkillRecord> activatedSkills =
+        const <ActivatedSkillRecord>[],
+    Iterable<TrajectoryFrictionEvent> frictionEvents =
+        const <TrajectoryFrictionEvent>[],
+    Iterable<String> editedFiles = const <String>[],
+    String? jjDiffStat,
+    bool overwriteFinalResponseIfEmpty = false,
+  }) {
+    if (turnIndex != null) {
+      if (firstTurnIndex == 0 && lastTurnIndex == 0) {
+        firstTurnIndex = turnIndex;
+      }
+      lastTurnIndex = turnIndex;
+    }
+    if (userPrompt != null &&
+        userPrompt.trim().isNotEmpty &&
+        initialUserPrompt.isEmpty) {
+      initialUserPrompt = userPrompt;
+    }
+    if (finalResponse != null &&
+        (overwriteFinalResponseIfEmpty || finalResponse.trim().isNotEmpty)) {
+      finalResponseSummary = finalResponse;
+    }
+    if (outcome != null && outcome.trim().isNotEmpty) {
+      this.outcome = outcome;
+    }
+    addActivatedSkills(activatedSkills);
+    addFrictionEvents(frictionEvents);
+    addEditedFiles(editedFiles);
+    updateDiffStat(jjDiffStat);
+  }
+
+  /// Adds [skills] with case-insensitive name deduplication.
+  void addActivatedSkills(Iterable<ActivatedSkillRecord> skills) {
+    for (final skill in skills) {
+      final key = skill.name.trim().toLowerCase();
+      if (key.isNotEmpty && _seenSkillNamesLower.add(key)) {
+        _activatedSkills.add(skill);
+      }
+    }
+  }
+
+  /// Appends [events] in order.
+  void addFrictionEvents(Iterable<TrajectoryFrictionEvent> events) {
+    _frictionEvents.addAll(events);
+  }
+
+  /// Adds [files] with exact trimmed-path deduplication.
+  void addEditedFiles(Iterable<String> files) {
+    for (final file in files) {
+      final clean = file.trim();
+      if (clean.isNotEmpty && _seenEditedFiles.add(clean)) {
+        _editedFiles.add(clean);
+      }
+    }
+  }
+
+  /// Updates [jjDiffStat] when [diffStat] is non-empty.
+  void updateDiffStat(String? diffStat) {
+    if (diffStat != null && diffStat.trim().isNotEmpty) {
+      jjDiffStat = diffStat;
+    }
+  }
+
+  /// Builds a [TrajectoryDistillInput] from the accumulated trajectory state.
+  TrajectoryDistillInput toDistillInput({
+    String? initialUserPromptOverride,
+    String? finalResponseSummaryOverride,
+    String? outcomeOverride,
+    List<String> suspectTentativeSkills = const <String>[],
+    List<TrajectoryFrictionEvent>? frictionEventsOverride,
+  }) {
+    return TrajectoryDistillInput(
+      initialUserPrompt: initialUserPromptOverride ?? initialUserPrompt,
+      finalResponseSummary:
+          finalResponseSummaryOverride ?? finalResponseSummary,
+      outcome: outcomeOverride ?? outcome,
+      activatedSkills: activatedSkills,
+      suspectTentativeSkills: suspectTentativeSkills,
+      frictionEvents: frictionEventsOverride ?? frictionEvents,
+      editedFiles: editedFiles,
+      jjDiffStat: jjDiffStat,
+    );
+  }
+}
+
 /// Lightweight per-turn telemetry snapshot collected by [TrajectoryCollectorHook].
 class TurnSyscallActivity {
   const TurnSyscallActivity({

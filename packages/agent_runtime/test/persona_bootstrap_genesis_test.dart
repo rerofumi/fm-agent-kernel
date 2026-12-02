@@ -8,23 +8,13 @@ import 'package:agent_runtime/agent_runtime.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/runtime_test_support.dart';
+
 LlmDoneEvent _done({
   String content = '',
   List<LlmToolCallSpec> toolCalls = const <LlmToolCallSpec>[],
-}) {
-  return LlmDoneEvent(
-    LlmChatResponse(
-      content: content,
-      toolCalls: toolCalls,
-      usage: const LlmUsageTelemetry(
-        promptTokens: 10,
-        completionTokens: 5,
-        durationMs: 1,
-      ),
-      finishReason: toolCalls.isEmpty ? 'stop' : 'tool_calls',
-    ),
-  );
-}
+}) =>
+    makeLlmDoneEvent(content: content, toolCalls: toolCalls);
 
 class _ScriptedLlmDriver implements LlmDriver {
   _ScriptedLlmDriver(this._handlers);
@@ -71,11 +61,7 @@ void main() {
       tempRoot = Directory.systemTemp.createTempSync('fm_wp4_bootstrap_');
     });
 
-    tearDown(() {
-      if (tempRoot.existsSync()) {
-        tempRoot.deleteSync(recursive: true);
-      }
-    });
+    tearDown(() => safeDeleteDir(tempRoot));
 
     test(
       'uninitialized Mode B auto-starts Bootstrap Phase, blocks direct writes, '

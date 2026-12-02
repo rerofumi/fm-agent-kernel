@@ -5,6 +5,7 @@ import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:agent_runtime/agent_runtime.dart';
 
+export 'package:agent_domain/agent_domain.dart';
 export 'src/acp_approval_handler.dart';
 export 'src/acp_event_mapper.dart';
 export 'src/acp_server.dart';

@@ -1,9 +1,8 @@
-import 'dart:io';
-
 import 'package:agent_kernel/agent_kernel.dart';
 
 import 'gateway_cache_policy.dart';
 import 'open_ai_compat_driver.dart';
+import 'provider_endpoint_registry.dart';
 import 'reasoning_effort_mapper.dart';
 
 /// OpenRouter `/api/v1/chat/completions` SSE streaming driver ([D-009], [D-403], [D-602]).
@@ -25,7 +24,8 @@ class OpenRouterDriver extends OpenAiCompatDriver {
     super.requestTimeout,
   });
 
-  static const String defaultBaseUrl = 'https://openrouter.ai/api/v1';
+  static const String defaultBaseUrl =
+      ProviderEndpointRegistry.defaultOpenRouterBaseUrl;
   static const String defaultHttpReferer =
       'https://github.com/rerofumi/fm-agent-kernel';
   static const String defaultXTitle = 'fm-agent-kernel';
@@ -45,49 +45,16 @@ class OpenRouterDriver extends OpenAiCompatDriver {
   @override
   String get unauthorizedReason => 'UNAUTHORIZED';
 
-  /// Resolves the `/chat/completions` endpoint URI.
+  /// Resolves the `/chat/completions` endpoint URI via [ProviderEndpointRegistry].
   @override
   Uri resolveEndpoint() {
-    var raw = (explicitBaseUrl != null && explicitBaseUrl!.trim().isNotEmpty)
-        ? explicitBaseUrl!.trim()
-        : ((envLoader != null
-                ? envLoader!.get('OPENROUTER_BASE_URL')
-                : Platform.environment['OPENROUTER_BASE_URL']) ??
-            defaultBaseUrl);
-
-    if (raw.isEmpty) {
-      raw = defaultBaseUrl;
-    }
-    var uri = Uri.parse(raw);
-    var path = uri.path;
-    while (path.endsWith('/')) {
-      path = path.substring(0, path.length - 1);
-    }
-    if (path.endsWith('/chat/completions')) {
-      return uri.replace(path: path);
-    }
-    if (path.endsWith('/api/v1') || path.endsWith('/v1')) {
-      return uri.replace(path: '$path/chat/completions');
-    }
-    return uri.replace(path: '$path/api/v1/chat/completions');
-  }
-
-  @override
-  String? resolveApiKey() {
-    if (explicitApiKey != null && explicitApiKey!.trim().isNotEmpty) {
-      final key = explicitApiKey!.trim();
-      redactor.registerSecret(key);
-      return key;
-    }
-    final fromEnv = envLoader != null
-        ? envLoader!.get('OPENROUTER_API_KEY')
-        : Platform.environment['OPENROUTER_API_KEY'];
-    if (fromEnv != null && fromEnv.trim().isNotEmpty) {
-      final key = fromEnv.trim();
-      redactor.registerSecret(key);
-      return key;
-    }
-    return null;
+    final raw = ProviderEndpointRegistry.resolveRawBaseUrl(
+          LlmProviderId.openRouter,
+          explicitBaseUrl: explicitBaseUrl,
+          envLoader: envLoader,
+        ) ??
+        defaultBaseUrl;
+    return ProviderEndpointRegistry.normalizeOpenRouterChatUri(raw);
   }
 
   /// Builds the OpenRouter request headers including Sticky Routing `x-session-id`

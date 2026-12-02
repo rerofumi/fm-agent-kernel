@@ -7,6 +7,8 @@ import 'package:agent_runtime/agent_runtime.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/runtime_test_support.dart';
+
 void main() {
   group('Signals (SIGSTOP/SIGCONT/SIGKILL) ([D-312]..[D-314])', () {
     late Directory tempDir;
@@ -46,18 +48,7 @@ void main() {
       );
     });
 
-    tearDown(() async {
-      if (tempDir.existsSync()) {
-        for (var i = 0; i < 3; i++) {
-          try {
-            await tempDir.delete(recursive: true);
-            break;
-          } on FileSystemException {
-            await Future<void>.delayed(const Duration(milliseconds: 50));
-          }
-        }
-      }
-    });
+    tearDown(() => safeDeleteDir(tempDir));
 
     test(
       'LeadAgent Case A (pre-Step1) & Case B (mid-tool-loop) SIGSTOP/SIGCONT preserve tool_call_id 1:1 pairing and Segment 1 prefix',
@@ -654,18 +645,7 @@ void main() {
       jjDriver = JjDriver.forWorkspace(repoRoot);
     });
 
-    tearDown(() async {
-      if (tempDir.existsSync()) {
-        for (var i = 0; i < 3; i++) {
-          try {
-            await tempDir.delete(recursive: true);
-            break;
-          } on FileSystemException {
-            await Future<void>.delayed(const Duration(milliseconds: 50));
-          }
-        }
-      }
-    });
+    tearDown(() => safeDeleteDir(tempDir));
 
     Future<({
       KernelProcessTable processTable,
@@ -1153,16 +1133,7 @@ void main() {
 
     tearDown(() async {
       await manager.dispose();
-      if (tempDir.existsSync()) {
-        for (var i = 0; i < 3; i++) {
-          try {
-            await tempDir.delete(recursive: true);
-            break;
-          } on FileSystemException {
-            await Future<void>.delayed(const Duration(milliseconds: 50));
-          }
-        }
-      }
+      await safeDeleteDir(tempDir);
     });
 
     test('executes all 7 sys_task_stack actions and excludes sys_kill/sys_task_stack from Ring 3', () async {
@@ -1253,8 +1224,8 @@ void main() {
       );
       expect(editARes.ok, isTrue, reason: editARes.error?.message);
       expect((editARes.value!['cascadedTasks'] as List).length, 2);
-      final wsBRoot = manager.registry.getByTaskId('card_b')!.workspaceRoot;
-      final wsCRoot = manager.registry.getByTaskId('card_c')!.workspaceRoot;
+      final wsBRoot = manager.getTask('card_b')!.workspaceRoot;
+      final wsCRoot = manager.getTask('card_c')!.workspaceRoot;
       expect(await File(p.join(wsBRoot, 'a.dart')).readAsString(), 'int a() => 42;\n');
       expect(await File(p.join(wsCRoot, 'a.dart')).readAsString(), 'int a() => 42;\n');
 
@@ -1277,7 +1248,7 @@ void main() {
       // 4. integrate_worker: allocate a worker off card_a, edit it, and integrate into card_a
       final wsWorker = await jjDriver.allocateWorkerWorkspace(
         pid: 99,
-        baseChangeId: manager.registry.getByTaskId('card_a')!.workingChangeId,
+        baseChangeId: manager.getTask('card_a')!.workingChangeId,
       );
       await File(p.join(wsWorker.value!.workspaceRoot, 'w.dart'))
           .writeAsString('int w() => 7;\n');
@@ -1380,7 +1351,7 @@ SyscallDefinition _buildTestLlmChatSyscall(
     evaluatePolicy: (_, _) async => RingDecision.allow,
     handler: (exec) async {
       final model = ModelIdentifier.parse(exec.args['model'] as String).value!;
-      final prep = const ContextPager().prepareFrameForModel(
+      final prep = await const ContextPager().prepareFrameForModelAsync(
         memory: exec.pcb.memory,
         targetModel: model,
         windowSpec: const ContextWindowSpec(

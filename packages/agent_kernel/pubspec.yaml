@@ -9,6 +9,7 @@ environment:
 resolution: workspace
 
 dependencies:
+  agent_wire: ^0.1.0
   collection: ^1.19.0
   crypto: ^3.0.6
   meta: ^1.15.0

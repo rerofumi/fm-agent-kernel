@@ -8,6 +8,8 @@ import 'package:agent_runtime/agent_runtime.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/runtime_test_support.dart';
+
 void main() {
   group('Isolate Multiprocess Execution & BoundedMailbox IPC [D-210]..[D-212], [D-215]', () {
     late Directory repoDir;
@@ -54,11 +56,7 @@ void main() {
       expect(runJjSync(<String>['new', '-m', 'wip']).exitCode, equals(0));
     });
 
-    tearDown(() {
-      if (repoDir.existsSync()) {
-        repoDir.deleteSync(recursive: true);
-      }
-    });
+    tearDown(() => safeDeleteDir(repoDir));
 
     test('runs 3 parallel real Isolate Explorers with IPC roundtrip, sys_wait reaping, and audit attribution', () async {
       final opIdBefore = readHeadOpId();
@@ -239,7 +237,7 @@ void main() {
           quota: ResourceQuota.stage2Default,
           enableStage2Multiprocess: true,
           childWorkerBackend: const IsolateChildWorkerBackend(),
-          contextWindowSource: _StaticWindowSource(32768),
+          contextWindowSource: _staticWindowSource(32768),
           llmDrivers: <LlmProviderId, LlmDriver>{
             LlmProviderId.localOllama: fakeLlm,
           },
@@ -312,7 +310,7 @@ void main() {
             quota: ResourceQuota.stage2Default,
             enableStage2Multiprocess: true,
             childWorkerBackend: const IsolateChildWorkerBackend(),
-            contextWindowSource: _StaticWindowSource(32768),
+            contextWindowSource: _staticWindowSource(32768),
             hooks: <SyscallHook>[exits],
             llmDrivers: <LlmProviderId, LlmDriver>{
               LlmProviderId.localOllama: _RoutingFakeLlmDriver(
@@ -418,7 +416,7 @@ void main() {
           quota: ResourceQuota.stage2Default,
           enableStage2Multiprocess: true,
           childWorkerBackend: const GreenTaskChildWorkerBackend(),
-          contextWindowSource: _StaticWindowSource(32768),
+          contextWindowSource: _staticWindowSource(32768),
           llmDrivers: <LlmProviderId, LlmDriver>{
             LlmProviderId.localOllama: _BlockingFakeLlmDriver(),
           },
@@ -545,7 +543,7 @@ void main() {
           quota: ResourceQuota.stage2Default,
           enableStage2Multiprocess: true,
           childWorkerBackend: const IsolateChildWorkerBackend(),
-          contextWindowSource: _StaticWindowSource(32768),
+          contextWindowSource: _staticWindowSource(32768),
           llmDrivers: <LlmProviderId, LlmDriver>{
             LlmProviderId.localOllama: _BlockingFakeLlmDriver(),
           },
@@ -597,7 +595,7 @@ void main() {
           quota: ResourceQuota.stage2Default,
           enableStage2Multiprocess: true,
           childWorkerBackend: const IsolateChildWorkerBackend(),
-          contextWindowSource: _StaticWindowSource(32768),
+          contextWindowSource: _staticWindowSource(32768),
           llmDrivers: <LlmProviderId, LlmDriver>{
             LlmProviderId.localOllama: _RoutingFakeLlmDriver(
               onRequest: (req) {
@@ -673,7 +671,7 @@ void main() {
           quota: ResourceQuota.stage2Default,
           enableStage2Multiprocess: true,
           childWorkerBackend: const IsolateChildWorkerBackend(),
-          contextWindowSource: _StaticWindowSource(32768),
+          contextWindowSource: _staticWindowSource(32768),
           llmDrivers: <LlmProviderId, LlmDriver>{
             LlmProviderId.localOllama: _RoutingFakeLlmDriver(
               onRequest: (req) {
@@ -908,7 +906,7 @@ void main() {
             quota: ResourceQuota.stage2Default,
             enableStage2Multiprocess: true,
             childWorkerBackend: backendEntry.backend,
-            contextWindowSource: _StaticWindowSource(32768),
+            contextWindowSource: _staticWindowSource(32768),
             llmDrivers: <LlmProviderId, LlmDriver>{
               LlmProviderId.localOllama: fakeLlm,
             },
@@ -1099,7 +1097,7 @@ void main() {
           quota: ResourceQuota.stage2Default,
           enableStage2Multiprocess: true,
           childWorkerBackend: const IsolateChildWorkerBackend(),
-          contextWindowSource: _StaticWindowSource(32768),
+          contextWindowSource: _staticWindowSource(32768),
           hooks: <SyscallHook>[hook],
           llmDrivers: <LlmProviderId, LlmDriver>{
             LlmProviderId.localOllama: fakeLlm,
@@ -1190,22 +1188,8 @@ class _ChildExitObserver extends BaseSyscallHook {
   }
 }
 
-class _StaticWindowSource implements ContextWindowSource {
-  _StaticWindowSource(this.windowTokens);
-  final int windowTokens;
-
-  @override
-  Future<ContextWindowSpec> resolve(
-    ModelIdentifier model, {
-    bool forceRefreshPs = false,
-  }) async {
-    return ContextWindowSpec(
-      contextWindowTokens: windowTokens,
-      source: 'test_static',
-      isLoadedExact: true,
-    );
-  }
-}
+ContextWindowSource _staticWindowSource(int windowTokens) =>
+    FixedContextWindowSource.exact(windowTokens);
 
 class _RoutingFakeLlmDriver implements LlmDriver {
   _RoutingFakeLlmDriver({required this.onRequest});

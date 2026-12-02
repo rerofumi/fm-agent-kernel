@@ -1,11 +1,11 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:agent_kernel/agent_kernel.dart' as kernel;
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
+import '../audit/file_audit_log_sink.dart' as audit_sink;
 import '../exec/win32_job_exec_driver.dart';
 
 /// Metadata for an isolated Jujutsu workspace allocated for a Ring 3 child process ([D-307]).
@@ -49,16 +49,17 @@ class WorkspaceCleanupResult {
   final bool cleanedUp;
 }
 
-/// Result of cascading `workspace update-stale` and conflict inspection to a descendant stacked task ([D-311]).
+/// Immutable result of inspecting or cascading `workspace update-stale` and conflict
+/// detection on a stacked task node ([D-311], [D-1323]).
 class StackedCascadeTaskResult {
-  const StackedCascadeTaskResult({
+  StackedCascadeTaskResult({
     required this.taskId,
     required this.workingChangeId,
     required this.commitId,
     required this.hasConflicts,
-    this.conflictedFiles = const <String>[],
+    List<String> conflictedFiles = const <String>[],
     required this.state,
-  });
+  }) : conflictedFiles = List<String>.unmodifiable(conflictedFiles);
 
   final String taskId;
   final String workingChangeId;
@@ -72,7 +73,7 @@ class StackedCascadeTaskResult {
         'workingChangeId': workingChangeId,
         'commitId': commitId,
         'hasConflicts': hasConflicts,
-        'conflictedFiles': conflictedFiles,
+        'conflictedFiles': List<String>.from(conflictedFiles),
         'state': state,
       };
 }
@@ -229,7 +230,7 @@ final class JjWorkspaceOps {
   /// Ensures `<workspaceHostRoot>/.agent_os/.gitignore` (`*`) exists so internal
   /// agent files (Mode A Kanban JSONs, workspaces, logs) never pollute the target VCS ([D-903]).
   static void ensureAgentOsGitignoreSync(String workspaceHostRoot) {
-    kernel.ensureAgentOsGitignoreSync(workspaceHostRoot);
+    audit_sink.ensureAgentOsGitignoreSync(workspaceHostRoot);
   }
 
   /// Runs `dart pub get --offline` when `pubspec.yaml` exists in [workspaceRoot] ([D-905] §4.2).

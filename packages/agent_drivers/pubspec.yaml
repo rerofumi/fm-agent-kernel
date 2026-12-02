@@ -9,7 +9,9 @@ environment:
 resolution: workspace
 
 dependencies:
+  agent_domain: ^0.1.0
   agent_kernel: ^0.1.0
+  agent_wire: ^0.1.0
   crypto: ^3.0.6
   ffi: ^2.1.3
   glob: ^2.1.2

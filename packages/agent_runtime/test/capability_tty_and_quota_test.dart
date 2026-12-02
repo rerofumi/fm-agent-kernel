@@ -7,6 +7,8 @@ import 'package:agent_runtime/agent_runtime.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/runtime_test_support.dart';
+
 void main() {
   group('Capability Attenuation, Tool Schema Hiding, TTY Monopoly, and Quota Donation [D-213], [D-214]', () {
     late Directory repoDir;
@@ -50,11 +52,7 @@ void main() {
       expect(runJjSync(<String>['new', '-m', 'wip']).exitCode, equals(0));
     });
 
-    tearDown(() {
-      if (repoDir.existsSync()) {
-        repoDir.deleteSync(recursive: true);
-      }
-    });
+    tearDown(() => safeDeleteDir(repoDir));
 
     test('blocks capability escalation, enforces allowedSubpaths, hides unauthorized Tool Schemas, and keeps ApprovalHandler calls at 0 for Ring 3', () async {
       final opIdBefore = readHeadOpId();
@@ -98,7 +96,7 @@ void main() {
           enableStage2Multiprocess: true,
           approvalHandler: countingApproval,
           childWorkerBackend: const GreenTaskChildWorkerBackend(),
-          contextWindowSource: _StaticWindowSource(32768),
+          contextWindowSource: _staticWindowSource(32768),
           llmDrivers: <LlmProviderId, LlmDriver>{
             LlmProviderId.localOllama: fakeLlm,
           },
@@ -305,7 +303,7 @@ void main() {
           ),
           enableStage2Multiprocess: true,
           childWorkerBackend: const GreenTaskChildWorkerBackend(),
-          contextWindowSource: _StaticWindowSource(32768),
+          contextWindowSource: _staticWindowSource(32768),
           llmDrivers: <LlmProviderId, LlmDriver>{
             LlmProviderId.localOllama: _CallbackLlmDriver(
               onRequest: (_) => LlmChatResponse(
@@ -418,7 +416,7 @@ void main() {
           quota: ResourceQuota.stage2Default,
           enableStage2Multiprocess: true,
           childWorkerBackend: const IsolateChildWorkerBackend(),
-          contextWindowSource: _StaticWindowSource(32768),
+          contextWindowSource: _staticWindowSource(32768),
           llmDrivers: <LlmProviderId, LlmDriver>{
             LlmProviderId.localOllama: _CallbackLlmDriver(
               onRequest: (req) {
@@ -552,22 +550,8 @@ class _CountingApprovalHandler implements ApprovalHandler {
   }
 }
 
-class _StaticWindowSource implements ContextWindowSource {
-  _StaticWindowSource(this.windowTokens);
-  final int windowTokens;
-
-  @override
-  Future<ContextWindowSpec> resolve(
-    ModelIdentifier model, {
-    bool forceRefreshPs = false,
-  }) async {
-    return ContextWindowSpec(
-      contextWindowTokens: windowTokens,
-      source: 'test_static',
-      isLoadedExact: true,
-    );
-  }
-}
+ContextWindowSource _staticWindowSource(int windowTokens) =>
+    FixedContextWindowSource.exact(windowTokens);
 
 class _CallbackLlmDriver implements LlmDriver {
   _CallbackLlmDriver({

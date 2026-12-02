@@ -1,6 +1,6 @@
 # マルチペルソナ Bot＆カンバン統合ワークベンチ境界リファレンス（Phase 4 設計基盤）
 
-- **確認日**: `2026-11-30`（初版 `2026-11-29`、Phase 4 実装・検証確立知見を §6 へ追記）
+- **確認日**: `2026-12-03`（初版 `2026-11-29`、Phase 4 実装知見を §6 へ追記、`2026-12-03` に 7 パッケージ再編後の現行パス・Pure-Wire 強制・Web UI 実アセット埋め込み知見を §6.5 へ追記。§1〜§5 の旧 `packages/agent_acp/lib/src/kanban/*` 記述は当時の調査記録であり、現行配置は §6.5 を参照）
 - **基準ソース版**: Git `HEAD` commit `fc5c80e4ff8ef30200560c0beb1e997eaecb5e90` ＋ Phase 4（`WP-1`〜`WP-6`・`WP-7-fix`）実装・受入完了済み作業ツリー（初版調査は `90e64b458d1318ff2e45654059387f6f2d6e9e1f` ＋ Phase 1〜3 完了ツリー）
 - **対象環境**: Windows 11 (`Microsoft Windows NT 10.0.26300.0`) / PowerShell (`pwsh`)
 - **対象技術・版**:
@@ -310,6 +310,23 @@
     - Dart VM 実行時（`dart run` / `dart test`）: `devScript (packages/agent_acp/bin/agent_os_daemon.dart)` → `build/agent_os_daemon.exe` → 隣接 `agent_os_daemon.exe`。
     - 単体 AOT `.exe` 実行時（`build/acp_kanban_app.exe`）: 隣接 `agent_os_daemon.exe` → `build/agent_os_daemon.exe`。
   - これにより、開発時の `dart run` は常に最新ソースのデーモンを起動し、`dart`/`mise` が `PATH` に無い環境での単体 `.exe` 起動は隣接 AOT `agent_os_daemon.exe` を決定論的に起動できる。
+
+### 6.5 7 パッケージ再編後の現行パス・Pure-Wire 静的強制・実アセット埋め込み（`2026-12-03` 更新）
+
+確認日 `2026-12-03`（Windows 11 / Dart SDK `3.14.1` / `jj 0.47.1`、7 パッケージ構成、`698/698 pass`・`stage3_architecture_and_purity_test` `8/8 pass`・AOT 3 `.exe` 単体起動検証済み）における現行境界の再利用知見は以下の通りである。
+
+- **現行配置（`packages/agent_workbench` ＋ `packages/agent_wire`）**:
+  - 旧 `packages/agent_acp/bin/acp_kanban_app.dart` および `packages/agent_acp/lib/src/kanban/*` は独立パッケージ `packages/agent_workbench` へ完全移設され（`agent_acp` 側の互換転送シム・依存なし）、旧 `packages/agent_acp/lib/src/wire/*` は `packages/agent_wire`（`JsonRpcPeer`, `SecretRedactor`, `SharedDaemonLauncher` 等、`path` 依存のみ）へ統合された。
+  - `packages/agent_workbench/pubspec.yaml` の `dependencies` は `agent_wire`, `args`, `path` のみに限定されており、エンジン・ドメイン 5 パッケージ（`agent_kernel`, `agent_domain`, `agent_drivers`, `agent_runtime`, `agent_acp`）への依存は Pub 依存解決（コンパイラ）レベルおよび `E3-4` 二段検査で禁止される。
+  - `SharedDaemonLauncher`（`packages/agent_wire/lib/src/shared_daemon_launcher.dart`）が 6 階層親遡及探索と Dart VM / 単体 AOT 分岐を共通提供し、`mise.toml` の `build:kanban` は `packages/agent_workbench/bin/acp_kanban_app.dart` を `build/acp_kanban_app.exe` へコンパイルする。
+- **Web UI 実アセット分離と決定論的埋め込み生成の運用注意点**:
+  - UI ソースは `packages/agent_workbench/web/{index.html,styles.css,js/01_state_and_api.js..05_ws_and_init.js}` の 7 実ファイルへ分離され、`packages/agent_workbench/tool/embed_web_assets.dart` が AOT 埋め込み用の `packages/agent_workbench/lib/src/kanban_ui_assets.dart` を LF 正規化で決定論的に生成する（`kanbanIndexHtml` / `kanbanUiStyles` / `kanbanUiScript` の 3 定数を公開維持）。
+  - `mise.toml` の `build:kanban` は `sources = ["packages/**/*.dart", ...]` を監視するため、`web/**` を編集した際はビルド前に必ず以下を実行して埋め込み定数を同期・検証すること:
+    ```powershell
+    mise exec -- dart run packages/agent_workbench/tool/embed_web_assets.dart
+    mise exec -- dart run packages/agent_workbench/tool/embed_web_assets.dart --check
+    ```
+  - `E3-4` は `packages/agent_workbench/web/**` および生成済み `kanban_ui_assets.dart` の双方に `https?://` が 0 件であることを検査する。また `05_ws_and_init.js` はイベント種別に応じて `scheduleStateOnlyRefresh` と詳細再取得を分離し、無関係な `board_event` での重複 RPC を抑止している。
 
 ---
 

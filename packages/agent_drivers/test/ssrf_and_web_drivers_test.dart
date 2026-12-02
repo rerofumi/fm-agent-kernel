@@ -3,12 +3,13 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:agent_drivers/llm_drivers.dart';
-import 'package:agent_drivers/web_drivers.dart';
+import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:test/test.dart';
+
+import 'support/driver_test_support.dart';
 
 /// Generates an ephemeral in-memory self-signed certificate & PKCS#8 private key
 /// for `CN=valid-host.example` using .NET built into PowerShell (no files written).
@@ -831,18 +832,14 @@ void main() {
 
   group('Workspace ⊕ Net isolation & SyscallGate integration ([D-204], [D-216], [D-217])', () {
     test('blocks LeadAgent and Explorer with EPERM: NET_REQUIRES_ISOLATED_RESEARCHER while allowing sterile WebResearcher', () async {
-      final tempDir = await Directory.systemTemp.createTemp('wp6_gate_test_');
-      addTearDown(() async {
-        if (tempDir.existsSync()) {
-          await tempDir.delete(recursive: true);
-        }
-      });
+      final tempDir = createTempTestDir('wp6_gate_test_');
 
       final redactor = SecretRedactor();
       final auditLogger = AuditLogger(
         workspaceHostRoot: tempDir.path,
         sessionId: 'sess_wp6',
         redactor: redactor,
+        sink: FileAuditLogSink(workspaceHostRoot: tempDir.path),
       );
       final processTable = KernelProcessTable.stage2();
 

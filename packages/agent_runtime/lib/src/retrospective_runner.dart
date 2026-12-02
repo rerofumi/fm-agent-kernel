@@ -91,11 +91,16 @@ class RetrospectiveRunner implements RetrospectiveJobExecutor {
     this.nousPortalBaseUrl,
     this.openAiCompatBaseUrl,
     this.contextWindowSource,
+    this.ollamaMetadataClient,
+    this.keepAlive = '15m',
     this.jjExecutable = 'jj',
     this.maxStepsPerTurn = 12,
     this.requestTimeout = const Duration(seconds: 120),
     DateTime Function()? clock,
-  }) : _clock = clock ?? DateTime.now;
+  })  : _clock = clock ?? DateTime.now,
+        _jjCliRunner = JjCliRunner(jjExecutable: jjExecutable);
+
+  final JjCliRunner _jjCliRunner;
 
   final JjRepositoryLockRegistry repoLockRegistry;
   final ProviderExecutionQueue providerQueue;
@@ -114,6 +119,8 @@ class RetrospectiveRunner implements RetrospectiveJobExecutor {
   final String? nousPortalBaseUrl;
   final String? openAiCompatBaseUrl;
   final ContextWindowSource? contextWindowSource;
+  final OllamaMetadataClient? ollamaMetadataClient;
+  final String keepAlive;
   final String jjExecutable;
   final int maxStepsPerTurn;
   final Duration requestTimeout;
@@ -343,23 +350,26 @@ class RetrospectiveRunner implements RetrospectiveJobExecutor {
       final processTable = KernelProcessTable();
       processTable.registerProcess(pcb);
 
-      final effectiveRedactor = redactor ?? SecretRedactor();
-      final effectiveEnvLoader = envLoader ??
-          LlmEnvLoader(
-            sessionCwd: agentHomeDir,
-            agentHomeDir: agentHomeDir,
-            redactor: effectiveRedactor,
-          );
+      final effectiveRedactor = redactor ?? envLoader?.redactor ?? SecretRedactor();
+      final llmBundle = buildLlmRuntimeBundle(
+        agentHomeDir: agentHomeDir,
+        effectiveRedactor: effectiveRedactor,
+      );
+      ownedClosers.add(llmBundle.dispose);
+
+      ensureAgentOsGitignoreSync(agentHomeDir);
       final auditLogger = AuditLogger(
         workspaceHostRoot: agentHomeDir,
         sessionId: retroSessionId,
         redactor: effectiveRedactor,
         personaId: personaId,
         targetWorkspaceDir: wsRoot,
+        sink: FileAuditLogSink(workspaceHostRoot: agentHomeDir),
       );
       final ioCapper = IoPayloadCapper(
         config: const IoCapConfig(),
         workspaceHostRoot: agentHomeDir,
+        spillBackend: FilePayloadSpillBackend(workspaceHostRoot: agentHomeDir),
       );
       final approvalGate = ApprovalGate(
         handler: PolicyApprovalHandler.alwaysAllow(),
@@ -377,18 +387,8 @@ class RetrospectiveRunner implements RetrospectiveJobExecutor {
       );
       const skillSyscallDriver = SkillSyscallDriver();
 
-      final effectiveRouter = _resolveRouter(
-        effectiveEnvLoader: effectiveEnvLoader,
-        effectiveRedactor: effectiveRedactor,
-        ownedClosers: ownedClosers,
-      );
-
-      final effectiveWindowSource = contextWindowSource ??
-          _createWindowSource(
-            effectiveEnvLoader: effectiveEnvLoader,
-            effectiveRedactor: effectiveRedactor,
-            ownedClosers: ownedClosers,
-          );
+      final effectiveRouter = llmBundle.router;
+      final effectiveWindowSource = llmBundle.contextWindowResolver;
 
       final freshnessChecker = WorkspacePageFreshnessChecker(
         namespace: retroNamespace,
@@ -402,8 +402,8 @@ class RetrospectiveRunner implements RetrospectiveJobExecutor {
         ioCapper: ioCapper,
         auditLogger: auditLogger,
         redactor: effectiveRedactor,
-        jjAuditInfoProvider: retroJjDriver.getAuditInfo,
-        jjProcessAuditInfoProvider: retroJjDriver.getAuditInfoForProcess,
+        jjAuditInfoProvider: ({pcb}) =>
+            retroJjDriver.getAuditInfoForProcess(pcb),
       );
 
       hostFsDriver.registerAllSyscalls(syscallGate);
@@ -738,112 +738,24 @@ class RetrospectiveRunner implements RetrospectiveJobExecutor {
     }
   }
 
-  LlmRouter _resolveRouter({
-    required LlmEnvLoader effectiveEnvLoader,
-    required SecretRedactor effectiveRedactor,
-    required List<FutureOr<void> Function()> ownedClosers,
+  /// Builds the unified 7-provider [LlmRuntimeBundle] via [LlmRuntimeFactory] so
+  /// `.agent_os/models.json` `openai-compat.baseUrl`, Ollama `keepAlive`, and the
+  /// shared [OllamaMetadataClient] stay identical to [KernelBootstrap] ([D-1301], [D-1305]).
+  LlmRuntimeBundle buildLlmRuntimeBundle({
+    required String agentHomeDir,
+    SecretRedactor? effectiveRedactor,
   }) {
-    if (llmRouter != null) {
-      return llmRouter!;
-    }
-    final drivers = <LlmProviderId, LlmDriver>{};
-
-    void registerDriver(LlmProviderId id, LlmDriver Function() buildDefault) {
-      final injected = llmDrivers?[id];
-      if (injected != null) {
-        drivers[id] = injected;
-        return;
-      }
-      final created = buildDefault();
-      drivers[id] = created;
-      if (created is OllamaDriver) {
-        ownedClosers.add(created.close);
-      } else if (created is OpenAiCompatDriver) {
-        ownedClosers.add(created.close);
-      } else if (created is OpenAiDriver) {
-        ownedClosers.add(created.close);
-      } else if (created is GeminiDriver) {
-        ownedClosers.add(created.dispose);
-      }
-    }
-
-    registerDriver(
-      LlmProviderId.localOllama,
-      () => OllamaDriver.local(
-        baseUrl: localOllamaBaseUrl,
-        envLoader: effectiveEnvLoader,
-        redactor: effectiveRedactor,
-        requestTimeout: requestTimeout,
-      ),
-    );
-    registerDriver(
-      LlmProviderId.ollamaCloud,
-      () => OllamaDriver.cloud(
-        baseUrl: ollamaCloudBaseUrl,
-        envLoader: effectiveEnvLoader,
-        redactor: effectiveRedactor,
-        requestTimeout: requestTimeout,
-      ),
-    );
-    registerDriver(
-      LlmProviderId.openRouter,
-      () => OpenRouterDriver(
-        baseUrl: openRouterBaseUrl,
-        envLoader: effectiveEnvLoader,
-        redactor: effectiveRedactor,
-        requestTimeout: requestTimeout,
-      ),
-    );
-    registerDriver(
-      LlmProviderId.openai,
-      () => OpenAiDriver(
-        baseUrl: openAiBaseUrl,
-        envLoader: effectiveEnvLoader,
-        redactor: effectiveRedactor,
-        requestTimeout: requestTimeout,
-      ),
-    );
-    registerDriver(
-      LlmProviderId.gemini,
-      () => GeminiDriver(
-        baseUrl: geminiBaseUrl,
-        envLoader: effectiveEnvLoader,
-        redactor: effectiveRedactor,
-        requestTimeout: requestTimeout,
-      ),
-    );
-    registerDriver(
-      LlmProviderId.nousPortal,
-      () => NousPortalDriver(
-        baseUrl: nousPortalBaseUrl,
-        envLoader: effectiveEnvLoader,
-        redactor: effectiveRedactor,
-        requestTimeout: requestTimeout,
-      ),
-    );
-    registerDriver(
-      LlmProviderId.openaiCompat,
-      () => LocalOpenAiCompatDriver(
-        baseUrl: openAiCompatBaseUrl,
-        envLoader: effectiveEnvLoader,
-        redactor: effectiveRedactor,
-        requestTimeout: requestTimeout,
-      ),
-    );
-
-    return LlmRouter(
-      drivers: drivers,
+    return LlmRuntimeFactory.build(
+      workspaceHostRoot: agentHomeDir,
+      agentHomeDir: agentHomeDir,
+      redactor: effectiveRedactor ?? redactor ?? envLoader?.redactor,
+      envLoader: envLoader,
+      modelPolicy: modelPolicy,
+      llmRouter: llmRouter,
+      llmDrivers: llmDrivers,
+      contextWindowSource: contextWindowSource,
+      ollamaMetadataClient: ollamaMetadataClient,
       executionQueue: providerQueue,
-    );
-  }
-
-  ContextWindowSource _createWindowSource({
-    required LlmEnvLoader effectiveEnvLoader,
-    required SecretRedactor effectiveRedactor,
-    required List<FutureOr<void> Function()> ownedClosers,
-  }) {
-    final resolver = ContextWindowResolver(
-      config: const ContextWindowConfig(),
       localOllamaBaseUrl: localOllamaBaseUrl,
       ollamaCloudBaseUrl: ollamaCloudBaseUrl,
       openRouterBaseUrl: openRouterBaseUrl,
@@ -851,11 +763,10 @@ class RetrospectiveRunner implements RetrospectiveJobExecutor {
       geminiBaseUrl: geminiBaseUrl,
       nousPortalBaseUrl: nousPortalBaseUrl,
       openAiCompatBaseUrl: openAiCompatBaseUrl,
-      envLoader: effectiveEnvLoader,
-      redactor: effectiveRedactor,
+      keepAlive: keepAlive,
+      requestTimeout: requestTimeout,
+      clock: _clock,
     );
-    ownedClosers.add(resolver.close);
-    return resolver;
   }
 
   List<SkillManifest> _loadLearnedSkillManifests({
@@ -1034,36 +945,14 @@ class RetrospectiveRunner implements RetrospectiveJobExecutor {
     List<String> args, {
     required String workingDirectory,
   }) async {
-    try {
-      final result = await Process.run(
-        jjExecutable,
-        args,
-        workingDirectory: workingDirectory,
-        runInShell: false,
-        environment: JjDriver.buildNonInteractiveEnvironment(),
-      );
-      if (result.exitCode != 0) {
-        return SyscallResult<String>.failure(
-          SyscallError(
-            code: SyscallErrorCode.eio,
-            reason: 'JJ_COMMAND_FAILED',
-            message:
-                'jj ${args.join(' ')} failed (exit ${result.exitCode}): ${result.stderr}',
-            recoverable: false,
-          ),
-        );
-      }
-      return SyscallResult<String>.success(result.stdout as String);
-    } on ProcessException catch (e) {
-      return SyscallResult<String>.failure(
-        SyscallError(
-          code: SyscallErrorCode.eio,
-          reason: 'JJ_EXEC_FAILED',
-          message: 'Failed to launch $jjExecutable: ${e.message}',
-          recoverable: false,
-        ),
-      );
+    final res = await _jjCliRunner.run(
+      args,
+      workingDirectory: workingDirectory,
+    );
+    if (!res.ok) {
+      return SyscallResult<String>.failure(res.error!);
     }
+    return SyscallResult<String>.success(res.value!.stdout as String);
   }
 
   static Future<void> _deleteDirectoryWithRetry(Directory dir) async {

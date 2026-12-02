@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:agent_domain/agent_domain.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 
 import '../common/yaml_frontmatter_parser.dart';

@@ -5,6 +5,8 @@ import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/driver_test_support.dart';
+
 void main() {
   group('ExecPolicyConfigLoader [D-506]', () {
     late Directory tempRoot;
@@ -17,11 +19,7 @@ void main() {
       currentDir = Directory(p.join(tempRoot.path, 'cwd'))..createSync();
     });
 
-    tearDown(() {
-      if (tempRoot.existsSync()) {
-        tempRoot.deleteSync(recursive: true);
-      }
-    });
+    tearDown(() => safeDeleteDir(tempRoot));
 
     void writePolicy(Directory dir, String content) {
       final agentOsDir = Directory(p.join(dir.path, '.agent_os'))..createSync();
@@ -209,13 +207,9 @@ void main() {
 ''').config;
     });
 
-    tearDown(() {
-      if (repoDir.existsSync()) {
-        repoDir.deleteSync(recursive: true);
-      }
-      if (outsideDir.existsSync()) {
-        outsideDir.deleteSync(recursive: true);
-      }
+    tearDown(() async {
+      await safeDeleteDir(repoDir);
+      await safeDeleteDir(outsideDir);
     });
 
     test('allows configured custom commands and built-in dart rules while preserving dart failure codes', () {
@@ -934,13 +928,9 @@ void main() {
 ''').config;
     });
 
-    tearDown(() {
-      if (repoDir.existsSync()) {
-        repoDir.deleteSync(recursive: true);
-      }
-      if (skillsRoot.existsSync()) {
-        skillsRoot.deleteSync(recursive: true);
-      }
+    tearDown(() async {
+      await safeDeleteDir(repoDir);
+      await safeDeleteDir(skillsRoot);
     });
 
     test('[D-703] parses allowSubprocessUserApproval & subprocessApprovalProfiles fail-closed with warnings', () {

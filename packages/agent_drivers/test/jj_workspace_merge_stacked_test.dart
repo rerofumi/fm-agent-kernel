@@ -6,6 +6,8 @@ import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/driver_test_support.dart';
+
 void main() {
   group('JjDriver & WorkspacePageFreshnessChecker Step 3-1 ([D-307], [D-308])', () {
     late Directory tempDir;
@@ -32,18 +34,7 @@ void main() {
       jjDriver = JjDriver.forWorkspace(repoRoot);
     });
 
-    tearDown(() async {
-      if (tempDir.existsSync()) {
-        for (var i = 0; i < 3; i++) {
-          try {
-            await tempDir.delete(recursive: true);
-            break;
-          } on FileSystemException {
-            await Future<void>.delayed(const Duration(milliseconds: 50));
-          }
-        }
-      }
-    });
+    tearDown(() => safeDeleteDir(tempDir));
 
     test(
       'allocateWorkerWorkspace uses --no-colocate, independent Change ID, and cleanup preserves or abandons Change ID',
@@ -218,7 +209,7 @@ void main() {
     );
 
     test(
-      'WorkspacePageFreshnessChecker.checkFreshnessForProcess scopes file & commit freshness to child workspace',
+      'WorkspacePageFreshnessChecker.checkFreshness scopes file & commit freshness to child workspace',
       () async {
         final alloc = await jjDriver.allocateWorkerWorkspace(
           pid: 20,
@@ -293,7 +284,7 @@ void main() {
           ),
         );
 
-        final fresh1 = await checker.checkFreshnessForProcess(
+        final fresh1 = await checker.checkFreshness(
           <ContextPage>[page],
           pcb: childPcb,
         );
@@ -301,7 +292,7 @@ void main() {
 
         // Mutate inside child workspace -> stale
         await File(p.join(ws.workspaceRoot, 'child_only.txt')).writeAsString('v2\n');
-        final fresh2 = await checker.checkFreshnessForProcess(
+        final fresh2 = await checker.checkFreshness(
           <ContextPage>[page],
           pcb: childPcb,
         );
@@ -349,18 +340,7 @@ void main() {
       mainNamespace = VfsNamespace(workspaceHostRoot: repoRoot);
     });
 
-    tearDown(() async {
-      if (tempDir.existsSync()) {
-        for (var i = 0; i < 3; i++) {
-          try {
-            await tempDir.delete(recursive: true);
-            break;
-          } on FileSystemException {
-            await Future<void>.delayed(const Duration(milliseconds: 50));
-          }
-        }
-      }
-    });
+    tearDown(() => safeDeleteDir(tempDir));
 
     test(
       'merges 3 non-overlapping worker changes, builds complete multi-parent squash preview, flattens & squashes, and supports rollback',
@@ -728,24 +708,10 @@ void main() {
       await File(p.join(repoRoot, 'base.txt')).writeAsString('v1\n');
       await _runCmd('jj', <String>['commit', '-m', 'initial'], repoRoot);
       registry = StackedTaskRegistry();
-      jjDriver = JjDriver.forWorkspace(
-        repoRoot,
-        stackedTaskRegistry: registry,
-      );
+      jjDriver = JjDriver.forWorkspace(repoRoot);
     });
 
-    tearDown(() async {
-      if (tempDir.existsSync()) {
-        for (var i = 0; i < 3; i++) {
-          try {
-            await tempDir.delete(recursive: true);
-            break;
-          } on FileSystemException {
-            await Future<void>.delayed(const Duration(milliseconds: 50));
-          }
-        }
-      }
-    });
+    tearDown(() => safeDeleteDir(tempDir));
 
     test(
       '3-tier stack (c_A -> c_B -> c_C) cascades update-stale on c_A edit with 0 divergent and linear op log',
@@ -789,10 +755,11 @@ void main() {
         expect(registry.register(nodeB).ok, isTrue);
 
         await File(p.join(wsB.workspaceRoot, 'b.txt')).writeAsString('B1\n');
-        await jjDriver.syncTaskWorkspaceAndCascade(
+        final syncBInit = await jjDriver.syncTaskWorkspaceAndCascade(
           taskNode: nodeB,
           descendants: const <StackedTaskNode>[],
         );
+        expect(syncBInit.ok, isTrue, reason: syncBInit.error?.message);
 
         final wsCRes = await jjDriver.allocateTaskWorkspace(
           taskId: 'task_c',
@@ -813,13 +780,14 @@ void main() {
         expect(registry.register(nodeC).ok, isTrue);
 
         await File(p.join(wsC.workspaceRoot, 'c.txt')).writeAsString('C1\n');
-        await jjDriver.syncTaskWorkspaceAndCascade(
+        final syncCInit = await jjDriver.syncTaskWorkspaceAndCascade(
           taskNode: nodeC,
           descendants: const <StackedTaskNode>[],
         );
+        expect(syncCInit.ok, isTrue, reason: syncCInit.error?.message);
 
-        final prevCommitB = nodeB.commitId;
-        final prevCommitC = nodeC.commitId;
+        final prevCommitB = syncBInit.value!.task.commitId;
+        final prevCommitC = syncCInit.value!.task.commitId;
 
         // Modify Task A and cascade update-stale to B and C.
         await File(p.join(wsA.workspaceRoot, 'a.txt')).writeAsString('A2_updated\n');
@@ -828,21 +796,29 @@ void main() {
           descendants: registry.descendantsInTopologicalOrder('task_a'),
         );
         expect(cascadeRes.ok, isTrue, reason: cascadeRes.error?.message);
+        expect(cascadeRes.value!.task.taskId, equals('task_a'));
+        expect(cascadeRes.value!.task.hasConflicts, isFalse);
         expect(cascadeRes.value!.cascaded.length, 2);
         expect(
           cascadeRes.value!.cascaded.map((e) => e.taskId).toList(),
           equals(<String>['task_b', 'task_c']),
         );
 
+        final resB = cascadeRes.value!.cascaded[0];
+        final resC = cascadeRes.value!.cascaded[1];
+
         // Both ws_B and ws_C received A2_updated while preserving b.txt and c.txt.
         expect(await File(p.join(wsB.workspaceRoot, 'a.txt')).readAsString(), 'A2_updated\n');
         expect(await File(p.join(wsB.workspaceRoot, 'b.txt')).readAsString(), 'B1\n');
         expect(await File(p.join(wsC.workspaceRoot, 'a.txt')).readAsString(), 'A2_updated\n');
         expect(await File(p.join(wsC.workspaceRoot, 'c.txt')).readAsString(), 'C1\n');
-        expect(nodeB.commitId, isNot(equals(prevCommitB)));
-        expect(nodeC.commitId, isNot(equals(prevCommitC)));
-        expect(nodeB.hasConflicts, isFalse);
-        expect(nodeC.hasConflicts, isFalse);
+        expect(resB.commitId, isNot(equals(prevCommitB)));
+        expect(resC.commitId, isNot(equals(prevCommitC)));
+        expect(resB.hasConflicts, isFalse);
+        expect(resC.hasConflicts, isFalse);
+        // Pure driver contract ([D-1323]): input StackedTaskNode instances are never mutated in-place.
+        expect(nodeB.commitId, equals(wsB.commitId));
+        expect(nodeC.commitId, equals(wsC.commitId));
 
         // Verify 0 divergent changes and linear jj op log.
         final divRes = await _runCmd(
@@ -915,9 +891,13 @@ void main() {
           descendants: registry.descendantsInTopologicalOrder('parent_a'),
         );
         expect(cascadeRes.ok, isTrue, reason: cascadeRes.error?.message);
-        expect(nodeB.hasConflicts, isTrue);
-        expect(nodeB.state, StackedTaskState.conflict);
-        expect(nodeB.conflictedFiles, contains('/workspace/shared.txt'));
+        final resB = cascadeRes.value!.cascaded.single;
+        expect(resB.taskId, equals('child_b'));
+        expect(resB.hasConflicts, isTrue);
+        expect(resB.state, StackedTaskState.conflict.wireValue);
+        expect(resB.conflictedFiles, contains('/workspace/shared.txt'));
+        // Pure driver contract ([D-1323]): nodeB itself is not mutated in-place.
+        expect(nodeB.hasConflicts, isFalse);
 
         // Conflict markers are materialized in ws_B; resolving them clears conflict state.
         final contentB =
@@ -926,12 +906,12 @@ void main() {
         await File(p.join(wsB.workspaceRoot, 'shared.txt'))
             .writeAsString('from_A_and_B\n');
         final resolveRes = await jjDriver.syncTaskWorkspaceAndCascade(
-          taskNode: nodeB,
+          taskNode: nodeB.copyWith(state: StackedTaskState.conflict),
           descendants: const <StackedTaskNode>[],
         );
         expect(resolveRes.ok, isTrue);
-        expect(nodeB.hasConflicts, isFalse);
-        expect(nodeB.state, StackedTaskState.todo);
+        expect(resolveRes.value!.task.hasConflicts, isFalse);
+        expect(resolveRes.value!.task.state, StackedTaskState.todo.wireValue);
       },
     );
   });

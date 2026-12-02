@@ -10,6 +10,8 @@ import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/driver_test_support.dart';
+
 void main() {
   group('SkillDirectoryLoader & /skills dynamic mounting [D-203], [D-204], [D-219]', () {
     late Directory tempRoot;
@@ -52,11 +54,7 @@ void main() {
           .writeAsStringSync('---\nname: escaped\n---\n# SECRET\n');
     });
 
-    tearDown(() {
-      if (tempRoot.existsSync()) {
-        tempRoot.deleteSync(recursive: true);
-      }
-    });
+    tearDown(() => safeDeleteDir(tempRoot));
 
     test('enforces First-Win priority: --skills-dir (order) > AGENT_OS_SKILLS_DIR > .agent_os/skills', () {
       writeSkill(
@@ -457,11 +455,7 @@ void main() {
       );
     });
 
-    tearDown(() {
-      if (tempRoot.existsSync()) {
-        tempRoot.deleteSync(recursive: true);
-      }
-    });
+    tearDown(() => safeDeleteDir(tempRoot));
 
     test('covers beforeSyscall (FIFO/modify/block), onTxSquash (0 approvals), and afterSyscall (transform + Capper + Redactor)', () async {
       final registry = SkillDirectoryLoader(onWarning: (_) {})

@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:test/test.dart';
 
+import 'support/kernel_test_support.dart';
+
 void main() {
   group('Stage 3 ProcessProfile & CapabilityTable ([D-302], [D-306])', () {
     test('stage3LeadAgent holds mcpCall while stage2LeadAgent does not', () {
@@ -67,11 +69,7 @@ void main() {
       tempDir = await Directory.systemTemp.createTemp('ak_s3_gate_');
     });
 
-    tearDown(() async {
-      if (tempDir.existsSync()) {
-        await tempDir.delete(recursive: true);
-      }
-    });
+    tearDown(() => safeDeleteDir(tempDir));
 
     ProcessControlBlock makePcb({
       required Pid pid,
@@ -126,9 +124,11 @@ void main() {
       );
       table.registerProcess(pcb);
 
+      final auditSink = InMemoryAuditLogSink();
       final auditLogger = AuditLogger(
         workspaceHostRoot: tempDir.path,
         sessionId: 'sess_gate',
+        sink: auditSink,
       );
       final gate = SyscallGate(
         processTable: table,
@@ -139,8 +139,8 @@ void main() {
           workspaceHostRoot: tempDir.path,
         ),
         auditLogger: auditLogger,
-        jjProcessAuditInfoProvider: (p) async => JjAuditInfo(
-          jjChangeId: p?.jjContext.workingChangeId ?? 'main_chg',
+        jjAuditInfoProvider: ({pcb}) async => JjAuditInfo(
+          jjChangeId: pcb?.jjContext.workingChangeId ?? 'main_chg',
           jjOpId: 'op_1',
         ),
       );
@@ -219,9 +219,11 @@ void main() {
       final pcb = makePcb(pid: 2, name: 'ws-worker');
       table.registerProcess(pcb);
 
+      final auditSink = InMemoryAuditLogSink();
       final auditLogger = AuditLogger(
         workspaceHostRoot: tempDir.path,
         sessionId: 'sess_gate',
+        sink: auditSink,
       );
       final gate = SyscallGate(
         processTable: table,
@@ -276,9 +278,11 @@ void main() {
       );
       table.registerProcess(pcb);
 
+      final auditSink = InMemoryAuditLogSink();
       final auditLogger = AuditLogger(
         workspaceHostRoot: tempDir.path,
         sessionId: 'sess_gate',
+        sink: auditSink,
       );
       final gate = SyscallGate(
         processTable: table,
@@ -289,8 +293,8 @@ void main() {
           workspaceHostRoot: tempDir.path,
         ),
         auditLogger: auditLogger,
-        jjProcessAuditInfoProvider: (p) async => JjAuditInfo(
-          jjChangeId: p?.jjContext.workingChangeId,
+        jjAuditInfoProvider: ({pcb}) async => JjAuditInfo(
+          jjChangeId: pcb?.jjContext.workingChangeId,
           jjOpId: 'op_child_3',
         ),
       );
@@ -324,7 +328,7 @@ void main() {
       expect(res.error!.code, SyscallErrorCode.econflict);
 
       await auditLogger.flush();
-      final lines = File(auditLogger.syscallsLogPath).readAsLinesSync();
+      final lines = auditSink.syscallsLines;
       expect(lines.length, 1);
       expect(lines.first, contains('"decision":"DENIED_BY_POLICY"'));
       expect(lines.first, contains('"jjChangeId":"child_chg_3"'));
@@ -500,39 +504,7 @@ void main() {
     });
   });
 
-  group('StackedTaskRegistry & Contracts ([D-311], [D-315], [D-318])', () {
-    test('StackedTaskRegistry orders descendants topologically and rejects cycles', () {
-      final reg = StackedTaskRegistry();
-      StackedTaskNode mk(String id, {String? parent}) => StackedTaskNode(
-        taskId: id,
-        title: 'Task $id',
-        parentTaskId: parent,
-        baseChangeId: 'base',
-        workingChangeId: 'chg_$id',
-        commitId: 'commit_$id',
-        workspaceName: 'ws-task-$id',
-        workspaceRoot: '/repo/.agent_os/ws/task_$id',
-      );
-
-      expect(reg.register(mk('a')).ok, isTrue);
-      expect(reg.register(mk('b', parent: 'a')).ok, isTrue);
-      expect(reg.register(mk('c', parent: 'a')).ok, isTrue);
-      expect(reg.register(mk('d', parent: 'b')).ok, isTrue);
-
-      final desc = reg.descendantsInTopologicalOrder('a');
-      expect(desc.map((n) => n.taskId).toList(), <String>['b', 'c', 'd']);
-
-      // Cannot remove parent with children.
-      final remFail = reg.remove('a');
-      expect(remFail.ok, isFalse);
-      expect(remFail.error!.code, SyscallErrorCode.econflict);
-
-      // Duplicate ID rejected.
-      final dup = reg.register(mk('d'));
-      expect(dup.ok, isFalse);
-      expect(dup.error!.code, SyscallErrorCode.eexist);
-    });
-
+  group('McpServerSpec Contracts ([D-315], [D-318])', () {
     test('McpServerSpec.toJson redacts env values by default', () {
       final spec = McpServerSpec(
         name: 'demo',

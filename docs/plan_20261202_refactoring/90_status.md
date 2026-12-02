@@ -1,5 +1,5 @@
 tier: Full
-state: planned
+state: done
 worklog: disabled
 
 # 進捗管理正本（90_status.md）— `plan_20261202_refactoring`
@@ -23,16 +23,16 @@ worklog: disabled
 
 | 項目 | 内容 |
 | --- | --- |
-| 現在の工程 / 担当 | `plan`（全計画作業完了・返却済み） / Lv.2 plan leader（トップ agent `conversation://88ab48a7-5a9c-4bba-8aba-7eef09408b55`） |
-| 担当 leader の実行参照 | `conversation://88ab48a7-5a9c-4bba-8aba-7eef09408b55` |
-| 呼び出し元 / 返却先 | 利用者 / 利用者（`fm-dev-plan` 単独実行完了・`implement` 未起動） |
-| 工程の結果 | **`ready`**（初回計画版 `r1` 確定。独立レビュー `PT-04` の `Must-fix` 4 件 `RV-001`〜`RV-004` 全件解消・独立差分再レビュー `PT-06` にて残存 `Critical: 0` / `Must-fix: 0` 確認済み） |
-| 基準ソース版 | Git HEAD `d7f0417c54f74dde9152847a9992e303132519c9`（Phase 1 完了コミット `a7366d1` 反映済み、製品コード未変更） |
-| 採用計画 | 未採用（利用可能な確定計画版: **`r1`**。全計画文書 11 本の SHA-256 は `docs/plan_20261202_refactoring/env_manifest.md`、利用者向け要約は `docs/plan_20261202_refactoring/60_review_packet.md` を参照） |
+| 現在の工程 / 担当 | `implement`（全工程完了・返却済み） / Lv.2 implement leader（トップ agent `conversation://6cb49a7c-7182-4184-b33c-6a7e2abe9aff`、Lv.1 process leader 兼任） |
+| 担当 leader の実行参照 | `conversation://6cb49a7c-7182-4184-b33c-6a7e2abe9aff` |
+| 呼び出し元 / 返却先 | 利用者（`fm-dev-process`） / Lv.1 process → 利用者 |
+| 工程の結果 | **`complete`**（`WP-1`〜`WP-13` 実装・独立統合検証完了、`ACC-01` 独立受け入れ `REQ-01`〜`REQ-10` 全 10 件 `pass`［`Critical: 0`, `Must-fix: 0`, `Suggest: 1`］、`REL-01` 完了処理・as-built 文書整合＆`.planworks/` 清掃完了） |
+| 基準ソース版 | Git HEAD `52a163b36d4b5d2de3695022781cd731ce9660d3`（＋ `WP-1`〜`WP-12` 実装完了作業ツリー ＋ 最新 Windows AOT 3 `.exe` 生成済み。詳細は `env_manifest.md` 参照） |
+| 採用計画 | **`r1`**（Git HEAD `52a163b36d4b5d2de3695022781cd731ce9660d3` の `docs/plan_20261202_refactoring/` 一式。全計画文書 11 本の SHA-256 は `docs/plan_20261202_refactoring/env_manifest.md` を参照） |
 | 改訂案 | なし |
 | 再計画要求 | なし |
-| 現在の作業 / 次の作業 | 計画工程の未了作業なし（稼働中・未回収 subagent 0 件） / 次工程: Lv.2 `fm-dev-implement` にて計画版 `r1` を採用し、`WP-1`（`fm-dev-develop`）から段階ゲートに従って `WP-1`〜`WP-13` を実行 |
-| 保留理由 / 再開条件 | なし（直ちに `WP-1` から実装開始可能） |
+| 現在の作業 / 次の作業 | 全工程完了（稼働中・未回収 subagent 0 件、未了作業なし。VCS コミット／プッシュ等は利用者判断） |
+| 保留理由 / 再開条件 | なし |
 | 反復累積カウント | REQ 差し戻し・確認再実行: `REQ-01`〜`REQ-10` 各 `0/3` / ゴール全体 RP: `0/2` |
 
 ## 計画成果物マップ（Full 区分 — 計画版 `r1` 確定）
@@ -51,22 +51,22 @@ worklog: disabled
 
 ## 依頼中・予定作業
 
-（計画工程の未了作業および稼働中 subagent なし。完了済みの `PT-01`〜`PT-07` は下部「履歴」`H-01`〜`H-09` に記録。次工程 `fm-dev-implement` での実装作業順序は `41_work_packages.md` `WP-1`〜`WP-13` を参照）
+（未了作業および稼働中・未回収 subagent なし。完了済みの計画作業 `PT-01`〜`PT-07` および実装・検証・受け入れ・完了処理 `WP-1`〜`WP-13`, `ACC-01`, `REL-01` は下部「履歴」`H-01`〜`H-24` に記録済み）
 
 ## REQ の実装・受け入れ
 
 | ID | Requirement summary | 対象設計ID | 状態 | Verification method | Evidence class | WP | Implementer state | Evidence | Acceptance |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `REQ-01` | Bootstrap / LLM Router / Context 合成共通化と仕様乖離（#4）解消 | `D-1301, D-1302, D-1303` | 今回実装 | `RetrospectiveRunner` 設定反映・Stage 1 / Mode A 診断一致・`reloadContext` 自動テスト＋抽出確認 | `E1` / `E3` | `WP-4, WP-13` | `todo` | — | `unverified` |
-| `REQ-02` | LLM ドライバ HTTP/SSE/Endpoint/Ollama `/api/show` 共通化と仕様乖離（#7）解消 | `D-1304, D-1305, D-1306` | 今回実装 | 7 プロバイダ回帰・`/api/show` 単一通信（`[D-204]`/`[D-1005]` 維持）・`PROVIDER_UNREACHABLE` テスト＋構造確認 | `E1` / `E3` | `WP-2, WP-4, WP-13` | `todo` | — | `unverified` |
-| `REQ-03` | `jj` CLI 実行基盤集約と `agent_drivers` / `agent_kernel` God クラス責務分割 | `D-1307, D-1308, D-1309, D-1310` | 今回実装 | 各パッケージ回帰・`E3-1`/`E3-2` テスト＋生 `Process.run('jj', ...)` 0 件・分割構造確認 | `E1` / `E3` | `WP-1, WP-3, WP-5, WP-13` | `todo` | — | `unverified` |
-| `REQ-04` | `acp_server` / `board_coordinator` / `isolate_worker_host` 分割とループ・軌跡記録共通化 | `D-1311, D-1312, D-1313` | 今回実装 | マルチプロセス・Supervisor・カンバン・ACP 全 RPC テスト＋分割・`MemoryTurnRecorder` 確認 | `E1` / `E3` | `WP-5, WP-6, WP-13` | `todo` | — | `unverified` |
-| `REQ-05` | 型付きリーダー導入と Stage 1〜3 レガシー移行コード完全削除・単一 IF 統合 | `D-1314, D-1315` | 今回実装 | 引数検証テスト・正規 API へ更新した既存テスト 12 本合格＋レガシー削除・単一 IF 統合確認 | `E1` / `E3` | `WP-1, WP-3, WP-5, WP-6, WP-13` | `todo` | — | `unverified` |
-| `REQ-06` | `packages/agent_wire` 新設と JSON-RPC 3 重実装・`SecretRedactor`・Wire 共通部品統合 | `D-1316, D-1317` | 今回実装 | `agent_wire` 単体・MCP/ACP/Kanban 統合・`E3-3` テスト＋単一実装化確認 | `E1` / `E3` | `WP-7, WP-13` | `todo` | — | `unverified` |
-| `REQ-07` | `packages/agent_workbench` 独立分離（`bin/acp_kanban_app.dart` 完全移設）と Pure-Wire コンパイラ強制 | `D-1318, D-1319` | 今回実装 | `dart pub get`/`analyze`/`test`・`E3-4`/`E3-5`＋`pubspec.yaml` エンジン依存 0 件・`agent_acp` 非依存確認 | `E1` / `E3` | `WP-8, WP-13` | `todo` | — | `unverified` |
-| `REQ-08` | `packages/agent_domain` 新設による Ring 0 8 ドメイン分離・I/O シンク抽象化・単一 DAG 台帳統合（`BoardCard` 不変化） | `D-1320, D-1321, D-1322, D-1323` | 今回実装 | 7 パッケージ単体/統合テスト（積層 `rebase`・復元・耐障害）＋`agent_domain` 分離・不変化・単一台帳確認 | `E1` / `E3` | `WP-9, WP-10, WP-13` | `todo` | — | `unverified` |
-| `REQ-09` | `acp_cli_runner` 4 分割と Kanban Web UI 実アセット分離・バンドル生成・重複 RPC 削減 | `D-1324, D-1325, D-1326` | 今回実装 | CLI 統合・アセット同期・Kanban UI/Server・`E3-4`/`E3-5` 自動テスト＋分割・生成スクリプト・RPC 削減確認 | `E1` / `E3` | `WP-11, WP-13` | `todo` | — | `unverified` |
-| `REQ-10` | `test/support/` 共通ハーネス整備・Windows 削除フレーク解消・7 パッケージ品質/純度＆AOT 3 `.exe` 検証 | `D-1327, D-1328` | 今回実装 | 全 7 パッケージ `pub get`/`analyze`/`test`・`E3-1`〜`E3-5`・`mise run build` 3 `.exe` クリーン PATH テスト＋構造確認 | `E1` / `E3` | `WP-12, WP-13` | `todo` | — | `unverified` |
+| `REQ-01` | Bootstrap / LLM Router / Context 合成共通化と仕様乖離（#4）解消 | `D-1301, D-1302, D-1303` | 今回実装 | `RetrospectiveRunner` 設定反映・Stage 1 / Mode A 診断一致・`reloadContext` 自動テスト＋抽出確認 | `E1` / `E3` | `WP-4, WP-13` | `implemented` | `H-13`, `docs/plan_20261202_refactoring/evidence_wp13_test_report.md:"1. 検証結果サマリ"`, `packages/agent_runtime/lib/src/bootstrap/session_context_compiler.dart:"class SessionContextCompiler"` | `pass`（`fm-dev-acceptance` / `ACC-01` `H-23`、対象版 `r1`/HEAD `52a163b3`+WP-1〜12） |
+| `REQ-02` | LLM ドライバ HTTP/SSE/Endpoint/Ollama `/api/show` 共通化と仕様乖離（#7）解消 | `D-1304, D-1305, D-1306` | 今回実装 | 7 プロバイダ回帰・`/api/show` 単一通信（`[D-204]`/`[D-1005]` 維持）・`PROVIDER_UNREACHABLE` テスト＋構造確認 | `E1` / `E3` | `WP-2, WP-4, WP-13` | `implemented` | `H-11`, `H-13`, `packages/agent_drivers/lib/src/llm/ollama_metadata_client.dart:"class OllamaMetadataClient"`, `packages/agent_drivers/test/ollama_metadata_and_transport_test.dart:"PROVIDER_UNREACHABLE"` | `pass`（`fm-dev-acceptance` / `ACC-01` `H-23`、対象版 `r1`/HEAD `52a163b3`+WP-1〜12） |
+| `REQ-03` | `jj` CLI 実行基盤集約と `agent_drivers` / `agent_kernel` God クラス責務分割 | `D-1307, D-1308, D-1309, D-1310` | 今回実装 | 各パッケージ回帰・`E3-1`/`E3-2` テスト＋生 `Process.run('jj', ...)` 0 件・分割構造確認 | `E1` / `E3` | `WP-1, WP-3, WP-5, WP-13` | `implemented` | `H-10`, `H-12`, `H-14`, `docs/plan_20261202_refactoring/evidence_wp13_test_report.md:"5. Step 6 実行詳細"`, `packages/agent_drivers/lib/src/jj/jj_cli_runner.dart:"class JjCliRunner"` | `pass`（`fm-dev-acceptance` / `ACC-01` `H-23`、対象版 `r1`/HEAD `52a163b3`+WP-1〜12） |
+| `REQ-04` | `acp_server` / `board_coordinator` / `isolate_worker_host` 分割とループ・軌跡記録共通化 | `D-1311, D-1312, D-1313` | 今回実装 | マルチプロセス・Supervisor・カンバン・ACP 全 RPC テスト＋分割・`MemoryTurnRecorder` 確認 | `E1` / `E3` | `WP-5, WP-6, WP-13` | `implemented` | `H-14`, `H-15`, `packages/agent_runtime/lib/src/memory_turn_recorder.dart:"class MemoryTurnRecorder"`, `packages/agent_acp/lib/src/acp_server.dart:"import 'server/session_rpc_handlers.dart';"` | `pass`（`fm-dev-acceptance` / `ACC-01` `H-23`、対象版 `r1`/HEAD `52a163b3`+WP-1〜12） |
+| `REQ-05` | 型付きリーダー導入と Stage 1〜3 レガシー移行コード完全削除・単一 IF 統合 | `D-1314, D-1315` | 今回実装 | 引数検証テスト・正規 API へ更新した既存テスト 12 本合格＋レガシー削除・単一 IF 統合確認 | `E1` / `E3` | `WP-1, WP-3, WP-5, WP-6, WP-13` | `implemented` | `H-10`, `H-12`, `H-14`, `H-15`, `packages/agent_kernel/lib/src/json_map_reader.dart:"class SyscallArgsReader"`, `docs/plan_20261202_refactoring/evidence_wp13_test_report.md:"5. Step 6 実行詳細"` | `pass`（`fm-dev-acceptance` / `ACC-01` `H-23`、対象版 `r1`/HEAD `52a163b3`+WP-1〜12） |
+| `REQ-06` | `packages/agent_wire` 新設と JSON-RPC 3 重実装・`SecretRedactor`・Wire 共通部品統合 | `D-1316, D-1317` | 今回実装 | `agent_wire` 単体・MCP/ACP/Kanban 統合・`E3-3` テスト＋単一実装化確認 | `E1` / `E3` | `WP-7, WP-13` | `implemented` | `H-16`, `packages/agent_wire/pubspec.yaml:"path: ^1.9.0"`, `packages/agent_wire/lib/src/json_rpc_peer.dart:"class JsonRpcPeer"`, `docs/plan_20261202_refactoring/evidence_wp13_test_report.md:"4. Step 5 実行詳細"` | `pass`（`fm-dev-acceptance` / `ACC-01` `H-23`、対象版 `r1`/HEAD `52a163b3`+WP-1〜12） |
+| `REQ-07` | `packages/agent_workbench` 独立分離（`bin/acp_kanban_app.dart` 完全移設）と Pure-Wire コンパイラ強制 | `D-1318, D-1319` | 今回実装 | `dart pub get`/`analyze`/`test`・`E3-4`/`E3-5`＋`pubspec.yaml` エンジン依存 0 件・`agent_acp` 非依存確認 | `E1` / `E3` | `WP-8, WP-13` | `implemented` | `H-17`, `packages/agent_workbench/pubspec.yaml:"agent_wire: ^0.1.0"`, `mise.toml:"packages/agent_workbench/bin/acp_kanban_app.dart"`, `docs/plan_20261202_refactoring/evidence_wp13_test_report.md:"4. Step 5 実行詳細"` | `pass`（`fm-dev-acceptance` / `ACC-01` `H-23`、対象版 `r1`/HEAD `52a163b3`+WP-1〜12） |
+| `REQ-08` | `packages/agent_domain` 新設による Ring 0 8 ドメイン分離・I/O シンク抽象化・単一 DAG 台帳統合（`BoardCard` 不変化） | `D-1320, D-1321, D-1322, D-1323` | 今回実装 | 7 パッケージ単体/統合テスト（積層 `rebase`・復元・耐障害）＋`agent_domain` 分離・不変化・単一台帳確認 | `E1` / `E3` | `WP-9, WP-10, WP-13` | `implemented` | `H-18`, `H-19`, `packages/agent_domain/lib/src/board_card.dart:"@immutable"`, `packages/agent_runtime/lib/src/board/workspace_task_ledger.dart:"class WorkspaceTaskLedger"`, `docs/plan_20261202_refactoring/evidence_wp13_test_report.md:"5. Step 6 実行詳細"` | `pass`（`fm-dev-acceptance` / `ACC-01` `H-23`、対象版 `r1`/HEAD `52a163b3`+WP-1〜12） |
+| `REQ-09` | `acp_cli_runner` 4 分割と Kanban Web UI 実アセット分離・バンドル生成・重複 RPC 削減 | `D-1324, D-1325, D-1326` | 今回実装 | CLI 統合・アセット同期・Kanban UI/Server・`E3-4`/`E3-5` 自動テスト＋分割・生成スクリプト・RPC 削減確認 | `E1` / `E3` | `WP-11, WP-13` | `implemented` | `H-20`, `packages/agent_acp/lib/src/cli/cli_slash_commands.dart:"class CliSlashCommandHandler"`, `packages/agent_workbench/tool/embed_web_assets.dart:"expectedWebJsFiles"`, `docs/plan_20261202_refactoring/evidence_wp13_test_report.md:"2. Step 1〜Step 3 実行詳細"` | `pass`（`fm-dev-acceptance` / `ACC-01` `H-23`、対象版 `r1`/HEAD `52a163b3`+WP-1〜12） |
+| `REQ-10` | `test/support/` 共通ハーネス整備・Windows 削除フレーク解消・7 パッケージ品質/純度＆AOT 3 `.exe` 検証 | `D-1327, D-1328` | 今回実装 | 全 7 パッケージ `pub get`/`analyze`/`test`・`E3-1`〜`E3-5`・`mise run build` 3 `.exe` クリーン PATH テスト＋構造確認 | `E1` / `E3` | `WP-12, WP-13` | `implemented` | `H-21`, `H-22`, `docs/plan_20261202_refactoring/evidence_wp13_test_report.md:"3. Step 4 実行詳細"`, `docs/plan_20261202_refactoring/env_manifest.md:"受け入れ対象版"` | `pass`（`fm-dev-acceptance` / `ACC-01` `H-23`、対象版 `r1`/HEAD `52a163b3`+WP-1〜12+最新 AOT 3 `.exe`） |
 
 ## 履歴
 
@@ -131,4 +131,109 @@ worklog: disabled
 担当 / 実行参照 / 対象版: Lv.2 plan leader / conversation://88ab48a7-5a9c-4bba-8aba-7eef09408b55 / Git HEAD d7f0417c54f74dde9152847a9992e303132519c9
 結果 / 証跡への参照: 完了（全計画成果物保存・SHA-256 記録・プラン索引同期・未回収/稼働中 subagent 0 件確認の上で初回計画版 r1 を ready 確定） / docs/plan_20261202_refactoring/60_review_packet.md, docs/plan_20261202_refactoring/env_manifest.md
 未了・次の引き渡し: なし / 利用者へ ready 返却（次工程: fm-dev-implement による WP-1〜WP-13 実装）
+```
+
+```text
+履歴ID / 対象（作業・REQ/WP・文書）: H-10 / WP-1 Ring 0 (`agent_kernel`) 分割・型安全リーダ基盤・レガシー API 完全削除と単一 IF 統合（REQ-03, REQ-05 / D-1309, D-1310, D-1314, D-1315）
+担当 / 実行参照 / 対象版: fm-dev-develop / conversation://f4b7629e-4431-469a-bbae-a2641059208a / Git HEAD 52a163b36d4b5d2de3695022781cd731ce9660d3 ＋ WP-1 作業ツリー差分
+結果 / 証跡への参照: 完了（leader にて git status・境界差分・旧シンボル 0 件を照合済み。`dart analyze` 0 issues、`agent_kernel/test` 177 pass、追従テスト `agent_drivers` 7 本 48 pass・`agent_runtime` 3 本 31 pass、`E3-1` 1 pass） / packages/agent_kernel/lib/src/memory/context_pager.dart:"prepareFrameForModelAsync", packages/agent_kernel/lib/src/json_map_reader.dart:"class SyscallArgsReader", packages/agent_kernel/lib/src/approval_ticket_syscalls.dart:"class ApprovalTicketSyscallHandler"
+未了・次の引き渡し: なし（`sys_proc_control` 削除は WP-5 担当） / WP-2 ∥ WP-3 へ引き渡し
+```
+
+```text
+履歴ID / 対象（作業・REQ/WP・文書）: H-11 / WP-2 LLM ドライバ共通基盤・OllamaMetadataClient・#7 解消（REQ-02 / D-1304, D-1305, D-1306）
+担当 / 実行参照 / 対象版: fm-dev-develop / conversation://23f28f44-f26b-40eb-bde1-7242e7a0d336 / Git HEAD 52a163b ＋ WP-1〜WP-3 統合作業ツリー
+結果 / 証跡への参照: 完了（WP-3 回収後に leader にて差分非重複・全ワークスペース `dart analyze` 0 issues・`packages/agent_drivers/test` 245/245 pass を統合確認済み） / packages/agent_drivers/lib/src/llm/llm_http_transport.dart:"class LlmHttpTransport", packages/agent_drivers/lib/src/llm/ollama_metadata_client.dart:"class OllamaMetadataClient", packages/agent_drivers/lib/src/llm/llm_chat_syscall_executor.dart:"class LlmChatSyscallExecutor", packages/agent_drivers/test/ollama_metadata_and_transport_test.dart:"PROVIDER_UNREACHABLE"
+未了・次の引き渡し: LlmRuntimeFactory への共有 OllamaMetadataClient 結線は WP-4 担当 / WP-4 へ引き渡し
+```
+
+```text
+履歴ID / 対象（作業・REQ/WP・文書）: H-12 / WP-3 JjDriver 6 分割・HostFsDriver 5 分割・SkillMutationDriver 4 分割・ドライバ生 jj 排除・SyscallArgsReader 適用（REQ-03, REQ-05 / D-1307, D-1308, D-1314）
+担当 / 実行参照 / 対象版: fm-dev-develop / conversation://5cadd851-7e31-491f-a2ca-18fc0132f3dc / Git HEAD 52a163b ＋ WP-1〜WP-3 統合作業ツリー
+結果 / 証跡への参照: 完了（leader にて差分非重複・全ワークスペース `dart analyze` 0 issues・`packages/agent_drivers/test` 245/245 pass・`E3-1`〜`E3-5` 5/5 pass・`agent_drivers/lib/` 生 `jj` 0 件を統合確認済み） / packages/agent_drivers/lib/src/jj/jj_cli_runner.dart:"class JjCliRunner", packages/agent_drivers/lib/src/fs/cas_file_editor.dart:"class CasFileEditor", packages/agent_drivers/lib/src/jj/jj_driver.dart:"diffStatSnapshot"
+未了・次の引き渡し: agent_runtime 側 4 ファイルの生 jj 排除は WP-5 担当 / WP-4・WP-5 へ引き渡し
+```
+
+```text
+履歴ID / 対象（作業・REQ/WP・文書）: H-13 / WP-4 ランタイム初期化・モデル解決・コンテキスト合成一本化・KernelBootstrapConfig 構造化・#4 解消（REQ-01, REQ-02 / D-1301, D-1302, D-1303, D-1305）
+担当 / 実行参照 / 対象版: fm-dev-develop / conversation://5b7981c3-c289-4ba9-9e60-82fa70539e1c / Git HEAD 52a163b ＋ WP-1〜WP-4 作業ツリー差分
+結果 / 証跡への参照: 完了（leader にて変更範囲・acp_server 差分照合済み。`dart analyze` 0 issues、`agent_runtime/test` + `cli_context_inspect` 146/146 pass、`acp_reasoning_effort` 4/4 pass） / packages/agent_runtime/lib/src/model_resolver.dart:"class ModelResolver", packages/agent_runtime/lib/src/bootstrap/llm_runtime_factory.dart:"class LlmRuntimeFactory", packages/agent_runtime/lib/src/bootstrap/session_context_compiler.dart:"class SessionContextCompiler", packages/agent_runtime/lib/src/bootstrap/bootstrap_config.dart:"class KernelBootstrapConfig"
+未了・次の引き渡し: なし / WP-5 へ引き渡し
+```
+
+```text
+履歴ID / 対象（作業・REQ/WP・文書）: H-14 / WP-5 IsolateWorkerHost・BoardCoordinator 分割、MemoryTurnRecorder・TrajectoryAccumulator 統合、agent_runtime 生 jj 排除、sys_proc_control 撤去（REQ-03, REQ-04, REQ-05 / D-1307, D-1312, D-1313, D-1314, D-1315）
+担当 / 実行参照 / 対象版: fm-dev-develop / conversation://cc67cbf0-3624-4127-ad82-e8459cb7217c / Git HEAD 52a163b ＋ WP-1〜WP-5 作業ツリー差分
+結果 / 証跡への参照: 完了（leader にて全パッケージ `sys_proc_control` 0 件・本番 `lib/` 生 `jj` が `jj_cli_runner.dart` のみであることを独立検索照合済み。`dart analyze` 0 issues、`agent_runtime/test` 143/143 pass、`E3-1`〜`E3-5` 5/5 pass） / packages/agent_runtime/lib/src/memory_turn_recorder.dart:"class MemoryTurnRecorder", packages/agent_runtime/lib/src/worker/isolate_worker_host.dart:"class IsolateWorkerHost", packages/agent_runtime/lib/src/board/board_ledger_ops.dart:"class BoardLedgerOps", packages/agent_runtime/lib/src/trajectory_distiller.dart:"class TrajectoryAccumulator"
+未了・次の引き渡し: なし / WP-6（Phase 2 完了ゲート）へ引き渡し
+```
+
+```text
+履歴ID / 対象（作業・REQ/WP・文書）: H-15 / WP-6 AcpServer ランタイム還流・server/* 4 分割・AcpRpcParams・Phase 2 完了ゲート（REQ-04, REQ-05 / D-1311, D-1314）
+担当 / 実行参照 / 対象版: fm-dev-develop / conversation://be00119d-9162-4e3f-b924-8fd569eaafd4 / Git HEAD 52a163b ＋ WP-1〜WP-6 作業ツリー差分（Phase 2 完了ベースライン）
+結果 / 証跡への参照: 完了（leader にて新規 9 ファイル実在照合済み。全 4 pkg `dart analyze` 0 issues、`dart test -j 4` 全 4 pkg 672/672 pass、`acp_rpc_params_test` 9/9 pass、`agent_acp/test` 107/107 pass、Phase 2 §6 全項目達成） / packages/agent_runtime/lib/src/persona_inspection_service.dart:"class PersonaInspectionService", packages/agent_acp/lib/src/server/acp_rpc_params.dart:"class AcpRpcParams", packages/agent_acp/lib/src/acp_server.dart:"class AcpServer", packages/agent_acp/test/acp_rpc_params_test.dart:"throwSyscallRpcError"
+未了・次の引き渡し: なし / Phase 3 WP-7（packages/agent_wire 創設）へ引き渡し
+```
+
+```text
+履歴ID / 対象（作業・REQ/WP・文書）: H-16 / WP-7 packages/agent_wire 創設・JSON-RPC 2.0 3 重実装＆SecretRedactor・Wire 共通部品統合（REQ-06 / D-1316, D-1317）
+担当 / 実行参照 / 対象版: fm-dev-develop / conversation://57bf48b0-374d-4308-b40d-868a636475d8 / Git HEAD 52a163b ＋ WP-1〜WP-7 作業ツリー差分（5 パッケージ構成）
+結果 / 証跡への参照: 完了（leader にて `packages/agent_wire/pubspec.yaml` の `path` 単一依存・7 モジュール実在・旧 `packages/agent_acp/lib/src/wire` 不在を照合済み。5 pkg `dart pub get`/`analyze` 0 issues、関連テスト 132/132 + 29/29 pass、`E3-1`〜`E3-5` 全 pass） / packages/agent_wire/pubspec.yaml:"path: ^1.9.0", packages/agent_wire/lib/src/json_rpc_peer.dart:"class JsonRpcPeer", packages/agent_wire/lib/src/secret_redactor.dart:"class SecretRedactor"
+未了・次の引き渡し: なし / WP-8（packages/agent_workbench 独立分離）へ引き渡し
+```
+
+```text
+履歴ID / 対象（作業・REQ/WP・文書）: H-17 / WP-8 packages/agent_workbench 独立分離・bin/acp_kanban_app.dart 完全移設・E3-4 二段構成化（REQ-07 / D-1318, D-1319, B-02）
+担当 / 実行参照 / 対象版: fm-dev-develop / conversation://c65d42e5-46a9-400f-9ee7-5443869c7d9c / Git HEAD 52a163b ＋ WP-1〜WP-8 作業ツリー差分（6 パッケージ構成）
+結果 / 証跡への参照: 完了（leader にて `packages/agent_workbench/pubspec.yaml` エンジン非依存・`mise.toml` 更新・旧 `agent_acp/bin/acp_kanban_app.dart`＆`lib/src/kanban/` 不在を照合済み。6 pkg `dart analyze` 0 issues、`mise run build:kanban` 成功、`agent_workbench`+`agent_acp` 109/109 pass、`stage3_architecture_and_purity_test` 8/8 pass） / packages/agent_workbench/pubspec.yaml:"agent_wire: ^0.1.0", packages/agent_workbench/bin/acp_kanban_app.dart:"KanbanCliRunner", mise.toml:"packages/agent_workbench/bin/acp_kanban_app.dart"
+未了・次の引き渡し: なし / WP-9（packages/agent_domain 新設）へ引き渡し
+```
+
+```text
+履歴ID / 対象（作業・REQ/WP・文書）: H-18 / WP-9 packages/agent_domain 新設（8 ドメイン要素分離）・Ring 0 I/O シンク抽象化・BoardCard 完全イミュータブル化（REQ-08 / D-1320, D-1321, D-1322, B-01）
+担当 / 実行参照 / 対象版: fm-dev-develop / conversation://76e27a1e-97f1-4d79-b2f5-1c7396e16097 / Git HEAD 52a163b ＋ WP-1〜WP-9 作業ツリー差分（最終 7 パッケージ構成）
+結果 / 証跡への参照: 完了（leader にてルート `pubspec.yaml` 7 pkg 登録、`agent_kernel/lib/` 内 `dart:io`=`vfs_namespace.dart` のみ＆`agent_domain` 参照 0 件、`agent_domain/lib/` 内 `dart:io` 0 件を独立検索照合済み。7 pkg `dart pub get`/`analyze` 0 issues、577/577 pass、拡張 `E3-1` 含む全 pass） / pubspec.yaml:"packages/agent_domain", packages/agent_domain/lib/src/board_card.dart:"@immutable", packages/agent_drivers/lib/src/audit/file_audit_log_sink.dart:"class FileAuditLogSink", packages/agent_drivers/lib/src/audit/file_payload_spill_backend.dart:"class FilePayloadSpillBackend"
+未了・次の引き渡し: なし / WP-10（単一 WorkspaceTaskLedger 統合・Phase 3 完了ゲート）へ引き渡し
+```
+
+```text
+履歴ID / 対象（作業・REQ/WP・文書）: H-19 / WP-10 単一 WorkspaceTaskLedger 統合・StackedTaskManager ファサード化・Phase 3 完了ゲート（REQ-08 / D-1323）
+担当 / 実行参照 / 対象版: fm-dev-develop / conversation://af42157f-afd6-44c0-bbb7-456781bf5a59 / Git HEAD 52a163b ＋ WP-1〜WP-10 作業ツリー差分（Phase 3 完了ベースライン・最終 7 pkg）
+結果 / 証跡への参照: 完了（leader にて `workspace_task_ledger.dart` 実在・旧 `board_ledger_ops.dart` 削除・`syncFromTaskNode`/`onTaskMutated`/`onTaskRemoved`/`attachBoardSyncCallbacks`/`notifyTaskMutated`/`stackedTaskRegistry` 完全 0 件を独立検索照合済み。全 7 pkg `dart analyze` 0 issues、`dart test -j 4` 全 7 pkg 696/696 pass） / packages/agent_runtime/lib/src/board/workspace_task_ledger.dart:"class WorkspaceTaskLedger", packages/agent_runtime/lib/src/stacked_task_manager.dart:"class StackedTaskManager", packages/agent_runtime/test/board_persistence_and_restore_test.dart:"CASCADE_SYNC_FAILED"
+未了・次の引き渡し: なし / Phase 4 WP-11（CLI 4 分割・Web UI 実アセット分離）へ引き渡し
+```
+
+```text
+履歴ID / 対象（作業・REQ/WP・文書）: H-20 / WP-11 AcpCliRunner 4 分割・Kanban Web UI 実アセット分離＆embed_web_assets.dart・WS 差分更新（REQ-09 / D-1324, D-1325, D-1326）
+担当 / 実行参照 / 対象版: fm-dev-develop / conversation://dd0446ca-8a18-41c6-a569-d97315458292 / Git HEAD 52a163b ＋ WP-1〜WP-11 作業ツリー差分
+結果 / 証跡への参照: 完了（leader にて `embed_web_assets.dart --check` exit 0・旧 `kanban_ui_script`/`styles.dart` 不在・CLI 4 分割＆Web UI 7 実アセット実在を独立照合済み。全 7 pkg `dart analyze` 0 issues、`agent_workbench`+`agent_acp` 111/111 pass） / packages/agent_workbench/tool/embed_web_assets.dart:"--check", packages/agent_workbench/web/js/05_ws_and_init.js:"scheduleStateOnlyRefresh", packages/agent_acp/lib/src/cli/cli_slash_commands.dart:"class CliSlashCommandHandler"
+未了・次の引き渡し: なし / WP-12（test/support/ 整備・safeDeleteDir 全置換・7 pkg 最終化）へ引き渡し
+```
+
+```text
+履歴ID / 対象（作業・REQ/WP・文書）: H-21 / WP-12 共通テストハーネス test/support/ 整備・safeDeleteDir 全置換・7 pkg 設定/README.md/純度最終化（REQ-10 / D-1327, D-1328）
+担当 / 実行参照 / 対象版: fm-dev-develop / conversation://db9f384a-9b6b-43c2-bab1-719b78c021fc / Git HEAD 52a163b ＋ WP-1〜WP-12 全実装完了作業ツリー
+結果 / 証跡への参照: 完了（leader にて全 7 pkg テスト配下の `deleteSync(recursive` 0 件および 6 個の `*_test_support.dart` 実在を独立検索照合済み。全 7 pkg `dart pub get`/`analyze` 0 issues、`embed_web_assets --check` exit 0、`dart test -j 4` 全 7 pkg 698/698 pass） / packages/agent_drivers/test/support/driver_test_support.dart:"safeDeleteDir", packages/agent_workbench/test/support/workbench_test_support.dart:"safeDeleteDir", README.md:"packages/agent_workbench/bin/acp_kanban_app.dart", mise.toml:"[tasks.test]"
+未了・次の引き渡し: なし / WP-13（fm-dev-tester による独立統合・AOT 3 .exe 先行ビルド検証）へ引き渡し
+```
+
+```text
+履歴ID / 対象（作業・REQ/WP・文書）: H-22 / WP-13 全 7 pkg 品質/純度＆Windows AOT 3 .exe 先行ビルド・クリーン PATH 独立統合検証（REQ-01〜REQ-10 / D-1328, B-04）
+担当 / 実行参照 / 対象版: fm-dev-tester / conversation://b52bfcbc-f81a-4005-9c6d-265b5abb2c25 / Git HEAD 52a163b ＋ WP-1〜WP-12 完了作業ツリー・最新 AOT 3 .exe 生成済み（env_manifest.md 参照）
+結果 / 証跡への参照: 完了（leader にて `evidence_wp13_test_report.md` 実在・最新 3 `.exe` SHA-256 一致を照合済み。`dart pub get` 0、`dart analyze` 0 issues、`embed_web_assets --check` 0、`mise run --force build` 全 3 本更新、隔離環境 7 pkg `dart test -j 4` 698/698 pass、`stage3_architecture_and_purity_test` 8/8 pass、横断 E3 違反 0 件） / docs/plan_20261202_refactoring/evidence_wp13_test_report.md:"1. 検証結果サマリ", docs/plan_20261202_refactoring/env_manifest.md:"受け入れ対象版"
+未了・次の引き渡し: なし / ACC-01（fm-dev-acceptance 独立受け入れ判定）へ引き渡し
+```
+
+```text
+履歴ID / 対象（作業・REQ/WP・文書）: H-23 / ACC-01 独立受け入れ判定（REQ-01〜REQ-10 全 10 件 / D-1301〜D-1328）
+担当 / 実行参照 / 対象版: fm-dev-acceptance / conversation://88ef4f7d-2fc1-437a-842c-ccc69212c0d7 / 採用計画版 r1 / Git HEAD 52a163b36d4b5d2de3695022781cd731ce9660d3 ＋ WP-1〜WP-12 完了作業ツリー ＋ 最新 Windows AOT 3 .exe（env_manifest.md 独立照合一致）
+結果 / 証跡への参照: 完了（全 10 REQ pass、Critical: 0 / Must-fix: 0 / Suggest: 1［文書軽微記述差の任意整理、合否阻害なし］。read-only 維持。独立再実行: `dart analyze` 0 issues、`embed_web_assets --check` exit 0、`stage3_architecture_and_purity_test` 8/8 pass、隔離環境 7 pkg `dart test -j 4` 698/698 pass［0 fail / 0 skip］、全 E3 実コード確認一致） / docs/plan_20261202_refactoring/evidence_wp13_test_report.md:"1. 検証結果サマリ", docs/plan_20261202_refactoring/env_manifest.md:"受け入れ対象版"
+未了・次の引き渡し: なし（B-04 対象外項目を除く全必須条件 pass） / REL-01（fm-dev-release 完了処理・as-built 整合＆引き渡し整理）へ引き渡し
+```
+
+```text
+履歴ID / 対象（作業・REQ/WP・文書）: H-24 / REL-01 完了処理・as-built 文書整合・Suggest-1 記録・.planworks/ 清掃・引き渡し整理（REQ-01〜REQ-10）
+担当 / 実行参照 / 対象版: fm-dev-release / conversation://21200744-2425-4038-92ef-9c34442ce67a / 採用計画版 r1 / Git HEAD 52a163b36d4b5d2de3695022781cd731ce9660d3 ＋ WP-1〜WP-12 完了作業ツリー ＋ 最新 Windows AOT 3 .exe（製品コード・テスト・バイナリ非変更）
+結果 / 証跡への参照: 完了（受け入れ対象版 SHA-256 照合一致確認、`README.md`・`docs/cheatsheet/{index,acp_protocol,bot_kanban_workbench_boundaries,personas_skills_and_session_resume}.md`・`env_manifest.md`・`50_review_notes.md` §7 を整備、空 `.planworks/` 削除、再確認不要） / docs/plan_20261202_refactoring/env_manifest.md:"照合済み（一致・受け入れ対象版", docs/plan_20261202_refactoring/50_review_notes.md:"## 7. 独立受け入れ判定記録", README.md:"純粋ドメイン層"
+未了・次の引き渡し: なし（全体 complete 返却。B-04 対象外制約維持、VCS コミット／公開は利用者判断）
 ```

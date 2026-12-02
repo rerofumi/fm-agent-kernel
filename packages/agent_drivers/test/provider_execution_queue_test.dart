@@ -1,9 +1,10 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:test/test.dart';
+
+import 'support/driver_test_support.dart';
 
 class _ControlledFakeLlmDriver implements LlmDriver {
   final List<({String sessionId, Completer<void> gate})> calls =
@@ -204,12 +205,7 @@ void main() {
     });
 
     test('buildLlmChatSyscallDefinition arbitrates 1-step calls via shared ProviderExecutionQueue', () async {
-      final tempDir = Directory.systemTemp.createTempSync('fm_wp2_queue_llm_');
-      addTearDown(() {
-        if (tempDir.existsSync()) {
-          tempDir.deleteSync(recursive: true);
-        }
-      });
+      final tempDir = createTempTestDir('fm_wp2_queue_llm_');
 
       final fakeDriver = _ControlledFakeLlmDriver();
       final queue = ProviderExecutionQueue(

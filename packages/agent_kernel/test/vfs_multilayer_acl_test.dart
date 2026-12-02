@@ -4,6 +4,8 @@ import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/kernel_test_support.dart';
+
 void main() {
   group('VfsNamespace multi-layer Path ACL ([D-804], REQ-02)', () {
     late Directory tempRoot;
@@ -48,15 +50,7 @@ void main() {
         ..writeAsStringSync('foo skill');
     });
 
-    tearDown(() {
-      if (tempRoot.existsSync()) {
-        try {
-          tempRoot.deleteSync(recursive: true);
-        } catch (_) {
-          // Best-effort cleanup on Windows if junction removal needs retry.
-        }
-      }
-    });
+    tearDown(() => safeDeleteDir(tempRoot));
 
     test('deniedSubpaths rejects read and write with EACCES: PROTECTED_PERSONA_PATH',
         () {

@@ -9,6 +9,8 @@ import 'package:agent_runtime/agent_runtime.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/runtime_test_support.dart';
+
 void main() {
   group('WebResearcher Sterile Isolation, W⊕N, Skills/Hooks Integration & Layer B Containment [D-205], [D-218]..[D-220]', () {
     late Directory repoDir;
@@ -79,13 +81,9 @@ Run verification commands.
 ''');
     });
 
-    tearDown(() {
-      if (repoDir.existsSync()) {
-        repoDir.deleteSync(recursive: true);
-      }
-      if (externalSkillsDir.existsSync()) {
-        externalSkillsDir.deleteSync(recursive: true);
-      }
+    tearDown(() async {
+      await safeDeleteDir(repoDir);
+      await safeDeleteDir(externalSkillsDir);
     });
 
     test('enforces WebResearcher sterile 5-tool boundary, unmounted VFS, custom model override, and parent W⊕N rejection', () async {
@@ -213,7 +211,7 @@ Run verification commands.
           quota: ResourceQuota.stage2Default,
           enableStage2Multiprocess: true,
           skillsDirs: <String>[externalSkillsDir.path],
-          contextWindowSource: _StaticWindowSource(32768),
+          contextWindowSource: _staticWindowSource(32768),
           webSearchBackend: _FakeWebSearchBackend(),
           webFetchTransport: fixtureTransport,
           llmDrivers: <LlmProviderId, LlmDriver>{
@@ -361,7 +359,7 @@ Run verification commands.
           enableStage2Multiprocess: true,
           skillsDirs: <String>[externalSkillsDir.path],
           childWorkerBackend: const GreenTaskChildWorkerBackend(),
-          contextWindowSource: _StaticWindowSource(32768),
+          contextWindowSource: _staticWindowSource(32768),
           approvalHandler: _CountingApprovalHandler((_) {
             approvalCount += 1;
             return const ApprovalDecision.allowOnce();
@@ -639,7 +637,7 @@ Run verification commands.
           startupModel: 'local-ollama/gemma4:12b',
           quota: ResourceQuota.stage2Default,
           enableStage2Multiprocess: true,
-          contextWindowSource: _StaticWindowSource(32768),
+          contextWindowSource: _staticWindowSource(32768),
           webFetchTransport: overlayTransport,
           approvalHandler: _CountingApprovalHandler((_) {
             approvalCount += 1;
@@ -779,7 +777,7 @@ Run verification commands.
           skillsDirs: <String>[externalSkillsDir.path],
           llmHooks: <LlmHook>[llmHook],
           txHooks: <TxHook>[blockingTxHook],
-          contextWindowSource: _StaticWindowSource(32768),
+          contextWindowSource: _staticWindowSource(32768),
           approvalHandler: _CountingApprovalHandler((_) {
             approvalCount += 1;
             return const ApprovalDecision.allowOnce();
@@ -878,7 +876,7 @@ Run verification commands.
           quota: ResourceQuota.stage2Default,
           enableStage2Multiprocess: true,
           skillsDirs: <String>[externalSkillsDir.path],
-          contextWindowSource: _StaticWindowSource(32768),
+          contextWindowSource: _staticWindowSource(32768),
           llmDrivers: <LlmProviderId, LlmDriver>{
             LlmProviderId.localOllama: _CallbackLlmDriver(
               onRequest: (_) {
@@ -1168,23 +1166,8 @@ class _CountingApprovalHandler implements ApprovalHandler {
   }
 }
 
-class _StaticWindowSource implements ContextWindowSource {
-  _StaticWindowSource(this.windowTokens);
-
-  final int windowTokens;
-
-  @override
-  Future<ContextWindowSpec> resolve(
-    ModelIdentifier model, {
-    bool forceRefreshPs = false,
-  }) async {
-    return ContextWindowSpec(
-      contextWindowTokens: windowTokens,
-      source: 'test_static',
-      isLoadedExact: true,
-    );
-  }
-}
+ContextWindowSource _staticWindowSource(int windowTokens) =>
+    FixedContextWindowSource.exact(windowTokens);
 
 class _RecordingLlmHook implements LlmHook {
   _RecordingLlmHook({

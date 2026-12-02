@@ -29,9 +29,13 @@ description = "Build AOT executable: build/acp_kanban_app.exe"
 depends = ["build:prep"]
 sources = ["packages/**/*.dart", "pubspec.yaml", "pubspec.lock"]
 outputs = ["build/acp_kanban_app.exe"]
-run = "dart compile exe packages/agent_acp/bin/acp_kanban_app.dart -o build/acp_kanban_app.exe"
+run = "dart compile exe packages/agent_workbench/bin/acp_kanban_app.dart -o build/acp_kanban_app.exe"
 
 [tasks.build]
 description = "Build all 3 AOT executables into build/"
 alias = "build:exe"
 depends = ["build:daemon", "build:cli", "build:kanban"]
+
+[tasks.test]
+description = "Run automated tests across all 7 workspace packages"
+run = "dart test packages/agent_wire/test packages/agent_kernel/test packages/agent_domain/test packages/agent_drivers/test packages/agent_runtime/test packages/agent_acp/test packages/agent_workbench/test"

@@ -1,0 +1,570 @@
+import 'dart:io';
+
+import 'package:agent_kernel/agent_kernel.dart';
+
+import 'llm_env_loader.dart';
+
+/// Static endpoint and credential metadata for a supported LLM provider ([D-1304]).
+final class ProviderEndpointSpec {
+  const ProviderEndpointSpec({
+    required this.providerId,
+    required this.displayName,
+    required this.defaultBaseUrl,
+    required this.baseUrlEnvVar,
+    required this.apiKeyEnvVars,
+    required this.requiresApiKey,
+  });
+
+  final LlmProviderId providerId;
+  final String displayName;
+  final String? defaultBaseUrl;
+  final String baseUrlEnvVar;
+  final List<String> apiKeyEnvVars;
+  final bool requiresApiKey;
+
+  /// Primary environment variable name for this provider's API key, if any.
+  String? get primaryApiKeyEnvVar =>
+      apiKeyEnvVars.isEmpty ? null : apiKeyEnvVars.first;
+}
+
+/// Centralized registry for all 7 LLM providers' default base URLs, environment
+/// variable names, API key resolution, and URL normalization ([D-1304]).
+///
+/// Referenced consistently by all LLM drivers, [ModelPolicy],
+/// [ModelCatalogService], and [ContextWindowResolver].
+final class ProviderEndpointRegistry {
+  const ProviderEndpointRegistry._();
+
+  static const String defaultLocalOllamaBaseUrl = 'http://localhost:11434';
+  static const String defaultOllamaCloudBaseUrl = 'https://ollama.com';
+  static const String defaultOpenRouterBaseUrl = 'https://openrouter.ai/api/v1';
+  static const String defaultOpenAiBaseUrl = 'https://api.openai.com/v1';
+  static const String defaultGeminiBaseUrl =
+      'https://generativelanguage.googleapis.com';
+  static const String defaultNousPortalBaseUrl =
+      'https://inference-api.nousresearch.com/v1';
+
+  static final RegExp _schemePattern = RegExp(r'^[a-zA-Z][a-zA-Z0-9+.-]*://');
+
+  static const Map<LlmProviderId, ProviderEndpointSpec> specs =
+      <LlmProviderId, ProviderEndpointSpec>{
+    LlmProviderId.localOllama: ProviderEndpointSpec(
+      providerId: LlmProviderId.localOllama,
+      displayName: 'Ollama',
+      defaultBaseUrl: defaultLocalOllamaBaseUrl,
+      baseUrlEnvVar: 'OLLAMA_HOST',
+      apiKeyEnvVars: <String>[],
+      requiresApiKey: false,
+    ),
+    LlmProviderId.ollamaCloud: ProviderEndpointSpec(
+      providerId: LlmProviderId.ollamaCloud,
+      displayName: 'Ollama',
+      defaultBaseUrl: defaultOllamaCloudBaseUrl,
+      baseUrlEnvVar: 'OLLAMA_CLOUD_HOST',
+      apiKeyEnvVars: <String>['OLLAMA_API_KEY', 'OLLAMA_CLOUD_API_KEY'],
+      requiresApiKey: true,
+    ),
+    LlmProviderId.openRouter: ProviderEndpointSpec(
+      providerId: LlmProviderId.openRouter,
+      displayName: 'OpenRouter',
+      defaultBaseUrl: defaultOpenRouterBaseUrl,
+      baseUrlEnvVar: 'OPENROUTER_BASE_URL',
+      apiKeyEnvVars: <String>['OPENROUTER_API_KEY'],
+      requiresApiKey: true,
+    ),
+    LlmProviderId.openai: ProviderEndpointSpec(
+      providerId: LlmProviderId.openai,
+      displayName: 'OpenAI',
+      defaultBaseUrl: defaultOpenAiBaseUrl,
+      baseUrlEnvVar: 'OPENAI_BASE_URL',
+      apiKeyEnvVars: <String>['OPENAI_API_KEY'],
+      requiresApiKey: true,
+    ),
+    LlmProviderId.gemini: ProviderEndpointSpec(
+      providerId: LlmProviderId.gemini,
+      displayName: 'Gemini',
+      defaultBaseUrl: defaultGeminiBaseUrl,
+      baseUrlEnvVar: 'GEMINI_BASE_URL',
+      apiKeyEnvVars: <String>['GEMINI_API_KEY', 'GOOGLE_API_KEY'],
+      requiresApiKey: true,
+    ),
+    LlmProviderId.nousPortal: ProviderEndpointSpec(
+      providerId: LlmProviderId.nousPortal,
+      displayName: 'Nous Portal',
+      defaultBaseUrl: defaultNousPortalBaseUrl,
+      baseUrlEnvVar: 'NOUS_BASE_URL',
+      apiKeyEnvVars: <String>['NOUS_API_KEY'],
+      requiresApiKey: true,
+    ),
+    LlmProviderId.openaiCompat: ProviderEndpointSpec(
+      providerId: LlmProviderId.openaiCompat,
+      displayName: 'OpenAI-Compatible',
+      defaultBaseUrl: null,
+      baseUrlEnvVar: 'OPENAI_COMPAT_BASE_URL',
+      apiKeyEnvVars: <String>['OPENAI_COMPAT_API_KEY'],
+      requiresApiKey: false,
+    ),
+  };
+
+  /// Returns the [ProviderEndpointSpec] for [provider].
+  static ProviderEndpointSpec specFor(LlmProviderId provider) =>
+      specs[provider]!;
+
+  /// Returns the default base URL for [provider], or `null` when required via config/env.
+  static String? defaultBaseUrl(LlmProviderId provider) =>
+      specFor(provider).defaultBaseUrl;
+
+  /// Returns the base URL environment variable name for [provider].
+  static String baseUrlEnvVar(LlmProviderId provider) =>
+      specFor(provider).baseUrlEnvVar;
+
+  /// Returns the API key environment variable names (in priority order) for [provider].
+  static List<String> apiKeyEnvVars(LlmProviderId provider) =>
+      specFor(provider).apiKeyEnvVars;
+
+  /// Resolves an environment variable without leaking host [Platform.environment]
+  /// when an isolated [envLoader] or [processEnvironment] is explicitly provided.
+  static String? resolveEnv(
+    String key, {
+    LlmEnvLoader? envLoader,
+    Map<String, String>? processEnvironment,
+  }) {
+    if (envLoader != null) {
+      final fromLoader = _nonEmpty(envLoader.get(key));
+      if (fromLoader != null) {
+        return fromLoader;
+      }
+      if (processEnvironment != null) {
+        return _nonEmpty(processEnvironment[key]);
+      }
+      return null;
+    }
+    final envMap = processEnvironment ?? Platform.environment;
+    return _nonEmpty(envMap[key]);
+  }
+
+  /// Resolves the raw base URL string for [provider] according to precedence:
+  /// `explicitBaseUrl` > (optional `configBaseUrl` if [configBeforeEnv]) >
+  /// env var > (optional `configBaseUrl` if not [configBeforeEnv]) > `defaultBaseUrl`.
+  static String? resolveRawBaseUrl(
+    LlmProviderId provider, {
+    String? explicitBaseUrl,
+    String? configBaseUrl,
+    bool configBeforeEnv = false,
+    LlmEnvLoader? envLoader,
+    Map<String, String>? processEnvironment,
+  }) {
+    final explicit = _nonEmpty(explicitBaseUrl);
+    if (explicit != null) {
+      return explicit;
+    }
+    final cfg = _nonEmpty(configBaseUrl);
+    final env = resolveEnv(
+      baseUrlEnvVar(provider),
+      envLoader: envLoader,
+      processEnvironment: processEnvironment,
+    );
+    if (configBeforeEnv) {
+      return cfg ?? env ?? defaultBaseUrl(provider);
+    }
+    return env ?? cfg ?? defaultBaseUrl(provider);
+  }
+
+  /// Resolves the API key for [provider] and registers any discovered secret in [redactor].
+  static String? resolveApiKey(
+    LlmProviderId provider, {
+    String? explicitApiKey,
+    LlmEnvLoader? envLoader,
+    SecretRedactor? redactor,
+    Map<String, String>? processEnvironment,
+    List<String>? overrideEnvVars,
+  }) {
+    final explicit = _nonEmpty(explicitApiKey);
+    if (explicit != null) {
+      redactor?.registerSecret(explicit);
+      return explicit;
+    }
+    final envVars = overrideEnvVars ?? apiKeyEnvVars(provider);
+    for (final envKey in envVars) {
+      final resolved = resolveEnv(
+        envKey,
+        envLoader: envLoader,
+        processEnvironment: processEnvironment,
+      );
+      if (resolved != null) {
+        redactor?.registerSecret(resolved);
+        return resolved;
+      }
+    }
+    return null;
+  }
+
+  /// Returns `true` when at least one configured API key env var exists in [envLoader].
+  static bool hasConfiguredApiKey(
+    LlmProviderId provider, {
+    required LlmEnvLoader envLoader,
+  }) {
+    for (final envKey in apiKeyEnvVars(provider)) {
+      if (envLoader.isConfigured(envKey)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Normalizes a raw Ollama base URL (`0.0.0.0` / `[::]` -> `127.0.0.1`,
+  /// strips trailing `/`, `/v1`, `/api/chat`) into the canonical root URI ([D-008], [D-1304]).
+  static Uri normalizeOllamaRootUri(String rawBaseUrl) {
+    var trimmed = rawBaseUrl.trim();
+    if (trimmed.isEmpty) {
+      trimmed = defaultLocalOllamaBaseUrl;
+    }
+
+    final hasScheme = _schemePattern.hasMatch(trimmed);
+    if (!hasScheme) {
+      if (trimmed == '::') {
+        trimmed = '[::]';
+      }
+      trimmed = 'http://$trimmed';
+    }
+
+    var uri = Uri.parse(trimmed);
+    uri = _normalizeLoopbackHost(
+      uri,
+      defaultPortWhenMissingScheme: !hasScheme ? 11434 : null,
+    );
+
+    var path = _stripTrailingSlashes(uri.path);
+    if (path.endsWith('/api/chat')) {
+      path = _stripTrailingSlashes(
+        path.substring(0, path.length - '/api/chat'.length),
+      );
+    }
+    if (path.endsWith('/v1')) {
+      path = _stripTrailingSlashes(
+        path.substring(0, path.length - '/v1'.length),
+      );
+    }
+
+    return Uri(
+      scheme: uri.scheme,
+      userInfo: uri.userInfo.isEmpty ? null : uri.userInfo,
+      host: uri.host,
+      port: uri.hasPort ? uri.port : null,
+      path: path,
+    );
+  }
+
+  /// Normalizes a raw Ollama base URL into a specific native API endpoint
+  /// (e.g. `/api/chat`, `/api/tags`, `/api/show`, `/api/ps`).
+  static Uri normalizeOllamaEndpoint(String rawBaseUrl, String apiSuffix) {
+    final root = normalizeOllamaRootUri(rawBaseUrl);
+    return appendPath(root, apiSuffix);
+  }
+
+  /// Resolves the OpenRouter `/chat/completions` endpoint URI.
+  static Uri normalizeOpenRouterChatUri(String rawBaseUrl) {
+    final raw =
+        rawBaseUrl.trim().isEmpty ? defaultOpenRouterBaseUrl : rawBaseUrl.trim();
+    final uri = Uri.parse(raw);
+    final path = _stripTrailingSlashes(uri.path);
+    if (path.endsWith('/chat/completions')) {
+      return uri.replace(path: path);
+    }
+    if (path.endsWith('/api/v1') || path.endsWith('/v1')) {
+      return uri.replace(path: '$path/chat/completions');
+    }
+    return uri.replace(path: '$path/api/v1/chat/completions');
+  }
+
+  /// Resolves the Nous Portal `/v1/chat/completions` endpoint URI.
+  static Uri normalizeNousPortalChatUri(String rawBaseUrl) {
+    final raw =
+        rawBaseUrl.trim().isEmpty ? defaultNousPortalBaseUrl : rawBaseUrl.trim();
+    final uri = Uri.parse(raw);
+    final path = _stripTrailingSlashes(uri.path);
+    if (path.endsWith('/chat/completions')) {
+      return uri.replace(path: path);
+    }
+    if (path.endsWith('/v1')) {
+      return uri.replace(path: '$path/chat/completions');
+    }
+    return uri.replace(path: '$path/v1/chat/completions');
+  }
+
+  /// Resolves the OpenAI `/v1/responses` endpoint URI (converting `/chat/completions` if provided).
+  static Uri normalizeOpenAiResponsesUri(String rawBaseUrl) {
+    final raw =
+        rawBaseUrl.trim().isEmpty ? defaultOpenAiBaseUrl : rawBaseUrl.trim();
+    final uri = Uri.parse(raw);
+    final path = _stripTrailingSlashes(uri.path);
+    if (path.endsWith('/responses')) {
+      return uri.replace(path: path);
+    }
+    if (path.endsWith('/chat/completions')) {
+      final prefix =
+          path.substring(0, path.length - '/chat/completions'.length);
+      return uri.replace(path: '$prefix/responses');
+    }
+    if (path.endsWith('/v1')) {
+      return uri.replace(path: '$path/responses');
+    }
+    return uri.replace(path: '$path/v1/responses');
+  }
+
+  /// Normalizes a local/self-hosted `openai-compat` base URL to `<normalized>/v1/chat/completions`
+  /// without `/v1/v1` duplication. Throws [LlmDriverException] (`EINVAL`) when unset or invalid.
+  static Uri normalizeOpenAiCompatChatUri(String rawBaseUrl) {
+    var trimmed = rawBaseUrl.trim();
+    if (trimmed.isEmpty) {
+      throw const LlmDriverException(
+        SyscallError(
+          code: SyscallErrorCode.einval,
+          reason: 'MISSING_BASE_URL',
+          message: 'OPENAI_COMPAT_BASE_URL is not configured for openai-compat.',
+          recoverable: true,
+          hint: 'Set OPENAI_COMPAT_BASE_URL or baseUrl in .agent_os/models.json.',
+        ),
+      );
+    }
+    if (!trimmed.contains('://')) {
+      if (trimmed == '::') {
+        trimmed = '[::]';
+      }
+      trimmed = 'http://$trimmed';
+    }
+    var uri = Uri.tryParse(trimmed);
+    if (uri == null || !uri.hasScheme || uri.host.isEmpty) {
+      throw LlmDriverException(
+        SyscallError(
+          code: SyscallErrorCode.einval,
+          reason: 'INVALID_BASE_URL',
+          message: 'Invalid OPENAI_COMPAT_BASE_URL: "$rawBaseUrl".',
+          recoverable: true,
+        ),
+      );
+    }
+    uri = _normalizeLoopbackHost(uri);
+
+    final path = _stripTrailingSlashes(uri.path);
+    if (path.endsWith('/chat/completions')) {
+      return uri.replace(path: path);
+    }
+    if (path.endsWith('/v1')) {
+      return uri.replace(path: '$path/chat/completions');
+    }
+    return uri.replace(path: '$path/v1/chat/completions');
+  }
+
+  /// Derives the server root URI (without `/v1` or `/chat/completions`) for `openai-compat` `/props` probing.
+  static Uri deriveOpenAiCompatRootUri(String rawBaseUrl) {
+    final chatUri = normalizeOpenAiCompatChatUri(rawBaseUrl);
+    var path = chatUri.path;
+    if (path.endsWith('/chat/completions')) {
+      path = path.substring(0, path.length - '/chat/completions'.length);
+    }
+    if (path.endsWith('/v1')) {
+      path = path.substring(0, path.length - '/v1'.length);
+    }
+    return chatUri.replace(path: path);
+  }
+
+  /// Resolves the Gemini `v1beta` generate/stream endpoint without any `?key=` query parameter.
+  static Uri normalizeGeminiGenerateUri(
+    String rawBaseUrl,
+    String modelName, {
+    required bool stream,
+  }) {
+    final uri = _parseGeminiBaseUri(rawBaseUrl);
+    final path = _stripTrailingSlashes(uri.path);
+    var cleanModel = modelName.trim();
+    if (cleanModel.startsWith('models/')) {
+      cleanModel = cleanModel.substring('models/'.length);
+    }
+    final action = stream ? 'streamGenerateContent' : 'generateContent';
+    final targetPath = path.endsWith('/v1beta')
+        ? '$path/models/$cleanModel:$action'
+        : '$path/v1beta/models/$cleanModel:$action';
+    if (stream) {
+      final mergedQuery = Map<String, String>.from(uri.queryParameters);
+      mergedQuery.remove('key');
+      mergedQuery['alt'] = 'sse';
+      return uri.replace(path: targetPath, queryParameters: mergedQuery);
+    }
+    return _stripKeyQueryParam(uri, targetPath);
+  }
+
+  /// Resolves the Gemini `v1beta/cachedContents` collection endpoint without `?key=`.
+  static Uri normalizeGeminiCachedContentsUri(String rawBaseUrl) {
+    final uri = _parseGeminiBaseUri(rawBaseUrl);
+    final path = _stripTrailingSlashes(uri.path);
+    final targetPath = path.endsWith('/v1beta')
+        ? '$path/cachedContents'
+        : '$path/v1beta/cachedContents';
+    return _stripKeyQueryParam(uri, targetPath);
+  }
+
+  /// Resolves a Gemini `v1beta/{resourceName}` cachedContent resource endpoint without `?key=`.
+  static Uri normalizeGeminiCachedContentResourceUri(
+    String rawBaseUrl,
+    String resourceName,
+  ) {
+    final uri = _parseGeminiBaseUri(rawBaseUrl);
+    final path = _stripTrailingSlashes(uri.path);
+    var cleanName = resourceName.trim();
+    while (cleanName.startsWith('/')) {
+      cleanName = cleanName.substring(1);
+    }
+    final targetPath = path.endsWith('/v1beta')
+        ? '$path/$cleanName'
+        : '$path/v1beta/$cleanName';
+    return _stripKeyQueryParam(uri, targetPath);
+  }
+
+  /// Resolves the Gemini `v1beta/models` catalog endpoint without `?key=`.
+  static Uri normalizeGeminiModelsUri(String rawBaseUrl) {
+    final uri = _parseGeminiBaseUri(rawBaseUrl);
+    final path = _stripTrailingSlashes(uri.path);
+    final String targetPath;
+    if (path.endsWith('/v1beta/models') || path.endsWith('/models')) {
+      targetPath = path;
+    } else if (path.endsWith('/v1beta')) {
+      targetPath = '$path/models';
+    } else {
+      targetPath = '$path/v1beta/models';
+    }
+    return _stripKeyQueryParam(uri, targetPath);
+  }
+
+  /// Resolves the model catalog/listing URI for [provider] from [rawBaseUrl].
+  static Uri normalizeModelsCatalogUri(
+    LlmProviderId provider,
+    String rawBaseUrl,
+  ) {
+    switch (provider) {
+      case LlmProviderId.localOllama:
+      case LlmProviderId.ollamaCloud:
+        return normalizeOllamaEndpoint(rawBaseUrl, '/api/tags');
+      case LlmProviderId.openRouter:
+        return _normalizeV1ModelsUri(
+          rawBaseUrl,
+          defaultApiPrefix: '/api/v1',
+          defaultScheme: 'https',
+        );
+      case LlmProviderId.openai:
+        return _normalizeV1ModelsUri(
+          rawBaseUrl,
+          defaultApiPrefix: '/v1',
+          defaultScheme: 'https',
+        );
+      case LlmProviderId.gemini:
+        return normalizeGeminiModelsUri(rawBaseUrl);
+      case LlmProviderId.nousPortal:
+        return _normalizeV1ModelsUri(
+          rawBaseUrl,
+          defaultApiPrefix: '/v1',
+          defaultScheme: 'https',
+        );
+      case LlmProviderId.openaiCompat:
+        return _normalizeV1ModelsUri(
+          rawBaseUrl,
+          defaultApiPrefix: '/v1',
+          defaultScheme: 'http',
+          normalizeLoopback: true,
+        );
+    }
+  }
+
+  /// Appends [suffix] (starting with `/`) onto [root] after trimming trailing slashes.
+  static Uri appendPath(Uri root, String suffix) {
+    final base = _stripTrailingSlashes(root.path);
+    return root.replace(path: '$base$suffix');
+  }
+
+  static Uri _parseGeminiBaseUri(String rawBaseUrl) {
+    var trimmed = rawBaseUrl.trim();
+    if (trimmed.isEmpty) {
+      trimmed = defaultGeminiBaseUrl;
+    } else if (!_schemePattern.hasMatch(trimmed)) {
+      trimmed = 'https://$trimmed';
+    }
+    return Uri.parse(trimmed);
+  }
+
+  static Uri _normalizeV1ModelsUri(
+    String rawBaseUrl, {
+    required String defaultApiPrefix,
+    required String defaultScheme,
+    bool normalizeLoopback = false,
+  }) {
+    var trimmed = rawBaseUrl.trim();
+    if (!_schemePattern.hasMatch(trimmed)) {
+      if (normalizeLoopback && trimmed == '::') {
+        trimmed = '[::]';
+      }
+      trimmed = '$defaultScheme://$trimmed';
+    }
+    var uri = Uri.parse(trimmed);
+    if (normalizeLoopback) {
+      uri = _normalizeLoopbackHost(uri);
+    }
+    var path = _stripTrailingSlashes(uri.path);
+    if (path.endsWith('/chat/completions')) {
+      path = path.substring(0, path.length - '/chat/completions'.length);
+    } else if (path.endsWith('/responses')) {
+      path = path.substring(0, path.length - '/responses'.length);
+    }
+    if (path.endsWith('/models')) {
+      return uri.replace(path: path);
+    }
+    if (path.endsWith('/api/v1') || path.endsWith('/v1')) {
+      return uri.replace(path: '$path/models');
+    }
+    return uri.replace(path: '$path$defaultApiPrefix/models');
+  }
+
+  static Uri _normalizeLoopbackHost(
+    Uri uri, {
+    int? defaultPortWhenMissingScheme,
+  }) {
+    final hostLower = uri.host.toLowerCase();
+    if (hostLower == '0.0.0.0' || hostLower == '::' || hostLower == '[::]') {
+      return uri.replace(
+        host: '127.0.0.1',
+        port: (defaultPortWhenMissingScheme != null && !uri.hasPort)
+            ? defaultPortWhenMissingScheme
+            : uri.port,
+      );
+    }
+    return uri;
+  }
+
+  static Uri _stripKeyQueryParam(Uri uri, String targetPath) {
+    final mergedQuery = Map<String, String>.from(uri.queryParameters);
+    mergedQuery.remove('key');
+    return Uri(
+      scheme: uri.scheme,
+      userInfo: uri.userInfo,
+      host: uri.host,
+      port: uri.hasPort ? uri.port : null,
+      path: targetPath,
+      queryParameters: mergedQuery.isEmpty ? null : mergedQuery,
+    );
+  }
+
+  static String _stripTrailingSlashes(String path) {
+    var result = path;
+    while (result.endsWith('/')) {
+      result = result.substring(0, result.length - 1);
+    }
+    return result;
+  }
+
+  static String? _nonEmpty(String? raw) {
+    if (raw == null) {
+      return null;
+    }
+    final trimmed = raw.trim();
+    return trimmed.isEmpty ? null : trimmed;
+  }
+}

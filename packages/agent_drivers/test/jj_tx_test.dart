@@ -7,6 +7,8 @@ import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/driver_test_support.dart';
+
 void main() {
   group('JjDriver CoW Transaction Control [D-003], [D-014], [D-015], RV-001', () {
     late Directory repoDir;
@@ -91,7 +93,7 @@ void main() {
         approvalGate: ApprovalGate(handler: approvalHandler),
         ioCapper: IoPayloadCapper(workspaceHostRoot: repoDir.path),
         auditLogger: auditLogger,
-        jjAuditInfoProvider: jjDriver.getAuditInfo,
+        jjAuditInfoProvider: ({pcb}) => jjDriver.getAuditInfoForProcess(pcb),
       );
       jjDriver.registerAllSyscalls(gate);
       return gate;
@@ -134,6 +136,7 @@ void main() {
       auditLogger = AuditLogger(
         workspaceHostRoot: repoDir.path,
         sessionId: sessionId,
+        sink: FileAuditLogSink(workspaceHostRoot: repoDir.path),
       );
       processTable = KernelProcessTable();
       pcb = ProcessControlBlock(
@@ -156,11 +159,7 @@ void main() {
       processTable.registerProcess(pcb);
     });
 
-    tearDown(() {
-      if (repoDir.existsSync()) {
-        repoDir.deleteSync(recursive: true);
-      }
-    });
+    tearDown(() => safeDeleteDir(repoDir));
 
     test('Read-Only reads preserve op_id, then ensureActiveTransaction isolates @ without touching @-', () async {
       final preSessionOpId = readHeadOpId();

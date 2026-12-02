@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:agent_kernel/agent_kernel.dart';
 
+import '../jj/jj_cli_runner.dart';
 import '../jj/jj_driver.dart';
 import '../jj/jj_repository_lock_registry.dart';
 import '../jj/jj_workspace_ops.dart';
@@ -117,7 +118,7 @@ class GrowthRevertDriver {
           agentHomeDir: agentHomeDir,
           jobId: trimmedJob,
           reason: reason,
-          jjExe: driver.jjExecutable,
+          cliRunner: driver.cliRunner,
         ),
       );
     }
@@ -138,7 +139,7 @@ class GrowthRevertDriver {
         agentHomeDir: agentHomeDir,
         targetChangeId: trimmedChange,
         reason: reason,
-        jjExe: driver.jjExecutable,
+        cliRunner: driver.cliRunner,
       ),
     );
   }
@@ -151,9 +152,8 @@ class GrowthRevertDriver {
     final driver = _resolveDriver(agentHomeDir);
     return driver.runSerialized(() async {
       final res = await _runJj(
-        driver.jjExecutable,
+        driver.cliRunner,
         <String>[
-          '--no-pager',
           'log',
           '--no-graph',
           '--limit',
@@ -190,7 +190,7 @@ class GrowthRevertDriver {
     required String agentHomeDir,
     required String jobId,
     required String? reason,
-    required String jjExe,
+    required JjCliRunner cliRunner,
   }) async {
     final jobStore = BackgroundJobStore(agentHomeDir: agentHomeDir);
     final loadRes = await jobStore.load(jobId);
@@ -214,9 +214,8 @@ class GrowthRevertDriver {
     final conflictedChangeId = job.result.conflictedChangeId?.trim();
     if (conflictedChangeId != null && conflictedChangeId.isNotEmpty) {
       final checkRes = await _runJj(
-        jjExe,
+        cliRunner,
         <String>[
-          '--no-pager',
           'log',
           '--no-graph',
           '-r',
@@ -229,8 +228,8 @@ class GrowthRevertDriver {
       );
       if (checkRes.ok && (checkRes.value!.stdout as String).trim().isNotEmpty) {
         final abandonRes = await _runJj(
-          jjExe,
-          <String>['--no-pager', 'abandon', conflictedChangeId],
+          cliRunner,
+          <String>['abandon', conflictedChangeId],
           workingDirectory: agentHomeDir,
         );
         if (!abandonRes.ok) {
@@ -265,13 +264,12 @@ class GrowthRevertDriver {
     required String agentHomeDir,
     required String targetChangeId,
     required String? reason,
-    required String jjExe,
+    required JjCliRunner cliRunner,
   }) async {
     // 1. Verify target change exists and carries `[growth:` prefix.
     final targetRes = await _runJj(
-      jjExe,
+      cliRunner,
       <String>[
-        '--no-pager',
         'log',
         '--no-graph',
         '-r',
@@ -338,9 +336,8 @@ class GrowthRevertDriver {
 
     // 2. Snapshot main `@` (without --ignore-working-copy) and determine baseChangeId (`@-`).
     final wcRes = await _runJj(
-      jjExe,
+      cliRunner,
       <String>[
-        '--no-pager',
         'log',
         '--no-graph',
         '-r',
@@ -367,9 +364,8 @@ class GrowthRevertDriver {
     final wcChangeId = (wcRows.first['change_id'] as String?)?.trim() ?? '';
 
     final parentRes = await _runJj(
-      jjExe,
+      cliRunner,
       const <String>[
-        '--no-pager',
         'log',
         '--no-graph',
         '-r',
@@ -387,9 +383,8 @@ class GrowthRevertDriver {
         parentIds.isNotEmpty ? parentIds.first : wcChangeId;
 
     final beforeChildrenRes = await _runJj(
-      jjExe,
+      cliRunner,
       <String>[
-        '--no-pager',
         'log',
         '--no-graph',
         '-r',
@@ -406,9 +401,8 @@ class GrowthRevertDriver {
 
     // 3. Stage 1: Side-branch staging via `jj revert -r <target> --onto <base>`.
     final revertProc = await _runJj(
-      jjExe,
+      cliRunner,
       <String>[
-        '--no-pager',
         'revert',
         '-r',
         resolvedTargetId,
@@ -430,9 +424,8 @@ class GrowthRevertDriver {
     }
 
     final afterChildrenRes = await _runJj(
-      jjExe,
+      cliRunner,
       <String>[
-        '--no-pager',
         'log',
         '--no-graph',
         '-r',
@@ -465,14 +458,14 @@ class GrowthRevertDriver {
 
     // 4. Stage 2: Non-destructive First-Class Conflict check on staged change.
     final stageConflictRes = await _inspectConflicts(
-      jjExe,
+      cliRunner,
       agentHomeDir: agentHomeDir,
       rev: revChangeId,
     );
     if (!stageConflictRes.ok) {
       await _runJj(
-        jjExe,
-        <String>['--no-pager', 'abandon', revChangeId],
+        cliRunner,
+        <String>['abandon', revChangeId],
         workingDirectory: agentHomeDir,
       );
       return SyscallResult<GrowthRevertResult>.failure(stageConflictRes.error!);
@@ -480,8 +473,8 @@ class GrowthRevertDriver {
     final stageConflict = stageConflictRes.value!;
     if (stageConflict.hasConflicts) {
       await _runJj(
-        jjExe,
-        <String>['--no-pager', 'abandon', revChangeId],
+        cliRunner,
+        <String>['abandon', revChangeId],
         workingDirectory: agentHomeDir,
       );
       return SyscallResult<GrowthRevertResult>.failure(
@@ -505,9 +498,8 @@ class GrowthRevertDriver {
     final revertDescription =
         '[growth:$personaId] revert: $summaryLine (reverted: $resolvedTargetId)';
     final descRes = await _runJj(
-      jjExe,
+      cliRunner,
       <String>[
-        '--no-pager',
         'describe',
         '-r',
         revChangeId,
@@ -518,8 +510,8 @@ class GrowthRevertDriver {
     );
     if (!descRes.ok) {
       await _runJj(
-        jjExe,
-        <String>['--no-pager', 'abandon', revChangeId],
+        cliRunner,
+        <String>['abandon', revChangeId],
         workingDirectory: agentHomeDir,
       );
       return SyscallResult<GrowthRevertResult>.failure(descRes.error!);
@@ -527,9 +519,8 @@ class GrowthRevertDriver {
 
     if (wcChangeId.isNotEmpty && wcChangeId != revChangeId) {
       final rebaseRes = await _runJj(
-        jjExe,
+        cliRunner,
         <String>[
-          '--no-pager',
           'rebase',
           '-s',
           wcChangeId,
@@ -540,8 +531,8 @@ class GrowthRevertDriver {
       );
       if (!rebaseRes.ok) {
         await _runJj(
-          jjExe,
-          <String>['--no-pager', 'abandon', revChangeId],
+          cliRunner,
+          <String>['abandon', revChangeId],
           workingDirectory: agentHomeDir,
         );
         return SyscallResult<GrowthRevertResult>.failure(rebaseRes.error!);
@@ -549,7 +540,7 @@ class GrowthRevertDriver {
 
       // Verify rebasing main `@` introduced no conflict with uncommitted files.
       final wcConflictRes = await _inspectConflicts(
-        jjExe,
+        cliRunner,
         agentHomeDir: agentHomeDir,
         rev: wcChangeId,
       );
@@ -558,9 +549,8 @@ class GrowthRevertDriver {
             ? wcConflictRes.value!.files
             : const <String>[];
         await _runJj(
-          jjExe,
+          cliRunner,
           <String>[
-            '--no-pager',
             'rebase',
             '-s',
             wcChangeId,
@@ -570,13 +560,13 @@ class GrowthRevertDriver {
           workingDirectory: agentHomeDir,
         );
         await _runJj(
-          jjExe,
-          <String>['--no-pager', 'abandon', revChangeId],
+          cliRunner,
+          <String>['abandon', revChangeId],
           workingDirectory: agentHomeDir,
         );
         await _runJj(
-          jjExe,
-          const <String>['--no-pager', 'workspace', 'update-stale'],
+          cliRunner,
+          const <String>['workspace', 'update-stale'],
           workingDirectory: agentHomeDir,
         );
         return SyscallResult<GrowthRevertResult>.failure(
@@ -598,8 +588,8 @@ class GrowthRevertDriver {
     }
 
     final updateRes = await _runJj(
-      jjExe,
-      const <String>['--no-pager', 'workspace', 'update-stale'],
+      cliRunner,
+      const <String>['workspace', 'update-stale'],
       workingDirectory: agentHomeDir,
     );
     if (!updateRes.ok) {
@@ -620,14 +610,13 @@ class GrowthRevertDriver {
 
   Future<SyscallResult<({bool hasConflicts, List<String> files})>>
       _inspectConflicts(
-    String jjExe, {
+    JjCliRunner cliRunner, {
     required String agentHomeDir,
     required String rev,
   }) async {
     final res = await _runJj(
-      jjExe,
+      cliRunner,
       <String>[
-        '--no-pager',
         'log',
         '--no-graph',
         '-r',
@@ -670,43 +659,11 @@ class GrowthRevertDriver {
   }
 
   static Future<SyscallResult<ProcessResult>> _runJj(
-    String jjExe,
+    JjCliRunner cliRunner,
     List<String> args, {
     required String workingDirectory,
-  }) async {
-    try {
-      final res = await Process.run(
-        jjExe,
-        args,
-        workingDirectory: workingDirectory,
-        runInShell: false,
-        environment: JjDriver.buildNonInteractiveEnvironment(),
-        stdoutEncoding: const Utf8Codec(allowMalformed: true),
-        stderrEncoding: const Utf8Codec(allowMalformed: true),
-      );
-      if (res.exitCode != 0) {
-        return SyscallResult<ProcessResult>.failure(
-          SyscallError(
-            code: SyscallErrorCode.eio,
-            reason: 'JJ_COMMAND_FAILED',
-            message:
-                'jj ${args.join(' ')} failed (exit=${res.exitCode}): ${(res.stderr as String).trim()}',
-            recoverable: false,
-          ),
-        );
-      }
-      return SyscallResult<ProcessResult>.success(res);
-    } on ProcessException catch (e) {
-      return SyscallResult<ProcessResult>.failure(
-        SyscallError(
-          code: SyscallErrorCode.eio,
-          reason: 'JJ_EXECUTABLE_ERROR',
-          message: 'Failed to execute "$jjExe": ${e.message}',
-          recoverable: false,
-        ),
-      );
-    }
-  }
+  }) =>
+      cliRunner.run(args, workingDirectory: workingDirectory);
 
   static String _extractSummary(String rawDescription) {
     final firstLine = const LineSplitter()

@@ -6,6 +6,8 @@ import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/kernel_test_support.dart';
+
 class _TestBlockHook extends BaseSyscallHook {
   _TestBlockHook({required this.blockedCommand});
 
@@ -44,6 +46,7 @@ void main() {
     late Directory workspaceDir;
     late KernelProcessTable processTable;
     late ProcessControlBlock pcb;
+    late InMemoryAuditLogSink auditSink;
     late AuditLogger auditLogger;
     late SecretRedactor redactor;
     late SyscallContext ctx;
@@ -52,10 +55,12 @@ void main() {
       workspaceDir = Directory.systemTemp.createTempSync('gate_ws_');
       processTable = KernelProcessTable();
       redactor = SecretRedactor()..registerSecret('top-secret-token');
+      auditSink = InMemoryAuditLogSink();
       auditLogger = AuditLogger(
         workspaceHostRoot: workspaceDir.path,
         sessionId: 'sess_gate',
         redactor: redactor,
+        sink: auditSink,
       );
       pcb = ProcessControlBlock(
         pid: 1,
@@ -84,11 +89,7 @@ void main() {
       );
     });
 
-    tearDown(() {
-      if (workspaceDir.existsSync()) {
-        workspaceDir.deleteSync(recursive: true);
-      }
-    });
+    tearDown(() => safeDeleteDir(workspaceDir));
 
     SyscallGate createGate({
       required ApprovalHandler approvalHandler,
@@ -221,8 +222,7 @@ void main() {
       expect(approvalHandler.recordedRequests, isEmpty);
       expect(driverExecuted, isFalse);
 
-      final records = File(auditLogger.syscallsLogPath)
-          .readAsLinesSync()
+      final records = auditSink.syscallsLines
           .map((l) => jsonDecode(l) as Map<String, dynamic>)
           .toList();
       expect(records, hasLength(1));
@@ -245,7 +245,7 @@ void main() {
 
       final gate = createGate(
         approvalHandler: approvalHandler,
-        jjProvider: () async => const JjAuditInfo(
+        jjProvider: ({pcb}) async => const JjAuditInfo(
           jjChangeId: 'chg_work_1',
           jjOpId: 'op_123456',
         ),
@@ -306,8 +306,7 @@ void main() {
       expect(deniedRes.error!.reason, equals('DENIED_BY_USER'));
       expect(deniedRes.error!.recoverable, isTrue);
 
-      final records = File(auditLogger.syscallsLogPath)
-          .readAsLinesSync()
+      final records = auditSink.syscallsLines
           .map((l) => jsonDecode(l) as Map<String, dynamic>)
           .toList();
       expect(records.last['decision'], equals('DENIED_BY_USER'));
@@ -540,8 +539,7 @@ void main() {
       expect(quotaRes.error!.code, equals(SyscallErrorCode.edquot));
       expect(quotaRes.error!.reason, equals('SYSCALL_QUOTA_EXCEEDED'));
 
-      final lines = File(auditLogger.syscallsLogPath)
-          .readAsLinesSync()
+      final lines = auditSink.syscallsLines
           .map((l) => jsonDecode(l) as Map<String, dynamic>)
           .toList();
       expect(lines, hasLength(7));
@@ -650,10 +648,12 @@ void main() {
         return const ApprovalDecision.allowOnce();
       });
 
+      final stage2Sink = InMemoryAuditLogSink();
       final stage2Audit = AuditLogger(
         workspaceHostRoot: workspaceDir.path,
         sessionId: 'sess_tty',
         redactor: redactor,
+        sink: stage2Sink,
       );
       final gate = SyscallGate(
         processTable: stage2Table,
@@ -697,8 +697,7 @@ void main() {
       expect(approvalHandler.recordedRequests, isEmpty);
       expect(driverCalls, equals(0));
 
-      final records = File(stage2Audit.syscallsLogPath)
-          .readAsLinesSync()
+      final records = stage2Sink.syscallsLines
           .map((l) => jsonDecode(l) as Map<String, dynamic>)
           .toList();
       expect(records, hasLength(1));
@@ -731,10 +730,12 @@ void main() {
       );
       expect(stage2Table.registerProcess(stage2Parent).ok, isTrue);
 
+      final stage2Sink = InMemoryAuditLogSink();
       final stage2Audit = AuditLogger(
         workspaceHostRoot: workspaceDir.path,
         sessionId: 'sess_stage2_gate',
         redactor: redactor,
+        sink: stage2Sink,
       );
       final gate = SyscallGate(
         processTable: stage2Table,
@@ -789,8 +790,7 @@ void main() {
       expect(spawnQuotaRes.error!.reason, equals('CHILD_PROCESS_QUOTA_EXCEEDED'));
       expect(spawnQuotaRes.error!.recoverable, isTrue);
 
-      final records = File(stage2Audit.syscallsLogPath)
-          .readAsLinesSync()
+      final records = stage2Sink.syscallsLines
           .map((l) => jsonDecode(l) as Map<String, dynamic>)
           .toList();
       expect(records, hasLength(2));

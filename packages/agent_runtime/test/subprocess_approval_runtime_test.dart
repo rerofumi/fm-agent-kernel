@@ -8,6 +8,8 @@ import 'package:agent_runtime/agent_runtime.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/runtime_test_support.dart';
+
 void main() {
   group('Subprocess approval runtime integration ([D-707], [D-711])', () {
     late Directory tempDir;
@@ -47,18 +49,7 @@ void main() {
       );
     });
 
-    tearDown(() async {
-      if (tempDir.existsSync()) {
-        for (var i = 0; i < 4; i++) {
-          try {
-            await tempDir.delete(recursive: true);
-            break;
-          } on FileSystemException {
-            await Future<void>.delayed(const Duration(milliseconds: 60));
-          }
-        }
-      }
-    });
+    tearDown(() => safeDeleteDir(tempDir));
 
     _RuntimeHarness createHarness({
       required String sessionId,

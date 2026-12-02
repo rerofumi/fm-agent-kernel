@@ -1,4 +1,5 @@
 import 'approval_gate.dart';
+import 'approval_ticket_syscalls.dart';
 import 'audit_logger.dart';
 import 'cancellation.dart';
 import 'capability.dart';
@@ -19,13 +20,9 @@ class JjAuditInfo {
   final String? jjOpId;
 }
 
-/// Callback reading the current `jj` change/op IDs for audit logging without coupling `agent_kernel` to `JjDriver`.
-typedef JjAuditInfoProvider = Future<JjAuditInfo> Function();
-
-/// Process-aware callback reading `jj` change/op IDs for a specific [ProcessControlBlock] ([D-305]).
-typedef JjProcessAuditInfoProvider = Future<JjAuditInfo> Function(
-  ProcessControlBlock? pcb,
-);
+/// Unified callback reading `jj` change/op IDs for audit logging, optionally scoped to [pcb] ([D-305], [D-1315]).
+typedef JjAuditInfoProvider =
+    Future<JjAuditInfo> Function({ProcessControlBlock? pcb});
 
 /// Caller context passed to [SyscallGate.invoke] ([D-002], [D-005], [D-816]).
 class SyscallContext {
@@ -77,24 +74,27 @@ class SyscallExecutionContext {
 }
 
 typedef SyscallArgValidator = SyscallError? Function(Map<String, dynamic> args);
-typedef SyscallArgsNormalizer = Map<String, dynamic> Function(
-  Map<String, dynamic> args,
-);
-typedef SyscallPreconditionChecker = Future<SyscallError?> Function(
-  ProcessControlBlock pcb,
-  Map<String, dynamic> args,
-);
-typedef SyscallPolicyEvaluator = Future<RingDecision> Function(
-  ProcessControlBlock pcb,
-  Map<String, dynamic> args,
-);
-typedef SyscallHandler = Future<SyscallResult<Map<String, dynamic>>> Function(
-  SyscallExecutionContext execContext,
-);
-typedef SyscallResultSummaryBuilder = Map<String, dynamic>? Function(
-  Map<String, dynamic> args,
-  SyscallResult<Map<String, dynamic>> result,
-);
+typedef SyscallArgsNormalizer =
+    Map<String, dynamic> Function(Map<String, dynamic> args);
+typedef SyscallPreconditionChecker =
+    Future<SyscallError?> Function(
+      ProcessControlBlock pcb,
+      Map<String, dynamic> args,
+    );
+typedef SyscallPolicyEvaluator =
+    Future<RingDecision> Function(
+      ProcessControlBlock pcb,
+      Map<String, dynamic> args,
+    );
+typedef SyscallHandler =
+    Future<SyscallResult<Map<String, dynamic>>> Function(
+      SyscallExecutionContext execContext,
+    );
+typedef SyscallResultSummaryBuilder =
+    Map<String, dynamic>? Function(
+      Map<String, dynamic> args,
+      SyscallResult<Map<String, dynamic>> result,
+    );
 
 /// Declarative kernel registration entry for a syscall ([D-002], [D-005], [D-020]).
 class SyscallDefinition {
@@ -129,22 +129,22 @@ class SyscallDefinition {
   final SyscallHandler handler;
 }
 
-class _TargetPrecheckOutcome {
-  const _TargetPrecheckOutcome.failure({
+class _PolicyValidationOutcome {
+  const _PolicyValidationOutcome.failure({
     required this.error,
     required this.errorDecision,
     this.definition,
     this.normalizedArgs,
-  })  : hookContext = null,
-        ringDecision = null;
+  }) : hookContext = null,
+       ringDecision = null;
 
-  const _TargetPrecheckOutcome.success({
+  const _PolicyValidationOutcome.success({
     required this.definition,
     required this.normalizedArgs,
     required this.hookContext,
     required this.ringDecision,
-  })  : error = null,
-        errorDecision = null;
+  }) : error = null,
+       errorDecision = null;
 
   final SyscallError? error;
   final AuditDecision? errorDecision;
@@ -156,7 +156,22 @@ class _TargetPrecheckOutcome {
   bool get ok => error == null;
 }
 
-/// Single mediation gate enforcing Stages 1 through 8 for every syscall ([D-002], [D-704]).
+class _HookRewriteOutcome {
+  const _HookRewriteOutcome.proceed({
+    required this.args,
+    required this.hookContext,
+  }) : failure = null;
+
+  const _HookRewriteOutcome.blocked(this.failure)
+    : args = null,
+      hookContext = null;
+
+  final Map<String, dynamic>? args;
+  final SyscallHookContext? hookContext;
+  final _PolicyValidationOutcome? failure;
+}
+
+/// Single mediation gate enforcing Stages 1 through 8 for every syscall ([D-002], [D-704], [D-1310], [D-1315]).
 class SyscallGate {
   SyscallGate({
     required this.processTable,
@@ -167,23 +182,17 @@ class SyscallGate {
     List<SyscallHook> hooks = const <SyscallHook>[],
     List<TxHook> txHooks = const <TxHook>[],
     this.jjAuditInfoProvider,
-    this.jjProcessAuditInfoProvider,
     this.onAuditError,
     bool enableRequestApprovalSyscall = true,
-  })  : redactor = redactor ?? auditLogger.redactor,
-        _hooks = List<SyscallHook>.from(hooks),
-        _txHooks = List<TxHook>.from(txHooks) {
+  }) : redactor = redactor ?? auditLogger.redactor,
+       _hooks = List<SyscallHook>.from(hooks),
+       _txHooks = List<TxHook>.from(txHooks) {
     if (enableRequestApprovalSyscall) {
       _registerBuiltinRequestApprovalSyscall();
     }
   }
 
   static const String requestApprovalSyscallName = 'sys_request_approval';
-  static const int _maxReasonLength = 1024;
-  static const Set<String> _unsupportedApprovalTargets = <String>{
-    'sys_exit',
-    'sys_llm_chat',
-  };
 
   final KernelProcessTable processTable;
   final ApprovalGate approvalGate;
@@ -191,7 +200,6 @@ class SyscallGate {
   final AuditLogger auditLogger;
   final SecretRedactor redactor;
   final JjAuditInfoProvider? jjAuditInfoProvider;
-  final JjProcessAuditInfoProvider? jjProcessAuditInfoProvider;
   final void Function(Object error, StackTrace stackTrace)? onAuditError;
 
   final List<SyscallHook> _hooks;
@@ -223,8 +231,11 @@ class SyscallGate {
       requiredRight: CapRight.requestApproval,
       kind: 'other',
       applyIoCap: false,
-      validateArgs: _validateRequestApprovalArgs,
-      normalizeArgs: _normalizeRequestApprovalArgs,
+      validateArgs: ApprovalTicketSyscallHandler.validateArgs,
+      normalizeArgs: (args) => ApprovalTicketSyscallHandler.normalizeArgs(
+        args,
+        redactor: redactor,
+      ),
       handler: (_) async => const SyscallResult<Map<String, dynamic>>.failure(
         SyscallError(
           code: SyscallErrorCode.eio,
@@ -236,69 +247,6 @@ class SyscallGate {
     );
     _builtinRequestApprovalDefinition = def;
     _definitions[requestApprovalSyscallName] = def;
-  }
-
-  static SyscallError? _validateRequestApprovalArgs(
-    Map<String, dynamic> args,
-  ) {
-    final rawSyscall = args['syscall'];
-    if (rawSyscall is! String || rawSyscall.trim().isEmpty) {
-      return const SyscallError(
-        code: SyscallErrorCode.einval,
-        reason: 'INVALID_ARGS',
-        message: 'Field "syscall" must be a non-empty string.',
-        recoverable: true,
-      );
-    }
-    if (args.containsKey('args') && args['args'] != null && args['args'] is! Map) {
-      return const SyscallError(
-        code: SyscallErrorCode.einval,
-        reason: 'INVALID_ARGS',
-        message: 'Field "args" must be a JSON object when provided.',
-        recoverable: true,
-      );
-    }
-    if (args.containsKey('reason') &&
-        args['reason'] != null &&
-        args['reason'] is! String) {
-      return const SyscallError(
-        code: SyscallErrorCode.einval,
-        reason: 'INVALID_ARGS',
-        message: 'Field "reason" must be a string when provided.',
-        recoverable: true,
-      );
-    }
-    return null;
-  }
-
-  Map<String, dynamic> _normalizeRequestApprovalArgs(
-    Map<String, dynamic> args,
-  ) {
-    final targetSyscall = (args['syscall'] as String).trim();
-    final rawTargetArgs = args['args'];
-    final targetArgs = rawTargetArgs is Map
-        ? rawTargetArgs.map<String, dynamic>(
-            (Object? k, Object? v) => MapEntry<String, dynamic>(k.toString(), v),
-          )
-        : <String, dynamic>{};
-
-    String? normalizedReason;
-    final rawReason = args['reason'];
-    if (rawReason is String) {
-      final trimmed = rawReason.trim();
-      if (trimmed.isNotEmpty) {
-        final truncatedReason = trimmed.length > _maxReasonLength
-            ? trimmed.substring(0, _maxReasonLength)
-            : trimmed;
-        normalizedReason = redactor.redactString(truncatedReason);
-      }
-    }
-
-    return <String, dynamic>{
-      'syscall': targetSyscall,
-      'args': targetArgs,
-      'reason': ?normalizedReason,
-    };
   }
 
   /// Registers or replaces a syscall definition.
@@ -345,7 +293,8 @@ class SyscallGate {
           SyscallError(
             code: SyscallErrorCode.eperm,
             reason: 'UNKNOWN_PROCESS',
-            message: 'Process ${context.pid} is not registered in KernelProcessTable.',
+            message:
+                'Process ${context.pid} is not registered in KernelProcessTable.',
           ),
         );
         return result;
@@ -372,8 +321,8 @@ class SyscallGate {
       }
 
       // Stages 1 through 4 (pre-approval): shared validation, quota, capability,
-      // preconditions, hooks, and ring policy evaluation ([D-002], [D-704]).
-      final precheck = await _validateAndEvaluateTarget(
+      // preconditions, hooks (with post-rewrite Stage 2/3.5 revalidation), and ring policy evaluation ([D-002], [D-704], [D-1310]).
+      final precheck = await _validateAndEvaluatePolicy(
         pcb: pcb,
         context: context,
         syscallName: request.name,
@@ -394,203 +343,60 @@ class SyscallGate {
       final activeDefinition = precheck.definition!;
       final hookContext = precheck.hookContext!;
 
-      // Dedicated built-in handling for explicit `sys_request_approval` ([D-704]).
+      // Dedicated built-in handling for explicit `sys_request_approval` ([D-704], [D-1310]).
       if (request.name == requestApprovalSyscallName &&
           identical(activeDefinition, _builtinRequestApprovalDefinition)) {
-        final targetSyscall = currentArgs['syscall'] as String;
-        final rawTargetArgs =
-            currentArgs['args'] as Map<String, dynamic>? ?? <String, dynamic>{};
-        final reason = currentArgs['reason'] as String?;
-
-        if (targetSyscall == requestApprovalSyscallName) {
-          decision = AuditDecision.invalidArgs;
-          result = const SyscallResult<Map<String, dynamic>>.failure(
-            SyscallError(
-              code: SyscallErrorCode.einval,
-              reason: 'RECURSIVE_APPROVAL_FORBIDDEN',
-              message:
-                  'sys_request_approval cannot target sys_request_approval recursively.',
-              recoverable: true,
-            ),
-          );
-          return result;
-        }
-
-        if (_unsupportedApprovalTargets.contains(targetSyscall)) {
-          decision = AuditDecision.invalidArgs;
-          result = SyscallResult<Map<String, dynamic>>.failure(
-            SyscallError(
-              code: SyscallErrorCode.einval,
-              reason: 'UNSUPPORTED_APPROVAL_TARGET',
-              message:
-                  'Syscall "$targetSyscall" cannot be requested via sys_request_approval.',
-              recoverable: true,
-            ),
-          );
-          return result;
-        }
-
-        final targetPrecheck = await _validateAndEvaluateTarget(
+        final approvalOutcome = await ApprovalTicketSyscallHandler.execute(
+          seq: seq,
+          sessionId: context.sessionId,
           pcb: pcb,
-          context: context,
-          syscallName: targetSyscall,
-          rawArgs: rawTargetArgs,
-          isApprovalPrecheck: true,
-          checkQuotaAndRecord: false,
-        );
-        if (!targetPrecheck.ok) {
-          decision =
-              targetPrecheck.errorDecision ?? AuditDecision.deniedByPolicy;
-          result = SyscallResult<Map<String, dynamic>>.failure(
-            targetPrecheck.error!,
-          );
-          return result;
-        }
-
-        final targetDef = targetPrecheck.definition!;
-        final normalizedTargetArgs = targetPrecheck.normalizedArgs!;
-        final targetHookCtx = targetPrecheck.hookContext!;
-        final targetRingDecision = targetPrecheck.ringDecision!;
-
-        if (targetRingDecision == RingDecision.deny) {
-          decision = AuditDecision.deniedByPolicy;
-          result = SyscallResult<Map<String, dynamic>>.failure(
-            SyscallError(
-              code: SyscallErrorCode.eperm,
-              reason: 'DENIED_BY_POLICY',
-              message: 'Syscall "$targetSyscall" is denied by ring policy.',
-              recoverable: false,
-            ),
-          );
-          return result;
-        }
-
-        if (targetRingDecision == RingDecision.allow) {
-          approvalRequired = false;
-          decision = AuditDecision.allowed;
-          result = SyscallResult<Map<String, dynamic>>.success(
-            <String, dynamic>{
-              'approved': true,
-              'alreadyAllowed': true,
-              'decision': 'allow',
-              'syscall': targetSyscall,
-              'normalizedArgs': normalizedTargetArgs,
-              'grantId': null,
-            },
-          );
-        } else {
-          // targetRingDecision == RingDecision.askUser
-          approvalRequired = true;
-          if (context.cancelToken?.isCancelled ?? false) {
-            decision = AuditDecision.deniedByUser;
-            result = const SyscallResult<Map<String, dynamic>>.failure(
-              SyscallError(
-                code: SyscallErrorCode.ecancelled,
-                reason: 'CANCELLED',
-                message: 'Approval request was cancelled before evaluation.',
-                recoverable: true,
-              ),
-            );
-            return result;
-          }
-
-          final sig =
-              targetDef.approvalSignatureBuilder?.call(normalizedTargetArgs);
-          if (approvalGate.hasAllowAlways(pid: pcb.pid, signature: sig)) {
-            final grant = approvalGate.issueGrant(
-              pid: pcb.pid,
-              syscallName: targetSyscall,
-              normalizedArgs: normalizedTargetArgs,
-              decisionOption: ApprovalOption.allowAlways,
-            );
-            decision = AuditDecision.approvedByUser;
-            result = SyscallResult<Map<String, dynamic>>.success(
-              <String, dynamic>{
-                'approved': true,
-                'alreadyAllowed': false,
-                'decision': ApprovalOption.allowAlways.wireValue,
-                'syscall': targetSyscall,
-                'normalizedArgs': normalizedTargetArgs,
-                'grantId': grant.grantId,
-              },
-            );
-          } else {
-            ApprovalPreview? preview;
-            if (targetDef.approvalPreviewBuilder != null) {
-              preview = await targetDef.approvalPreviewBuilder!(targetHookCtx);
-            }
-
-            final approvalReq = ApprovalRequest(
-              requestId: 'apr_${context.sessionId}_$seq',
-              sessionId: context.sessionId,
-              pid: pcb.pid,
-              syscallName: targetSyscall,
-              title: preview?.title ?? 'Approve $targetSyscall',
-              kind: preview?.kind ?? targetDef.kind,
-              argsSummary: _buildArgsSummary(normalizedTargetArgs),
-              content: preview?.content ?? const <Map<String, dynamic>>[],
-              approvalSignature: sig,
-              processName: pcb.name,
-              profile: pcb.profile?.wireValue,
-              ring: pcb.ring,
-              agentReason: reason,
-              requestedVia: requestApprovalSyscallName,
-              metadata: preview?.metadata,
-            );
-
-            final approvalDecision = await _awaitApprovalWithLifecycle(
+          normalizedRequestArgs: currentArgs,
+          approvalGate: approvalGate,
+          cancelToken: context.cancelToken,
+          buildArgsSummary: _buildArgsSummary,
+          awaitApproval: (approvalReq) => _awaitApprovalWithLifecycle(
+            pcb: pcb,
+            request: approvalReq,
+            cancelToken: context.cancelToken,
+          ),
+          precheckTarget: ({
+            required String targetSyscall,
+            required Map<String, dynamic> rawTargetArgs,
+          }) async {
+            final targetPrecheck = await _validateAndEvaluatePolicy(
               pcb: pcb,
-              request: approvalReq,
-              cancelToken: context.cancelToken,
-            );
-
-            if (approvalDecision.cancelled) {
-              decision = AuditDecision.deniedByUser;
-              result = const SyscallResult<Map<String, dynamic>>.failure(
-                SyscallError(
-                  code: SyscallErrorCode.ecancelled,
-                  reason: 'CANCELLED',
-                  message: 'Approval request was cancelled.',
-                  recoverable: true,
-                ),
-              );
-              return result;
-            }
-
-            if (!approvalDecision.isAllowed) {
-              decision = AuditDecision.deniedByUser;
-              result = const SyscallResult<Map<String, dynamic>>.failure(
-                SyscallError(
-                  code: SyscallErrorCode.eacces,
-                  reason: 'DENIED_BY_USER',
-                  message: 'User denied this operation.',
-                  recoverable: true,
-                  hint:
-                      'User denied this operation. Discuss an alternative plan with the user or call sys_tx_rollback to discard working changes.',
-                ),
-              );
-              return result;
-            }
-
-            final grant = approvalGate.issueGrant(
-              pid: pcb.pid,
+              context: context,
               syscallName: targetSyscall,
+              rawArgs: rawTargetArgs,
+              isApprovalPrecheck: true,
+              checkQuotaAndRecord: false,
+            );
+            if (!targetPrecheck.ok) {
+              return ApprovalTargetPrecheck.failure(
+                error: targetPrecheck.error!,
+                errorDecision:
+                    targetPrecheck.errorDecision ?? AuditDecision.deniedByPolicy,
+              );
+            }
+            final targetDef = targetPrecheck.definition!;
+            final normalizedTargetArgs = targetPrecheck.normalizedArgs!;
+            return ApprovalTargetPrecheck.success(
+              targetKind: targetDef.kind,
               normalizedArgs: normalizedTargetArgs,
-              decisionOption: approvalDecision.option,
-              preview: preview,
+              hookContext: targetPrecheck.hookContext!,
+              ringDecision: targetPrecheck.ringDecision!,
+              approvalSignature: targetDef.approvalSignatureBuilder?.call(
+                normalizedTargetArgs,
+              ),
+              approvalPreviewBuilder: targetDef.approvalPreviewBuilder,
             );
-            decision = AuditDecision.approvedByUser;
-            result = SyscallResult<Map<String, dynamic>>.success(
-              <String, dynamic>{
-                'approved': true,
-                'alreadyAllowed': false,
-                'decision': approvalDecision.option.wireValue,
-                'syscall': targetSyscall,
-                'normalizedArgs': normalizedTargetArgs,
-                'grantId': grant.grantId,
-              },
-            );
-          }
+          },
+        );
+        approvalRequired = approvalOutcome.approvalRequired;
+        decision = approvalOutcome.decision;
+        result = approvalOutcome.result;
+        if (!result.ok) {
+          return result;
         }
       } else {
         // Stage 4 (post-policy): Capability-based approval gate & one-time grant consumption ([D-202], [D-704]).
@@ -653,8 +459,9 @@ class SyscallGate {
           } else {
             ApprovalPreview? preview;
             if (activeDefinition.approvalPreviewBuilder != null) {
-              preview =
-                  await activeDefinition.approvalPreviewBuilder!(hookContext);
+              preview = await activeDefinition.approvalPreviewBuilder!(
+                hookContext,
+              );
             }
 
             final approvalReq = ApprovalRequest(
@@ -666,8 +473,8 @@ class SyscallGate {
               kind: preview?.kind ?? activeDefinition.kind,
               argsSummary: _buildArgsSummary(currentArgs),
               content: preview?.content ?? const <Map<String, dynamic>>[],
-              approvalSignature:
-                  activeDefinition.approvalSignatureBuilder?.call(currentArgs),
+              approvalSignature: activeDefinition.approvalSignatureBuilder
+                  ?.call(currentArgs),
               processName: pcb.name,
               profile: pcb.profile?.wireValue,
               ring: pcb.ring,
@@ -786,23 +593,21 @@ class SyscallGate {
         }
       }
 
-      // Stage 6: afterSyscall hook chain (FIFO transform + observation; never falsifies failure into success) ([D-202], [D-220]).
+      // Stage 6: afterSyscall hook chain (FIFO transform + observation; never falsifies failure into success) ([D-202], [D-220], [D-1315]).
       for (final hook in _hooks) {
-        if (hook is SyscallAfterTransformHook) {
-          try {
-            final transformed = await hook.transformAfterSyscall(
-              hookContext,
-              result,
+        try {
+          final transformed = await hook.transformAfterSyscall(
+            hookContext,
+            result,
+          );
+          // TCB invariant: HookAfterReplace is only applied when Stage 5 succeeded.
+          if (transformed is HookAfterReplace && result.ok) {
+            result = SyscallResult<Map<String, dynamic>>.success(
+              Map<String, dynamic>.from(transformed.payload),
             );
-            // TCB invariant: HookAfterReplace is only applied when Stage 5 succeeded.
-            if (transformed is HookAfterReplace && result.ok) {
-              result = SyscallResult<Map<String, dynamic>>.success(
-                Map<String, dynamic>.from(transformed.payload),
-              );
-            }
-          } catch (_) {
-            // Do not fail completed syscall on non-critical post-hook transform error.
           }
+        } catch (_) {
+          // Do not fail completed syscall on non-critical post-hook transform error.
         }
         try {
           await hook.afterSyscall(hookContext, result);
@@ -846,15 +651,9 @@ class SyscallGate {
       // Stage 8: Mandatory audit logging on every exit path.
       stopwatch.stop();
       JjAuditInfo? jjInfo;
-      if (jjProcessAuditInfoProvider != null) {
+      if (jjAuditInfoProvider != null) {
         try {
-          jjInfo = await jjProcessAuditInfoProvider!(pcb);
-        } catch (_) {
-          jjInfo = null;
-        }
-      } else if (jjAuditInfoProvider != null) {
-        try {
-          jjInfo = await jjAuditInfoProvider!();
+          jjInfo = await jjAuditInfoProvider!(pcb: pcb);
         } catch (_) {
           jjInfo = null;
         }
@@ -905,7 +704,9 @@ class SyscallGate {
     }
   }
 
-  Future<_TargetPrecheckOutcome> _validateAndEvaluateTarget({
+  /// Unified Stage 1/2 validation, Stage 3/3.5 Hook execution with mandatory post-rewrite
+  /// Stage 2 revalidation, and Stage 4 Ring Policy evaluation ([D-002], [D-220], [D-1310]).
+  Future<_PolicyValidationOutcome> _validateAndEvaluatePolicy({
     required ProcessControlBlock pcb,
     required SyscallContext context,
     required String syscallName,
@@ -919,7 +720,7 @@ class SyscallGate {
     final definition = _definitions[syscallName];
     if (definition == null) {
       if (syscallName == 'sys_spawn' && pcb.quota.maxChildProcesses == 0) {
-        return _TargetPrecheckOutcome.failure(
+        return _PolicyValidationOutcome.failure(
           error: const SyscallError(
             code: SyscallErrorCode.eperm,
             reason: 'STAGE1_SINGLE_PROCESS_LOCK',
@@ -931,7 +732,7 @@ class SyscallGate {
           normalizedArgs: currentArgs,
         );
       }
-      return _TargetPrecheckOutcome.failure(
+      return _PolicyValidationOutcome.failure(
         error: SyscallError(
           code: SyscallErrorCode.einval,
           reason: 'UNKNOWN_SYSCALL',
@@ -945,7 +746,7 @@ class SyscallGate {
 
     final validationError = definition.validateArgs?.call(currentArgs);
     if (validationError != null) {
-      return _TargetPrecheckOutcome.failure(
+      return _PolicyValidationOutcome.failure(
         error: _redactError(validationError),
         errorDecision: AuditDecision.invalidArgs,
         definition: definition,
@@ -963,7 +764,7 @@ class SyscallGate {
     if (checkQuotaAndRecord) {
       final quotaError = pcb.quotaUsage.checkBeforeSyscall(pcb.quota);
       if (quotaError != null) {
-        return _TargetPrecheckOutcome.failure(
+        return _PolicyValidationOutcome.failure(
           error: _redactError(quotaError),
           errorDecision: AuditDecision.quotaExceeded,
           definition: definition,
@@ -974,7 +775,7 @@ class SyscallGate {
       if (syscallName == 'sys_spawn') {
         final spawnError = processTable.validateSpawnAllowed(pcb.pid);
         if (spawnError != null) {
-          return _TargetPrecheckOutcome.failure(
+          return _PolicyValidationOutcome.failure(
             error: _redactError(spawnError),
             errorDecision: spawnError.code == SyscallErrorCode.edquot
                 ? AuditDecision.quotaExceeded
@@ -991,7 +792,7 @@ class SyscallGate {
       definition.requiredRight,
     );
     if (!hasCapability) {
-      return _TargetPrecheckOutcome.failure(
+      return _PolicyValidationOutcome.failure(
         error: SyscallError(
           code: SyscallErrorCode.eperm,
           reason: 'CAPABILITY_DENIED',
@@ -1008,7 +809,7 @@ class SyscallGate {
     if (definition.checkPreconditions != null) {
       final preError = await definition.checkPreconditions!(pcb, currentArgs);
       if (preError != null) {
-        return _TargetPrecheckOutcome.failure(
+        return _PolicyValidationOutcome.failure(
           error: _redactError(preError),
           errorDecision: _decisionForPreconditionError(preError.code),
           definition: definition,
@@ -1022,21 +823,89 @@ class SyscallGate {
     }
 
     // Stage 3: beforeSyscall hook chain in FIFO order (MUST execute before Stage 4).
-    var hookContext = SyscallHookContext(
-      pid: pcb.pid,
-      ring: pcb.ring,
-      sessionId: context.sessionId,
+    var hookContext = _buildHookContext(
+      pcb: pcb,
+      context: context,
       syscallName: syscallName,
       args: currentArgs,
-      jjContext: pcb.jjContext,
-      namespace: pcb.namespace,
       isApprovalPrecheck: isApprovalPrecheck,
     );
 
     for (final hook in _hooks) {
       final hookResult = await hook.beforeSyscall(hookContext);
-      if (hookResult is HookBlock) {
-        return _TargetPrecheckOutcome.failure(
+      final rewriteOutcome = await _applyHookBeforeResult(
+        hookResult: hookResult,
+        hookName: hook.name,
+        hookPoint: 'beforeSyscall',
+        pcb: pcb,
+        context: context,
+        syscallName: syscallName,
+        definition: definition,
+        currentArgs: currentArgs,
+        currentHookContext: hookContext,
+        isApprovalPrecheck: isApprovalPrecheck,
+      );
+      if (rewriteOutcome.failure != null) {
+        return rewriteOutcome.failure!;
+      }
+      currentArgs = rewriteOutcome.args!;
+      hookContext = rewriteOutcome.hookContext!;
+    }
+
+    // Stage 3.5: sys_tx_squash dedicated TxHook.onTxSquash chain BEFORE Stage 4 ([D-202], [D-220]).
+    if (syscallName == 'sys_tx_squash' && _txHooks.isNotEmpty) {
+      for (final txHook in _txHooks) {
+        final txResult = await txHook.onTxSquash(hookContext);
+        final rewriteOutcome = await _applyHookBeforeResult(
+          hookResult: txResult,
+          hookName: txHook.name,
+          hookPoint: 'onTxSquash',
+          pcb: pcb,
+          context: context,
+          syscallName: syscallName,
+          definition: definition,
+          currentArgs: currentArgs,
+          currentHookContext: hookContext,
+          isApprovalPrecheck: isApprovalPrecheck,
+        );
+        if (rewriteOutcome.failure != null) {
+          return rewriteOutcome.failure!;
+        }
+        currentArgs = rewriteOutcome.args!;
+        hookContext = rewriteOutcome.hookContext!;
+      }
+    }
+
+    // Stage 4 (policy evaluation on final validated/rewritten args).
+    final ringDecision = definition.evaluatePolicy != null
+        ? await definition.evaluatePolicy!(pcb, currentArgs)
+        : RingDecision.allow;
+
+    return _PolicyValidationOutcome.success(
+      definition: definition,
+      normalizedArgs: currentArgs,
+      hookContext: hookContext,
+      ringDecision: ringDecision,
+    );
+  }
+
+  /// Applies a Stage 3 or Stage 3.5 [HookBeforeResult], re-running Stage 2 argument validation,
+  /// normalization, and precondition checks whenever [HookModifyArgs] rewrites arguments ([D-220], [D-1310]).
+  Future<_HookRewriteOutcome> _applyHookBeforeResult({
+    required HookBeforeResult hookResult,
+    required String hookName,
+    required String hookPoint,
+    required ProcessControlBlock pcb,
+    required SyscallContext context,
+    required String syscallName,
+    required SyscallDefinition definition,
+    required Map<String, dynamic> currentArgs,
+    required SyscallHookContext currentHookContext,
+    required bool isApprovalPrecheck,
+  }) async {
+    if (hookResult is HookBlock) {
+      return _HookRewriteOutcome.blocked(
+        _PolicyValidationOutcome.failure(
           error: _redactError(
             SyscallError(
               code: SyscallErrorCode.eperm,
@@ -1045,139 +914,83 @@ class SyscallGate {
               recoverable: true,
               hint: hookResult.hint,
               details: <String, dynamic>{
-                'hookName': hook.name,
+                'hookName': hookName,
                 'blockReason': hookResult.reason,
-                'hookPoint': 'beforeSyscall',
+                'hookPoint': hookPoint,
               },
             ),
           ),
           errorDecision: AuditDecision.hookBlocked,
           definition: definition,
           normalizedArgs: currentArgs,
-        );
-      }
-      if (hookResult is HookModifyArgs) {
-        final modifiedArgs = Map<String, dynamic>.from(hookResult.args);
-        final revalidationError = definition.validateArgs?.call(modifiedArgs);
-        if (revalidationError != null) {
-          return _TargetPrecheckOutcome.failure(
+        ),
+      );
+    }
+
+    if (hookResult is HookModifyArgs) {
+      final modifiedArgs = Map<String, dynamic>.from(hookResult.args);
+      final revalidationError = definition.validateArgs?.call(modifiedArgs);
+      if (revalidationError != null) {
+        return _HookRewriteOutcome.blocked(
+          _PolicyValidationOutcome.failure(
             error: _redactError(revalidationError),
             errorDecision: AuditDecision.invalidArgs,
             definition: definition,
             normalizedArgs: currentArgs,
-          );
-        }
-        currentArgs = definition.normalizeArgs != null
-            ? Map<String, dynamic>.from(
-                definition.normalizeArgs!(modifiedArgs),
-              )
-            : modifiedArgs;
-        if (definition.checkPreconditions != null) {
-          final preError = await definition.checkPreconditions!(
-            pcb,
-            currentArgs,
-          );
-          if (preError != null) {
-            return _TargetPrecheckOutcome.failure(
+          ),
+        );
+      }
+      final nextArgs = definition.normalizeArgs != null
+          ? Map<String, dynamic>.from(definition.normalizeArgs!(modifiedArgs))
+          : modifiedArgs;
+      if (definition.checkPreconditions != null) {
+        final preError = await definition.checkPreconditions!(pcb, nextArgs);
+        if (preError != null) {
+          return _HookRewriteOutcome.blocked(
+            _PolicyValidationOutcome.failure(
               error: _redactError(preError),
               errorDecision: _decisionForPreconditionError(preError.code),
               definition: definition,
-              normalizedArgs: currentArgs,
-            );
-          }
-        }
-        hookContext = SyscallHookContext(
-          pid: pcb.pid,
-          ring: pcb.ring,
-          sessionId: context.sessionId,
-          syscallName: syscallName,
-          args: currentArgs,
-          jjContext: pcb.jjContext,
-          namespace: pcb.namespace,
-          isApprovalPrecheck: isApprovalPrecheck,
-        );
-      }
-    }
-
-    // Stage 3.5: sys_tx_squash dedicated TxHook.onTxSquash chain BEFORE Stage 4 ([D-202], [D-220]).
-    if (syscallName == 'sys_tx_squash' && _txHooks.isNotEmpty) {
-      for (final txHook in _txHooks) {
-        final txResult = await txHook.onTxSquash(hookContext);
-        if (txResult is HookBlock) {
-          return _TargetPrecheckOutcome.failure(
-            error: _redactError(
-              SyscallError(
-                code: SyscallErrorCode.eperm,
-                reason: 'HOOK_BLOCKED',
-                message: txResult.message,
-                recoverable: true,
-                hint: txResult.hint,
-                details: <String, dynamic>{
-                  'hookName': txHook.name,
-                  'blockReason': txResult.reason,
-                  'hookPoint': 'onTxSquash',
-                },
-              ),
+              normalizedArgs: nextArgs,
             ),
-            errorDecision: AuditDecision.hookBlocked,
-            definition: definition,
-            normalizedArgs: currentArgs,
-          );
-        }
-        if (txResult is HookModifyArgs) {
-          final modifiedArgs = Map<String, dynamic>.from(txResult.args);
-          final revalidationError = definition.validateArgs?.call(modifiedArgs);
-          if (revalidationError != null) {
-            return _TargetPrecheckOutcome.failure(
-              error: _redactError(revalidationError),
-              errorDecision: AuditDecision.invalidArgs,
-              definition: definition,
-              normalizedArgs: currentArgs,
-            );
-          }
-          currentArgs = definition.normalizeArgs != null
-              ? Map<String, dynamic>.from(
-                  definition.normalizeArgs!(modifiedArgs),
-                )
-              : modifiedArgs;
-          if (definition.checkPreconditions != null) {
-            final preError = await definition.checkPreconditions!(
-              pcb,
-              currentArgs,
-            );
-            if (preError != null) {
-              return _TargetPrecheckOutcome.failure(
-                error: _redactError(preError),
-                errorDecision: _decisionForPreconditionError(preError.code),
-                definition: definition,
-                normalizedArgs: currentArgs,
-              );
-            }
-          }
-          hookContext = SyscallHookContext(
-            pid: pcb.pid,
-            ring: pcb.ring,
-            sessionId: context.sessionId,
-            syscallName: syscallName,
-            args: currentArgs,
-            jjContext: pcb.jjContext,
-            namespace: pcb.namespace,
-            isApprovalPrecheck: isApprovalPrecheck,
           );
         }
       }
+      final nextHookContext = _buildHookContext(
+        pcb: pcb,
+        context: context,
+        syscallName: syscallName,
+        args: nextArgs,
+        isApprovalPrecheck: isApprovalPrecheck,
+      );
+      return _HookRewriteOutcome.proceed(
+        args: nextArgs,
+        hookContext: nextHookContext,
+      );
     }
 
-    // Stage 4 (policy evaluation).
-    final ringDecision = definition.evaluatePolicy != null
-        ? await definition.evaluatePolicy!(pcb, currentArgs)
-        : RingDecision.allow;
+    return _HookRewriteOutcome.proceed(
+      args: currentArgs,
+      hookContext: currentHookContext,
+    );
+  }
 
-    return _TargetPrecheckOutcome.success(
-      definition: definition,
-      normalizedArgs: currentArgs,
-      hookContext: hookContext,
-      ringDecision: ringDecision,
+  SyscallHookContext _buildHookContext({
+    required ProcessControlBlock pcb,
+    required SyscallContext context,
+    required String syscallName,
+    required Map<String, dynamic> args,
+    required bool isApprovalPrecheck,
+  }) {
+    return SyscallHookContext(
+      pid: pcb.pid,
+      ring: pcb.ring,
+      sessionId: context.sessionId,
+      syscallName: syscallName,
+      args: args,
+      jjContext: pcb.jjContext,
+      namespace: pcb.namespace,
+      isApprovalPrecheck: isApprovalPrecheck,
     );
   }
 
@@ -1221,8 +1034,9 @@ class SyscallGate {
       } else if (pcb.suspendController.isSuspended) {
         pcb.state = ProcessState.stopped;
       } else if (pcb.state == ProcessState.waitingApproval) {
-        pcb.state =
-            prevState == ProcessState.ready ? ProcessState.running : prevState;
+        pcb.state = prevState == ProcessState.ready
+            ? ProcessState.running
+            : prevState;
       }
     }
   }

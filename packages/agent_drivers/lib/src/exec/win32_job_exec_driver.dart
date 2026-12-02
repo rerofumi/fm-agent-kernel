@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:agent_kernel/agent_kernel.dart';
 
+import '../audit/file_payload_spill_backend.dart';
 import '../common/win32_job_object.dart';
 import '../fs/host_fs_driver.dart';
 import 'exec_policy_config.dart';
@@ -27,7 +28,14 @@ class Win32JobExecDriver {
         _ensureActiveTransactionForPcb = ensureActiveTransactionForPcb,
         _syncWorkingCopySnapshotForPcb = syncWorkingCopySnapshotForPcb,
         _ioCapper = ioCapper ??
-            IoPayloadCapper(workspaceHostRoot: namespace.workspaceHostRoot),
+            IoPayloadCapper(
+              workspaceHostRoot: namespace.workspaceHostRoot,
+              spillBackend: namespace.workspaceHostRoot == null
+                  ? null
+                  : FilePayloadSpillBackend(
+                      workspaceHostRoot: namespace.workspaceHostRoot!,
+                    ),
+            ),
         classifier = classifier ?? SysExecClassifier(namespace: namespace),
         _kernel32 = kernel32;
 

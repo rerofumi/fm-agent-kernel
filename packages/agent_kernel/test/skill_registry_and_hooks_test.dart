@@ -4,6 +4,8 @@ import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/kernel_test_support.dart';
+
 class _StubWebSearchBackend implements WebSearchBackend {
   @override
   String get providerName => 'stub-search';
@@ -393,11 +395,7 @@ void main() {
       );
     });
 
-    tearDown(() {
-      if (tempRoot.existsSync()) {
-        tempRoot.deleteSync(recursive: true);
-      }
-    });
+    tearDown(() => safeDeleteDir(tempRoot));
 
     test('enforces First-Win deduplication, name validation, and fail-closed capability parsing', () {
       expect(registry.length, equals(3));
@@ -523,11 +521,7 @@ void main() {
       );
     });
 
-    tearDown(() {
-      if (workspaceDir.existsSync()) {
-        workspaceDir.deleteSync(recursive: true);
-      }
-    });
+    tearDown(() => safeDeleteDir(workspaceDir));
 
     test('executes beforeSyscall, onTxSquash, and afterSyscall transform in strict FIFO order and short-circuits on HookBlock', () async {
       final log = <String>[];

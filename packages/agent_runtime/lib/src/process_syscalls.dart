@@ -1,6 +1,6 @@
 import 'package:agent_kernel/agent_kernel.dart';
 
-import 'isolate_worker_host.dart';
+import 'worker/isolate_worker_host.dart';
 
 /// Standard mapping from Stage 1 / Stage 2 syscall names to their required [CapRight] ([D-202], [D-213]).
 const Map<String, CapRight> defaultSyscallRequiredRights = <String, CapRight>{
@@ -184,18 +184,27 @@ List<SyscallDefinition> buildProcessSyscallDefinitions({
           'workingChangeId': v['workingChangeId'],
         };
       },
-      handler: (exec) async {
-        final specResult = _parseSpawnSpec(exec.args);
-        if (!specResult.ok) {
-          return SyscallResult<Map<String, dynamic>>.failure(specResult.error!);
-        }
-        final maxTotalSyscalls = (exec.args['maxTotalSyscalls'] as num?)?.toInt();
-        return host.spawnChild(
-          exec,
-          specResult.value!,
-          maxTotalSyscalls: maxTotalSyscalls,
-        );
-      },
+      handler: (exec) => SyscallArgsReader.runHandler<Map<String, dynamic>>(
+        exec.args,
+        (reader) async {
+          final specResult = _parseSpawnSpec(reader);
+          if (!specResult.ok) {
+            return SyscallResult<Map<String, dynamic>>.failure(
+              specResult.error!,
+            );
+          }
+          final maxTotalSyscalls = reader.optionalInt(
+            'maxTotalSyscalls',
+            min: 1,
+            reason: 'INVALID_QUOTA_ARG',
+          );
+          return host.spawnChild(
+            exec,
+            specResult.value!,
+            maxTotalSyscalls: maxTotalSyscalls,
+          );
+        },
+      ),
     ),
     SyscallDefinition(
       name: 'sys_wait',
@@ -239,16 +248,26 @@ List<SyscallDefinition> buildProcessSyscallDefinitions({
           'runningPids': runningPids,
         };
       },
-      handler: (exec) {
-        final rawPids = exec.args['pids'] as List<dynamic>?;
-        final pids = rawPids?.map((e) => (e as num).toInt()).toList(growable: false);
-        final timeoutMs = (exec.args['timeoutMs'] as num?)?.toInt() ?? 120000;
-        return host.waitForChildren(
-          exec,
-          pids: pids,
-          timeoutMs: timeoutMs,
-        );
-      },
+      handler: (exec) => SyscallArgsReader.runHandler<Map<String, dynamic>>(
+        exec.args,
+        (reader) {
+          final rawPids = reader.raw['pids'] as List<dynamic>?;
+          final pids =
+              rawPids?.map((e) => (e as num).toInt()).toList(growable: false);
+          final timeoutMs = reader.optionalInt(
+                'timeoutMs',
+                min: 1,
+                max: 600000,
+                defaultValue: 120000,
+              ) ??
+              120000;
+          return host.waitForChildren(
+            exec,
+            pids: pids,
+            timeoutMs: timeoutMs,
+          );
+        },
+      ),
     ),
     SyscallDefinition(
       name: 'sys_exit',
@@ -257,15 +276,18 @@ List<SyscallDefinition> buildProcessSyscallDefinitions({
       applyIoCap: false,
       validateArgs: _validateExitArgs,
       evaluatePolicy: (_, _) async => RingDecision.allow,
-      handler: (exec) {
-        final exitCode = (exec.args['exitCode'] as num?)?.toInt() ?? 0;
-        final summary = (exec.args['summary'] as String?) ?? '';
-        return host.handleChildExit(
-          exec,
-          exitCode: exitCode,
-          summary: summary,
-        );
-      },
+      handler: (exec) => SyscallArgsReader.runHandler<Map<String, dynamic>>(
+        exec.args,
+        (reader) {
+          final exitCode = reader.optionalInt('exitCode', defaultValue: 0) ?? 0;
+          final summary = reader.optionalString('summary', trim: false) ?? '';
+          return host.handleChildExit(
+            exec,
+            exitCode: exitCode,
+            summary: summary,
+          );
+        },
+      ),
     ),
     SyscallDefinition(
       name: 'sys_send',
@@ -274,13 +296,18 @@ List<SyscallDefinition> buildProcessSyscallDefinitions({
       applyIoCap: false,
       validateArgs: _validateSendArgs,
       evaluatePolicy: (_, _) async => RingDecision.allow,
-      handler: (exec) async {
-        final sender = exec.pcb;
-        final toPid = (exec.args['toPid'] as num).toInt();
-        final payload = exec.args['payload'] as Object;
-        final schemaType = (exec.args['schemaType'] as String?)?.trim();
-        final effectiveSchemaType =
-            (schemaType == null || schemaType.isEmpty) ? 'message' : schemaType;
+      handler: (exec) => SyscallArgsReader.runHandler<Map<String, dynamic>>(
+        exec.args,
+        (reader) async {
+          final sender = exec.pcb;
+          final toPid = reader.requireInt('toPid', min: 1);
+          final payload = exec.args['payload'] as Object;
+          final schemaType = reader.optionalString(
+            'schemaType',
+            trim: true,
+            emptyAsNull: true,
+          );
+          final effectiveSchemaType = schemaType ?? 'message';
 
         final target = processTable.getProcess(toPid);
         if (target == null) {
@@ -344,7 +371,7 @@ List<SyscallDefinition> buildProcessSyscallDefinitions({
           'schemaType': env.schemaType,
           'queuedCount': target.mailbox.dataLength,
         });
-      },
+      }),
     ),
     SyscallDefinition(
       name: 'sys_recv',
@@ -353,21 +380,36 @@ List<SyscallDefinition> buildProcessSyscallDefinitions({
       applyIoCap: false,
       validateArgs: _validateRecvArgs,
       evaluatePolicy: (_, _) async => RingDecision.allow,
-      handler: (exec) async {
-        final maxMessages = (exec.args['maxMessages'] as num?)?.toInt() ?? 8;
-        final waitTimeoutMs = (exec.args['waitTimeoutMs'] as num?)?.toInt() ?? 0;
+      handler: (exec) => SyscallArgsReader.runHandler<Map<String, dynamic>>(
+        exec.args,
+        (reader) async {
+          final maxMessages = reader.optionalInt(
+                'maxMessages',
+                min: 1,
+                max: 32,
+                defaultValue: 8,
+              ) ??
+              8;
+          final waitTimeoutMs = reader.optionalInt(
+                'waitTimeoutMs',
+                min: 0,
+                max: 30000,
+                defaultValue: 0,
+              ) ??
+              0;
 
-        final messages = await exec.pcb.mailbox.receiveData(
-          maxCount: maxMessages,
-          waitTimeout: Duration(milliseconds: waitTimeoutMs),
-          cancelToken: exec.context.cancelToken,
-        );
+          final messages = await exec.pcb.mailbox.receiveData(
+            maxCount: maxMessages,
+            waitTimeout: Duration(milliseconds: waitTimeoutMs),
+            cancelToken: exec.context.cancelToken,
+          );
 
-        return SyscallResult<Map<String, dynamic>>.success(<String, dynamic>{
-          'messages': messages.map((m) => m.toJson()).toList(growable: false),
-          'remainingCount': exec.pcb.mailbox.dataLength,
-        });
-      },
+          return SyscallResult<Map<String, dynamic>>.success(<String, dynamic>{
+            'messages': messages.map((m) => m.toJson()).toList(growable: false),
+            'remainingCount': exec.pcb.mailbox.dataLength,
+          });
+        },
+      ),
     ),
     SyscallDefinition(
       name: 'sys_kill',
@@ -387,20 +429,34 @@ List<SyscallDefinition> buildProcessSyscallDefinitions({
           'resultingState': v['state'],
         };
       },
-      handler: (exec) {
-        final rawSignal = (exec.args['signal'] as String).trim();
-        final signal = ProcessSignalKind.tryParse(rawSignal)!;
-        final pid = (exec.args['pid'] as num?)?.toInt();
-        final logicalTaskId = (exec.args['logicalTaskId'] as String?)?.trim();
-        final constraintMessage = exec.args['constraintMessage'] as String?;
-        return host.handleSysKill(
-          exec,
-          pid: pid,
-          logicalTaskId: logicalTaskId,
-          signal: signal,
-          constraintMessage: constraintMessage,
-        );
-      },
+      handler: (exec) => SyscallArgsReader.runHandler<Map<String, dynamic>>(
+        exec.args,
+        (reader) {
+          final signal = reader.requireEnum<ProcessSignalKind>(
+            'signal',
+            ProcessSignalKind.values,
+            (s) => s.wireValue,
+            reason: 'INVALID_SIGNAL',
+          );
+          final pid = reader.optionalInt('pid', min: 1);
+          final logicalTaskId = reader.optionalString(
+            'logicalTaskId',
+            trim: true,
+            emptyAsNull: true,
+          );
+          final constraintMessage = reader.optionalString(
+            'constraintMessage',
+            trim: false,
+          );
+          return host.handleSysKill(
+            exec,
+            pid: pid,
+            logicalTaskId: logicalTaskId,
+            signal: signal,
+            constraintMessage: constraintMessage,
+          );
+        },
+      ),
     ),
   ];
 }
@@ -665,466 +721,499 @@ List<SyscallToolSchema> buildProcessToolSchemas() {
 }
 
 SyscallError? _validateSpawnArgs(Map<String, dynamic> args) {
-  final rawProfile = args['profile'];
-  if (rawProfile is! String || ProcessProfileId.tryParse(rawProfile) == null) {
-    return const SyscallError(
-      code: SyscallErrorCode.einval,
+  return SyscallArgsReader.validate(args, (reader) {
+    reader.requireEnum<ProcessProfileId>(
+      'profile',
+      ProcessProfileId.values,
+      (p) => p.wireValue,
       reason: 'INVALID_PROFILE',
       message:
           'Argument "profile" must be one of: explorer, web_researcher, workspace_worker, conflict_resolver.',
-      recoverable: true,
     );
-  }
-  final baseChangeId = args['baseChangeId'];
-  if (baseChangeId != null) {
-    if (baseChangeId is! String ||
-        baseChangeId.trim().isEmpty ||
-        baseChangeId.trim().startsWith('-')) {
-      return const SyscallError(
-        code: SyscallErrorCode.einval,
-        reason: 'INVALID_REVISION',
-        message:
-            'Argument "baseChangeId" must be a non-empty non-flag revision string.',
-        recoverable: true,
+
+    final baseChangeId = reader.optionalString(
+      'baseChangeId',
+      trim: true,
+      reason: 'INVALID_REVISION',
+      message:
+          'Argument "baseChangeId" must be a non-empty non-flag revision string.',
+    );
+    if (baseChangeId != null &&
+        (baseChangeId.isEmpty || baseChangeId.startsWith('-'))) {
+      throw const SyscallArgValidationException(
+        SyscallError(
+          code: SyscallErrorCode.einval,
+          reason: 'INVALID_REVISION',
+          message:
+              'Argument "baseChangeId" must be a non-empty non-flag revision string.',
+          recoverable: true,
+        ),
       );
     }
-  }
-  final logicalTaskId = args['logicalTaskId'];
-  if (logicalTaskId != null &&
-      (logicalTaskId is! String || logicalTaskId.trim().isEmpty)) {
-    return const SyscallError(
-      code: SyscallErrorCode.einval,
-      reason: 'INVALID_ARGS',
+
+    final logicalTaskId = reader.optionalString(
+      'logicalTaskId',
+      trim: true,
       message: 'Argument "logicalTaskId" must be a non-empty string.',
-      recoverable: true,
     );
-  }
-  final taskPrompt = args['taskPrompt'];
-  if (taskPrompt is! String || taskPrompt.trim().isEmpty) {
-    return const SyscallError(
-      code: SyscallErrorCode.einval,
+    if (logicalTaskId != null && logicalTaskId.isEmpty) {
+      throw const SyscallArgValidationException(
+        SyscallError(
+          code: SyscallErrorCode.einval,
+          reason: 'INVALID_ARGS',
+          message: 'Argument "logicalTaskId" must be a non-empty string.',
+          recoverable: true,
+        ),
+      );
+    }
+
+    reader.requireString(
+      'taskPrompt',
       reason: 'INVALID_TASK_PROMPT',
       message: 'Argument "taskPrompt" must be a non-empty string.',
-      recoverable: true,
     );
-  }
-  final name = args['name'];
-  if (name != null && name is! String) {
-    return const SyscallError(
-      code: SyscallErrorCode.einval,
-      reason: 'INVALID_ARGS',
+    reader.optionalString(
+      'name',
+      trim: false,
       message: 'Argument "name" must be a string.',
-      recoverable: true,
     );
-  }
-  final model = args['model'];
-  if (model != null) {
-    if (model is! String || model.trim().isEmpty) {
-      return const SyscallError(
-        code: SyscallErrorCode.einval,
-        reason: 'INVALID_MODEL',
-        message: 'Argument "model" must be a non-empty "<providerId>/<modelName>" string.',
-        recoverable: true,
-      );
-    }
-    final parsed = ModelIdentifier.parse(model);
-    if (!parsed.ok) {
-      return parsed.error;
-    }
-  }
-  final reasoningEffort = args['reasoningEffort'];
-  if (reasoningEffort != null) {
-    final parsedEffort = ReasoningEffort.parseOptional(
-      reasoningEffort,
-      fieldName: 'reasoningEffort',
+
+    final model = reader.optionalString(
+      'model',
+      trim: true,
+      reason: 'INVALID_MODEL',
+      message:
+          'Argument "model" must be a non-empty "<providerId>/<modelName>" string.',
     );
-    if (!parsedEffort.ok) {
-      return parsedEffort.error;
+    if (model != null) {
+      if (model.isEmpty) {
+        throw const SyscallArgValidationException(
+          SyscallError(
+            code: SyscallErrorCode.einval,
+            reason: 'INVALID_MODEL',
+            message:
+                'Argument "model" must be a non-empty "<providerId>/<modelName>" string.',
+            recoverable: true,
+          ),
+        );
+      }
+      final parsed = ModelIdentifier.parse(model);
+      if (!parsed.ok) {
+        throw SyscallArgValidationException(parsed.error!);
+      }
     }
-  }
-  final subpaths = args['allowedSubpaths'];
-  if (subpaths != null) {
-    if (subpaths is! List || subpaths.any((e) => e is! String)) {
-      return const SyscallError(
-        code: SyscallErrorCode.einval,
-        reason: 'INVALID_ALLOWED_SUBPATHS',
-        message: 'Argument "allowedSubpaths" must be a list of strings.',
-        recoverable: true,
+
+    final reasoningEffort = args['reasoningEffort'];
+    if (reasoningEffort != null) {
+      final parsedEffort = ReasoningEffort.parseOptional(
+        reasoningEffort,
+        fieldName: 'reasoningEffort',
       );
+      if (!parsedEffort.ok) {
+        throw SyscallArgValidationException(parsedEffort.error!);
+      }
     }
-  }
-  final maxTotalTokens = args['maxTotalTokens'];
-  if (maxTotalTokens != null && (maxTotalTokens is! int || maxTotalTokens <= 0)) {
-    return const SyscallError(
-      code: SyscallErrorCode.einval,
+
+    reader.optionalStringList(
+      'allowedSubpaths',
+      reason: 'INVALID_ALLOWED_SUBPATHS',
+      message: 'Argument "allowedSubpaths" must be a list of strings.',
+    );
+    reader.optionalInt(
+      'maxTotalTokens',
+      min: 1,
       reason: 'INVALID_QUOTA_ARG',
       message: 'Argument "maxTotalTokens" must be a positive integer.',
-      recoverable: true,
     );
-  }
-  final maxCostMicroUsd = args['maxCostMicroUsd'];
-  if (maxCostMicroUsd != null &&
-      (maxCostMicroUsd is! int || maxCostMicroUsd < 0)) {
-    return const SyscallError(
-      code: SyscallErrorCode.einval,
+    reader.optionalInt(
+      'maxCostMicroUsd',
+      min: 0,
       reason: 'INVALID_QUOTA_ARG',
       message: 'Argument "maxCostMicroUsd" must be a non-negative integer.',
-      recoverable: true,
     );
-  }
-  final maxWallTimeMs = args['maxWallTimeMs'];
-  if (maxWallTimeMs != null &&
-      (maxWallTimeMs is! int ||
-          maxWallTimeMs <= 0 ||
-          maxWallTimeMs > SpawnSpec.maxAllowedWallTimeMs)) {
-    return const SyscallError(
-      code: SyscallErrorCode.einval,
+    reader.optionalInt(
+      'maxWallTimeMs',
+      min: 1,
+      max: SpawnSpec.maxAllowedWallTimeMs,
       reason: 'INVALID_QUOTA_ARG',
       message:
           'Argument "maxWallTimeMs" must be an integer between 1 and ${SpawnSpec.maxAllowedWallTimeMs}.',
-      recoverable: true,
     );
-  }
-  final maxSteps = args['maxSteps'];
-  if (maxSteps != null &&
-      (maxSteps is! int ||
-          maxSteps <= 0 ||
-          maxSteps > SpawnSpec.maxAllowedSteps)) {
-    return const SyscallError(
-      code: SyscallErrorCode.einval,
-      reason: 'INVALID_ARGS',
+    reader.optionalInt(
+      'maxSteps',
+      min: 1,
+      max: SpawnSpec.maxAllowedSteps,
       message:
           'Argument "maxSteps" must be an integer between 1 and ${SpawnSpec.maxAllowedSteps}.',
-      recoverable: true,
     );
-  }
-  final heartbeatTimeoutMs = args['heartbeatTimeoutMs'];
-  if (heartbeatTimeoutMs != null &&
-      (heartbeatTimeoutMs is! int ||
-          heartbeatTimeoutMs <= 0 ||
-          heartbeatTimeoutMs > SpawnSpec.maxAllowedHeartbeatTimeoutMs)) {
-    return const SyscallError(
-      code: SyscallErrorCode.einval,
+    reader.optionalInt(
+      'heartbeatTimeoutMs',
+      min: 1,
+      max: SpawnSpec.maxAllowedHeartbeatTimeoutMs,
       reason: 'INVALID_QUOTA_ARG',
       message:
           'Argument "heartbeatTimeoutMs" must be an integer between 1 and ${SpawnSpec.maxAllowedHeartbeatTimeoutMs}.',
-      recoverable: true,
     );
-  }
-  final maxTotalSyscalls = args['maxTotalSyscalls'];
-  if (maxTotalSyscalls != null &&
-      (maxTotalSyscalls is! int || maxTotalSyscalls <= 0)) {
-    return const SyscallError(
-      code: SyscallErrorCode.einval,
+    reader.optionalInt(
+      'maxTotalSyscalls',
+      min: 1,
       reason: 'INVALID_QUOTA_ARG',
       message: 'Argument "maxTotalSyscalls" must be a positive integer.',
-      recoverable: true,
     );
-  }
-  final requestedRights = args['requestedRights'];
-  if (requestedRights != null) {
-    if (requestedRights is! List || requestedRights.any((e) => e is! String)) {
-      return const SyscallError(
-        code: SyscallErrorCode.einval,
-        reason: 'INVALID_REQUESTED_RIGHTS',
-        message: 'Argument "requestedRights" must be a list of CapRight names.',
-        recoverable: true,
-      );
-    }
-    for (final rawRight in requestedRights.cast<String>()) {
-      final matched = CapRight.values.any((r) => r.name == rawRight);
-      if (!matched) {
-        return SyscallError(
-          code: SyscallErrorCode.einval,
-          reason: 'UNKNOWN_CAP_RIGHT',
-          message: 'Unknown CapRight "$rawRight" in requestedRights.',
-          recoverable: true,
-        );
+
+    final requestedRights = reader.optionalStringList(
+      'requestedRights',
+      reason: 'INVALID_REQUESTED_RIGHTS',
+      message: 'Argument "requestedRights" must be a list of CapRight names.',
+    );
+    if (requestedRights != null) {
+      for (final rawRight in requestedRights) {
+        if (tryParseEnumByWire<CapRight>(
+              CapRight.values,
+              rawRight,
+              (r) => r.name,
+              caseSensitive: true,
+            ) ==
+            null) {
+          throw SyscallArgValidationException(
+            SyscallError(
+              code: SyscallErrorCode.einval,
+              reason: 'UNKNOWN_CAP_RIGHT',
+              message: 'Unknown CapRight "$rawRight" in requestedRights.',
+              recoverable: true,
+            ),
+          );
+        }
       }
     }
-  }
-  final allowUserApproval = args['allowUserApproval'];
-  if (allowUserApproval != null && allowUserApproval is! bool) {
-    return const SyscallError(
-      code: SyscallErrorCode.einval,
-      reason: 'INVALID_ARGS',
-      message: 'Argument "allowUserApproval" must be a boolean.',
-      recoverable: true,
-    );
-  }
-  if (allowUserApproval == false &&
-      requestedRights is List &&
-      requestedRights.cast<String>().contains(CapRight.requestApproval.name)) {
-    return const SyscallError(
-      code: SyscallErrorCode.einval,
-      reason: 'CONFLICTING_APPROVAL_ARGS',
-      message:
-          'Cannot specify allowUserApproval: false together with requestedRights containing "requestApproval".',
-      recoverable: true,
-    );
-  }
-  final supervision = args['supervision'];
-  if (supervision != null) {
-    if (supervision is! Map) {
-      return const SyscallError(
-        code: SyscallErrorCode.einval,
-        reason: 'INVALID_SUPERVISION_POLICY',
-        message: 'Argument "supervision" must be a JSON object.',
-        recoverable: true,
+
+    final allowUserApproval = args.containsKey('allowUserApproval') &&
+            args['allowUserApproval'] != null
+        ? reader.requireBool(
+            'allowUserApproval',
+            message: 'Argument "allowUserApproval" must be a boolean.',
+          )
+        : null;
+    if (allowUserApproval == false &&
+        requestedRights != null &&
+        requestedRights.contains(CapRight.requestApproval.name)) {
+      throw const SyscallArgValidationException(
+        SyscallError(
+          code: SyscallErrorCode.einval,
+          reason: 'CONFLICTING_APPROVAL_ARGS',
+          message:
+              'Cannot specify allowUserApproval: false together with requestedRights containing "requestApproval".',
+          recoverable: true,
+        ),
       );
     }
-    final rawRestart = supervision['restart'];
-    if (rawRestart != null &&
-        (rawRestart is! String || RestartStrategy.tryParse(rawRestart) == null)) {
-      return const SyscallError(
-        code: SyscallErrorCode.einval,
+
+    final supervision = reader.optionalMap(
+      'supervision',
+      reason: 'INVALID_SUPERVISION_POLICY',
+      message: 'Argument "supervision" must be a JSON object.',
+    );
+    if (supervision != null) {
+      final supReader = SyscallArgsReader(supervision);
+      supReader.optionalEnum<RestartStrategy>(
+        'restart',
+        RestartStrategy.values,
+        (r) => r.wireValue,
         reason: 'INVALID_SUPERVISION_POLICY',
         message: 'supervision.restart must be "never" or "on_failure".',
-        recoverable: true,
       );
-    }
-    final maxRetries = supervision['maxRetries'];
-    if (maxRetries != null &&
-        (maxRetries is! int ||
-            maxRetries < 0 ||
-            maxRetries > SupervisionPolicy.maxAllowedRetries)) {
-      return const SyscallError(
-        code: SyscallErrorCode.einval,
+      supReader.optionalInt(
+        'maxRetries',
+        min: 0,
+        max: SupervisionPolicy.maxAllowedRetries,
         reason: 'INVALID_SUPERVISION_POLICY',
         message:
             'supervision.maxRetries must be an integer between 0 and ${SupervisionPolicy.maxAllowedRetries}.',
-        recoverable: true,
       );
-    }
-    final fallbackModel = supervision['fallbackModel'];
-    if (fallbackModel != null) {
-      if (fallbackModel is! String || fallbackModel.trim().isEmpty) {
-        return const SyscallError(
-          code: SyscallErrorCode.einval,
-          reason: 'INVALID_MODEL',
-          message:
-              'supervision.fallbackModel must be a non-empty "<providerId>/<modelName>" string.',
-          recoverable: true,
-        );
+      final fallbackModel = supReader.optionalString(
+        'fallbackModel',
+        trim: true,
+        reason: 'INVALID_MODEL',
+        message:
+            'supervision.fallbackModel must be a non-empty "<providerId>/<modelName>" string.',
+      );
+      if (fallbackModel != null) {
+        if (fallbackModel.isEmpty) {
+          throw const SyscallArgValidationException(
+            SyscallError(
+              code: SyscallErrorCode.einval,
+              reason: 'INVALID_MODEL',
+              message:
+                  'supervision.fallbackModel must be a non-empty "<providerId>/<modelName>" string.',
+              recoverable: true,
+            ),
+          );
+        }
+        final parsedFallback = ModelIdentifier.parse(fallbackModel);
+        if (!parsedFallback.ok) {
+          throw SyscallArgValidationException(parsedFallback.error!);
+        }
       }
-      final parsedFallback = ModelIdentifier.parse(fallbackModel);
-      if (!parsedFallback.ok) {
-        return parsedFallback.error;
-      }
     }
-  }
-  return null;
+  });
 }
 
-SyscallResult<SpawnSpec> _parseSpawnSpec(Map<String, dynamic> args) {
-  final profile = ProcessProfileId.tryParse(args['profile'] as String)!;
-  final rawSubpaths = args['allowedSubpaths'] as List<dynamic>?;
-  final rawRights = args['requestedRights'] as List<dynamic>?;
+SyscallResult<SpawnSpec> _parseSpawnSpec(SyscallArgsReader reader) {
+  final profile = reader.requireEnum<ProcessProfileId>(
+    'profile',
+    ProcessProfileId.values,
+    (p) => p.wireValue,
+    reason: 'INVALID_PROFILE',
+  );
+  final rawSubpaths = reader.optionalStringList(
+    'allowedSubpaths',
+    reason: 'INVALID_ALLOWED_SUBPATHS',
+  );
+  final rawRights = reader.optionalStringList(
+    'requestedRights',
+    reason: 'INVALID_REQUESTED_RIGHTS',
+  );
   Set<CapRight>? requestedRights;
   if (rawRights != null) {
-    requestedRights = <CapRight>{};
-    for (final name in rawRights.cast<String>()) {
-      requestedRights.add(CapRight.values.firstWhere((r) => r.name == name));
-    }
+    requestedRights = <CapRight>{
+      for (final name in rawRights)
+        CapRight.values.firstWhere((r) => r.name == name),
+    };
   }
 
   SupervisionPolicy? supervision;
-  final rawSupervision = args['supervision'];
-  if (rawSupervision is Map) {
-    final rawRestart = rawSupervision['restart'] as String?;
-    final restart = rawRestart != null
-        ? RestartStrategy.tryParse(rawRestart)!
-        : RestartStrategy.never;
-    final maxRetries = (rawSupervision['maxRetries'] as int?) ?? 0;
-    final fallbackRaw = (rawSupervision['fallbackModel'] as String?)?.trim();
+  final rawSupervision = reader.optionalMap(
+    'supervision',
+    reason: 'INVALID_SUPERVISION_POLICY',
+  );
+  if (rawSupervision != null) {
+    final supReader = SyscallArgsReader(rawSupervision);
+    final restart = supReader.optionalEnum<RestartStrategy>(
+          'restart',
+          RestartStrategy.values,
+          (r) => r.wireValue,
+          defaultValue: RestartStrategy.never,
+          reason: 'INVALID_SUPERVISION_POLICY',
+        ) ??
+        RestartStrategy.never;
+    final maxRetries = supReader.optionalInt(
+          'maxRetries',
+          min: 0,
+          max: SupervisionPolicy.maxAllowedRetries,
+          defaultValue: 0,
+          reason: 'INVALID_SUPERVISION_POLICY',
+        ) ??
+        0;
+    final fallbackRaw = supReader.optionalString(
+      'fallbackModel',
+      trim: true,
+      emptyAsNull: true,
+      reason: 'INVALID_MODEL',
+    );
     supervision = SupervisionPolicy(
       restart: restart,
       maxRetries: maxRetries,
-      fallbackModel:
-          (fallbackRaw == null || fallbackRaw.isEmpty) ? null : fallbackRaw,
+      fallbackModel: fallbackRaw,
     );
   }
 
   final parsedEffort = ReasoningEffort.parseOptional(
-    args['reasoningEffort'],
+    reader.raw['reasoningEffort'],
     fieldName: 'reasoningEffort',
   );
   if (!parsedEffort.ok) {
     return SyscallResult<SpawnSpec>.failure(parsedEffort.error!);
   }
 
+  final bool? allowUserApproval =
+      reader.containsKey('allowUserApproval') &&
+              reader.raw['allowUserApproval'] != null
+          ? reader.requireBool('allowUserApproval')
+          : null;
+
   return SyscallResult<SpawnSpec>.success(
     SpawnSpec(
       profile: profile,
-      taskPrompt: (args['taskPrompt'] as String).trim(),
-      name: args['name'] as String?,
-      model: args['model'] as String?,
+      taskPrompt: reader.requireString(
+        'taskPrompt',
+        reason: 'INVALID_TASK_PROMPT',
+      ),
+      name: reader.optionalString('name', trim: false),
+      model: reader.optionalString('model', trim: false, reason: 'INVALID_MODEL'),
       reasoningEffort: parsedEffort.value!.effort,
       reasoningEffortExplicitDefault: parsedEffort.value!.isExplicitDefault,
-      allowedSubpaths: rawSubpaths?.cast<String>(),
-      maxTotalTokens: args['maxTotalTokens'] as int?,
-      maxCostMicroUsd: args['maxCostMicroUsd'] as int?,
-      maxWallTimeMs:
-          (args['maxWallTimeMs'] as int?) ?? SpawnSpec.defaultMaxWallTimeMs,
-      maxSteps: (args['maxSteps'] as int?) ?? SpawnSpec.defaultMaxSteps,
-      heartbeatTimeoutMs: (args['heartbeatTimeoutMs'] as int?) ??
+      allowedSubpaths: rawSubpaths,
+      maxTotalTokens: reader.optionalInt(
+        'maxTotalTokens',
+        min: 1,
+        reason: 'INVALID_QUOTA_ARG',
+      ),
+      maxCostMicroUsd: reader.optionalInt(
+        'maxCostMicroUsd',
+        min: 0,
+        reason: 'INVALID_QUOTA_ARG',
+      ),
+      maxWallTimeMs: reader.optionalInt(
+            'maxWallTimeMs',
+            min: 1,
+            max: SpawnSpec.maxAllowedWallTimeMs,
+            defaultValue: SpawnSpec.defaultMaxWallTimeMs,
+            reason: 'INVALID_QUOTA_ARG',
+          ) ??
+          SpawnSpec.defaultMaxWallTimeMs,
+      maxSteps: reader.optionalInt(
+            'maxSteps',
+            min: 1,
+            max: SpawnSpec.maxAllowedSteps,
+            defaultValue: SpawnSpec.defaultMaxSteps,
+          ) ??
+          SpawnSpec.defaultMaxSteps,
+      heartbeatTimeoutMs: reader.optionalInt(
+            'heartbeatTimeoutMs',
+            min: 1,
+            max: SpawnSpec.maxAllowedHeartbeatTimeoutMs,
+            defaultValue: SpawnSpec.defaultHeartbeatTimeoutMs,
+            reason: 'INVALID_QUOTA_ARG',
+          ) ??
           SpawnSpec.defaultHeartbeatTimeoutMs,
       requestedRights: requestedRights,
-      allowUserApproval: args['allowUserApproval'] as bool?,
-      baseChangeId: (args['baseChangeId'] as String?)?.trim(),
-      logicalTaskId: (args['logicalTaskId'] as String?)?.trim(),
+      allowUserApproval: allowUserApproval,
+      baseChangeId: reader.optionalString(
+        'baseChangeId',
+        trim: true,
+        reason: 'INVALID_REVISION',
+      ),
+      logicalTaskId: reader.optionalString('logicalTaskId', trim: true),
       supervision: supervision,
     ),
   );
 }
 
 SyscallError? _validateKillArgs(Map<String, dynamic> args) {
-  final rawSignal = args['signal'];
-  if (rawSignal is! String || ProcessSignalKind.tryParse(rawSignal) == null) {
-    return const SyscallError(
-      code: SyscallErrorCode.einval,
+  return SyscallArgsReader.validate(args, (reader) {
+    reader.requireEnum<ProcessSignalKind>(
+      'signal',
+      ProcessSignalKind.values,
+      (s) => s.wireValue,
       reason: 'INVALID_SIGNAL',
       message: 'Argument "signal" must be one of: SIGSTOP, SIGCONT, SIGKILL.',
-      recoverable: true,
     );
-  }
-  final pid = args['pid'];
-  if (pid != null && (pid is! int || pid <= 0)) {
-    return const SyscallError(
-      code: SyscallErrorCode.einval,
-      reason: 'INVALID_ARGS',
+    final pid = reader.optionalInt(
+      'pid',
+      min: 1,
       message: 'Argument "pid" must be a positive integer PID.',
-      recoverable: true,
     );
-  }
-  final logicalTaskId = args['logicalTaskId'];
-  if (logicalTaskId != null &&
-      (logicalTaskId is! String || logicalTaskId.trim().isEmpty)) {
-    return const SyscallError(
-      code: SyscallErrorCode.einval,
-      reason: 'INVALID_ARGS',
+    final logicalTaskId = reader.optionalString(
+      'logicalTaskId',
+      trim: true,
       message: 'Argument "logicalTaskId" must be a non-empty string.',
-      recoverable: true,
     );
-  }
-  if (pid == null && logicalTaskId == null) {
-    return const SyscallError(
-      code: SyscallErrorCode.einval,
-      reason: 'MISSING_SIGNAL_TARGET',
-      message: 'Either "pid" or "logicalTaskId" must be provided.',
-      recoverable: true,
-    );
-  }
-  final constraintMessage = args['constraintMessage'];
-  if (constraintMessage != null && constraintMessage is! String) {
-    return const SyscallError(
-      code: SyscallErrorCode.einval,
-      reason: 'INVALID_ARGS',
+    if (logicalTaskId != null && logicalTaskId.isEmpty) {
+      throw const SyscallArgValidationException(
+        SyscallError(
+          code: SyscallErrorCode.einval,
+          reason: 'INVALID_ARGS',
+          message: 'Argument "logicalTaskId" must be a non-empty string.',
+          recoverable: true,
+        ),
+      );
+    }
+    if (pid == null && logicalTaskId == null) {
+      throw const SyscallArgValidationException(
+        SyscallError(
+          code: SyscallErrorCode.einval,
+          reason: 'MISSING_SIGNAL_TARGET',
+          message: 'Either "pid" or "logicalTaskId" must be provided.',
+          recoverable: true,
+        ),
+      );
+    }
+    reader.optionalString(
+      'constraintMessage',
+      trim: false,
       message: 'Argument "constraintMessage" must be a string.',
-      recoverable: true,
     );
-  }
-  return null;
+  });
 }
 
 SyscallError? _validateWaitArgs(Map<String, dynamic> args) {
-  final pids = args['pids'];
-  if (pids != null) {
-    if (pids is! List || pids.any((e) => e is! int || e <= 0)) {
-      return const SyscallError(
-        code: SyscallErrorCode.einval,
-        reason: 'INVALID_ARGS',
-        message: 'Argument "pids" must be a list of positive integer PIDs.',
-        recoverable: true,
-      );
+  return SyscallArgsReader.validate(args, (reader) {
+    final pids = args['pids'];
+    if (pids != null) {
+      if (pids is! List || pids.any((e) => e is! int || e <= 0)) {
+        throw const SyscallArgValidationException(
+          SyscallError(
+            code: SyscallErrorCode.einval,
+            reason: 'INVALID_ARGS',
+            message: 'Argument "pids" must be a list of positive integer PIDs.',
+            recoverable: true,
+          ),
+        );
+      }
     }
-  }
-  final timeoutMs = args['timeoutMs'];
-  if (timeoutMs != null &&
-      (timeoutMs is! int || timeoutMs <= 0 || timeoutMs > 600000)) {
-    return const SyscallError(
-      code: SyscallErrorCode.einval,
-      reason: 'INVALID_ARGS',
+    reader.optionalInt(
+      'timeoutMs',
+      min: 1,
+      max: 600000,
       message: 'Argument "timeoutMs" must be an integer between 1 and 600000.',
-      recoverable: true,
     );
-  }
-  return null;
+  });
 }
 
 SyscallError? _validateExitArgs(Map<String, dynamic> args) {
-  final exitCode = args['exitCode'];
-  if (exitCode != null && exitCode is! int) {
-    return const SyscallError(
-      code: SyscallErrorCode.einval,
-      reason: 'INVALID_ARGS',
+  return SyscallArgsReader.validate(args, (reader) {
+    reader.optionalInt(
+      'exitCode',
       message: 'Argument "exitCode" must be an integer.',
-      recoverable: true,
     );
-  }
-  final summary = args['summary'];
-  if (summary != null && summary is! String) {
-    return const SyscallError(
-      code: SyscallErrorCode.einval,
-      reason: 'INVALID_ARGS',
+    reader.optionalString(
+      'summary',
+      trim: false,
       message: 'Argument "summary" must be a string.',
-      recoverable: true,
     );
-  }
-  return null;
+  });
 }
 
 SyscallError? _validateSendArgs(Map<String, dynamic> args) {
-  final toPid = args['toPid'];
-  if (toPid is! int || toPid <= 0) {
-    return const SyscallError(
-      code: SyscallErrorCode.einval,
-      reason: 'INVALID_ARGS',
+  return SyscallArgsReader.validate(args, (reader) {
+    reader.requireInt(
+      'toPid',
+      min: 1,
       message: 'Argument "toPid" must be a positive integer PID.',
-      recoverable: true,
     );
-  }
-  final payload = args['payload'];
-  if (payload == null || (payload is! String && payload is! Map)) {
-    return const SyscallError(
-      code: SyscallErrorCode.einval,
-      reason: 'INVALID_IPC_PAYLOAD',
-      message: 'Argument "payload" must be a String or JSON object.',
-      recoverable: true,
-    );
-  }
-  final schemaType = args['schemaType'];
-  if (schemaType != null && schemaType is! String) {
-    return const SyscallError(
-      code: SyscallErrorCode.einval,
-      reason: 'INVALID_ARGS',
+    final payload = args['payload'];
+    if (payload == null || (payload is! String && payload is! Map)) {
+      throw const SyscallArgValidationException(
+        SyscallError(
+          code: SyscallErrorCode.einval,
+          reason: 'INVALID_IPC_PAYLOAD',
+          message: 'Argument "payload" must be a String or JSON object.',
+          recoverable: true,
+        ),
+      );
+    }
+    reader.optionalString(
+      'schemaType',
+      trim: false,
       message: 'Argument "schemaType" must be a string.',
-      recoverable: true,
     );
-  }
-  return null;
+  });
 }
 
 SyscallError? _validateRecvArgs(Map<String, dynamic> args) {
-  final maxMessages = args['maxMessages'];
-  if (maxMessages != null &&
-      (maxMessages is! int || maxMessages < 1 || maxMessages > 32)) {
-    return const SyscallError(
-      code: SyscallErrorCode.einval,
-      reason: 'INVALID_ARGS',
+  return SyscallArgsReader.validate(args, (reader) {
+    reader.optionalInt(
+      'maxMessages',
+      min: 1,
+      max: 32,
       message: 'Argument "maxMessages" must be an integer between 1 and 32.',
-      recoverable: true,
     );
-  }
-  final waitTimeoutMs = args['waitTimeoutMs'];
-  if (waitTimeoutMs != null &&
-      (waitTimeoutMs is! int || waitTimeoutMs < 0 || waitTimeoutMs > 30000)) {
-    return const SyscallError(
-      code: SyscallErrorCode.einval,
-      reason: 'INVALID_ARGS',
-      message: 'Argument "waitTimeoutMs" must be an integer between 0 and 30000.',
-      recoverable: true,
+    reader.optionalInt(
+      'waitTimeoutMs',
+      min: 0,
+      max: 30000,
+      message:
+          'Argument "waitTimeoutMs" must be an integer between 0 and 30000.',
     );
-  }
-  return null;
+  });
 }

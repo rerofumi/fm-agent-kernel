@@ -7,80 +7,26 @@ import 'package:agent_runtime/agent_runtime.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
-void _initJjRepo(String dirPath) {
-  Directory(dirPath).createSync(recursive: true);
-  final res = Process.runSync(
-    'jj',
-    const <String>['git', 'init', '--colocate'],
-    workingDirectory: dirPath,
-    environment: JjDriver.buildNonInteractiveEnvironment(),
-  );
-  if (res.exitCode != 0) {
-    throw StateError('jj git init failed in $dirPath: ${res.stderr}');
-  }
-}
+import 'support/runtime_test_support.dart';
 
-void _jjCommit(String dirPath, String message) {
-  final desc = Process.runSync(
-    'jj',
-    <String>['--no-pager', 'describe', '-m', message],
-    workingDirectory: dirPath,
-    environment: JjDriver.buildNonInteractiveEnvironment(),
-  );
-  if (desc.exitCode != 0) {
-    throw StateError('jj describe failed: ${desc.stderr}');
-  }
-  final next = Process.runSync(
-    'jj',
-    const <String>['--no-pager', 'new', '-m', 'working'],
-    workingDirectory: dirPath,
-    environment: JjDriver.buildNonInteractiveEnvironment(),
-  );
-  if (next.exitCode != 0) {
-    throw StateError('jj new failed: ${next.stderr}');
-  }
-}
+void _initJjRepo(String dirPath) => initJjRepoAt(dirPath);
+
+void _jjCommit(String dirPath, String message) =>
+    jjDescribeAndNew(dirPath, message);
 
 LlmDoneEvent _done({
   String content = '',
   List<LlmToolCallSpec> toolCalls = const <LlmToolCallSpec>[],
-}) {
-  return LlmDoneEvent(
-    LlmChatResponse(
-      content: content,
-      toolCalls: toolCalls,
-      usage: const LlmUsageTelemetry(
-        promptTokens: 20,
-        completionTokens: 8,
-        durationMs: 1,
-      ),
-      finishReason: toolCalls.isEmpty ? 'stop' : 'tool_calls',
-    ),
-  );
-}
+}) =>
+    makeLlmDoneEvent(content: content, toolCalls: toolCalls);
 
-class _CallbackLlmDriver implements LlmDriver {
-  _CallbackLlmDriver(this._onChat);
-
-  final Future<List<LlmStreamEvent>> Function(
+LlmDriver _callbackLlmDriver(
+  Future<List<LlmStreamEvent>> Function(
     LlmChatRequest request,
     CancellationToken? cancelToken,
-  ) _onChat;
-
-  @override
-  LlmProviderId get providerId => LlmProviderId.localOllama;
-
-  @override
-  Stream<LlmStreamEvent> chatStream(
-    LlmChatRequest request, {
-    CancellationToken? cancelToken,
-  }) async* {
-    final events = await _onChat(request, cancelToken);
-    for (final e in events) {
-      yield e;
-    }
-  }
-}
+  ) onChat,
+) =>
+    ScriptedFakeLlmDriver(onChat: onChat);
 
 KernelBootstrapConfig _withDriver(
   KernelBootstrapConfig base,
@@ -115,11 +61,7 @@ void main() {
         tempRoot = Directory.systemTemp.createTempSync('fm_wp5_actor_');
       });
 
-      tearDown(() {
-        if (tempRoot.existsSync()) {
-          tempRoot.deleteSync(recursive: true);
-        }
-      });
+      tearDown(() => safeDeleteDir(tempRoot));
 
       test(
         'distinct SessionKeys run concurrently, same session rejects concurrent prompt with ECONFLICT: PROMPT_ALREADY_ACTIVE, '
@@ -163,7 +105,7 @@ void main() {
           var activeInDriver = 0;
           var maxObservedConcurrent = 0;
 
-          final concurrentDriver = _CallbackLlmDriver((req, cancel) async {
+          final concurrentDriver = _callbackLlmDriver((req, cancel) async {
             activeInDriver += 1;
             if (activeInDriver > maxObservedConcurrent) {
               maxObservedConcurrent = activeInDriver;
@@ -243,7 +185,7 @@ void main() {
             contextId: 'card:01',
             customizeConfig: (c) => _withDriver(
               c,
-              _CallbackLlmDriver(
+              _callbackLlmDriver(
                 (_, _) async => <LlmStreamEvent>[_done(content: 'After reload')],
               ),
             ),
@@ -292,7 +234,7 @@ void main() {
           final releaseBgStep1 = Completer<void>();
           var bgStepCount = 0;
 
-          final bgDriver = _CallbackLlmDriver((req, cancel) async {
+          final bgDriver = _callbackLlmDriver((req, cancel) async {
             bgStepCount += 1;
             if (bgStepCount == 1) {
               executionOrder.add('bg_step_1_start');
@@ -317,7 +259,7 @@ void main() {
             return <LlmStreamEvent>[_done(content: 'BG done')];
           });
 
-          final fgDriver = _CallbackLlmDriver((req, cancel) async {
+          final fgDriver = _callbackLlmDriver((req, cancel) async {
             executionOrder.add('fg_high_step');
             return <LlmStreamEvent>[_done(content: 'FG high reply')];
           });
@@ -414,7 +356,7 @@ void main() {
           //   Step 1: sys_write_file('/workspace/feature.txt', 'part1') -> opens TxState.active!
           //   Step 2: sys_request_input('Choose token TTL?') -> suspends cleanly!
           var step1 = 0;
-          final driver1 = _CallbackLlmDriver((req, cancel) async {
+          final driver1 = _callbackLlmDriver((req, cancel) async {
             step1 += 1;
             if (step1 == 1) {
               final writeCall = LlmToolCallSpec(
@@ -496,7 +438,7 @@ void main() {
 
           String? observedResumePrompt;
           var step2 = 0;
-          final driver2 = _CallbackLlmDriver((req, cancel) async {
+          final driver2 = _callbackLlmDriver((req, cancel) async {
             step2 += 1;
             if (step2 == 1) {
               observedResumePrompt = req.prompt.messages.last.content;
@@ -733,7 +675,7 @@ void main() {
             jobScheduler: sched1,
           );
 
-          final driver1 = _CallbackLlmDriver(
+          final driver1 = _callbackLlmDriver(
             (req, _) async => <LlmStreamEvent>[_done(content: 'ok-1')],
           );
 
@@ -798,7 +740,7 @@ void main() {
 
           final observedModels = <String>[];
           var askStep = 0;
-          final driver2 = _CallbackLlmDriver((req, _) async {
+          final driver2 = _callbackLlmDriver((req, _) async {
             observedModels.add(req.model.canonicalId);
             if (req.prompt.messages.any((m) => m.content == 'ask kurumi')) {
               askStep += 1;

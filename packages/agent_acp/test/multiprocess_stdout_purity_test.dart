@@ -9,6 +9,8 @@ import 'package:agent_runtime/agent_runtime.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/acp_test_support.dart';
+
 void main() {
   group('Multiprocess ACP pid==1 Isolation & AOT stdout Purity [D-210], [D-215]', () {
     late Directory repoDir;
@@ -46,11 +48,7 @@ void main() {
       expect(runJjSync(<String>['new', '-m', 'wip']).exitCode, equals(0));
     });
 
-    tearDown(() {
-      if (repoDir.existsSync()) {
-        repoDir.deleteSync(recursive: true);
-      }
-    });
+    tearDown(() => safeDeleteDir(repoDir));
 
     test('isolates parent ACP session/update and sys_wait tool_call_update from parallel child Isolates (pid == 1 filter)', () async {
       var parentStep = 0;
@@ -175,7 +173,7 @@ void main() {
               enableStage2Multiprocess: cfg.enableStage2Multiprocess,
               onPagingReport: cfg.onPagingReport,
               onLlmStreamEvent: cfg.onLlmStreamEvent,
-              contextWindowSource: _StaticWindowSource(32768),
+              contextWindowSource: _staticWindowSource(32768),
               childWorkerBackend: const IsolateChildWorkerBackend(),
               llmDrivers: <LlmProviderId, LlmDriver>{
                 LlmProviderId.localOllama: fakeLlm,
@@ -528,15 +526,9 @@ void main() {
       final scratchDir = Directory(
         p.join(root, '.planworks', 'wp4_aot_purity_probe'),
       );
-      if (scratchDir.existsSync()) {
-        scratchDir.deleteSync(recursive: true);
-      }
+      await safeDeleteDir(scratchDir);
       scratchDir.createSync(recursive: true);
-      addTearDown(() {
-        if (scratchDir.existsSync()) {
-          scratchDir.deleteSync(recursive: true);
-        }
-      });
+      addTearDown(() => safeDeleteDir(scratchDir));
 
       final probeDart = File(p.join(scratchDir.path, 'purity_probe.dart'));
       final probeExe = File(p.join(scratchDir.path, 'purity_probe.exe'));
@@ -667,22 +659,8 @@ String _buildSdkFreePath() {
   return kept.join(sep);
 }
 
-class _StaticWindowSource implements ContextWindowSource {
-  _StaticWindowSource(this.windowTokens);
-  final int windowTokens;
-
-  @override
-  Future<ContextWindowSpec> resolve(
-    ModelIdentifier model, {
-    bool forceRefreshPs = false,
-  }) async {
-    return ContextWindowSpec(
-      contextWindowTokens: windowTokens,
-      source: 'test_static',
-      isLoadedExact: true,
-    );
-  }
-}
+ContextWindowSource _staticWindowSource(int windowTokens) =>
+    FixedContextWindowSource.exact(windowTokens);
 
 class _RoutingLlmDriver implements LlmDriver {
   _RoutingLlmDriver({required this.onRequest});

@@ -1,0 +1,229 @@
+import 'package:agent_domain/agent_domain.dart';
+import 'package:agent_kernel/agent_kernel.dart';
+
+import 'actor_session_manager.dart';
+import 'process_runner.dart';
+import 'prompts/agent_prompts.dart';
+
+/// Outcome of executing a session turn through [TaskBoundTurnRunner] ([D-1311]).
+class TaskBoundTurnResult {
+  const TaskBoundTurnResult({
+    required this.execution,
+    required this.phaseBefore,
+    this.boundTask,
+    this.cascadedTasks,
+  });
+
+  final ActorTurnExecutionResult execution;
+  final SessionRunPhase phaseBefore;
+  final StackedTaskNode? boundTask;
+  final Object? cascadedTasks;
+}
+
+/// Coordinates `boundTask` PCB workspace switching, `try`/`finally` restoration,
+/// post-turn `syncTasks` + board/task state transitions, and dynamic context composition
+/// inside `agent_runtime` ([D-804], [D-906], [D-1311]).
+class TaskBoundTurnRunner {
+  const TaskBoundTurnRunner({
+    required this.actorManager,
+    DateTime Function()? clock,
+  }) : _clock = clock ?? DateTime.now;
+
+  final ActorSessionManager actorManager;
+  final DateTime Function() _clock;
+
+  /// Executes a single user prompt turn on [session], temporarily binding [session]'s root PCB
+  /// to [taskId]'s isolated workspace when specified and unconditionally restoring PCB state
+  /// upon completion or error.
+  Future<SyscallResult<TaskBoundTurnResult>> runTurn({
+    required ManagedActorSession session,
+    required String userInput,
+    String? taskId,
+    String executionMode = 'single',
+    ExecutionPriority? explicitPriority,
+    String? modelOverride,
+    String? reasoningEffortOverride,
+    bool hasReasoningEffortOverride = false,
+    bool hasExplicitReasoningEffortOverride = false,
+    void Function(StackedTaskNode task)? onTaskStarted,
+    void Function(StackedTaskNode task, Object? cascadedTasks)? onTaskCompleted,
+  }) async {
+    final bootstrap = session.bootstrap;
+    final ledger =
+        bootstrap.boardCoordinator?.ledger ?? bootstrap.stackedTaskManager?.ledger;
+    StackedTaskNode? boundTask;
+    if (taskId != null) {
+      final boardCoord = bootstrap.boardCoordinator;
+      if (boardCoord != null && !boardCoord.isRestored) {
+        await boardCoord.restoreAndReconcile();
+      }
+      boundTask = ledger?.getTaskNode(taskId);
+      if (boundTask == null) {
+        return SyscallResult<TaskBoundTurnResult>.failure(
+          SyscallError(
+            code: SyscallErrorCode.enoent,
+            reason: 'TASK_NOT_FOUND',
+            message: 'ENOENT: TASK_NOT_FOUND: Task "$taskId" was not found.',
+          ),
+        );
+      }
+    }
+
+    final dynamicContextParts = <String>[];
+    final mcpSummary = bootstrap.renderDynamicContextSummary();
+    if (mcpSummary.isNotEmpty) {
+      dynamicContextParts.add(mcpSummary);
+    }
+    if (boundTask != null) {
+      dynamicContextParts.add(
+        '[StackedTask Context] Bound to task "${boundTask.taskId}" '
+        '(workspace="${boundTask.workspaceName}", workingChangeId="${boundTask.workingChangeId}"). '
+        'Direct file edits apply inside this task workspace. '
+        'If you spawn WorkspaceWorker children, integrate their completed Change IDs into this task '
+        'using sys_task_stack(action: "integrate_worker", taskId: "${boundTask.taskId}", workerChangeIds: [...]).',
+      );
+    }
+    if (executionMode == 'parallel_team') {
+      dynamicContextParts.add(
+        AgentPrompts.buildParallelTeamInstruction(
+          boundTaskId: boundTask?.taskId,
+        ),
+      );
+    }
+    final dynamicContextSummary = dynamicContextParts.isEmpty
+        ? null
+        : dynamicContextParts.join('\n');
+
+    final origNamespace = bootstrap.pcb.namespace;
+    final origWsName = bootstrap.pcb.jjWorkspaceName;
+    final origWsRoot = bootstrap.pcb.jjWorkspaceRoot;
+    final origWorkingChangeId = bootstrap.pcb.jjContext.workingChangeId;
+    final phaseBefore = bootstrap.runPhase;
+
+    var effectiveModelOverride = modelOverride;
+    var effectiveEffortOverride = reasoningEffortOverride;
+    var effectiveHasEffortOverride = hasReasoningEffortOverride;
+
+    if (boundTask != null && ledger != null) {
+      final startedRes = await ledger.beginBoundTaskTurn(
+        taskId: boundTask.taskId,
+        activePid: 1,
+      );
+      if (startedRes.ok && startedRes.value != null) {
+        boundTask = startedRes.value!;
+      }
+      // Preserve multi-layer ACL (`deniedSubpaths`, `readOnlySubpaths`, `allowedWorkspaceSubpaths`) ([D-804]).
+      bootstrap.pcb.namespace = origNamespace.withWorkspaceHostRoot(
+        boundTask.workspaceRoot,
+      );
+      bootstrap.pcb.jjWorkspaceName = boundTask.workspaceName;
+      bootstrap.pcb.jjWorkspaceRoot = boundTask.workspaceRoot;
+      bootstrap.pcb.jjContext.workingChangeId = boundTask.workingChangeId;
+      onTaskStarted?.call(boundTask);
+
+      effectiveModelOverride ??= boundTask.assignedModel;
+      if (!hasExplicitReasoningEffortOverride &&
+          boundTask.assignedReasoningEffort != null) {
+        effectiveHasEffortOverride = true;
+        effectiveEffortOverride = boundTask.assignedReasoningEffort!.wireValue;
+      }
+    }
+
+    AgentTurnResult? turnResult;
+    SyscallResult<ActorTurnExecutionResult>? execRes;
+    Object? cascadedTasks;
+    try {
+      execRes = await actorManager.runPrompt(
+        sessionId: session.sessionId,
+        userInput: userInput,
+        explicitPriority: explicitPriority,
+        hasBoundTask: boundTask != null,
+        modelOverride: effectiveModelOverride,
+        reasoningEffortOverride: effectiveEffortOverride,
+        hasReasoningEffortOverride: effectiveHasEffortOverride,
+        dynamicContextSummary: dynamicContextSummary,
+      );
+      if (execRes.ok) {
+        turnResult = execRes.value!.turnResult;
+      }
+    } finally {
+      if (boundTask != null && ledger != null) {
+        bootstrap.pcb.namespace = origNamespace;
+        bootstrap.pcb.jjWorkspaceName = origWsName;
+        bootstrap.pcb.jjWorkspaceRoot = origWsRoot;
+        bootstrap.pcb.jjContext.workingChangeId = origWorkingChangeId;
+
+        final syncRes = await ledger.syncAndCascade(taskId: boundTask.taskId);
+        if (syncRes.ok) {
+          cascadedTasks = syncRes.value!.cascaded
+              .map((c) => c.toJson())
+              .toList(growable: false);
+        }
+        final syncedNode = ledger.getTaskNode(boundTask.taskId) ?? boundTask;
+        final boardCoord = bootstrap.boardCoordinator;
+        if (boardCoord != null &&
+            turnResult != null &&
+            turnResult.stopReason == StopReason.needsInput) {
+          ledger.clearActivePid(boundTask.taskId);
+          final req = turnResult.pendingInput;
+          final nowUtc = _clock().toUtc().toIso8601String();
+          final pending = PendingInputPrompt(
+            question: req?.question ??
+                'Input required for task "${boundTask.taskId}".',
+            options: req?.options ?? const <String>[],
+            contextSummary: req?.contextSummary ?? '',
+            sessionKey: session.sessionKey.canonicalKey,
+            escalationReason: PendingInputPrompt.reasonUserQuestion,
+            requestedAtUtc: req?.requestedAtUtc ?? nowUtc,
+          );
+          await boardCoord.transitionCard(
+            cardId: boundTask.taskId,
+            toState: BoardCardState.needsInput,
+            actorType: BoardActorType.system,
+            actorPersonaId: session.sessionKey.personaId,
+            comment: pending.question,
+            pendingInput: pending,
+          );
+          boundTask = ledger.getTaskNode(boundTask.taskId) ?? syncedNode;
+        } else {
+          BoardCardState? nextBoardState;
+          if (bootstrap.pcb.state != ProcessState.stopped) {
+            if (turnResult == null || !turnResult.ok) {
+              nextBoardState = BoardCardState.failed;
+            } else if (syncedNode.hasConflicts) {
+              nextBoardState = BoardCardState.conflict;
+            } else if (turnResult.stopReason == StopReason.needsInput) {
+              nextBoardState = BoardCardState.paused;
+            } else {
+              nextBoardState = BoardCardState.review;
+            }
+          }
+          final finishedRes = await ledger.finishBoundTaskTurn(
+            taskId: boundTask.taskId,
+            nextBoardState: nextBoardState,
+            actorPersonaId: bootstrap.executionRoots.isBotMode
+                ? (bootstrap.executionRoots.personaId ?? 'default')
+                : null,
+          );
+          boundTask = finishedRes.ok && finishedRes.value != null
+              ? finishedRes.value!
+              : syncedNode;
+        }
+        onTaskCompleted?.call(boundTask, cascadedTasks);
+      }
+    }
+
+    if (!execRes.ok) {
+      return SyscallResult<TaskBoundTurnResult>.failure(execRes.error!);
+    }
+
+    return SyscallResult<TaskBoundTurnResult>.success(
+      TaskBoundTurnResult(
+        execution: execRes.value!,
+        phaseBefore: phaseBefore,
+        boundTask: boundTask,
+        cascadedTasks: cascadedTasks,
+      ),
+    );
+  }
+}

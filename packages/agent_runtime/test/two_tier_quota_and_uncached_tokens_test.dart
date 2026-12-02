@@ -7,6 +7,8 @@ import 'package:agent_runtime/agent_runtime.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/runtime_test_support.dart';
+
 void _runJjSync(String dirPath, List<String> args) {
   final res = Process.runSync(
     'jj',
@@ -47,19 +49,7 @@ void _initBotHome(String botHomePath) {
   _runJjSync(botHomePath, const <String>['commit', '-m', '[genesis:default] init']);
 }
 
-void _safeDeleteDir(Directory dir) {
-  if (!dir.existsSync()) {
-    return;
-  }
-  for (var i = 0; i < 6; i++) {
-    try {
-      dir.deleteSync(recursive: true);
-      return;
-    } on FileSystemException {
-      sleep(const Duration(milliseconds: 60));
-    }
-  }
-}
+Future<void> _safeDeleteDir(Directory dir) => safeDeleteDir(dir);
 
 class _CallbackLlmDriver implements LlmDriver {
   _CallbackLlmDriver(this._handler);
@@ -85,14 +75,7 @@ class _CallbackLlmDriver implements LlmDriver {
   }
 }
 
-class _FixedContextWindowSource implements ContextWindowSource {
-  @override
-  Future<ContextWindowSpec> resolve(
-    ModelIdentifier model, {
-    bool forceRefreshPs = false,
-  }) async =>
-      const ContextWindowSpec(contextWindowTokens: 65536);
-}
+typedef _FixedContextWindowSource = FixedContextWindowSource;
 
 class _NoopRetroExecutor implements RetrospectiveJobExecutor {
   @override
@@ -120,9 +103,7 @@ void main() {
         _initBotHome(botHome);
       });
 
-      tearDown(() {
-        _safeDeleteDir(tempRoot);
-      });
+      tearDown(() => _safeDeleteDir(tempRoot));
 
       test(
         'Check 1 (Coordinator Zero Deduction): dispatching & completing 2 cards charges ONLY each CardBudget with exact arithmetic equality while charging 0 to Root Coordinator',

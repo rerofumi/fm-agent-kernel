@@ -260,50 +260,28 @@ class SharedSkillPromoter {
         ?proposalRelPosix,
       ];
 
-      final env = JjDriver.buildNonInteractiveEnvironment();
-      final commitProc = await Process.run(
-        driver.jjExecutable,
-        <String>[
-          '--no-pager',
-          'commit',
-          '-m',
-          commitDescription,
-          ...commitPaths,
-        ],
+      final cli = driver.cliRunner;
+      final commitRes = await cli.commitPaths(
+        message: commitDescription,
+        paths: commitPaths,
         workingDirectory: normHome,
-        runInShell: false,
-        environment: env,
       );
-      if (commitProc.exitCode != 0) {
+      if (!commitRes.ok) {
         return SyscallResult<SharedSkillPromoteResult>.failure(
           SyscallError(
             code: SyscallErrorCode.eio,
             reason: 'JJ_PROMOTE_SHARED_COMMIT_FAILED',
             message:
-                'jj commit failed while promoting shared skill "$trimmedSkill": ${commitProc.stderr}',
+                'jj commit failed while promoting shared skill "$trimmedSkill": ${commitRes.error!.message}',
             recoverable: false,
           ),
         );
       }
 
-      final idProc = await Process.run(
-        driver.jjExecutable,
-        const <String>[
-          '--no-pager',
-          'log',
-          '--no-graph',
-          '-r',
-          '@-',
-          '--ignore-working-copy',
-          '-T',
-          'change_id.short(12)',
-        ],
+      final jjChangeId = await cli.readShortChangeId(
+        rev: '@-',
         workingDirectory: normHome,
-        runInShell: false,
-        environment: env,
       );
-      final jjChangeId =
-          idProc.exitCode == 0 ? (idProc.stdout as String).trim() : null;
 
       return SyscallResult<SharedSkillPromoteResult>.success(
         SharedSkillPromoteResult(

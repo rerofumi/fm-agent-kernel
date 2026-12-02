@@ -8,6 +8,8 @@ import 'package:agent_runtime/agent_runtime.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/runtime_test_support.dart';
+
 void main() {
   group('REQ-01 / REQ-02 / REQ-03: Subprocess limits, Heartbeat, and non-destructive sys_wait', () {
     late Directory tempDir;
@@ -41,18 +43,7 @@ void main() {
       );
     });
 
-    tearDown(() async {
-      if (tempDir.existsSync()) {
-        for (var i = 0; i < 4; i++) {
-          try {
-            await tempDir.delete(recursive: true);
-            break;
-          } on FileSystemException {
-            await Future<void>.delayed(const Duration(milliseconds: 50));
-          }
-        }
-      }
-    });
+    tearDown(() => safeDeleteDir(tempDir));
 
     ({
       KernelProcessTable processTable,
@@ -92,6 +83,7 @@ void main() {
           sessionId: sessionId,
           workspaceHostRoot: repoRoot,
           redactor: SecretRedactor(),
+          sink: FileAuditLogSink(workspaceHostRoot: repoRoot),
         ),
       );
       for (final def in fsDriver.buildReadSyscallDefinitions()) {
@@ -1091,7 +1083,7 @@ SyscallDefinition _buildTestLlmChatSyscall(
     evaluatePolicy: (_, _) async => RingDecision.allow,
     handler: (exec) async {
       final model = ModelIdentifier.parse(exec.args['model'] as String).value!;
-      final prep = const ContextPager().prepareFrameForModel(
+      final prep = await const ContextPager().prepareFrameForModelAsync(
         memory: exec.pcb.memory,
         targetModel: model,
         windowSpec: const ContextWindowSpec(

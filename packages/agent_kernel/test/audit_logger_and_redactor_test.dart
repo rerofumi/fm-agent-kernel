@@ -5,6 +5,8 @@ import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/kernel_test_support.dart';
+
 void main() {
   group('SecretRedactor [D-004]', () {
     test('redacts Bearer tokens, registered API keys, and secret JSON fields to <REDACTED>', () {
@@ -133,30 +135,30 @@ void main() {
     );
   });
 
-  group('AuditLogger & .agent_os/.gitignore [D-003], [D-010]', () {
+  group('AuditLogger & InMemoryAuditLogSink [D-003], [D-010], [D-1321]', () {
     late Directory workspaceDir;
 
     setUp(() {
       workspaceDir = Directory.systemTemp.createTempSync('audit_ws_');
     });
 
-    tearDown(() {
-      if (workspaceDir.existsSync()) {
-        workspaceDir.deleteSync(recursive: true);
-      }
-    });
+    tearDown(() => safeDeleteDir(workspaceDir));
 
-    test('creates .agent_os/.gitignore (*\\n) and writes redacted syscalls.jsonl & llm_io.jsonl', () async {
+    test('writes redacted syscalls.jsonl & llm_io.jsonl via AuditLogSink without host file I/O', () async {
       final redactor = SecretRedactor()..registerSecret('my-secret-ollama-key');
+      final sink = InMemoryAuditLogSink();
       final logger = AuditLogger(
         workspaceHostRoot: workspaceDir.path,
         sessionId: 'sess_audit_01',
         redactor: redactor,
+        sink: sink,
       );
 
-      final gitignore = File(p.join(workspaceDir.path, '.agent_os', '.gitignore'));
-      expect(gitignore.existsSync(), isTrue);
-      expect(gitignore.readAsStringSync(), equals('*\n'));
+      // Ring 0 AuditLogger does not perform host filesystem writes directly.
+      expect(
+        Directory(p.join(workspaceDir.path, '.agent_os')).existsSync(),
+        isFalse,
+      );
 
       await logger.logSyscall(
         SyscallAuditRecord(
@@ -203,7 +205,7 @@ void main() {
       );
       await logger.flush();
 
-      final syscallsLines = File(logger.syscallsLogPath).readAsLinesSync();
+      final syscallsLines = sink.syscallsLines;
       expect(syscallsLines, hasLength(1));
       expect(syscallsLines.first, isNot(contains('my-secret-ollama-key')));
       expect(syscallsLines.first, contains('<REDACTED>'));
@@ -213,7 +215,7 @@ void main() {
       expect(parsedSyscall['jjChangeId'], equals('vnzyzqllrmrm'));
       expect(parsedSyscall['jjOpId'], equals('de3a916ace23'));
 
-      final llmLines = File(logger.llmIoLogPath).readAsLinesSync();
+      final llmLines = sink.llmIoLines;
       expect(llmLines, hasLength(1));
       expect(llmLines.first, isNot(contains('my-secret-ollama-key')));
       expect(llmLines.first, contains('<REDACTED>'));
@@ -226,9 +228,11 @@ void main() {
     });
 
     test('writes Stage 2 process attribution and paging telemetry fields ([D-207], [D-215])', () async {
+      final sink = InMemoryAuditLogSink();
       final logger = AuditLogger(
         workspaceHostRoot: workspaceDir.path,
         sessionId: 'sess_audit_stage2',
+        sink: sink,
       );
 
       await logger.logSyscall(
@@ -280,7 +284,7 @@ void main() {
       await logger.flush();
 
       final parsedSyscall = jsonDecode(
-        File(logger.syscallsLogPath).readAsLinesSync().single,
+        sink.syscallsLines.single,
       ) as Map<String, dynamic>;
       expect(parsedSyscall['pid'], equals(2));
       expect(parsedSyscall['parentPid'], equals(1));
@@ -288,7 +292,7 @@ void main() {
       expect(parsedSyscall['ring'], equals('ring3'));
 
       final parsedLlm = jsonDecode(
-        File(logger.llmIoLogPath).readAsLinesSync().single,
+        sink.llmIoLines.single,
       ) as Map<String, dynamic>;
       expect(parsedLlm['pid'], equals(2));
       expect(parsedLlm['parentPid'], equals(1));

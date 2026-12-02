@@ -2,11 +2,13 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:agent_kernel/agent_kernel.dart';
-import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
-import '../common/atomic_file_writer.dart';
+import '../fs/cas_file_editor.dart';
 import 'skill_frontmatter_codec.dart';
+import 'skill_memory_ops.dart';
+import 'skill_mutation_syscalls.dart';
+import 'skill_mutation_validator.dart';
 
 /// Recorded mutation event emitted by [SkillMutationDriver] during a retrospective run ([D-810], [D-811]).
 class SkillMutationRecord {
@@ -27,11 +29,14 @@ class SkillMutationRecord {
   final String? summary;
 }
 
-/// Kernel-validated driver for the 7 `CapRight.skillGrow` mutation syscalls ([D-810]).
+/// Kernel-validated driver for the 7 `CapRight.skillGrow` mutation syscalls ([D-810], [D-1308]).
 ///
 /// Operates exclusively inside the isolated retrospective workspace [workspaceRoot]
 /// for a single target [personaId] (`'default'` -> root; otherwise `profiles/<personaId>`).
-class SkillMutationDriver {
+/// Delegates validation & similarity checks to [SkillMutationValidator] / [SkillSimilarityGuard],
+/// episodic memory operations to [SkillMemoryOps], block replacement & atomic writes
+/// to [CasFileEditor], and syscall registration to [SkillMutationSyscalls].
+class SkillMutationDriver implements SkillMutationSyscallHost {
   SkillMutationDriver({
     required this.workspaceRoot,
     required this.personaId,
@@ -43,25 +48,34 @@ class SkillMutationDriver {
             ..remove(CapRight.skillGrow)
             ..remove(CapRight.admin),
         ),
-        _clock = clock ?? DateTime.now;
+        _clock = clock ?? DateTime.now {
+    _memoryOps = SkillMemoryOps(
+      personaHostDir: personaHostDir,
+      personaRelativeDir: personaRelativeDir,
+      allowMemoryConsolidate: allowMemoryConsolidate,
+      clock: _clock,
+    );
+  }
 
-  static const int maxDescriptionChars = 200;
-  static const int maxSkillBodyLines = 300;
-  static const int maxMemoryConsolidateChars = 12000;
-  static const int maxJournalEntryChars = 4000;
-  static const int maxResourceFileBytes = 64 * 1024;
-
-  static const Set<String> allowedResourcePrefixes = <String>{
-    'references',
-    'templates',
-    'scripts',
-  };
+  static const int maxDescriptionChars =
+      SkillMutationValidator.maxDescriptionChars;
+  static const int maxSkillBodyLines =
+      SkillMutationValidator.maxSkillBodyLines;
+  static const int maxMemoryConsolidateChars =
+      SkillMutationValidator.maxMemoryConsolidateChars;
+  static const int maxJournalEntryChars =
+      SkillMutationValidator.maxJournalEntryChars;
+  static const int maxResourceFileBytes =
+      SkillMutationValidator.maxResourceFileBytes;
+  static const Set<String> allowedResourcePrefixes =
+      SkillMutationValidator.allowedResourcePrefixes;
 
   final String workspaceRoot;
   final String personaId;
   final Set<CapRight> _personaAllowedCapabilitiesCeiling;
   final bool allowMemoryConsolidate;
   final DateTime Function() _clock;
+  late final SkillMemoryOps _memoryOps;
 
   final List<SkillMutationRecord> _mutations = <SkillMutationRecord>[];
   String? _noopReason;
@@ -120,10 +134,14 @@ class SkillMutationDriver {
   // 1. sys_skill_noop
   // ---------------------------------------------------------------------------
 
+  @override
   Future<SyscallResult<Map<String, dynamic>>> skillNoop({
     required String reason,
   }) async {
-    final nulErr = _checkUtf8AndNoNul(reason, fieldName: 'reason');
+    final nulErr = SkillMutationValidator.checkUtf8AndNoNul(
+      reason,
+      fieldName: 'reason',
+    );
     if (nulErr != null) {
       return SyscallResult<Map<String, dynamic>>.failure(nulErr);
     }
@@ -149,6 +167,7 @@ class SkillMutationDriver {
   // 2. sys_skill_create
   // ---------------------------------------------------------------------------
 
+  @override
   Future<SyscallResult<Map<String, dynamic>>> skillCreate({
     required String name,
     required String description,
@@ -157,41 +176,52 @@ class SkillMutationDriver {
     Map<String, String> references = const <String, String>{},
   }) async {
     final trimmedName = name.trim();
-    final nameErr = _validateSkillName(trimmedName);
+    final nameErr = SkillMutationValidator.validateSkillName(trimmedName);
     if (nameErr != null) {
       return SyscallResult<Map<String, dynamic>>.failure(nameErr);
     }
 
-    final descErr = _validateDescription(description);
+    final descErr = SkillMutationValidator.validateDescription(description);
     if (descErr != null) {
       return SyscallResult<Map<String, dynamic>>.failure(descErr);
     }
     final trimmedDesc = description.trim();
 
-    final bodyNulErr = _checkUtf8AndNoNul(bodyMarkdown, fieldName: 'bodyMarkdown');
+    final bodyNulErr = SkillMutationValidator.checkUtf8AndNoNul(
+      bodyMarkdown,
+      fieldName: 'bodyMarkdown',
+    );
     if (bodyNulErr != null) {
       return SyscallResult<Map<String, dynamic>>.failure(bodyNulErr);
     }
-    final cleanBody = SkillFrontmatterCodec.stripLeadingFrontmatter(bodyMarkdown);
-    final bodyLineErr = _validateSkillBodyLines(cleanBody);
+    final cleanBody =
+        SkillFrontmatterCodec.stripLeadingFrontmatter(bodyMarkdown);
+    final bodyLineErr =
+        SkillMutationValidator.validateSkillBodyLines(cleanBody);
     if (bodyLineErr != null) {
       return SyscallResult<Map<String, dynamic>>.failure(bodyLineErr);
     }
 
-    final capsRes = _validateAndParseCapabilities(requiredCapabilities);
+    final capsRes = SkillMutationValidator.validateAndParseCapabilities(
+      requiredCapabilities,
+      ceiling: _personaAllowedCapabilitiesCeiling,
+      personaId: personaId,
+    );
     if (!capsRes.ok) {
       return SyscallResult<Map<String, dynamic>>.failure(capsRes.error!);
     }
 
-    final refErr = _validateResourceMap(references);
+    final refErr = SkillMutationValidator.validateResourceMap(references);
     if (refErr != null) {
       return SyscallResult<Map<String, dynamic>>.failure(refErr);
     }
 
     // Duplicate & similarity guard across personal + shared skills ([D-810] §3.3(4)).
-    final similarErr = _checkSimilarityGuard(
+    final similarErr = SkillSimilarityGuard.checkSimilarityGuard(
       newName: trimmedName,
       newDescription: trimmedDesc,
+      personaSkillsHostDir: personaSkillsHostDir,
+      sharedSkillsHostDir: sharedSkillsHostDir,
     );
     if (similarErr != null) {
       return SyscallResult<Map<String, dynamic>>.failure(similarErr);
@@ -215,16 +245,26 @@ class SkillMutationDriver {
 
     final skillDir = p.join(personaSkillsHostDir, trimmedName);
     final skillFile = p.join(skillDir, 'SKILL.md');
-    await _writeFileAtomic(skillFile, encoded);
+    final writeRes = await CasFileEditor.atomicWriteString(skillFile, encoded);
+    if (!writeRes.ok) {
+      return SyscallResult<Map<String, dynamic>>.failure(writeRes.error!);
+    }
 
     for (final entry in references.entries) {
       final relPosix = entry.key.trim();
       final resPath = p.joinAll(<String>[skillDir, ...relPosix.split('/')]);
-      await _writeFileAtomic(resPath, entry.value);
+      final resWrite = await CasFileEditor.atomicWriteString(
+        resPath,
+        entry.value,
+      );
+      if (!resWrite.ok) {
+        return SyscallResult<Map<String, dynamic>>.failure(resWrite.error!);
+      }
     }
 
-    final fileSha = sha256.convert(utf8.encode(encoded)).toString();
-    final virtualPath = '${VfsNamespace.skillsVirtualRoot}/$trimmedName/SKILL.md';
+    final fileSha = writeRes.value!;
+    final virtualPath =
+        '${VfsNamespace.skillsVirtualRoot}/$trimmedName/SKILL.md';
     _mutations.add(
       SkillMutationRecord(
         action: 'create',
@@ -247,9 +287,10 @@ class SkillMutationDriver {
   }
 
   // ---------------------------------------------------------------------------
-  // 3. sys_skill_patch
+  // 3. sys_skill_patch (reuses CasFileEditor [D-1308])
   // ---------------------------------------------------------------------------
 
+  @override
   Future<SyscallResult<Map<String, dynamic>>> skillPatch({
     required String name,
     required String summaryOfLearning,
@@ -260,7 +301,7 @@ class SkillMutationDriver {
     Map<String, String> referenceFiles = const <String, String>{},
   }) async {
     final trimmedName = name.trim();
-    final nameErr = _validateSkillName(trimmedName);
+    final nameErr = SkillMutationValidator.validateSkillName(trimmedName);
     if (nameErr != null) {
       return SyscallResult<Map<String, dynamic>>.failure(nameErr);
     }
@@ -270,7 +311,10 @@ class SkillMutationDriver {
       MapEntry<String, String>('oldBlock', oldBlock),
       MapEntry<String, String>('newBlock', newBlock),
     ]) {
-      final err = _checkUtf8AndNoNul(pair.value, fieldName: pair.key);
+      final err = SkillMutationValidator.checkUtf8AndNoNul(
+        pair.value,
+        fieldName: pair.key,
+      );
       if (err != null) {
         return SyscallResult<Map<String, dynamic>>.failure(err);
       }
@@ -298,13 +342,14 @@ class SkillMutationDriver {
     }
 
     if (updatedDescription != null) {
-      final descErr = _validateDescription(updatedDescription);
+      final descErr =
+          SkillMutationValidator.validateDescription(updatedDescription);
       if (descErr != null) {
         return SyscallResult<Map<String, dynamic>>.failure(descErr);
       }
     }
 
-    final refErr = _validateResourceMap(referenceFiles);
+    final refErr = SkillMutationValidator.validateResourceMap(referenceFiles);
     if (refErr != null) {
       return SyscallResult<Map<String, dynamic>>.failure(refErr);
     }
@@ -312,7 +357,8 @@ class SkillMutationDriver {
     final skillDir = p.join(personaSkillsHostDir, trimmedName);
     final skillFile = File(p.join(skillDir, 'SKILL.md'));
     if (!skillFile.existsSync()) {
-      final sharedFile = File(p.join(sharedSkillsHostDir, trimmedName, 'SKILL.md'));
+      final sharedFile =
+          File(p.join(sharedSkillsHostDir, trimmedName, 'SKILL.md'));
       if (sharedFile.existsSync()) {
         return SyscallResult<Map<String, dynamic>>.failure(
           SyscallError(
@@ -348,56 +394,53 @@ class SkillMutationDriver {
       );
     }
     final existing = parsed.document!;
-    final normalizedOld = oldBlock.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
     final strippedNew = SkillFrontmatterCodec.stripLeadingFrontmatter(newBlock);
 
-    final matchCount = _countOccurrences(existing.bodyMarkdown, normalizedOld);
-    if (matchCount == 0) {
-      return SyscallResult<Map<String, dynamic>>.failure(
-        SyscallError(
-          code: SyscallErrorCode.enoent,
-          reason: 'PATCH_BLOCK_NOT_FOUND',
-          message:
-              'oldBlock was not found in personal skill "$trimmedName".',
-          recoverable: true,
-          hint: 'Read the latest skill body before patching.',
-        ),
-      );
-    }
-    if (matchCount > 1) {
-      return SyscallResult<Map<String, dynamic>>.failure(
-        SyscallError(
-          code: SyscallErrorCode.econflict,
-          reason: 'PATCH_BLOCK_AMBIGUOUS',
-          message:
-              'oldBlock matched $matchCount locations in "$trimmedName"; provide a more specific block.',
-          recoverable: true,
-        ),
-      );
+    // Delegate unique block replacement & EOL handling to shared CasFileEditor ([D-1308]).
+    final replaceRes = CasFileEditor.replaceUniqueBlock(
+      text: existing.bodyMarkdown,
+      oldBlock: oldBlock,
+      newBlock: strippedNew,
+      targetLabel: trimmedName,
+      normalizeEolFallback: true,
+      notFoundCode: SyscallErrorCode.enoent,
+      notFoundReason: 'PATCH_BLOCK_NOT_FOUND',
+      notFoundMessage:
+          'oldBlock was not found in personal skill "$trimmedName".',
+      notFoundHint: 'Read the latest skill body before patching.',
+      ambiguousReason: 'PATCH_BLOCK_AMBIGUOUS',
+      ambiguousHint: 'Provide a more specific block in oldBlock.',
+    );
+    if (!replaceRes.ok) {
+      return SyscallResult<Map<String, dynamic>>.failure(replaceRes.error!);
     }
 
     final updatedBody = SkillFrontmatterCodec.stripLeadingFrontmatter(
-      existing.bodyMarkdown.replaceFirst(normalizedOld, strippedNew),
+      replaceRes.value!.updatedText,
     );
-    final bodyLineErr = _validateSkillBodyLines(updatedBody);
+    final bodyLineErr =
+        SkillMutationValidator.validateSkillBodyLines(updatedBody);
     if (bodyLineErr != null) {
       return SyscallResult<Map<String, dynamic>>.failure(bodyLineErr);
     }
 
-    final existingDesc = (existing.metadata['description'] as String?)?.trim() ?? '';
+    final existingDesc =
+        (existing.metadata['description'] as String?)?.trim() ?? '';
     final effectiveDesc = (updatedDescription ?? existingDesc).trim();
     if (effectiveDesc.isEmpty) {
       return const SyscallResult<Map<String, dynamic>>.failure(
         SyscallError(
           code: SyscallErrorCode.einval,
           reason: 'INVALID_SKILL_DESCRIPTION',
-          message: 'Skill description must be 1..200 characters without newlines.',
+          message:
+              'Skill description must be 1..200 characters without newlines.',
           recoverable: true,
         ),
       );
     }
 
-    final existingCaps = _extractExistingCapabilities(existing.metadata);
+    final existingCaps =
+        SkillMutationValidator.extractExistingCapabilities(existing.metadata);
     final nextVersion = existing.version + 1;
     final nextMaturity =
         resetToTentative ? SkillMaturity.tentative : existing.maturity;
@@ -414,15 +457,26 @@ class SkillMutationDriver {
       stats: nextStats,
     );
 
-    await _writeFileAtomic(skillFile.path, encoded);
+    final writeRes =
+        await CasFileEditor.atomicWriteString(skillFile.path, encoded);
+    if (!writeRes.ok) {
+      return SyscallResult<Map<String, dynamic>>.failure(writeRes.error!);
+    }
     for (final entry in referenceFiles.entries) {
       final relPosix = entry.key.trim();
       final resPath = p.joinAll(<String>[skillDir, ...relPosix.split('/')]);
-      await _writeFileAtomic(resPath, entry.value);
+      final resWrite = await CasFileEditor.atomicWriteString(
+        resPath,
+        entry.value,
+      );
+      if (!resWrite.ok) {
+        return SyscallResult<Map<String, dynamic>>.failure(resWrite.error!);
+      }
     }
 
-    final fileSha = sha256.convert(utf8.encode(encoded)).toString();
-    final virtualPath = '${VfsNamespace.skillsVirtualRoot}/$trimmedName/SKILL.md';
+    final fileSha = writeRes.value!;
+    final virtualPath =
+        '${VfsNamespace.skillsVirtualRoot}/$trimmedName/SKILL.md';
     _mutations.add(
       SkillMutationRecord(
         action: 'patch',
@@ -448,6 +502,7 @@ class SkillMutationDriver {
   // 4. sys_skill_consolidate
   // ---------------------------------------------------------------------------
 
+  @override
   Future<SyscallResult<Map<String, dynamic>>> skillConsolidate({
     required List<String> sourceSkillNames,
     required String targetName,
@@ -459,7 +514,7 @@ class SkillMutationDriver {
     final seenLowerSources = <String>{};
     for (final raw in sourceSkillNames) {
       final trimmed = raw.trim();
-      final err = _validateSkillName(trimmed);
+      final err = SkillMutationValidator.validateSkillName(trimmed);
       if (err != null) {
         return SyscallResult<Map<String, dynamic>>.failure(err);
       }
@@ -480,29 +535,37 @@ class SkillMutationDriver {
     }
 
     final trimmedTarget = targetName.trim();
-    final targetErr = _validateSkillName(trimmedTarget);
+    final targetErr = SkillMutationValidator.validateSkillName(trimmedTarget);
     if (targetErr != null) {
       return SyscallResult<Map<String, dynamic>>.failure(targetErr);
     }
 
-    final descErr = _validateDescription(updatedDescription);
+    final descErr =
+        SkillMutationValidator.validateDescription(updatedDescription);
     if (descErr != null) {
       return SyscallResult<Map<String, dynamic>>.failure(descErr);
     }
 
-    final bodyNulErr =
-        _checkUtf8AndNoNul(mergedBodyMarkdown, fieldName: 'mergedBodyMarkdown');
+    final bodyNulErr = SkillMutationValidator.checkUtf8AndNoNul(
+      mergedBodyMarkdown,
+      fieldName: 'mergedBodyMarkdown',
+    );
     if (bodyNulErr != null) {
       return SyscallResult<Map<String, dynamic>>.failure(bodyNulErr);
     }
     final cleanBody =
         SkillFrontmatterCodec.stripLeadingFrontmatter(mergedBodyMarkdown);
-    final bodyLineErr = _validateSkillBodyLines(cleanBody);
+    final bodyLineErr =
+        SkillMutationValidator.validateSkillBodyLines(cleanBody);
     if (bodyLineErr != null) {
       return SyscallResult<Map<String, dynamic>>.failure(bodyLineErr);
     }
 
-    final capsRes = _validateAndParseCapabilities(requiredCapabilities);
+    final capsRes = SkillMutationValidator.validateAndParseCapabilities(
+      requiredCapabilities,
+      ceiling: _personaAllowedCapabilitiesCeiling,
+      personaId: personaId,
+    );
     if (!capsRes.ok) {
       return SyscallResult<Map<String, dynamic>>.failure(capsRes.error!);
     }
@@ -522,7 +585,8 @@ class SkillMutationDriver {
         );
       }
       if (src.toLowerCase() == trimmedTarget.toLowerCase()) {
-        final parsed = SkillFrontmatterCodec.parse(await srcFile.readAsString());
+        final parsed =
+            SkillFrontmatterCodec.parse(await srcFile.readAsString());
         if (parsed.ok) {
           existingTargetDoc = parsed.document;
         }
@@ -566,7 +630,11 @@ class SkillMutationDriver {
 
     final targetSkillFile =
         p.join(personaSkillsHostDir, trimmedTarget, 'SKILL.md');
-    await _writeFileAtomic(targetSkillFile, encoded);
+    final writeRes =
+        await CasFileEditor.atomicWriteString(targetSkillFile, encoded);
+    if (!writeRes.ok) {
+      return SyscallResult<Map<String, dynamic>>.failure(writeRes.error!);
+    }
 
     final removedSources = <String>[];
     for (final src in normalizedSources) {
@@ -580,7 +648,7 @@ class SkillMutationDriver {
       }
     }
 
-    final fileSha = sha256.convert(utf8.encode(encoded)).toString();
+    final fileSha = writeRes.value!;
     final virtualPath =
         '${VfsNamespace.skillsVirtualRoot}/$trimmedTarget/SKILL.md';
     _mutations.add(
@@ -608,16 +676,20 @@ class SkillMutationDriver {
   // 5. sys_skill_propose_shared
   // ---------------------------------------------------------------------------
 
+  @override
   Future<SyscallResult<Map<String, dynamic>>> skillProposeShared({
     required String name,
     required String reason,
   }) async {
     final trimmedName = name.trim();
-    final nameErr = _validateSkillName(trimmedName);
+    final nameErr = SkillMutationValidator.validateSkillName(trimmedName);
     if (nameErr != null) {
       return SyscallResult<Map<String, dynamic>>.failure(nameErr);
     }
-    final reasonErr = _checkUtf8AndNoNul(reason, fieldName: 'reason');
+    final reasonErr = SkillMutationValidator.checkUtf8AndNoNul(
+      reason,
+      fieldName: 'reason',
+    );
     if (reasonErr != null) {
       return SyscallResult<Map<String, dynamic>>.failure(reasonErr);
     }
@@ -632,7 +704,8 @@ class SkillMutationDriver {
       );
     }
 
-    final skillFile = File(p.join(personaSkillsHostDir, trimmedName, 'SKILL.md'));
+    final skillFile =
+        File(p.join(personaSkillsHostDir, trimmedName, 'SKILL.md'));
     if (!skillFile.existsSync()) {
       return SyscallResult<Map<String, dynamic>>.failure(
         SyscallError(
@@ -694,10 +767,13 @@ class SkillMutationDriver {
         'SKILL.md',
       ),
     };
-    await _writeFileAtomic(
+    final writeRes = await CasFileEditor.atomicWriteString(
       proposalHostPath,
       const JsonEncoder.withIndent('  ').convert(proposalPayload),
     );
+    if (!writeRes.ok) {
+      return SyscallResult<Map<String, dynamic>>.failure(writeRes.error!);
+    }
 
     final proposalVirtualPath = '/workspace/board/proposals/$proposalFileName';
     _mutations.add(
@@ -721,142 +797,49 @@ class SkillMutationDriver {
   }
 
   // ---------------------------------------------------------------------------
-  // 6. sys_memory_journal_append
+  // 6. sys_memory_journal_append & 7. sys_memory_consolidate (delegated to SkillMemoryOps)
   // ---------------------------------------------------------------------------
 
+  @override
   Future<SyscallResult<Map<String, dynamic>>> memoryJournalAppend({
     required String entryMarkdown,
     List<String> tags = const <String>[],
   }) async {
-    final nulErr =
-        _checkUtf8AndNoNul(entryMarkdown, fieldName: 'entryMarkdown');
-    if (nulErr != null) {
-      return SyscallResult<Map<String, dynamic>>.failure(nulErr);
+    final res = await _memoryOps.memoryJournalAppend(
+      entryMarkdown: entryMarkdown,
+      tags: tags,
+    );
+    if (!res.ok) {
+      return SyscallResult<Map<String, dynamic>>.failure(res.error!);
     }
-    final trimmed = entryMarkdown.trim();
-    if (trimmed.isEmpty || trimmed.length > maxJournalEntryChars) {
-      return SyscallResult<Map<String, dynamic>>.failure(
-        SyscallError(
-          code: SyscallErrorCode.einval,
-          reason: 'INVALID_JOURNAL_ENTRY',
-          message:
-              'entryMarkdown must be 1..$maxJournalEntryChars characters (got ${trimmed.length}).',
-          recoverable: true,
-        ),
-      );
-    }
-
-    final cleanTags = <String>[];
-    for (final tag in tags) {
-      final tagErr = _checkUtf8AndNoNul(tag, fieldName: 'tags');
-      if (tagErr != null) {
-        return SyscallResult<Map<String, dynamic>>.failure(tagErr);
-      }
-      final t = tag.trim();
-      if (t.isNotEmpty) {
-        cleanTags.add(t);
-      }
-    }
-
-    final now = _clock().toUtc();
-    final dateStr =
-        '${now.year.toString().padLeft(4, '0')}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
-    final journalFile = File(p.join(personaHostDir, 'journal', '$dateStr.md'));
-    final existing =
-        journalFile.existsSync() ? await journalFile.readAsString() : '';
-
-    final header = StringBuffer()..write('## ${now.toIso8601String()}');
-    if (cleanTags.isNotEmpty) {
-      header.write(' [${cleanTags.join(', ')}]');
-    }
-    final entryBlock = '${header.toString()}\n\n$trimmed\n';
-    final nextContent = existing.trimRight().isEmpty
-        ? entryBlock
-        : '${existing.trimRight()}\n\n$entryBlock';
-    await _writeFileAtomic(journalFile.path, nextContent);
-
-    final relVirtual = personaRelativeDir.isEmpty
-        ? '/workspace/journal/$dateStr.md'
-        : '/workspace/$personaRelativeDir/journal/$dateStr.md';
     _mutations.add(
       SkillMutationRecord(
         action: 'journal_append',
-        target: '$dateStr.md',
-        virtualPath: relVirtual,
+        target: res.value!.dateFile,
+        virtualPath: res.value!.virtualPath,
       ),
     );
-
-    return SyscallResult<Map<String, dynamic>>.success(<String, dynamic>{
-      'status': 'appended',
-      'date': dateStr,
-      'virtualPath': relVirtual,
-      'tags': cleanTags,
-    });
+    return SyscallResult<Map<String, dynamic>>.success(res.value!.payload);
   }
 
-  // ---------------------------------------------------------------------------
-  // 7. sys_memory_consolidate
-  // ---------------------------------------------------------------------------
-
+  @override
   Future<SyscallResult<Map<String, dynamic>>> memoryConsolidate({
     required String updatedMemoryMarkdown,
   }) async {
-    if (!allowMemoryConsolidate) {
-      return const SyscallResult<Map<String, dynamic>>.failure(
-        SyscallError(
-          code: SyscallErrorCode.eperm,
-          reason: 'CONSOLIDATE_REQUIRES_SLEEP_JOB',
-          message:
-              'sys_memory_consolidate is only permitted during sleep/memory_consolidate jobs.',
-          recoverable: false,
-        ),
-      );
-    }
-
-    final nulErr = _checkUtf8AndNoNul(
-      updatedMemoryMarkdown,
-      fieldName: 'updatedMemoryMarkdown',
+    final res = await _memoryOps.memoryConsolidate(
+      updatedMemoryMarkdown: updatedMemoryMarkdown,
     );
-    if (nulErr != null) {
-      return SyscallResult<Map<String, dynamic>>.failure(nulErr);
+    if (!res.ok) {
+      return SyscallResult<Map<String, dynamic>>.failure(res.error!);
     }
-
-    final stripped =
-        SkillFrontmatterCodec.stripLeadingFrontmatter(updatedMemoryMarkdown)
-            .trim();
-    if (stripped.isEmpty || stripped.length > maxMemoryConsolidateChars) {
-      return SyscallResult<Map<String, dynamic>>.failure(
-        SyscallError(
-          code: SyscallErrorCode.einval,
-          reason: 'MEMORY_CONSOLIDATION_TOO_LARGE',
-          message:
-              'updatedMemoryMarkdown must be 1..$maxMemoryConsolidateChars characters after stripping frontmatter (got ${stripped.length}).',
-          recoverable: true,
-          hint:
-              'Distill older entries so MEMORY.md fits within $maxMemoryConsolidateChars characters.',
-        ),
-      );
-    }
-
-    final memoryFile = File(p.join(personaHostDir, 'MEMORY.md'));
-    await _writeFileAtomic(memoryFile.path, '$stripped\n');
-
-    final relVirtual = personaRelativeDir.isEmpty
-        ? '/workspace/MEMORY.md'
-        : '/workspace/$personaRelativeDir/MEMORY.md';
     _mutations.add(
       SkillMutationRecord(
         action: 'memory_consolidate',
         target: 'MEMORY.md',
-        virtualPath: relVirtual,
+        virtualPath: res.value!.virtualPath,
       ),
     );
-
-    return SyscallResult<Map<String, dynamic>>.success(<String, dynamic>{
-      'status': 'consolidated',
-      'virtualPath': relVirtual,
-      'charLength': stripped.length,
-    });
+    return SyscallResult<Map<String, dynamic>>.success(res.value!.payload);
   }
 
   // ---------------------------------------------------------------------------
@@ -871,809 +854,27 @@ class SkillMutationDriver {
   }
 
   /// Builds [SyscallDefinition]s for all 7 skill/memory mutation syscalls ([D-810]).
-  List<SyscallDefinition> buildSyscallDefinitions() {
-    return <SyscallDefinition>[
-      SyscallDefinition(
-        name: 'sys_skill_noop',
-        requiredRight: CapRight.skillGrow,
-        kind: 'other',
-        applyIoCap: false,
-        evaluatePolicy: (_, _) async => RingDecision.allow,
-        handler: (exec) {
-          final reason = exec.args['reason'];
-          if (reason is! String) {
-            return Future<SyscallResult<Map<String, dynamic>>>.value(
-              const SyscallResult<Map<String, dynamic>>.failure(
-                SyscallError(
-                  code: SyscallErrorCode.einval,
-                  reason: 'INVALID_ARGS',
-                  message: 'Argument "reason" must be a string.',
-                  recoverable: true,
-                ),
-              ),
-            );
-          }
-          return skillNoop(reason: reason);
-        },
-      ),
-      SyscallDefinition(
-        name: 'sys_skill_create',
-        requiredRight: CapRight.skillGrow,
-        kind: 'edit',
-        applyIoCap: false,
-        evaluatePolicy: (_, _) async => RingDecision.allow,
-        handler: (exec) {
-          final name = exec.args['name'];
-          final description = exec.args['description'];
-          final bodyMarkdown = exec.args['bodyMarkdown'];
-          if (name is! String ||
-              description is! String ||
-              bodyMarkdown is! String) {
-            return Future<SyscallResult<Map<String, dynamic>>>.value(
-              const SyscallResult<Map<String, dynamic>>.failure(
-                SyscallError(
-                  code: SyscallErrorCode.einval,
-                  reason: 'INVALID_ARGS',
-                  message:
-                      'Arguments "name", "description", and "bodyMarkdown" must be strings.',
-                  recoverable: true,
-                ),
-              ),
-            );
-          }
-          final rawCaps = exec.args['requiredCapabilities'];
-          final caps = rawCaps is List
-              ? rawCaps.whereType<String>().toList(growable: false)
-              : const <String>[];
-          final rawRefs = exec.args['references'];
-          final refs = _coerceStringMap(rawRefs);
-          if (rawRefs != null && refs == null) {
-            return Future<SyscallResult<Map<String, dynamic>>>.value(
-              const SyscallResult<Map<String, dynamic>>.failure(
-                SyscallError(
-                  code: SyscallErrorCode.einval,
-                  reason: 'INVALID_ARGS',
-                  message:
-                      'Argument "references" must be a map of relative path -> UTF-8 string.',
-                  recoverable: true,
-                ),
-              ),
-            );
-          }
-          return skillCreate(
-            name: name,
-            description: description,
-            bodyMarkdown: bodyMarkdown,
-            requiredCapabilities: caps,
-            references: refs ?? const <String, String>{},
-          );
-        },
-      ),
-      SyscallDefinition(
-        name: 'sys_skill_patch',
-        requiredRight: CapRight.skillGrow,
-        kind: 'edit',
-        applyIoCap: false,
-        evaluatePolicy: (_, _) async => RingDecision.allow,
-        handler: (exec) {
-          final name = exec.args['name'];
-          final summary = exec.args['summaryOfLearning'];
-          final oldBlock = exec.args['oldBlock'];
-          final newBlock = exec.args['newBlock'];
-          if (name is! String ||
-              summary is! String ||
-              oldBlock is! String ||
-              newBlock is! String) {
-            return Future<SyscallResult<Map<String, dynamic>>>.value(
-              const SyscallResult<Map<String, dynamic>>.failure(
-                SyscallError(
-                  code: SyscallErrorCode.einval,
-                  reason: 'INVALID_ARGS',
-                  message:
-                      'Arguments "name", "summaryOfLearning", "oldBlock", and "newBlock" must be strings.',
-                  recoverable: true,
-                ),
-              ),
-            );
-          }
-          final updatedDescription = exec.args['updatedDescription'];
-          if (updatedDescription != null && updatedDescription is! String) {
-            return Future<SyscallResult<Map<String, dynamic>>>.value(
-              const SyscallResult<Map<String, dynamic>>.failure(
-                SyscallError(
-                  code: SyscallErrorCode.einval,
-                  reason: 'INVALID_ARGS',
-                  message: 'Argument "updatedDescription" must be a string.',
-                  recoverable: true,
-                ),
-              ),
-            );
-          }
-          final rawRefs = exec.args['referenceFiles'];
-          final refs = _coerceStringMap(rawRefs);
-          if (rawRefs != null && refs == null) {
-            return Future<SyscallResult<Map<String, dynamic>>>.value(
-              const SyscallResult<Map<String, dynamic>>.failure(
-                SyscallError(
-                  code: SyscallErrorCode.einval,
-                  reason: 'INVALID_ARGS',
-                  message:
-                      'Argument "referenceFiles" must be a map of relative path -> UTF-8 string.',
-                  recoverable: true,
-                ),
-              ),
-            );
-          }
-          return skillPatch(
-            name: name,
-            summaryOfLearning: summary,
-            updatedDescription: updatedDescription as String?,
-            oldBlock: oldBlock,
-            newBlock: newBlock,
-            resetToTentative: (exec.args['resetToTentative'] as bool?) ?? false,
-            referenceFiles: refs ?? const <String, String>{},
-          );
-        },
-      ),
-      SyscallDefinition(
-        name: 'sys_skill_consolidate',
-        requiredRight: CapRight.skillGrow,
-        kind: 'edit',
-        applyIoCap: false,
-        evaluatePolicy: (_, _) async => RingDecision.allow,
-        handler: (exec) {
-          final rawSources = exec.args['sourceSkillNames'];
-          final targetName = exec.args['targetName'];
-          final updatedDescription = exec.args['updatedDescription'];
-          final mergedBodyMarkdown = exec.args['mergedBodyMarkdown'];
-          if (rawSources is! List ||
-              targetName is! String ||
-              updatedDescription is! String ||
-              mergedBodyMarkdown is! String) {
-            return Future<SyscallResult<Map<String, dynamic>>>.value(
-              const SyscallResult<Map<String, dynamic>>.failure(
-                SyscallError(
-                  code: SyscallErrorCode.einval,
-                  reason: 'INVALID_ARGS',
-                  message:
-                      'Invalid arguments for sys_skill_consolidate.',
-                  recoverable: true,
-                ),
-              ),
-            );
-          }
-          final sources =
-              rawSources.whereType<String>().toList(growable: false);
-          final rawCaps = exec.args['requiredCapabilities'];
-          final caps = rawCaps is List
-              ? rawCaps.whereType<String>().toList(growable: false)
-              : const <String>[];
-          return skillConsolidate(
-            sourceSkillNames: sources,
-            targetName: targetName,
-            updatedDescription: updatedDescription,
-            mergedBodyMarkdown: mergedBodyMarkdown,
-            requiredCapabilities: caps,
-          );
-        },
-      ),
-      SyscallDefinition(
-        name: 'sys_skill_propose_shared',
-        requiredRight: CapRight.skillGrow,
-        kind: 'edit',
-        applyIoCap: false,
-        evaluatePolicy: (_, _) async => RingDecision.allow,
-        handler: (exec) {
-          final name = exec.args['name'];
-          final reason = exec.args['reason'];
-          if (name is! String || reason is! String) {
-            return Future<SyscallResult<Map<String, dynamic>>>.value(
-              const SyscallResult<Map<String, dynamic>>.failure(
-                SyscallError(
-                  code: SyscallErrorCode.einval,
-                  reason: 'INVALID_ARGS',
-                  message: 'Arguments "name" and "reason" must be strings.',
-                  recoverable: true,
-                ),
-              ),
-            );
-          }
-          return skillProposeShared(name: name, reason: reason);
-        },
-      ),
-      SyscallDefinition(
-        name: 'sys_memory_journal_append',
-        requiredRight: CapRight.skillGrow,
-        kind: 'edit',
-        applyIoCap: false,
-        evaluatePolicy: (_, _) async => RingDecision.allow,
-        handler: (exec) {
-          final entryMarkdown = exec.args['entryMarkdown'];
-          if (entryMarkdown is! String) {
-            return Future<SyscallResult<Map<String, dynamic>>>.value(
-              const SyscallResult<Map<String, dynamic>>.failure(
-                SyscallError(
-                  code: SyscallErrorCode.einval,
-                  reason: 'INVALID_ARGS',
-                  message: 'Argument "entryMarkdown" must be a string.',
-                  recoverable: true,
-                ),
-              ),
-            );
-          }
-          final rawTags = exec.args['tags'];
-          final tags = rawTags is List
-              ? rawTags.whereType<String>().toList(growable: false)
-              : const <String>[];
-          return memoryJournalAppend(
-            entryMarkdown: entryMarkdown,
-            tags: tags,
-          );
-        },
-      ),
-      SyscallDefinition(
-        name: 'sys_memory_consolidate',
-        requiredRight: CapRight.skillGrow,
-        kind: 'edit',
-        applyIoCap: false,
-        evaluatePolicy: (_, _) async => RingDecision.allow,
-        handler: (exec) {
-          final updated = exec.args['updatedMemoryMarkdown'];
-          if (updated is! String) {
-            return Future<SyscallResult<Map<String, dynamic>>>.value(
-              const SyscallResult<Map<String, dynamic>>.failure(
-                SyscallError(
-                  code: SyscallErrorCode.einval,
-                  reason: 'INVALID_ARGS',
-                  message:
-                      'Argument "updatedMemoryMarkdown" must be a string.',
-                  recoverable: true,
-                ),
-              ),
-            );
-          }
-          return memoryConsolidate(updatedMemoryMarkdown: updated);
-        },
-      ),
-    ];
-  }
+  List<SyscallDefinition> buildSyscallDefinitions() =>
+      SkillMutationSyscalls.buildSyscallDefinitions(this);
 
   /// Canonical tool schemas for retrospective/sleep sessions ([D-810]).
   static List<SyscallToolSchema> toolSchemas({
     bool includeMemoryConsolidate = false,
-  }) {
-    final schemas = <SyscallToolSchema>[
-      SyscallToolSchema(
-        name: 'sys_skill_noop',
-        description:
-            'Explicitly finish retrospective without modifying any skill or memory.',
-        parametersJsonSchema: const <String, dynamic>{
-          'type': 'object',
-          'properties': <String, dynamic>{
-            'reason': <String, dynamic>{'type': 'string'},
-          },
-          'required': <String>['reason'],
-        },
-      ),
-      SyscallToolSchema(
-        name: 'sys_skill_create',
-        description:
-            'Create a new personal tentative skill under skills/<name>/SKILL.md (description <= 200 chars, body <= 300 lines).',
-        parametersJsonSchema: const <String, dynamic>{
-          'type': 'object',
-          'properties': <String, dynamic>{
-            'name': <String, dynamic>{'type': 'string'},
-            'description': <String, dynamic>{'type': 'string'},
-            'bodyMarkdown': <String, dynamic>{'type': 'string'},
-            'requiredCapabilities': <String, dynamic>{
-              'type': 'array',
-              'items': <String, dynamic>{'type': 'string'},
-            },
-            'references': <String, dynamic>{
-              'type': 'object',
-              'additionalProperties': <String, dynamic>{'type': 'string'},
-            },
-          },
-          'required': <String>['name', 'description', 'bodyMarkdown'],
-        },
-      ),
-      SyscallToolSchema(
-        name: 'sys_skill_patch',
-        description:
-            'Patch an existing personal skill using unique oldBlock -> newBlock replacement.',
-        parametersJsonSchema: const <String, dynamic>{
-          'type': 'object',
-          'properties': <String, dynamic>{
-            'name': <String, dynamic>{'type': 'string'},
-            'summaryOfLearning': <String, dynamic>{'type': 'string'},
-            'updatedDescription': <String, dynamic>{'type': 'string'},
-            'oldBlock': <String, dynamic>{'type': 'string'},
-            'newBlock': <String, dynamic>{'type': 'string'},
-            'resetToTentative': <String, dynamic>{'type': 'boolean'},
-            'referenceFiles': <String, dynamic>{
-              'type': 'object',
-              'additionalProperties': <String, dynamic>{'type': 'string'},
-            },
-          },
-          'required': <String>[
-            'name',
-            'summaryOfLearning',
-            'oldBlock',
-            'newBlock',
-          ],
-        },
-      ),
-      SyscallToolSchema(
-        name: 'sys_skill_consolidate',
-        description:
-            'Merge 2 or more personal skills into a single consolidated skill and remove obsolete source directories.',
-        parametersJsonSchema: const <String, dynamic>{
-          'type': 'object',
-          'properties': <String, dynamic>{
-            'sourceSkillNames': <String, dynamic>{
-              'type': 'array',
-              'items': <String, dynamic>{'type': 'string'},
-            },
-            'targetName': <String, dynamic>{'type': 'string'},
-            'updatedDescription': <String, dynamic>{'type': 'string'},
-            'mergedBodyMarkdown': <String, dynamic>{'type': 'string'},
-            'requiredCapabilities': <String, dynamic>{
-              'type': 'array',
-              'items': <String, dynamic>{'type': 'string'},
-            },
-          },
-          'required': <String>[
-            'sourceSkillNames',
-            'targetName',
-            'updatedDescription',
-            'mergedBodyMarkdown',
-          ],
-        },
-      ),
-      SyscallToolSchema(
-        name: 'sys_skill_propose_shared',
-        description:
-            'Create a promotion proposal record for a verified/core personal skill to be reviewed for shared/skills.',
-        parametersJsonSchema: const <String, dynamic>{
-          'type': 'object',
-          'properties': <String, dynamic>{
-            'name': <String, dynamic>{'type': 'string'},
-            'reason': <String, dynamic>{'type': 'string'},
-          },
-          'required': <String>['name', 'reason'],
-        },
-      ),
-      SyscallToolSchema(
-        name: 'sys_memory_journal_append',
-        description:
-            'Append a timestamped learning entry to the persona daily journal (journal/YYYY-MM-DD.md).',
-        parametersJsonSchema: const <String, dynamic>{
-          'type': 'object',
-          'properties': <String, dynamic>{
-            'entryMarkdown': <String, dynamic>{'type': 'string'},
-            'tags': <String, dynamic>{
-              'type': 'array',
-              'items': <String, dynamic>{'type': 'string'},
-            },
-          },
-          'required': <String>['entryMarkdown'],
-        },
-      ),
-    ];
-
-    if (includeMemoryConsolidate) {
-      schemas.add(
-        SyscallToolSchema(
-          name: 'sys_memory_consolidate',
-          description:
-              'Distill and atomically replace MEMORY.md within 12,000 characters (sleep/consolidation jobs only).',
-          parametersJsonSchema: const <String, dynamic>{
-            'type': 'object',
-            'properties': <String, dynamic>{
-              'updatedMemoryMarkdown': <String, dynamic>{'type': 'string'},
-            },
-            'required': <String>['updatedMemoryMarkdown'],
-          },
-        ),
+  }) =>
+      SkillMutationSyscalls.toolSchemas(
+        includeMemoryConsolidate: includeMemoryConsolidate,
       );
-    }
-    return List<SyscallToolSchema>.unmodifiable(schemas);
-  }
 
   // ---------------------------------------------------------------------------
-  // Kernel Validator helpers ([D-810] §3.3)
+  // Forwarded deterministic tokenizers & Jaccard similarity ([D-810])
   // ---------------------------------------------------------------------------
 
-  SyscallError? _validateSkillName(String name) {
-    final nulErr = _checkUtf8AndNoNul(name, fieldName: 'name');
-    if (nulErr != null) {
-      return nulErr;
-    }
-    if (!SkillRegistry.isValidSkillName(name)) {
-      return SyscallError(
-        code: SyscallErrorCode.einval,
-        reason: 'INVALID_SKILL_NAME',
-        message:
-            'Invalid skill name "$name" (must match ${SkillRegistry.skillNamePattern.pattern} without path traversal).',
-        recoverable: true,
-      );
-    }
-    return null;
-  }
+  static Set<String> wordTokens(String input) =>
+      SkillSimilarityGuard.wordTokens(input);
 
-  SyscallError? _validateDescription(String description) {
-    final nulErr = _checkUtf8AndNoNul(description, fieldName: 'description');
-    if (nulErr != null) {
-      return nulErr;
-    }
-    final trimmed = description.trim();
-    if (trimmed.isEmpty ||
-        trimmed.length > maxDescriptionChars ||
-        trimmed.contains('\n') ||
-        trimmed.contains('\r')) {
-      return SyscallError(
-        code: SyscallErrorCode.einval,
-        reason: 'INVALID_SKILL_DESCRIPTION',
-        message:
-            'Skill description must be 1..$maxDescriptionChars characters on a single line without newlines (got ${trimmed.length}).',
-        recoverable: true,
-      );
-    }
-    return null;
-  }
+  static Set<String> mixedTokens(String input) =>
+      SkillSimilarityGuard.mixedTokens(input);
 
-  SyscallError? _validateSkillBodyLines(String cleanBody) {
-    final trimmed = cleanBody.trim();
-    if (trimmed.isEmpty) {
-      return const SyscallError(
-        code: SyscallErrorCode.einval,
-        reason: 'INVALID_SKILL_BODY',
-        message: 'SKILL.md body must not be empty.',
-        recoverable: true,
-      );
-    }
-    final lineCount = const LineSplitter().convert(cleanBody).length;
-    if (lineCount > maxSkillBodyLines) {
-      return SyscallError(
-        code: SyscallErrorCode.einval,
-        reason: 'SKILL_BODY_TOO_LONG',
-        message:
-            'SKILL.md body has $lineCount lines, exceeding the $maxSkillBodyLines-line limit.',
-        recoverable: true,
-        hint:
-            'Move verbose examples or reference tables into references/*.md files and keep SKILL.md within $maxSkillBodyLines lines.',
-      );
-    }
-    return null;
-  }
-
-  SyscallResult<Set<CapRight>> _validateAndParseCapabilities(
-    List<String> rawCaps,
-  ) {
-    final parsedCaps = <CapRight>{};
-    for (final raw in rawCaps) {
-      final nulErr = _checkUtf8AndNoNul(raw, fieldName: 'requiredCapabilities');
-      if (nulErr != null) {
-        return SyscallResult<Set<CapRight>>.failure(nulErr);
-      }
-      final cap = SkillRegistry.parseCapabilityName(raw);
-      if (cap == null) {
-        return SyscallResult<Set<CapRight>>.failure(
-          SyscallError(
-            code: SyscallErrorCode.einval,
-            reason: 'UNKNOWN_CAPABILITY',
-            message: 'Unknown capability "$raw" in requiredCapabilities.',
-            recoverable: true,
-          ),
-        );
-      }
-      if (!_personaAllowedCapabilitiesCeiling.contains(cap)) {
-        return SyscallResult<Set<CapRight>>.failure(
-          SyscallError(
-            code: SyscallErrorCode.eperm,
-            reason: 'SKILL_CAPABILITY_ESCALATION_DENIED',
-            message:
-                'Capability "${cap.name}" exceeds persona "$personaId" CSpace ceiling.',
-            recoverable: true,
-            hint:
-                'Remove "${cap.name}" from requiredCapabilities; skills cannot require rights beyond the persona normal ceiling.',
-          ),
-        );
-      }
-      parsedCaps.add(cap);
-    }
-    return SyscallResult<Set<CapRight>>.success(parsedCaps);
-  }
-
-  SyscallError? _validateResourceMap(Map<String, String> resources) {
-    for (final entry in resources.entries) {
-      final keyErr = _checkUtf8AndNoNul(entry.key, fieldName: 'resourcePath');
-      if (keyErr != null) {
-        return keyErr;
-      }
-      final valErr = _checkUtf8AndNoNul(entry.value, fieldName: entry.key);
-      if (valErr != null) {
-        return valErr;
-      }
-      final relPath = entry.key.trim();
-      if (relPath.isEmpty ||
-          relPath.startsWith('/') ||
-          relPath.contains(r'\') ||
-          relPath.contains('..')) {
-        return SyscallError(
-          code: SyscallErrorCode.einval,
-          reason: 'INVALID_SKILL_RESOURCE_PATH',
-          message:
-              'Invalid skill resource path "$relPath": must be a relative POSIX path under references/, templates/, or scripts/.',
-          recoverable: true,
-        );
-      }
-      final segments = relPath.split('/');
-      if (segments.length < 2 ||
-          !allowedResourcePrefixes.contains(segments.first) ||
-          segments.any((s) => s.isEmpty || s == '.' || s == '..') ||
-          segments.any(_isProtectedSegment)) {
-        return SyscallError(
-          code: SyscallErrorCode.einval,
-          reason: 'INVALID_SKILL_RESOURCE_PATH',
-          message:
-              'Resource path "$relPath" must start with references/, templates/, or scripts/ and contain no protected segments.',
-          recoverable: true,
-        );
-      }
-      final byteLen = utf8.encode(entry.value).length;
-      if (byteLen > maxResourceFileBytes) {
-        return SyscallError(
-          code: SyscallErrorCode.einval,
-          reason: 'INVALID_SKILL_RESOURCE_PATH',
-          message:
-              'Resource "$relPath" is $byteLen bytes, exceeding the $maxResourceFileBytes-byte limit.',
-          recoverable: true,
-        );
-      }
-    }
-    return null;
-  }
-
-  SyscallError? _checkSimilarityGuard({
-    required String newName,
-    required String newDescription,
-  }) {
-    final existingSkills = _scanExistingSkillsForSimilarity();
-    final newLower = newName.toLowerCase();
-    final newNameTokens = wordTokens(newName);
-    final newDescTokens = mixedTokens('$newName $newDescription');
-
-    final matches = <Map<String, dynamic>>[];
-    for (final existing in existingSkills) {
-      final exact = existing.name.toLowerCase() == newLower;
-      final nameSim = jaccard(newNameTokens, wordTokens(existing.name));
-      final descSim = jaccard(
-        newDescTokens,
-        mixedTokens('${existing.name} ${existing.description}'),
-      );
-      if (exact ||
-          nameSim >= 0.60 ||
-          descSim >= 0.55 ||
-          (nameSim >= 0.40 && descSim >= 0.40)) {
-        matches.add(<String, dynamic>{
-          'name': existing.name,
-          'scope': existing.scope,
-          'description': existing.description,
-          'nameSimilarity': double.parse(nameSim.toStringAsFixed(3)),
-          'descriptionSimilarity': double.parse(descSim.toStringAsFixed(3)),
-        });
-      }
-    }
-
-    if (matches.isNotEmpty) {
-      return SyscallError(
-        code: SyscallErrorCode.eexist,
-        reason: 'SIMILAR_SKILL_EXISTS',
-        message:
-            'A skill with the same or highly similar name/description already exists.',
-        recoverable: true,
-        hint:
-            'Use sys_skill_patch on the existing skill instead of creating a duplicate.',
-        details: <String, dynamic>{
-          'similarSkills': matches,
-        },
-      );
-    }
-    return null;
-  }
-
-  List<_ExistingSkillSummary> _scanExistingSkillsForSimilarity() {
-    final result = <_ExistingSkillSummary>[];
-    final roots = <MapEntry<String, String>>[
-      MapEntry<String, String>(personaSkillsHostDir, 'persona'),
-      MapEntry<String, String>(sharedSkillsHostDir, 'shared'),
-    ];
-    for (final root in roots) {
-      final dir = Directory(root.key);
-      if (!dir.existsSync()) {
-        continue;
-      }
-      for (final entity in dir.listSync(followLinks: false)) {
-        if (entity is! Directory) {
-          continue;
-        }
-        final skillMd = File(p.join(entity.path, 'SKILL.md'));
-        if (!skillMd.existsSync()) {
-          continue;
-        }
-        try {
-          final content = skillMd.readAsStringSync();
-          final parsed = SkillFrontmatterCodec.parse(content);
-          if (!parsed.ok) {
-            continue;
-          }
-          final meta = parsed.document!.metadata;
-          final sName =
-              (meta['name'] is String && (meta['name'] as String).trim().isNotEmpty)
-                  ? (meta['name'] as String).trim()
-                  : p.basename(entity.path);
-          final sDesc = (meta['description'] is String)
-              ? (meta['description'] as String).trim()
-              : '';
-          result.add(
-            _ExistingSkillSummary(
-              name: sName,
-              description: sDesc,
-              scope: root.value,
-            ),
-          );
-        } on Object {
-          // Ignore unreadable entries during similarity scan.
-        }
-      }
-    }
-    return result;
-  }
-
-  static Set<CapRight> _extractExistingCapabilities(
-    Map<String, dynamic> metadata,
-  ) {
-    final raw = metadata['required_capabilities'];
-    if (raw is! List) {
-      return const <CapRight>{};
-    }
-    final caps = <CapRight>{};
-    for (final item in raw) {
-      if (item is String) {
-        final cap = SkillRegistry.parseCapabilityName(item);
-        if (cap != null) {
-          caps.add(cap);
-        }
-      }
-    }
-    return caps;
-  }
-
-  static SyscallError? _checkUtf8AndNoNul(
-    String value, {
-    required String fieldName,
-  }) {
-    if (value.contains('\u0000')) {
-      return SyscallError(
-        code: SyscallErrorCode.einval,
-        reason: 'INVALID_UTF8_OR_NUL',
-        message: 'Argument "$fieldName" contains NUL bytes.',
-        recoverable: true,
-      );
-    }
-    return null;
-  }
-
-  static bool _isProtectedSegment(String segment) {
-    final lower = segment.toLowerCase();
-    return lower == '.jj' ||
-        lower == '.git' ||
-        lower == '.agent_os' ||
-        lower == '.env' ||
-        lower.startsWith('.env.');
-  }
-
-  static Map<String, String>? _coerceStringMap(dynamic raw) {
-    if (raw == null) {
-      return const <String, String>{};
-    }
-    if (raw is! Map) {
-      return null;
-    }
-    final out = <String, String>{};
-    for (final entry in raw.entries) {
-      if (entry.key is! String || entry.value is! String) {
-        return null;
-      }
-      out[entry.key as String] = entry.value as String;
-    }
-    return out;
-  }
-
-  static int _countOccurrences(String haystack, String needle) {
-    var count = 0;
-    var index = 0;
-    while (true) {
-      final found = haystack.indexOf(needle, index);
-      if (found < 0) {
-        break;
-      }
-      count += 1;
-      index = found + needle.length;
-    }
-    return count;
-  }
-
-  static Future<void> _writeFileAtomic(String targetPath, String content) =>
-      AtomicFileWriter.writeStringAtomic(targetPath, content);
-
-  // ---------------------------------------------------------------------------
-  // Deterministic tokenizers & Jaccard similarity (English + CJK) ([D-810])
-  // ---------------------------------------------------------------------------
-
-  /// Lowercased ASCII/alphanumeric word tokens of length >= 2 split on `[._\-\s/]+`.
-  static Set<String> wordTokens(String input) {
-    final lower = input.toLowerCase();
-    final parts = lower.split(RegExp(r'[._\-\s/:,;()\[\]{}]+'));
-    final tokens = <String>{};
-    for (final part in parts) {
-      final trimmed = part.trim();
-      if (trimmed.length >= 2) {
-        tokens.add(trimmed);
-      }
-    }
-    return tokens;
-  }
-
-  /// Combines [wordTokens] with CJK/Japanese character bigrams (`codeUnit >= 0x3000`).
-  static Set<String> mixedTokens(String input) {
-    final tokens = wordTokens(input);
-    final cjkRun = StringBuffer();
-    void flushRun() {
-      final run = cjkRun.toString();
-      cjkRun.clear();
-      if (run.length < 2) {
-        return;
-      }
-      for (var i = 0; i < run.length - 1; i++) {
-        tokens.add(run.substring(i, i + 2));
-      }
-    }
-
-    for (final unit in input.codeUnits) {
-      if (unit >= 0x3000) {
-        cjkRun.writeCharCode(unit);
-      } else {
-        flushRun();
-      }
-    }
-    flushRun();
-    return tokens;
-  }
-
-  /// Jaccard similarity coefficient `|A ∩ B| / |A ∪ B|` (0.0 when both sets are empty).
-  static double jaccard(Set<String> a, Set<String> b) {
-    if (a.isEmpty && b.isEmpty) {
-      return 0.0;
-    }
-    final intersection = a.intersection(b).length;
-    final union = a.length + b.length - intersection;
-    if (union == 0) {
-      return 0.0;
-    }
-    return intersection / union;
-  }
-}
-
-class _ExistingSkillSummary {
-  const _ExistingSkillSummary({
-    required this.name,
-    required this.description,
-    required this.scope,
-  });
-
-  final String name;
-  final String description;
-  final String scope;
+  static double jaccard(Set<String> a, Set<String> b) =>
+      SkillSimilarityGuard.jaccard(a, b);
 }

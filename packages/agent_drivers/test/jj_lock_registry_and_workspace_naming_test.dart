@@ -4,6 +4,8 @@ import 'package:agent_drivers/agent_drivers.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/driver_test_support.dart';
+
 Future<void> _runJj(String cwd, List<String> args) async {
   final res = await Process.run(
     'jj',
@@ -27,11 +29,7 @@ void main() {
     tempRoot = Directory.systemTemp.createTempSync('fm_wp2_jj_lock_test_');
   });
 
-  tearDown(() {
-    if (tempRoot.existsSync()) {
-      tempRoot.deleteSync(recursive: true);
-    }
-  });
+  tearDown(() => safeDeleteDir(tempRoot));
 
   group('JjRepositoryLockRegistry ([D-813])', () {
     test('returns identical AsyncMutex for main repo and derived workspaces, distinct for other repo', () async {

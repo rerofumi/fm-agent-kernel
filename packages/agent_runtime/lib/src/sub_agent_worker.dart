@@ -4,7 +4,11 @@ import 'dart:isolate';
 
 import 'package:agent_kernel/agent_kernel.dart';
 
-import 'child_isolate_bootstrap.dart';
+import 'worker/child_ipc_protocol.dart';
+import 'worker/child_isolate_bootstrap.dart';
+
+export 'worker/child_ipc_protocol.dart'
+    show deepCopyJsonMap, sanitizeToPrimitives;
 
 /// Abstraction for invoking host-kernel syscalls from a Ring 3 child worker ([D-210]).
 abstract interface class RemoteSyscallInvoker {
@@ -158,8 +162,10 @@ class SubAgentWorker {
       // [D-214] §5.3(3): Post-inference token/cost quota reached with pending tool calls.
       final postQuotaErrRaw = payload['postUsageQuotaError'];
       if (postQuotaErrRaw is Map) {
-        final postErr = _decodeSyscallError(
+        final postErr = ChildIpcProtocol.decodeSyscallErrorMap(
           Map<String, dynamic>.from(postQuotaErrRaw),
+          defaultReason: 'RPC_ERROR',
+          defaultMessage: 'Unknown syscall error.',
         );
         return ChildWorkerExitReport(
           ok: false,
@@ -346,7 +352,11 @@ class IsolateRemoteSyscallInvoker implements RemoteSyscallInvoker {
       } else {
         final rawErr = message['error'];
         final err = rawErr is Map
-            ? _decodeSyscallError(deepCopyJsonMap(rawErr))
+            ? ChildIpcProtocol.decodeSyscallErrorMap(
+                deepCopyJsonMap(rawErr),
+                defaultReason: 'RPC_ERROR',
+                defaultMessage: 'Unknown syscall error.',
+              )
             : const SyscallError(
                 code: SyscallErrorCode.eio,
                 reason: 'MALFORMED_RPC_ERROR',
@@ -759,64 +769,4 @@ void attachWorkerControlPort(ChildWorkerHandle handle, SendPort port) {
   if (handle is _IsolateChildWorkerHandle) {
     handle.attachControlPort(port);
   }
-}
-
-/// Recursively converts arbitrary JSON-like values into Isolate-safe primitives ([D-210]).
-Object? sanitizeToPrimitives(Object? value) {
-  if (value == null || value is String || value is num || value is bool) {
-    return value;
-  }
-  if (value is SendPort || value is TransferableTypedData) {
-    return value;
-  }
-  if (value is Map) {
-    final out = <String, Object?>{};
-    value.forEach((k, v) {
-      out[k.toString()] = sanitizeToPrimitives(v);
-    });
-    return out;
-  }
-  if (value is Iterable) {
-    return value.map<Object?>(sanitizeToPrimitives).toList(growable: false);
-  }
-  return value.toString();
-}
-
-/// Recursively converts any Isolate-received `Map` into strongly typed `Map<String, dynamic>`.
-Map<String, dynamic> deepCopyJsonMap(Map<dynamic, dynamic> raw) {
-  final out = <String, dynamic>{};
-  raw.forEach((k, v) {
-    out[k.toString()] = _deepCopyJsonValue(v);
-  });
-  return out;
-}
-
-dynamic _deepCopyJsonValue(dynamic value) {
-  if (value == null || value is String || value is num || value is bool) {
-    return value;
-  }
-  if (value is Map) {
-    return deepCopyJsonMap(value);
-  }
-  if (value is List) {
-    return value.map<dynamic>(_deepCopyJsonValue).toList(growable: false);
-  }
-  return value.toString();
-}
-
-SyscallError _decodeSyscallError(Map<String, dynamic> json) {
-  final codeStr = (json['code'] as String?) ?? 'EIO';
-  final code = SyscallErrorCode.values.firstWhere(
-    (c) => c.codeName == codeStr,
-    orElse: () => SyscallErrorCode.eio,
-  );
-  final rawDetails = json['details'];
-  return SyscallError(
-    code: code,
-    reason: (json['reason'] as String?) ?? 'RPC_ERROR',
-    message: (json['message'] as String?) ?? 'Unknown syscall error.',
-    recoverable: (json['recoverable'] as bool?) ?? false,
-    hint: json['hint'] as String?,
-    details: rawDetails is Map ? Map<String, dynamic>.from(rawDetails) : null,
-  );
 }

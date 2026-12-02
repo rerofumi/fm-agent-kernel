@@ -1,14 +1,13 @@
-import 'dart:io';
-
 import 'package:agent_kernel/agent_kernel.dart';
 
 import 'gateway_cache_policy.dart';
 import 'open_ai_compat_driver.dart';
+import 'provider_endpoint_registry.dart';
 
 /// Nous Portal (`inference-api.nousresearch.com/v1`) SSE streaming driver ([D-402], [D-403], [D-603]).
 ///
 /// Implements:
-/// - `NOUS_API_KEY` Bearer authentication
+/// - `NOUS_API_KEY` Bearer authentication via [OpenAiCompatDriver.resolveApiKey]
 /// - `x-session-id` / `session_id` Sticky Session routing and top-level `cache_control` via [GatewayExplicitCachePolicy]
 /// - `stream_options: {"include_usage": true}` with EOF completion when `[DONE]` is omitted
 /// - Extraction & same-model echo-back of `reasoning_content` / `reasoning_details`
@@ -24,7 +23,7 @@ class NousPortalDriver extends OpenAiCompatDriver {
   });
 
   static const String defaultBaseUrl =
-      'https://inference-api.nousresearch.com/v1';
+      ProviderEndpointRegistry.defaultNousPortalBaseUrl;
 
   @override
   LlmProviderId get providerId => LlmProviderId.nousPortal;
@@ -37,46 +36,13 @@ class NousPortalDriver extends OpenAiCompatDriver {
 
   @override
   Uri resolveEndpoint() {
-    var raw = (explicitBaseUrl != null && explicitBaseUrl!.trim().isNotEmpty)
-        ? explicitBaseUrl!.trim()
-        : ((envLoader != null
-                ? envLoader!.get('NOUS_BASE_URL')
-                : Platform.environment['NOUS_BASE_URL']) ??
-            defaultBaseUrl);
-
-    if (raw.isEmpty) {
-      raw = defaultBaseUrl;
-    }
-    final uri = Uri.parse(raw);
-    var path = uri.path;
-    while (path.endsWith('/')) {
-      path = path.substring(0, path.length - 1);
-    }
-    if (path.endsWith('/chat/completions')) {
-      return uri.replace(path: path);
-    }
-    if (path.endsWith('/v1')) {
-      return uri.replace(path: '$path/chat/completions');
-    }
-    return uri.replace(path: '$path/v1/chat/completions');
-  }
-
-  @override
-  String? resolveApiKey() {
-    if (explicitApiKey != null && explicitApiKey!.trim().isNotEmpty) {
-      final key = explicitApiKey!.trim();
-      redactor.registerSecret(key);
-      return key;
-    }
-    final fromEnv = envLoader != null
-        ? envLoader!.get('NOUS_API_KEY')
-        : Platform.environment['NOUS_API_KEY'];
-    if (fromEnv != null && fromEnv.trim().isNotEmpty) {
-      final key = fromEnv.trim();
-      redactor.registerSecret(key);
-      return key;
-    }
-    return null;
+    final raw = ProviderEndpointRegistry.resolveRawBaseUrl(
+          LlmProviderId.nousPortal,
+          explicitBaseUrl: explicitBaseUrl,
+          envLoader: envLoader,
+        ) ??
+        defaultBaseUrl;
+    return ProviderEndpointRegistry.normalizeNousPortalChatUri(raw);
   }
 
   @override

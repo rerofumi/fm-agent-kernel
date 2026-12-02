@@ -7,6 +7,8 @@ import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/driver_test_support.dart';
+
 void main() {
   group('HostFsDriver CAS File Editing [D-011], [D-013], OM-03', () {
     late Directory workspaceDir;
@@ -55,13 +57,9 @@ void main() {
       fsDriver = HostFsDriver(namespace: namespace);
     });
 
-    tearDown(() {
-      if (workspaceDir.existsSync()) {
-        workspaceDir.deleteSync(recursive: true);
-      }
-      if (outsideDir.existsSync()) {
-        outsideDir.deleteSync(recursive: true);
-      }
+    tearDown(() async {
+      await safeDeleteDir(workspaceDir);
+      await safeDeleteDir(outsideDir);
     });
 
     test('sys_edit_block replaces unique block with matching SHA-256 and supports chained edits & CRLF preservation', () async {
@@ -452,6 +450,7 @@ void main() {
       auditLogger = AuditLogger(
         workspaceHostRoot: repoDir.path,
         sessionId: sessionId,
+        sink: FileAuditLogSink(workspaceHostRoot: repoDir.path),
       );
 
       final processTable = KernelProcessTable();
@@ -482,17 +481,13 @@ void main() {
         approvalGate: ApprovalGate(handler: PolicyApprovalHandler.alwaysAllow()),
         ioCapper: IoPayloadCapper(workspaceHostRoot: repoDir.path),
         auditLogger: auditLogger,
-        jjAuditInfoProvider: jjDriver.getAuditInfo,
+        jjAuditInfoProvider: ({pcb}) => jjDriver.getAuditInfoForProcess(pcb),
       );
       fsDriver.registerAllSyscalls(gate);
       jjDriver.registerAllSyscalls(gate);
     });
 
-    tearDown(() {
-      if (repoDir.existsSync()) {
-        repoDir.deleteSync(recursive: true);
-      }
-    });
+    tearDown(() => safeDeleteDir(repoDir));
 
     test('CAS validation failure leaves TxState.readOnly and op_id invariant; valid edit triggers CoW split and snapshot sync', () async {
       final initialOpId = readHeadOpId();
@@ -596,5 +591,49 @@ void main() {
       expect(records.last['jjOpId'], equals(jjContext.currentOpId));
       expect(records.last['jjChangeId'], equals(jjContext.workingChangeId));
     });
+
+    test(
+      'CasFileEditor.replaceUniqueBlock preserves CRLF/LF and FsSyscalls validates args via SyscallArgsReader ([D-1308], [D-1314])',
+      () {
+        final crlfRes = CasFileEditor.replaceUniqueBlock(
+          text: 'a\r\nb\r\nc\r\n',
+          oldBlock: 'a\nb',
+          newBlock: 'a\nB',
+          targetLabel: '/workspace/sample.txt',
+        );
+        expect(crlfRes.ok, isTrue);
+        expect(crlfRes.value!.usedEolFallback, isTrue);
+        expect(crlfRes.value!.updatedText, equals('a\r\nB\r\nc\r\n'));
+
+        final ambigRes = CasFileEditor.replaceUniqueBlock(
+          text: 'x\nx\n',
+          oldBlock: 'x',
+          newBlock: 'y',
+          targetLabel: '/workspace/dup.txt',
+        );
+        expect(ambigRes.ok, isFalse);
+        expect(ambigRes.error!.code, equals(SyscallErrorCode.econflict));
+        expect(ambigRes.error!.reason, equals('AMBIGUOUS_BLOCK_MATCH'));
+
+        final invalidEdit = FsSyscalls.validateEditBlockArgs(<String, dynamic>{
+          'path': '/workspace/a.dart',
+          'expectedSha256': 'not-a-sha',
+          'oldBlock': 'a',
+          'newBlock': 'b',
+        });
+        expect(invalidEdit, isNotNull);
+        expect(invalidEdit!.code, equals(SyscallErrorCode.einval));
+        expect(invalidEdit.reason, equals('INVALID_SHA256'));
+
+        final invalidWrite = FsSyscalls.validateWriteFileArgs(<String, dynamic>{
+          'path': '/workspace/a.dart',
+          'content': 'hello',
+          'createOnly': 'yes',
+        });
+        expect(invalidWrite, isNotNull);
+        expect(invalidWrite!.code, equals(SyscallErrorCode.einval));
+        expect(invalidWrite.reason, equals('INVALID_ARGS'));
+      },
+    );
   });
 }

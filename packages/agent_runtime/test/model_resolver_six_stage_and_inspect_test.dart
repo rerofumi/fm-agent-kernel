@@ -6,18 +6,9 @@ import 'package:agent_runtime/agent_runtime.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
-void _initJjRepo(String dirPath) {
-  Directory(dirPath).createSync(recursive: true);
-  final res = Process.runSync(
-    'jj',
-    const <String>['git', 'init', '--colocate'],
-    workingDirectory: dirPath,
-    environment: JjDriver.buildNonInteractiveEnvironment(),
-  );
-  if (res.exitCode != 0) {
-    throw StateError('jj git init failed in $dirPath: ${res.stderr}');
-  }
-}
+import 'support/runtime_test_support.dart';
+
+void _initJjRepo(String dirPath) => initJjRepoAt(dirPath);
 
 void main() {
   group('ModelResolver 6-stage precedence & policy enforcement ([D-807])', () {
@@ -139,11 +130,7 @@ void main() {
       tempRoot = Directory.systemTemp.createTempSync('fm_wp4_inspect_');
     });
 
-    tearDown(() {
-      if (tempRoot.existsSync()) {
-        tempRoot.deleteSync(recursive: true);
-      }
-    });
+    tearDown(() => safeDeleteDir(tempRoot));
 
     test('providerMinCacheTokens matches static provider threshold table', () {
       expect(
@@ -322,6 +309,171 @@ void main() {
         expect(missingPersona.ok, isFalse);
         expect(missingPersona.error!.code, equals(SyscallErrorCode.enoent));
         expect(missingPersona.error!.reason, equals('PERSONA_NOT_FOUND'));
+      },
+    );
+
+    test(
+      '[D-1302] Drift #4 resolved: Stage 1 CapRight.memManage and Mode A structured stop '
+      'schemas/tokens match KernelBootstrap.create 1-for-1',
+      () {
+        final repoDir = p.join(tempRoot.path, 'drift4_repo');
+        _initJjRepo(repoDir);
+
+        // Add a skill requiring CapRight.memManage to prove Stage 1 visibility matches.
+        final memSkillDir = Directory(
+          p.join(repoDir, '.agent_os', 'skills', 'memory-helper'),
+        )..createSync(recursive: true);
+        File(p.join(memSkillDir.path, 'SKILL.md')).writeAsStringSync('''---
+name: memory-helper
+description: Helps manage paged memory
+required_capabilities:
+  - memManage
+---
+# Memory Helper
+Use sys_mem_pagein carefully.
+''');
+
+        const service = ContextInspectionService();
+        const estimator = TokenEstimator();
+
+        // 1. Stage 1 parity (CapRight.memManage granted on both KernelBootstrap and ContextInspectionService).
+        final stage1Boot = KernelBootstrap.create(
+          KernelBootstrapConfig(
+            workspaceHostRoot: repoDir,
+            enableStage2Multiprocess: false,
+            enableStage3Team: false,
+          ),
+        );
+        addTearDown(stage1Boot.dispose);
+
+        final stage1InspectRes = service.inspect(
+          ContextInspectionRequest(
+            cwd: repoDir,
+            stage: 1,
+          ),
+        );
+        expect(stage1InspectRes.ok, isTrue, reason: '${stage1InspectRes.error}');
+        final stage1Inspect = stage1InspectRes.value!;
+
+        expect(
+          stage1Boot.pcb.cspace.allRights,
+          contains(CapRight.memManage),
+        );
+        expect(
+          stage1Inspect.effectiveCspace!.allRights,
+          equals(stage1Boot.pcb.cspace.allRights),
+        );
+        expect(
+          stage1Inspect.accessibleSkills.map((s) => s['name']),
+          contains('memory-helper'),
+        );
+        expect(stage1Inspect.hiddenByCapabilities, isEmpty);
+
+        final stage1BootTools = stage1Boot.pcb.memory.systemSegment.pinned.tools
+            .map((t) => t.name)
+            .toList(growable: false);
+        final stage1InspectTools = stage1Inspect.leadToolSchemas
+            .map((t) => t.name)
+            .toList(growable: false);
+        expect(stage1InspectTools, equals(stage1BootTools));
+
+        final stage1BootTotalTokens = estimator.estimateSystemSegmentTokens(
+          stage1Boot.pcb.memory.systemSegment.pinned,
+        );
+        expect(
+          stage1Inspect.estimatedSegment0TotalTokens,
+          equals(stage1BootTotalTokens),
+        );
+
+        // 2. Mode A structured stop disabled (default) -> 1-token & tool schema parity.
+        final modeADefaultBoot = KernelBootstrap.create(
+          KernelBootstrapConfig(
+            workspaceHostRoot: repoDir,
+            enableStage2Multiprocess: true,
+            enableStage3Team: true,
+            enableStructuredStopSyscalls: false,
+          ),
+        );
+        addTearDown(modeADefaultBoot.dispose);
+
+        final modeADefaultInspectRes = service.inspect(
+          ContextInspectionRequest(
+            cwd: repoDir,
+            stage: 3,
+            enableStructuredStopSyscalls: false,
+          ),
+        );
+        expect(
+          modeADefaultInspectRes.ok,
+          isTrue,
+          reason: '${modeADefaultInspectRes.error}',
+        );
+        final modeADefaultInspect = modeADefaultInspectRes.value!;
+        final modeADefaultBootTools = modeADefaultBoot
+            .pcb.memory.systemSegment.pinned.tools
+            .map((t) => t.name)
+            .toList(growable: false);
+        final modeADefaultInspectTools = modeADefaultInspect.leadToolSchemas
+            .map((t) => t.name)
+            .toList(growable: false);
+        expect(modeADefaultInspectTools, equals(modeADefaultBootTools));
+        expect(modeADefaultInspectTools, isNot(contains(sysRequestInputName)));
+        expect(modeADefaultInspectTools, isNot(contains(sysReportBlockedName)));
+        expect(
+          modeADefaultInspect.estimatedSegment0TotalTokens,
+          equals(
+            estimator.estimateSystemSegmentTokens(
+              modeADefaultBoot.pcb.memory.systemSegment.pinned,
+            ),
+          ),
+        );
+
+        // 3. Mode A structured stop enabled -> 1-token & tool schema parity (sys_request_input / sys_report_blocked).
+        final modeAStopBoot = KernelBootstrap.create(
+          KernelBootstrapConfig(
+            workspaceHostRoot: repoDir,
+            enableStage2Multiprocess: true,
+            enableStage3Team: true,
+            enableStructuredStopSyscalls: true,
+          ),
+        );
+        addTearDown(modeAStopBoot.dispose);
+
+        final modeAStopInspectRes = service.inspect(
+          ContextInspectionRequest(
+            cwd: repoDir,
+            stage: 3,
+            enableStructuredStopSyscalls: true,
+          ),
+        );
+        expect(
+          modeAStopInspectRes.ok,
+          isTrue,
+          reason: '${modeAStopInspectRes.error}',
+        );
+        final modeAStopInspect = modeAStopInspectRes.value!;
+        final modeAStopBootTools = modeAStopBoot
+            .pcb.memory.systemSegment.pinned.tools
+            .map((t) => t.name)
+            .toList(growable: false);
+        final modeAStopInspectTools = modeAStopInspect.leadToolSchemas
+            .map((t) => t.name)
+            .toList(growable: false);
+        expect(modeAStopInspectTools, equals(modeAStopBootTools));
+        expect(modeAStopInspectTools, contains(sysRequestInputName));
+        expect(modeAStopInspectTools, contains(sysReportBlockedName));
+        expect(
+          modeAStopInspect.estimatedSegment0TotalTokens,
+          equals(
+            estimator.estimateSystemSegmentTokens(
+              modeAStopBoot.pcb.memory.systemSegment.pinned,
+            ),
+          ),
+        );
+        expect(
+          modeAStopInspect.estimatedToolSchemaTokens,
+          greaterThan(modeADefaultInspect.estimatedToolSchemaTokens),
+        );
       },
     );
   });

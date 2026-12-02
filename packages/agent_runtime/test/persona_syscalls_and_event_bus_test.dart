@@ -8,6 +8,8 @@ import 'package:agent_runtime/agent_runtime.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/runtime_test_support.dart';
+
 void _runJjSync(String dirPath, List<String> args) {
   final res = Process.runSync(
     'jj',
@@ -83,19 +85,7 @@ Verify lock ordering and VFS boundaries.
   _runJjSync(botHomePath, const <String>['commit', '-m', '[genesis:default] init']);
 }
 
-void _safeDeleteDir(Directory dir) {
-  if (!dir.existsSync()) {
-    return;
-  }
-  for (var i = 0; i < 6; i++) {
-    try {
-      dir.deleteSync(recursive: true);
-      return;
-    } on FileSystemException {
-      sleep(const Duration(milliseconds: 60));
-    }
-  }
-}
+Future<void> _safeDeleteDir(Directory dir) => safeDeleteDir(dir);
 
 class _CallbackLlmDriver implements LlmDriver {
   _CallbackLlmDriver(this._handler);
@@ -121,14 +111,7 @@ class _CallbackLlmDriver implements LlmDriver {
   }
 }
 
-class _FixedContextWindowSource implements ContextWindowSource {
-  @override
-  Future<ContextWindowSpec> resolve(
-    ModelIdentifier model, {
-    bool forceRefreshPs = false,
-  }) async =>
-      const ContextWindowSpec(contextWindowTokens: 65536);
-}
+typedef _FixedContextWindowSource = FixedContextWindowSource;
 
 class _CapturingRetroExecutor implements RetrospectiveJobExecutor {
   final List<BackgroundJobRecord> executedJobs = <BackgroundJobRecord>[];
@@ -171,9 +154,7 @@ void main() {
         _initJjRepo(modeARepo);
       });
 
-      tearDown(() {
-        _safeDeleteDir(tempRoot);
-      });
+      tearDown(() => _safeDeleteDir(tempRoot));
 
       test(
         'Check 1 (sys_ask_persona, RV-002 & Mode A Invariance): exposes specialist SOUL/skills at HIGH priority, blocks mutations/recursion/self/unknown/Mode-A, and hides 3 tools from Mode A, Ring 3, and consult sessions',
@@ -1085,8 +1066,11 @@ void main() {
             environment: JjDriver.buildNonInteractiveEnvironment(),
           ).stdout as String)
               .trim();
-          conflictCard.workingChangeId = conflictedChangeId;
-          await coord.store.save(conflictCard);
+          final rebindRes = await coord.ledger.updateTaskMetadata(
+            taskId: 'card_conflict_branch',
+            workingChangeId: conflictedChangeId,
+          );
+          expect(rebindRes.ok, isTrue, reason: '${rebindRes.error}');
           await coord.transitionCard(
             cardId: 'card_conflict_branch',
             toState: BoardCardState.ready,

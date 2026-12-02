@@ -5,6 +5,8 @@ import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/driver_test_support.dart';
+
 Future<void> _runJj(String cwd, List<String> args) async {
   final res = await Process.run(
     'jj',
@@ -28,11 +30,7 @@ void main() {
     tempRoot = Directory.systemTemp.createTempSync('fm_wp2_roots_test_');
   });
 
-  tearDown(() {
-    if (tempRoot.existsSync()) {
-      tempRoot.deleteSync(recursive: true);
-    }
-  });
+  tearDown(() => safeDeleteDir(tempRoot));
 
   group('JjRepositoryIdentity & ExecutionRootsResolver ([D-802])', () {
     test('resolves Mode A, Mode B, Mode C, derived workspaces, and external repo accurately', () async {

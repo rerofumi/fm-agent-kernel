@@ -4,6 +4,8 @@ import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/kernel_test_support.dart';
+
 void main() {
   group('VfsNamespace [D-011]', () {
     late Directory workspaceDir;
@@ -21,13 +23,9 @@ void main() {
       vfs = VfsNamespace(workspaceHostRoot: workspaceDir.path);
     });
 
-    tearDown(() {
-      if (workspaceDir.existsSync()) {
-        workspaceDir.deleteSync(recursive: true);
-      }
-      if (outsideDir.existsSync()) {
-        outsideDir.deleteSync(recursive: true);
-      }
+    tearDown(() async {
+      await safeDeleteDir(workspaceDir);
+      await safeDeleteDir(outsideDir);
     });
 
     test('normalizes /workspace and relative paths into host paths', () {
@@ -235,12 +233,7 @@ void main() {
     });
 
     test('resolves read-only /skills/<skillName>/... paths and denies writes with READ_ONLY_SKILL_MOUNT [D-219]', () {
-      final skillsRoot = Directory.systemTemp.createTempSync('vfs_skills_');
-      addTearDown(() {
-        if (skillsRoot.existsSync()) {
-          skillsRoot.deleteSync(recursive: true);
-        }
-      });
+      final skillsRoot = createTempTestDir('vfs_skills_');
 
       final skillDir = Directory(p.join(skillsRoot.path, 'jj-workflow'))
         ..createSync(recursive: true);
@@ -348,12 +341,7 @@ void main() {
     });
 
     test('blocks symlink/junction escaping outside mounted skill directory [D-219]', () {
-      final skillsRoot = Directory.systemTemp.createTempSync('vfs_skills_link_');
-      addTearDown(() {
-        if (skillsRoot.existsSync()) {
-          skillsRoot.deleteSync(recursive: true);
-        }
-      });
+      final skillsRoot = createTempTestDir('vfs_skills_link_');
 
       final skillDir = Directory(p.join(skillsRoot.path, 'linked-skill'))
         ..createSync(recursive: true);

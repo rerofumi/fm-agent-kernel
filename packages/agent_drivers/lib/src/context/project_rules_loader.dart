@@ -1,6 +1,6 @@
 import 'dart:io';
 
-import 'package:agent_kernel/agent_kernel.dart';
+import 'package:agent_domain/agent_domain.dart';
 import 'package:path/path.dart' as p;
 
 /// Loads `<targetWorkspaceDir>/AGENTS.md` for Slot 4 (`project_rules`) while preventing Bot Home misreads ([D-802], [D-805]).

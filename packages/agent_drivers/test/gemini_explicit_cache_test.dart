@@ -7,6 +7,8 @@ import 'package:agent_kernel/agent_kernel.dart';
 import 'package:http/http.dart' as http;
 import 'package:test/test.dart';
 
+import 'support/driver_test_support.dart';
+
 typedef _MockHandler = Future<http.StreamedResponse> Function(
   http.BaseRequest request,
   String bodyText,
@@ -360,7 +362,7 @@ void main() {
           equals('cachedContents/override_ok'),
         );
       } finally {
-        envDir.deleteSync(recursive: true);
+        await safeDeleteDir(envDir);
       }
     });
 

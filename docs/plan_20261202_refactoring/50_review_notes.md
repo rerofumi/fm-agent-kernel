@@ -230,3 +230,27 @@ Evidence class / Evidence: E3 / docs/plan_20261202_refactoring/42_spec_phase4_cl
   1. **Lv.2 `fm-dev-plan` 完了条件**: `60_review_packet.md` および `env_manifest.md` を作成し、`90_status.md` を更新して利用者へ `ready` を返却できる。
   2. **次工程 `fm-dev-implement` 開始条件**: 利用者の計画承認（または継続指示）後、直ちに `WP-1` から順次（`WP-2` ∥ `WP-3` のみ並列可、他は直列ゲート、`WP-13` は `mise run build` 先行）`WP-1`〜`WP-13` の実装・独立検証・独立受け入れを開始できる。
 
+---
+
+## 7. 独立受け入れ判定記録（`ACC-01`）および `Suggest-1` as-built 注記
+
+- **作業ID / 担当役**: `ACC-01` / Lv.3 `fm-dev-acceptance`（`conversation://88ef4f7d-2fc1-437a-842c-ccc69212c0d7`）、完了記録整理 `REL-01` / Lv.3 `fm-dev-release`
+- **採用計画 / 受け入れ対象版**: 採用計画版 `r1` / Git HEAD `52a163b36d4b5d2de3695022781cd731ce9660d3` ＋ `WP-1`〜`WP-12` 全実装完了作業ツリー ＋ 最新 Windows AOT 3 `.exe`（`docs/plan_20261202_refactoring/env_manifest.md:"受け入れ対象版"` および `docs/plan_20261202_refactoring/evidence_wp13_test_report.md:"1. 検証結果サマリ"` と独立照合一致）
+- **独立受け入れ判定結果**:
+  - **Acceptance**: **`REQ-01`〜`REQ-10` 全 10 件 `pass`**
+  - **指摘件数**: `Critical: 0 件` / `Must-fix: 0 件` / `Suggest: 1 件`
+  - **独立再実行結果（read-only 維持）**: `dart analyze` `0 issues`、`embed_web_assets.dart --check` exit `0`、`stage3_architecture_and_purity_test.dart` `8/8 pass`、隔離環境での全 7 パッケージ `dart test -j 4` **`698/698 pass`（`0 fail` / `0 skip`）**、および全 `E3` 実コード境界確認一致。
+  - **対象外（`B-04` 合意維持）**: 実クラウド／実ローカル LLM サーバーへのライブ通信、実ブラウザ操作（`E2`）、性能ベンチマーク計測（`E4`）。
+
+### 7.1 `ACC-01` `Suggest-1` に対する as-built 注記（通常モード・見送り完了整理）
+
+計画版 `r1` の固定設計書（`42_spec_phase2_core_and_splits.md`）は SHA-256 固定のまま変更せず、以下の軽微記述差 2 箇所について実装が正本 `30_requirement.md` および既存後方互換契約を優先して維持されている事実を as-built 注記として記録する（いずれも合否阻害なし・既存 `pass` 判定保持）。
+
+1. **`42_spec_phase2_core_and_splits.md` L56（`D-1302` `ContextInspectionRequest.enableStructuredStopSyscalls` 既定値表記）**:
+   - **仕様書記述**: `ContextInspectionRequest` に `bool enableStructuredStopSyscalls = true`（Mode A の既定値と一致）と記載。
+   - **as-built 実装と判断根拠**: 実際の `KernelBootstrapConfig`（`packages/agent_runtime/lib/src/bootstrap/bootstrap_config.dart`）における Mode A の既存既定値は `enableStructuredStopSyscalls = false` である。正本 `30_requirement.md`（`REQ-01` 受入条件 2：Mode A の本番起動と `ContextInspectionService` の完全一致）および既存契約を優先し、`packages/agent_runtime/lib/src/context_inspection_service.dart` は `this.enableStructuredStopSyscalls = false` として実装を維持している（`false` 既定・`true` 明示指定の双方で本番起動と一致確認済み）。
+2. **`42_spec_phase2_core_and_splits.md` L89（`D-1304` #3 必須 API キー欠落時エラーコード表記）**:
+   - **仕様書記述**: `OpenAiCompatDriver.resolveApiKey()` の必須キー欠落時を `EPERM: MISSING_API_KEY` と記載。
+   - **as-built 実装と判断根拠**: 既存ドライバ契約および実装（`packages/agent_drivers/lib/src/llm/open_ai_compat_driver.dart:"SyscallErrorCode.eprovider"`）は `SyscallErrorCode.eprovider`（`EPROVIDER: MISSING_API_KEY`）を返却する。正本 `30_requirement.md` §1.1（既存 `SyscallErrorCode` 応答構造の後方互換維持）を優先し、実装を維持している。
+
+

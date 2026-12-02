@@ -5,6 +5,8 @@ import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/driver_test_support.dart';
+
 void _createJunction(String linkPath, String targetPath) {
   final res = Process.runSync(
     'cmd',
@@ -59,11 +61,7 @@ void main() {
     execDriver = Win32JobExecDriver(namespace: personaNs);
   });
 
-  tearDown(() {
-    if (tempRoot.existsSync()) {
-      tempRoot.deleteSync(recursive: true);
-    }
-  });
+  tearDown(() => safeDeleteDir(tempRoot));
 
   group('HostFsDriver multi-layer ACL ([D-804])', () {
     test('denies direct read/write/edit/glob/grep on deniedSubpaths and hides them in wide scans', () async {

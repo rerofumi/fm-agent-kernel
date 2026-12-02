@@ -9,6 +9,8 @@ import 'package:agent_runtime/agent_runtime.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/acp_test_support.dart';
+
 const Set<String> _allowedUpdateKeys = <String>{
   'sessionUpdate',
   'content',
@@ -136,24 +138,7 @@ $body
   }
 }
 
-class _StreamPair {
-  _StreamPair()
-      : _c2s = StreamController<List<int>>(),
-        _s2c = StreamController<List<int>>();
-
-  final StreamController<List<int>> _c2s;
-  final StreamController<List<int>> _s2c;
-
-  Stream<List<int>> get clientIn => _s2c.stream;
-  StreamSink<List<int>> get clientOut => _c2s.sink;
-  Stream<List<int>> get serverIn => _c2s.stream;
-  StreamSink<List<int>> get serverOut => _s2c.sink;
-
-  Future<void> close() async {
-    await _c2s.close();
-    await _s2c.close();
-  }
-}
+typedef _StreamPair = InMemoryAcpStreamPair;
 
 class _ScriptedLlmDriver implements LlmDriver {
   _ScriptedLlmDriver({
@@ -191,16 +176,7 @@ void main() {
       tempRoot = Directory.systemTemp.createTempSync('fm_wp6_rpc_');
     });
 
-    tearDown(() async {
-      for (var i = 0; i < 8 && tempRoot.existsSync(); i++) {
-        try {
-          tempRoot.deleteSync(recursive: true);
-          break;
-        } on FileSystemException {
-          await Future<void>.delayed(const Duration(milliseconds: 100));
-        }
-      }
-    });
+    tearDown(() => safeDeleteDir(tempRoot));
 
     test(
         '1. persona_list / persona_inspect (zero HTTP, bootstrap detection, 4 files, skills, proposals, secret redaction, ENOENT)',

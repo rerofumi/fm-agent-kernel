@@ -1,11 +1,13 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:agent_drivers/fs_jj_drivers.dart';
+import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
+
+import 'support/driver_test_support.dart';
 
 void main() {
   group('HostFsDriver Read-Only VFS [D-011], [D-012]', () {
@@ -66,13 +68,9 @@ void main() {
       fsDriver = HostFsDriver(namespace: namespace);
     });
 
-    tearDown(() {
-      if (workspaceDir.existsSync()) {
-        workspaceDir.deleteSync(recursive: true);
-      }
-      if (outsideDir.existsSync()) {
-        outsideDir.deleteSync(recursive: true);
-      }
+    tearDown(() async {
+      await safeDeleteDir(workspaceDir);
+      await safeDeleteDir(outsideDir);
     });
 
     test('sys_read_lines slices exact 1-based range and returns whole-file SHA-256 and totalLines', () async {
@@ -344,6 +342,9 @@ void main() {
         ioCapper: IoPayloadCapper(
           config: const IoCapConfig(maxLines: 20, headLines: 10, tailLines: 5),
           workspaceHostRoot: workspaceDir.path,
+          spillBackend: FilePayloadSpillBackend(
+            workspaceHostRoot: workspaceDir.path,
+          ),
         ),
         auditLogger: AuditLogger(
           workspaceHostRoot: workspaceDir.path,

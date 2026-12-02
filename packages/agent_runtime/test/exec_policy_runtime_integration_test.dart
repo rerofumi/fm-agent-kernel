@@ -8,6 +8,8 @@ import 'package:agent_runtime/agent_runtime.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/runtime_test_support.dart';
+
 void main() {
   group('REQ-05 / D-509 / D-510: ExecPolicy Runtime Integration', () {
     late Directory repoDir;
@@ -65,18 +67,7 @@ void main() {
       );
     });
 
-    tearDown(() {
-      if (repoDir.existsSync()) {
-        for (var i = 0; i < 4; i++) {
-          try {
-            repoDir.deleteSync(recursive: true);
-            break;
-          } on FileSystemException {
-            sleep(const Duration(milliseconds: 50));
-          }
-        }
-      }
-    });
+    tearDown(() => safeDeleteDir(repoDir));
 
     test(
         '(a)/(b)/(c)/(d) Ring 3 workspace_worker/conflict_resolver and Ring 2 execute exec_policy commands without approval, block unlisted/explorer, and inject prompts & schemas',
@@ -473,7 +464,7 @@ void main() {
           approvalHandler: approvalHandler,
           enableStage2Multiprocess: true,
           enableStage3Team: true,
-          contextWindowSource: _StaticWindowSource(32768),
+          contextWindowSource: _staticWindowSource(32768),
           childWorkerBackend: const IsolateChildWorkerBackend(),
           llmDrivers: <LlmProviderId, LlmDriver>{
             LlmProviderId.localOllama: mockDriver,
@@ -666,7 +657,7 @@ void main() {
           startupModel: 'local-ollama/gemma4:12b',
           redactor: redactor,
           onExecPolicyWarning: warnings.add,
-          contextWindowSource: _StaticWindowSource(32768),
+          contextWindowSource: _staticWindowSource(32768),
           llmDrivers: <LlmProviderId, LlmDriver>{
             LlmProviderId.localOllama: _ScriptedLlmDriver(
               onRequest: (_) => LlmChatResponse(
@@ -703,22 +694,8 @@ class _CountingApprovalHandler implements ApprovalHandler {
       _handler(request);
 }
 
-class _StaticWindowSource implements ContextWindowSource {
-  _StaticWindowSource(this.windowTokens);
-  final int windowTokens;
-
-  @override
-  Future<ContextWindowSpec> resolve(
-    ModelIdentifier model, {
-    bool forceRefreshPs = false,
-  }) async {
-    return ContextWindowSpec(
-      contextWindowTokens: windowTokens,
-      source: 'test_static',
-      isLoadedExact: true,
-    );
-  }
-}
+ContextWindowSource _staticWindowSource(int windowTokens) =>
+    FixedContextWindowSource.exact(windowTokens);
 
 class _ScriptedLlmDriver implements LlmDriver {
   _ScriptedLlmDriver({required this.onRequest});

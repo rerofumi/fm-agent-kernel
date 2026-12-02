@@ -6,6 +6,8 @@ import 'package:agent_drivers/agent_drivers.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/acp_test_support.dart';
+
 void main() {
   group('WP-6 CLI context inspect & Bot Slash Commands', () {
     late Directory botHomeDir;
@@ -95,13 +97,9 @@ Check lint rules.
       );
     });
 
-    tearDown(() {
-      if (botHomeDir.existsSync()) {
-        botHomeDir.deleteSync(recursive: true);
-      }
-      if (extRepoDir.existsSync()) {
-        extRepoDir.deleteSync(recursive: true);
-      }
+    tearDown(() async {
+      await safeDeleteDir(botHomeDir);
+      await safeDeleteDir(extRepoDir);
     });
 
     test(

@@ -5,21 +5,24 @@ import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/kernel_test_support.dart';
+
 void main() {
-  group('IoPayloadCapper [D-006]', () {
+  group('IoPayloadCapper [D-006], [D-1321]', () {
     late Directory workspaceDir;
+    late InMemoryPayloadSpillBackend spillBackend;
     late IoPayloadCapper capper;
 
     setUp(() {
       workspaceDir = Directory.systemTemp.createTempSync('io_cap_ws_');
-      capper = IoPayloadCapper(workspaceHostRoot: workspaceDir.path);
+      spillBackend = InMemoryPayloadSpillBackend();
+      capper = IoPayloadCapper(
+        workspaceHostRoot: workspaceDir.path,
+        spillBackend: spillBackend,
+      );
     });
 
-    tearDown(() {
-      if (workspaceDir.existsSync()) {
-        workspaceDir.deleteSync(recursive: true);
-      }
-    });
+    tearDown(() => safeDeleteDir(workspaceDir));
 
     test('returns text unmodified when below or exactly at 200 lines and 16384 bytes', () async {
       final exactLines = List<String>.generate(200, (i) => 'line_${i + 1}').join('\n');
@@ -79,16 +82,15 @@ void main() {
         res.spillPath,
         equals('/workspace/.agent_os/io_spill/sess_huge/7_sys_read_lines.txt'),
       );
-
-      final spillFile = File(
-        p.join(workspaceDir.path, '.agent_os', 'io_spill', 'sess_huge', '7_sys_read_lines.txt'),
+      expect(
+        spillBackend.spilledFiles['/workspace/.agent_os/io_spill/sess_huge/7_sys_read_lines.txt'],
+        equals(hugeText),
       );
-      expect(spillFile.existsSync(), isTrue);
-      expect(spillFile.readAsStringSync(), equals(hugeText));
-
-      final gitignore = File(p.join(workspaceDir.path, '.agent_os', '.gitignore'));
-      expect(gitignore.existsSync(), isTrue);
-      expect(gitignore.readAsStringSync(), equals('*\n'));
+      // Ring 0 IoPayloadCapper performs zero direct host file I/O.
+      expect(
+        Directory(p.join(workspaceDir.path, '.agent_os')).existsSync(),
+        isFalse,
+      );
     });
 
     test('truncates ultra-long single line UTF-8 multibyte text cleanly at rune boundaries', () async {

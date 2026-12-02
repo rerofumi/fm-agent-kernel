@@ -1,0 +1,349 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:agent_drivers/agent_drivers.dart';
+import 'package:agent_kernel/agent_kernel.dart';
+import 'package:path/path.dart' as p;
+
+import '../actor_session_manager.dart';
+import '../background_job_scheduler.dart';
+import '../skill_usage_tracker_hook.dart';
+import '../trajectory_distiller.dart';
+import 'board_coordinator.dart';
+
+/// Callback reading the current workspace `commitId` for `sys_exec` mutation detection.
+typedef WorkspaceCommitIdProvider = Future<String?> Function();
+
+/// Manages deferred per-(cardId, personaId) trajectory buffering using the
+/// unified [TrajectoryAccumulator] and triggers skill telemetry + retrospective
+/// learning strictly upon confirmed board transitions (`review -> done` or rework)
+/// ([D-911], [D-1312], [D-1313]).
+class BoardLearningHooks {
+  BoardLearningHooks({
+    required this.isBotMode,
+    required this.agentHomeDir,
+    required this.jobSchedulerProvider,
+    required this.isDisposed,
+  });
+
+  final bool isBotMode;
+  final String? agentHomeDir;
+  final BackgroundJobScheduler? Function() jobSchedulerProvider;
+  final bool Function() isDisposed;
+
+  final Map<String, TrajectoryAccumulator> _cardTrajectories =
+      <String, TrajectoryAccumulator>{};
+
+  /// Records a completed `card:*` session turn trajectory while deferring
+  /// telemetry & retrospective jobs until board transition confirmation ([D-911] §3.1).
+  void recordCardTurnTrajectory(CardTurnTrajectoryRecord record) {
+    if (record.isReviewSession) {
+      return;
+    }
+    final key = _trajectoryKey(record.cardId, record.personaId);
+    final acc = _cardTrajectories.putIfAbsent(
+      key,
+      () => TrajectoryAccumulator(
+        initialUserPrompt: record.userInput,
+        firstTurnIndex: record.turnIndex,
+      ),
+    );
+    acc.addTurn(
+      turnIndex: record.turnIndex,
+      userPrompt: record.userInput,
+      finalResponse: record.finalResponse,
+      activatedSkills: record.activatedSkills,
+      frictionEvents: record.frictionEvents,
+      editedFiles: record.editedFiles,
+      jjDiffStat: record.jjDiffStat,
+    );
+  }
+
+  /// Processes skill telemetry and retrospective job scheduling after a board
+  /// transition commits and `_cardMutex` is released ([D-911] §3.2).
+  Future<void> handleConfirmedTransitionLearning(
+    BoardTransitionOutcome outcome, {
+    String? comment,
+  }) async {
+    final scheduler = jobSchedulerProvider();
+    if (!isBotMode ||
+        agentHomeDir == null ||
+        scheduler == null ||
+        isDisposed()) {
+      return;
+    }
+
+    final card = outcome.card;
+    final isDoneApproval = outcome.fromState == BoardCardState.review &&
+        outcome.toState == BoardCardState.done;
+    final isReworkRejection = outcome.wasRework;
+
+    if (!isDoneApproval && !isReworkRejection) {
+      return;
+    }
+
+    final personaIds = <String>[];
+    final seenLower = <String>{};
+    void addPersona(String? raw) {
+      final clean = WorkspaceTaskLedger.normalizeOptional(raw);
+      if (clean != null && seenLower.add(clean.toLowerCase())) {
+        personaIds.add(clean);
+      }
+    }
+
+    addPersona(card.assigneePersonaId);
+    for (final impl in card.implementedByPersonaIds) {
+      addPersona(impl);
+    }
+    if (personaIds.isEmpty) {
+      addPersona('default');
+    }
+
+    for (final personaId in personaIds) {
+      final key = _trajectoryKey(card.cardId, personaId);
+      final acc = _cardTrajectories.remove(key);
+      final activatedSkills =
+          acc?.activatedSkills ?? const <ActivatedSkillRecord>[];
+      final frictionEvents =
+          acc?.frictionEvents ?? const <TrajectoryFrictionEvent>[];
+      final editedFiles = acc?.editedFiles ?? const <String>[];
+      final jjDiffStat = acc?.jjDiffStat ?? '';
+      final finalResponse = acc?.finalResponseSummary ?? '';
+
+      if (activatedSkills.isNotEmpty) {
+        await scheduler.recordCardOutcome(
+          agentHomeDir: agentHomeDir,
+          personaId: personaId,
+          cardId: card.cardId,
+          activatedSkillNames: activatedSkills.map((s) => s.name),
+          succeeded: isDoneApproval,
+        );
+      }
+
+      final shouldEnqueueRetro = isReworkRejection ||
+          activatedSkills.isNotEmpty ||
+          editedFiles.isNotEmpty ||
+          frictionEvents.isNotEmpty ||
+          card.implementedByPersonaIds.isNotEmpty;
+      if (shouldEnqueueRetro) {
+        await scheduler.enqueueCardRetrospective(
+          agentHomeDir: agentHomeDir,
+          personaId: personaId,
+          cardId: card.cardId,
+          cardTitle: card.title,
+          acceptanceCriteria: card.acceptanceCriteria,
+          outcome: isDoneApproval ? 'succeeded' : 'rework_requested',
+          finalResponseSummary: finalResponse,
+          reworkComment: isReworkRejection ? comment : null,
+          activatedSkills: activatedSkills,
+          frictionEvents: frictionEvents,
+          editedFiles: editedFiles,
+          jjDiffStat: jjDiffStat,
+        );
+      }
+    }
+  }
+
+  static String _trajectoryKey(String cardId, String personaId) =>
+      '$cardId::${personaId.trim().toLowerCase()}';
+}
+
+/// Kernel/runtime [SyscallHook] automatically recording [personaId] in
+/// `card.implementedByPersonaIds` across all code-mutating syscall pathways ([D-906] §5.1, [D-1315]):
+///
+/// 1. `sys_write_file` (excluding `/workspace/board/cards/*/artifacts/**`)
+/// 2. `sys_edit_block` (excluding `/workspace/board/cards/*/artifacts/**`)
+/// 3. `sys_exec` ONLY when the command mutates workspace files (`commitId` change
+///    verified against non-artifact tree diff; read-only `sys_exec` is NOT recorded)
+/// 4. `sys_task_stack(action: "integrate_worker")` and `sys_jj_integrate`
+/// 5. `sys_task_stack(action: "edit")` in Bot context
+class CardImplementationTrackerHook extends BaseSyscallHook {
+  CardImplementationTrackerHook({
+    required this.coordinator,
+    required this.cardId,
+    required this.personaId,
+    this.workspaceRoot,
+    this.jjDriver,
+    this.commitIdProvider,
+  });
+
+  final BoardCoordinator coordinator;
+  final String cardId;
+  final String personaId;
+  final String? workspaceRoot;
+  final JjDriver? jjDriver;
+  final WorkspaceCommitIdProvider? commitIdProvider;
+
+  final Map<Pid, List<String?>> _pendingExecBeforeCommits =
+      <Pid, List<String?>>{};
+
+  static final RegExp _artifactsVirtualPathPattern = RegExp(
+    r'^/workspace/board/cards/[^/]+/artifacts(?:/.*)?$',
+    caseSensitive: false,
+  );
+
+  static final RegExp _artifactsRepoRelativePattern = RegExp(
+    r'^board/cards/[^/]+/artifacts(?:/.*)?$',
+    caseSensitive: false,
+  );
+
+  @override
+  String get name => 'card_implementation_tracker:$cardId:$personaId';
+
+  /// Returns `true` when [virtualPath] targets a card's exempt `artifacts/` directory.
+  static bool isCardArtifactsVirtualPath(String? virtualPath) {
+    if (virtualPath == null) {
+      return false;
+    }
+    final normalized = virtualPath.trim().replaceAll(r'\', '/');
+    return _artifactsVirtualPathPattern.hasMatch(normalized);
+  }
+
+  @override
+  Future<HookBeforeResult> beforeSyscall(SyscallHookContext context) async {
+    if (context.isApprovalPrecheck) {
+      return const HookAllow();
+    }
+    if (context.syscallName == 'sys_exec') {
+      final beforeCommit = await _readCommitId(
+        snapshotWorkingCopy: true,
+        fallbackWorkspaceRoot: context.namespace?.workspaceHostRoot,
+      );
+      (_pendingExecBeforeCommits[context.pid] ??= <String?>[]).add(beforeCommit);
+    }
+    return const HookAllow();
+  }
+
+  @override
+  Future<void> afterSyscall(
+    SyscallHookContext context,
+    SyscallResult<Map<String, dynamic>> result,
+  ) async {
+    final syscallName = context.syscallName;
+
+    if (syscallName == 'sys_exec') {
+      final stack = _pendingExecBeforeCommits[context.pid];
+      final beforeCommit =
+          (stack != null && stack.isNotEmpty) ? stack.removeLast() : null;
+      if (!result.ok) {
+        return;
+      }
+      final effectiveWsRoot = workspaceRoot ?? context.namespace?.workspaceHostRoot;
+      final afterCommit = await _readCommitId(
+        snapshotWorkingCopy: true,
+        fallbackWorkspaceRoot: effectiveWsRoot,
+      );
+      if (beforeCommit != null &&
+          afterCommit != null &&
+          beforeCommit != afterCommit) {
+        final mutatedWorkspaceCode = await _confirmNonArtifactTreeDiff(
+          beforeCommitId: beforeCommit,
+          afterCommitId: afterCommit,
+          effectiveWorkspaceRoot: effectiveWsRoot,
+        );
+        if (mutatedWorkspaceCode) {
+          await coordinator.recordImplementer(cardId, personaId);
+        }
+      }
+      return;
+    }
+
+    if (!result.ok) {
+      return;
+    }
+
+    switch (syscallName) {
+      case 'sys_write_file':
+      case 'sys_edit_block':
+        final rawPath = context.args['path'] as String?;
+        if (!isCardArtifactsVirtualPath(rawPath)) {
+          await coordinator.recordImplementer(cardId, personaId);
+        }
+      case 'sys_task_stack':
+        final action = (context.args['action'] as String?)?.trim();
+        if (action == 'integrate_worker' || action == 'edit') {
+          final targetTaskId = (context.args['taskId'] as String?)?.trim();
+          final effectiveCardId =
+              (targetTaskId != null && targetTaskId.isNotEmpty)
+                  ? targetTaskId
+                  : cardId;
+          await coordinator.recordImplementer(effectiveCardId, personaId);
+        }
+      case 'sys_jj_integrate':
+        await coordinator.recordImplementer(cardId, personaId);
+    }
+  }
+
+  Future<String?> _readCommitId({
+    required bool snapshotWorkingCopy,
+    String? fallbackWorkspaceRoot,
+  }) async {
+    if (commitIdProvider != null) {
+      return commitIdProvider!();
+    }
+    final effectiveRoot = workspaceRoot ?? fallbackWorkspaceRoot;
+    final driver = jjDriver ?? _resolveCardDriver();
+    if (driver == null ||
+        effectiveRoot == null ||
+        !Directory(p.join(effectiveRoot, '.jj')).existsSync()) {
+      return null;
+    }
+    if (snapshotWorkingCopy) {
+      await driver.syncWorkingCopySnapshot(repositoryPath: effectiveRoot);
+    }
+    return driver.getCurrentCommitIdNonDestructive(
+      repositoryPath: effectiveRoot,
+    );
+  }
+
+  /// Verifies that a `commitId` change during `sys_exec` corresponds to an actual
+  /// non-artifact working-tree mutation using [JjDriver.diffSummarySnapshot] ([D-1307]).
+  Future<bool> _confirmNonArtifactTreeDiff({
+    required String beforeCommitId,
+    required String afterCommitId,
+    String? effectiveWorkspaceRoot,
+  }) async {
+    if (commitIdProvider != null) {
+      return true;
+    }
+    final driver = jjDriver ?? _resolveCardDriver();
+    if (driver == null ||
+        effectiveWorkspaceRoot == null ||
+        !Directory(p.join(effectiveWorkspaceRoot, '.jj')).existsSync()) {
+      return true;
+    }
+
+    final diffRes = await driver.diffSummarySnapshot(
+      workspaceRoot: effectiveWorkspaceRoot,
+      fromRev: beforeCommitId,
+      toRev: afterCommitId,
+      ignoreWorkingCopy: true,
+    );
+    if (!diffRes.ok) {
+      return true;
+    }
+
+    for (final line in const LineSplitter().convert(diffRes.value!)) {
+      final trimmed = line.trim();
+      if (trimmed.isEmpty) {
+        continue;
+      }
+      final spaceIdx = trimmed.indexOf(' ');
+      final relPath = (spaceIdx >= 0 ? trimmed.substring(spaceIdx + 1) : trimmed)
+          .trim()
+          .replaceAll(r'\', '/');
+      if (relPath.isEmpty) {
+        continue;
+      }
+      if (!_artifactsRepoRelativePattern.hasMatch(relPath)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  JjDriver? _resolveCardDriver() {
+    final card = coordinator.getCard(cardId);
+    return card != null ? coordinator.jjDriverForCard(card) : null;
+  }
+}

@@ -1,0 +1,712 @@
+import 'dart:io';
+
+import 'package:agent_drivers/agent_drivers.dart';
+import 'package:agent_kernel/agent_kernel.dart';
+import 'package:path/path.dart' as p;
+
+import '../board/persona_board_syscalls.dart';
+import '../process_syscalls.dart';
+import '../prompts/agent_prompts.dart';
+import '../stacked_task_manager.dart';
+import '../structured_stop_syscalls.dart';
+
+/// Phase-aware VFS ACL policy computed for a session's [ExecutionRoots] and [SessionRunPhase] ([D-804] §3.2, [D-904]).
+class VfsAclPolicy {
+  VfsAclPolicy({
+    List<String> deniedSubpaths = const <String>[],
+    List<String> readOnlySubpaths = const <String>[],
+    List<String> readOnlyExceptionSubpaths = const <String>[],
+    List<String>? allowedWorkspaceSubpaths,
+  })  : deniedSubpaths = List<String>.unmodifiable(deniedSubpaths),
+        readOnlySubpaths = List<String>.unmodifiable(readOnlySubpaths),
+        readOnlyExceptionSubpaths =
+            List<String>.unmodifiable(readOnlyExceptionSubpaths),
+        allowedWorkspaceSubpaths = allowedWorkspaceSubpaths == null
+            ? null
+            : List<String>.unmodifiable(allowedWorkspaceSubpaths);
+
+  final List<String> deniedSubpaths;
+  final List<String> readOnlySubpaths;
+  final List<String> readOnlyExceptionSubpaths;
+  final List<String>? allowedWorkspaceSubpaths;
+}
+
+/// Deterministic builder for phase-specific `VfsNamespace` multi-layer ACL boundaries ([D-804] §3.2, [D-904]).
+final class VfsAclPolicyBuilder {
+  const VfsAclPolicyBuilder._();
+
+  /// Read-only Bot Home paths protected during Task Phase when working inside Bot Home (`isTargetDerivedFromAgentHome == true`).
+  static const List<String> botHomeTaskReadOnlySubpaths = <String>[
+    '/workspace/WORKSPACE.md',
+    '/workspace/SOUL.md',
+    '/workspace/AGENTS.md',
+    '/workspace/MEMORY.md',
+    '/workspace/journal',
+    '/workspace/skills',
+    '/workspace/shared/skills',
+    '/workspace/profiles',
+    '/workspace/board',
+  ];
+
+  /// Writable subpath patterns exempted from [botHomeTaskReadOnlySubpaths] during Task Phase ([D-904] §3.2).
+  static const List<String> botHomeTaskReadOnlyExceptionSubpaths = <String>[
+    '/workspace/board/cards/*/artifacts',
+  ];
+
+  /// Builds the [VfsAclPolicy] for [roots], [phase], and optional [manifest].
+  static VfsAclPolicy build({
+    required ExecutionRoots roots,
+    required SessionRunPhase phase,
+    PersonaManifest? manifest,
+    bool isConsultSession = false,
+  }) {
+    // Mode A: no persona ACL restrictions.
+    if (!roots.isBotMode) {
+      return VfsAclPolicy();
+    }
+
+    // Bootstrap Phase: entire /workspace is read-only; only sys_persona_bootstrap_commit writes.
+    if (phase == SessionRunPhase.bootstrap) {
+      return VfsAclPolicy(
+        readOnlySubpaths: const <String>['/workspace'],
+      );
+    }
+
+    final agentHomeDir = roots.agentHomeDir!;
+    final currentPersonaId = roots.personaId ?? 'default';
+
+    // Short-lived `sys_ask_persona` consultation session: strictly read-only `/workspace`
+    // (including zero write exceptions) while preserving cross-persona privacy boundaries ([D-909]).
+    if (isConsultSession) {
+      final denied = <String>[];
+      if (roots.isTargetDerivedFromAgentHome) {
+        for (final other in _discoverOtherPersonaIds(
+          agentHomeDir: agentHomeDir,
+          currentPersonaId: currentPersonaId,
+        )) {
+          denied.add('/workspace/profiles/$other/MEMORY.md');
+          denied.add('/workspace/profiles/$other/journal');
+        }
+      }
+      return VfsAclPolicy(
+        deniedSubpaths: denied,
+        readOnlySubpaths: const <String>['/workspace'],
+      );
+    }
+
+    // Retrospective / Memory Consolidate Phase: isolate from other personas and block direct writes.
+    if (phase == SessionRunPhase.retrospective ||
+        phase == SessionRunPhase.memoryConsolidate) {
+      final denied = <String>[];
+      for (final other in _discoverOtherPersonaIds(
+        agentHomeDir: agentHomeDir,
+        currentPersonaId: currentPersonaId,
+      )) {
+        denied.add('/workspace/profiles/$other');
+      }
+      if (roots.mode == ExecutionMode.modeC) {
+        denied.addAll(const <String>[
+          '/workspace/MEMORY.md',
+          '/workspace/journal',
+          '/workspace/skills',
+        ]);
+      }
+      return VfsAclPolicy(
+        deniedSubpaths: denied,
+        readOnlySubpaths: const <String>['/workspace'],
+      );
+    }
+
+    // Task Phase
+    final allowedSubpaths = _normalizeWritableSubpaths(
+      manifest?.writableSubpaths,
+    );
+
+    if (!roots.isTargetDerivedFromAgentHome) {
+      // External repository: no Bot Home files in /workspace; apply writableSubpaths attenuation if any.
+      return VfsAclPolicy(
+        allowedWorkspaceSubpaths: allowedSubpaths,
+      );
+    }
+
+    // Bot Home (or derived .agent_os/ws/*): deny other personas' MEMORY.md & journal, protect Bot Home control files.
+    final denied = <String>[];
+    for (final other in _discoverOtherPersonaIds(
+      agentHomeDir: agentHomeDir,
+      currentPersonaId: currentPersonaId,
+    )) {
+      denied.add('/workspace/profiles/$other/MEMORY.md');
+      denied.add('/workspace/profiles/$other/journal');
+    }
+
+    return VfsAclPolicy(
+      deniedSubpaths: denied,
+      readOnlySubpaths: botHomeTaskReadOnlySubpaths,
+      readOnlyExceptionSubpaths: botHomeTaskReadOnlyExceptionSubpaths,
+      allowedWorkspaceSubpaths: allowedSubpaths,
+    );
+  }
+
+  static List<String> _discoverOtherPersonaIds({
+    required String agentHomeDir,
+    required String currentPersonaId,
+  }) {
+    final profilesDir = Directory(p.join(agentHomeDir, 'profiles'));
+    if (!profilesDir.existsSync()) {
+      return const <String>[];
+    }
+    final others = <String>[];
+    try {
+      for (final entity in profilesDir.listSync(followLinks: false)) {
+        if (entity is! Directory && entity is! Link) {
+          continue;
+        }
+        final name = p.basename(entity.path);
+        if (name.isEmpty ||
+            name == '.' ||
+            name == '..' ||
+            name.toLowerCase() == currentPersonaId.toLowerCase()) {
+          continue;
+        }
+        if (ExecutionRoots.isValidPersonaId(name)) {
+          others.add(name);
+        }
+      }
+    } on FileSystemException {
+      return const <String>[];
+    }
+    others.sort();
+    return others;
+  }
+
+  static List<String>? _normalizeWritableSubpaths(List<String>? raw) {
+    if (raw == null || raw.isEmpty) {
+      return null;
+    }
+    final normalized = <String>[];
+    for (final item in raw) {
+      var trimmed = item.trim().replaceAll(r'\', '/');
+      if (trimmed.isEmpty) {
+        continue;
+      }
+      if (!trimmed.startsWith('/workspace')) {
+        while (trimmed.startsWith('/')) {
+          trimmed = trimmed.substring(1);
+        }
+        trimmed = trimmed.isEmpty ? '/workspace' : '/workspace/$trimmed';
+      }
+      normalized.add(trimmed);
+    }
+    return normalized.isEmpty ? null : normalized;
+  }
+}
+
+/// Offline compiled Segment 0 context, namespace ACL, CSpace, skills, and tool schemas
+/// shared across [KernelBootstrap.create], [KernelBootstrap.reloadContext], and
+/// [ContextInspectionService.inspect] ([D-1302]).
+class CompiledSessionContext {
+  CompiledSessionContext({
+    required this.executionRoots,
+    required this.runPhase,
+    required this.personaBundle,
+    required this.projectRulesSlot,
+    required List<ScopedSkillRoot> scopedSkillRoots,
+    required this.skillRegistry,
+    required this.aclPolicy,
+    required this.namespace,
+    required this.cspace,
+    required this.contextSnapshot,
+    required List<SyscallToolSchema> allToolSchemas,
+    required List<SyscallToolSchema> leadToolSchemas,
+    required this.pinnedSystemInstruction,
+    required this.enableStructuredStop,
+    required List<SkillManifest> accessibleSkills,
+    required List<Map<String, dynamic>> hiddenByCapabilities,
+  })  : scopedSkillRoots = List<ScopedSkillRoot>.unmodifiable(scopedSkillRoots),
+        allToolSchemas = List<SyscallToolSchema>.unmodifiable(allToolSchemas),
+        leadToolSchemas = List<SyscallToolSchema>.unmodifiable(leadToolSchemas),
+        accessibleSkills = List<SkillManifest>.unmodifiable(accessibleSkills),
+        hiddenByCapabilities =
+            List<Map<String, dynamic>>.unmodifiable(hiddenByCapabilities);
+
+  final ExecutionRoots executionRoots;
+  final SessionRunPhase runPhase;
+  final PersonaContextBundle personaBundle;
+  final ContextSlotInput projectRulesSlot;
+  final List<ScopedSkillRoot> scopedSkillRoots;
+  final SkillRegistry skillRegistry;
+  final VfsAclPolicy aclPolicy;
+  final VfsNamespace namespace;
+  final CapabilityTable cspace;
+  final CompiledContextSnapshot contextSnapshot;
+  final List<SyscallToolSchema> allToolSchemas;
+  final List<SyscallToolSchema> leadToolSchemas;
+  final PinnedSystemInstruction pinnedSystemInstruction;
+  final bool enableStructuredStop;
+  final List<SkillManifest> accessibleSkills;
+  final List<Map<String, dynamic>> hiddenByCapabilities;
+}
+
+/// Pure offline Segment 0 / CSpace / tool schema compiler shared across
+/// [KernelBootstrap.create], [KernelBootstrap.reloadContext], and
+/// [ContextInspectionService.inspect] with strictly ZERO HTTP calls ([D-1302]).
+class SessionContextCompiler {
+  const SessionContextCompiler({
+    this.personaLoader = const PersonaContextLoader(),
+    this.projectRulesLoader = const ProjectRulesLoader(),
+    this.contextAssembler = const ContextAssembler(),
+    this.tokenEstimator = const TokenEstimator(),
+  });
+
+  static const CapHandle defaultWorkspaceCapHandle =
+      CapHandle('cap_workspace_rw');
+
+  final PersonaContextLoader personaLoader;
+  final ProjectRulesLoader projectRulesLoader;
+  final ContextAssembler contextAssembler;
+  final TokenEstimator tokenEstimator;
+
+  /// Builds the LeadAgent [CapabilityTable] for [stage] and [runPhase] ([D-1302]).
+  ///
+  /// Stage 1 consistently grants [CapRight.memManage] alongside `stage1LeadAgent`
+  /// base rights so `KernelBootstrap` and `ContextInspectionService` match exactly.
+  static CapabilityTable buildLeadCSpace({
+    required int stage,
+    SessionRunPhase runPhase = SessionRunPhase.task,
+    CapabilityTable? customCspace,
+    CapHandle workspaceHandle = defaultWorkspaceCapHandle,
+  }) {
+    if (customCspace != null) {
+      return customCspace;
+    }
+    if (stage >= 3) {
+      return CapabilityTable.stage3LeadAgent(
+        workspaceHandle: workspaceHandle,
+      );
+    }
+    if (stage == 2) {
+      return CapabilityTable.stage2LeadAgent(
+        workspaceHandle: workspaceHandle,
+      );
+    }
+    final cspace = CapabilityTable.stage1LeadAgent(handle: workspaceHandle);
+    final baseEntry = cspace.lookup(workspaceHandle)!;
+    cspace.grant(
+      CapabilityEntry(
+        handle: workspaceHandle,
+        resourceScope: baseEntry.resourceScope,
+        rights: <CapRight>{
+          ...baseEntry.rights,
+          CapRight.memManage,
+        },
+      ),
+    );
+    return cspace;
+  }
+
+  /// Determines whether `sys_request_input` / `sys_report_blocked` structured stop
+  /// syscalls are enabled for the given mode, phase, and explicit flag ([D-817], [D-1302]).
+  static bool shouldEnableStructuredStop({
+    required ExecutionRoots roots,
+    required SessionRunPhase phase,
+    required bool enableStructuredStopSyscalls,
+    bool isConsultSession = false,
+  }) {
+    return !isConsultSession &&
+        (enableStructuredStopSyscalls ||
+            (roots.isBotMode &&
+                (phase == SessionRunPhase.task ||
+                    phase == SessionRunPhase.bootstrap)));
+  }
+
+  /// Builds the unfiltered phase- and stage-appropriate [SyscallToolSchema] list ([D-1302]).
+  static List<SyscallToolSchema> buildAllToolSchemas({
+    required ExecutionRoots roots,
+    required SessionRunPhase phase,
+    required bool isStage2Multiprocess,
+    required bool isStage3Team,
+    required bool hasMcpManager,
+    required bool hasStackedTaskManager,
+    required ExecPolicyConfig execPolicy,
+    required SkillRegistry skillRegistry,
+    required bool enableStructuredStop,
+    bool isConsultSession = false,
+    List<SyscallToolSchema> extraToolSchemas = const <SyscallToolSchema>[],
+  }) {
+    if (phase == SessionRunPhase.bootstrap) {
+      // Bootstrap Phase: read-only inspection + sys_request_input + sys_persona_bootstrap_commit ONLY ([D-812]).
+      const bootstrapReadTools = <String>{
+        'sys_read_lines',
+        'sys_glob',
+        'sys_grep',
+        'sys_jj_status',
+        'sys_jj_log',
+        'sys_jj_diff',
+      };
+      return <SyscallToolSchema>[
+        ...HostFsDriver.allToolSchemas()
+            .where((s) => bootstrapReadTools.contains(s.name)),
+        ...JjDriver.allToolSchemas()
+            .where((s) => bootstrapReadTools.contains(s.name)),
+        BootstrapCommitDriver.toolSchema(),
+        ...buildStructuredStopToolSchemas()
+            .where((s) => s.name == sysRequestInputName),
+        ...extraToolSchemas,
+      ];
+    }
+
+    final jjSchemas = isStage2Multiprocess
+        ? JjDriver.allToolSchemas()
+        : JjDriver.allToolSchemas()
+            .where(
+              (s) =>
+                  s.name != 'sys_jj_merge' &&
+                  s.name != 'sys_jj_conflicts' &&
+                  s.name != 'sys_jj_integrate',
+            )
+            .toList(growable: false);
+
+    final includeSkillSchemas = roots.isBotMode || skillRegistry.isNotEmpty;
+
+    return <SyscallToolSchema>[
+      ...HostFsDriver.allToolSchemas(),
+      ...jjSchemas,
+      ...Win32JobExecDriver.toolSchemas(policy: execPolicy),
+      buildMemPageinToolSchema(),
+      if (isStage2Multiprocess) ...buildProcessToolSchemas(),
+      if (isStage2Multiprocess) buildWebSearchToolSchema(),
+      if (isStage2Multiprocess) buildWebFetchToolSchema(),
+      if (isStage3Team || hasMcpManager) ...buildMcpToolSchemas(),
+      if (isStage3Team || hasStackedTaskManager)
+        StackedTaskManager.buildToolSchema(),
+      if (includeSkillSchemas) ...SkillSyscallDriver.toolSchemas(),
+      if (enableStructuredStop) ...buildStructuredStopToolSchemas(),
+      if (roots.isBotMode &&
+          phase == SessionRunPhase.task &&
+          !isConsultSession)
+        ...buildPersonaBoardToolSchemas(),
+      ...extraToolSchemas,
+    ];
+  }
+
+  /// Builds the CSpace-filtered [SyscallToolSchema] list exposed to a LeadAgent or child PCB ([D-1302]).
+  static List<SyscallToolSchema> buildLeadToolSchemas({
+    required ExecutionRoots roots,
+    required SessionRunPhase phase,
+    required int stage,
+    required CapabilityTable cspace,
+    required VfsNamespace namespace,
+    required ExecPolicyConfig execPolicy,
+    required SkillRegistry skillRegistry,
+    required bool enableStructuredStopSyscalls,
+    bool hasMcpManager = false,
+    bool hasStackedTaskManager = false,
+    bool isConsultSession = false,
+    List<SyscallToolSchema> extraToolSchemas = const <SyscallToolSchema>[],
+    ProcessControlBlock? pcb,
+  }) {
+    final isStage2 = stage >= 2;
+    final isStage3 = stage >= 3;
+    final enableStructuredStop = shouldEnableStructuredStop(
+      roots: roots,
+      phase: phase,
+      enableStructuredStopSyscalls: enableStructuredStopSyscalls,
+      isConsultSession: isConsultSession,
+    );
+    final allSchemas = buildAllToolSchemas(
+      roots: roots,
+      phase: phase,
+      isStage2Multiprocess: isStage2,
+      isStage3Team: isStage3,
+      hasMcpManager: hasMcpManager,
+      hasStackedTaskManager: hasStackedTaskManager,
+      execPolicy: execPolicy,
+      skillRegistry: skillRegistry,
+      enableStructuredStop: enableStructuredStop,
+      isConsultSession: isConsultSession,
+      extraToolSchemas: extraToolSchemas,
+    );
+
+    if (!isStage2 && phase != SessionRunPhase.bootstrap && !isConsultSession) {
+      return allSchemas;
+    }
+
+    final effectivePcb = pcb ??
+        ProcessControlBlock(
+          pid: 1,
+          name: 'lead-agent',
+          ring: ProtectionRing.ring2,
+          cspace: cspace,
+          quota: ResourceQuota.stage2Default,
+          namespace: namespace,
+          memory: VirtualContextMemory(
+            sessionId: 'context_compiler',
+            systemInstruction: PinnedSystemInstruction(
+              instruction: '',
+              tools: const <SyscallToolSchema>[],
+            ),
+          ),
+        );
+
+    final alwaysExposeSkills = roots.isBotMode && phase == SessionRunPhase.task;
+    return filterToolSchemasForPcb(
+      pcb: effectivePcb,
+      allSchemas: allSchemas,
+      alwaysExposeSkillReadTools: alwaysExposeSkills,
+      isConsultSession: isConsultSession,
+    );
+  }
+
+  /// Collects metadata about skills hidden from [cspace] / [namespace] ([D-806], [D-807]).
+  static List<Map<String, dynamic>> collectHiddenSkills({
+    required SkillRegistry skillRegistry,
+    required CapabilityTable cspace,
+    required VfsNamespace namespace,
+    List<SkillManifest>? accessibleSkills,
+  }) {
+    final accessible =
+        accessibleSkills ?? skillRegistry.listAccessibleBy(cspace, namespace);
+    final accessibleNames =
+        accessible.map((s) => s.name.toLowerCase()).toSet();
+    final hiddenByCap = <Map<String, dynamic>>[];
+    for (final skill in skillRegistry.allSkills) {
+      if (!accessibleNames.contains(skill.name.toLowerCase())) {
+        final accessErr = skillRegistry.checkAccess(cspace, namespace, skill);
+        hiddenByCap.add(<String, dynamic>{
+          'name': skill.name,
+          'scope': skill.scope.wireValue,
+          'requiredCapabilities': skill.requiredCapabilities
+              .map((c) => c.name)
+              .toList(growable: false),
+          'reason': accessErr?.reason ?? 'SKILL_CAPABILITY_DENIED',
+        });
+      }
+    }
+    return hiddenByCap;
+  }
+
+  /// Compiles persona context, 5-tier skills, VFS ACL, Lead CSpace, Segment 0 snapshot,
+  /// and filtered tool schemas completely offline (zero HTTP calls; [D-1302]).
+  SyscallResult<CompiledSessionContext> compile({
+    required ExecutionRoots roots,
+    required int stage,
+    required ExecPolicyConfig execPolicy,
+    SessionRunPhase? runPhaseOverride,
+    SessionRunPhase? previousRunPhase,
+    String? customSystemInstruction,
+    List<String> skillsDirs = const <String>[],
+    String? skillsDirEnv,
+    Map<String, String>? environment,
+    CapabilityTable? leadCspace,
+    bool hasMcpManager = false,
+    bool hasStackedTaskManager = false,
+    bool enableStructuredStopSyscalls = false,
+    bool isConsultSession = false,
+    List<SyscallToolSchema> extraToolSchemas = const <SyscallToolSchema>[],
+    int generation = 1,
+    void Function(String message)? onSkillWarning,
+  }) {
+    // 1. Load PersonaContext & ProjectRules ([D-805], [D-812]).
+    final PersonaContextBundle personaBundle;
+    if (roots.isBotMode) {
+      final bundleRes = personaLoader.load(roots);
+      if (!bundleRes.ok) {
+        return SyscallResult<CompiledSessionContext>.failure(bundleRes.error!);
+      }
+      personaBundle = bundleRes.value!;
+    } else {
+      personaBundle = const PersonaContextBundle();
+    }
+
+    final SessionRunPhase runPhase;
+    if (runPhaseOverride != null) {
+      runPhase = runPhaseOverride;
+    } else if (previousRunPhase != null) {
+      runPhase = (previousRunPhase == SessionRunPhase.bootstrap &&
+              personaBundle.hasSoulMd)
+          ? SessionRunPhase.task
+          : previousRunPhase;
+    } else if (roots.mode == ExecutionMode.modeB && !personaBundle.hasSoulMd) {
+      runPhase = SessionRunPhase.bootstrap;
+    } else {
+      runPhase = SessionRunPhase.task;
+    }
+
+    final projectRulesSlot = projectRulesLoader.load(roots);
+
+    // 2. Load 5-tier SKILL.md manifests with Run-local snapshot capture ([D-806]).
+    final skillLoader = SkillDirectoryLoader(onWarning: onSkillWarning);
+    final scopedRoots = SkillDirectoryLoader.resolveSearchRootsForExecutionRoots(
+      executionRoots: roots,
+      cliSkillsDirs: skillsDirs,
+      envSkillsDir: skillsDirEnv,
+      environment: environment,
+    );
+    final skillRegistry = skillLoader.loadFromScopedRoots(
+      scopedRoots,
+      captureSnapshot: true,
+    );
+
+    // 3. Build phase-specific VfsNamespace multi-layer ACL & Lead CSpace ([D-804], [D-904], [D-1302]).
+    final aclPolicy = VfsAclPolicyBuilder.build(
+      roots: roots,
+      phase: runPhase,
+      manifest: personaBundle.manifest,
+      isConsultSession: isConsultSession,
+    );
+    final namespace = VfsNamespace(
+      workspaceHostRoot: roots.targetWorkspaceDir,
+      skillsMount: skillRegistry,
+      deniedSubpaths: aclPolicy.deniedSubpaths,
+      readOnlySubpaths: aclPolicy.readOnlySubpaths,
+      readOnlyExceptionSubpaths: aclPolicy.readOnlyExceptionSubpaths,
+      allowedWorkspaceSubpaths: aclPolicy.allowedWorkspaceSubpaths,
+    );
+    final cspace = buildLeadCSpace(
+      stage: stage,
+      runPhase: runPhase,
+      customCspace: leadCspace,
+    );
+
+    // 4. Filter accessible skills & assemble Segment 0 with 6-slot ContextAssembler ([D-805], [D-818]).
+    final accessibleSkills = skillRegistry.listAccessibleBy(cspace, namespace);
+    final hiddenByCap = collectHiddenSkills(
+      skillRegistry: skillRegistry,
+      cspace: cspace,
+      namespace: namespace,
+      accessibleSkills: accessibleSkills,
+    );
+
+    final execRuleSummaries = execPolicy.toPromptRuleSummaries();
+    final subprocessApprovalProfileNames = execPolicy.subprocessApprovalProfiles
+        .map((profile) => profile.wireValue)
+        .toList(growable: false)
+      ..sort();
+
+    final contextSnapshot = assembleContextSnapshot(
+      phase: runPhase,
+      stage: stage,
+      customSystemInstruction: customSystemInstruction,
+      execRuleSummaries: execRuleSummaries,
+      subprocessApprovalProfileNames: subprocessApprovalProfileNames,
+      personaBundle: personaBundle,
+      projectRulesSlot: projectRulesSlot,
+      accessibleSkills: accessibleSkills,
+      generation: generation,
+    );
+
+    // 5. Build & filter phase/stage-appropriate tool schemas ([D-1302]).
+    final isStage2 = stage >= 2;
+    final isStage3 = stage >= 3;
+    final enableStructuredStop = shouldEnableStructuredStop(
+      roots: roots,
+      phase: runPhase,
+      enableStructuredStopSyscalls: enableStructuredStopSyscalls,
+      isConsultSession: isConsultSession,
+    );
+    final allToolSchemas = buildAllToolSchemas(
+      roots: roots,
+      phase: runPhase,
+      isStage2Multiprocess: isStage2,
+      isStage3Team: isStage3,
+      hasMcpManager: hasMcpManager,
+      hasStackedTaskManager: hasStackedTaskManager,
+      execPolicy: execPolicy,
+      skillRegistry: skillRegistry,
+      enableStructuredStop: enableStructuredStop,
+      isConsultSession: isConsultSession,
+      extraToolSchemas: extraToolSchemas,
+    );
+    final leadToolSchemas = buildLeadToolSchemas(
+      roots: roots,
+      phase: runPhase,
+      stage: stage,
+      cspace: cspace,
+      namespace: namespace,
+      execPolicy: execPolicy,
+      skillRegistry: skillRegistry,
+      enableStructuredStopSyscalls: enableStructuredStopSyscalls,
+      hasMcpManager: hasMcpManager,
+      hasStackedTaskManager: hasStackedTaskManager,
+      isConsultSession: isConsultSession,
+      extraToolSchemas: extraToolSchemas,
+    );
+
+    final pinnedSystemInstruction = PinnedSystemInstruction(
+      instruction: contextSnapshot.compiledInstruction,
+      tools: leadToolSchemas,
+    );
+
+    return SyscallResult<CompiledSessionContext>.success(
+      CompiledSessionContext(
+        executionRoots: roots,
+        runPhase: runPhase,
+        personaBundle: personaBundle,
+        projectRulesSlot: projectRulesSlot,
+        scopedSkillRoots: scopedRoots,
+        skillRegistry: skillRegistry,
+        aclPolicy: aclPolicy,
+        namespace: namespace,
+        cspace: cspace,
+        contextSnapshot: contextSnapshot,
+        allToolSchemas: allToolSchemas,
+        leadToolSchemas: leadToolSchemas,
+        pinnedSystemInstruction: pinnedSystemInstruction,
+        enableStructuredStop: enableStructuredStop,
+        accessibleSkills: accessibleSkills,
+        hiddenByCapabilities: hiddenByCap,
+      ),
+    );
+  }
+
+  /// Assembles Segment 0 using the 6-slot [ContextAssembler] ([D-805], [D-818]).
+  CompiledContextSnapshot assembleContextSnapshot({
+    required SessionRunPhase phase,
+    required int stage,
+    required String? customSystemInstruction,
+    required List<String> execRuleSummaries,
+    required List<String> subprocessApprovalProfileNames,
+    required PersonaContextBundle personaBundle,
+    required ContextSlotInput projectRulesSlot,
+    required List<SkillManifest> accessibleSkills,
+    required int generation,
+  }) {
+    final kernelBaseInstruction = customSystemInstruction ??
+        (phase == SessionRunPhase.bootstrap
+            ? AgentPrompts.bootstrapGenesisInstruction
+            : AgentPrompts.buildLeadInstruction(
+                stage: stage,
+                additionalExecRuleSummaries: execRuleSummaries,
+                subprocessApprovalProfileNames: subprocessApprovalProfileNames,
+              ));
+
+    if (phase == SessionRunPhase.bootstrap) {
+      return contextAssembler.assemble(
+        kernelBaseInstruction: kernelBaseInstruction,
+        generation: generation,
+        estimator: tokenEstimator,
+      );
+    }
+
+    final skillCatalogText = ContextAssembler.formatSkillCatalog(
+      accessibleSkills,
+    );
+
+    return contextAssembler.assemble(
+      kernelBaseInstruction: kernelBaseInstruction,
+      workspaceCommon: personaBundle.workspaceCommon,
+      personaIdentity: personaBundle.personaIdentity,
+      personaRole: personaBundle.personaRole,
+      projectRules: projectRulesSlot,
+      skillCatalog: skillCatalogText.isEmpty
+          ? null
+          : ContextSlotInput(
+              content: skillCatalogText,
+              alreadyPreprocessed: true,
+            ),
+      episodicMemory: personaBundle.episodicMemory,
+      generation: generation,
+      estimator: tokenEstimator,
+    );
+  }
+}

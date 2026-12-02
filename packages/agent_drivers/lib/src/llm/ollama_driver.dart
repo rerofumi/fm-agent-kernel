@@ -1,26 +1,17 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:http/http.dart' as http;
 
 import 'llm_env_loader.dart';
+import 'llm_http_transport.dart';
+import 'llm_sse_decoder.dart';
+import 'ollama_metadata_client.dart';
+import 'provider_endpoint_registry.dart';
 import 'reasoning_effort_mapper.dart';
 
-final class _OllamaShowCacheEntry {
-  const _OllamaShowCacheEntry({
-    required this.capability,
-    required this.expiresAt,
-    required this.isNegative,
-  });
-
-  final OllamaThinkingCapability? capability;
-  final DateTime expiresAt;
-  final bool isNegative;
-}
-
-/// Native `/api/chat` NDJSON streaming driver for `local-ollama` and `ollama-cloud` ([D-008], OM-07).
+/// Native `/api/chat` NDJSON streaming driver for `local-ollama` and `ollama-cloud` ([D-008], OM-07, [D-1305]).
 class OllamaDriver implements LlmDriver {
   OllamaDriver({
     required this.providerId,
@@ -29,6 +20,7 @@ class OllamaDriver implements LlmDriver {
     LlmEnvLoader? envLoader,
     SecretRedactor? redactor,
     http.Client? httpClient,
+    OllamaMetadataClient? metadataClient,
     this.keepAlive = '15m',
     this.requestTimeout = const Duration(seconds: 120),
     DateTime Function()? clock,
@@ -40,13 +32,25 @@ class OllamaDriver implements LlmDriver {
         _explicitBaseUrl = baseUrl,
         _explicitApiKey = apiKey,
         _envLoader = envLoader,
-        _redactor = redactor ?? envLoader?.redactor ?? SecretRedactor(),
-        _httpClient = httpClient ?? http.Client(),
-        _ownsClient = httpClient == null,
-        _clock = clock ?? (() => DateTime.now().toUtc()) {
+        _redactor = redactor ?? envLoader?.redactor ?? SecretRedactor() {
     if (apiKey != null && apiKey.trim().isNotEmpty) {
       _redactor.registerSecret(apiKey);
     }
+    _transport = LlmHttpTransport(
+      providerDisplayName: 'Ollama',
+      httpClient: httpClient,
+      redactor: _redactor,
+      requestTimeout: requestTimeout,
+    );
+    _metadataClient = metadataClient ??
+        OllamaMetadataClient(
+          httpClient: _transport.httpClient,
+          redactor: _redactor,
+          clock: clock,
+          positiveCacheTtl: positiveShowCacheTtl,
+          negativeThinkingCacheTtl: negativeShowCacheTtl,
+          defaultTimeout: showProbeTimeout,
+        );
   }
 
   /// Creates a driver targeting `local-ollama`.
@@ -55,6 +59,7 @@ class OllamaDriver implements LlmDriver {
     LlmEnvLoader? envLoader,
     SecretRedactor? redactor,
     http.Client? httpClient,
+    OllamaMetadataClient? metadataClient,
     String keepAlive = '15m',
     Duration requestTimeout = const Duration(seconds: 120),
     DateTime Function()? clock,
@@ -65,6 +70,7 @@ class OllamaDriver implements LlmDriver {
       envLoader: envLoader,
       redactor: redactor,
       httpClient: httpClient,
+      metadataClient: metadataClient,
       keepAlive: keepAlive,
       requestTimeout: requestTimeout,
       clock: clock,
@@ -78,6 +84,7 @@ class OllamaDriver implements LlmDriver {
     LlmEnvLoader? envLoader,
     SecretRedactor? redactor,
     http.Client? httpClient,
+    OllamaMetadataClient? metadataClient,
     String keepAlive = '15m',
     Duration requestTimeout = const Duration(seconds: 120),
     DateTime Function()? clock,
@@ -89,23 +96,29 @@ class OllamaDriver implements LlmDriver {
       envLoader: envLoader,
       redactor: redactor,
       httpClient: httpClient,
+      metadataClient: metadataClient,
       keepAlive: keepAlive,
       requestTimeout: requestTimeout,
       clock: clock,
     );
   }
 
-  static const String defaultLocalBaseUrl = 'http://localhost:11434';
-  static const String defaultCloudBaseUrl = 'https://ollama.com';
+  static const String defaultLocalBaseUrl =
+      ProviderEndpointRegistry.defaultLocalOllamaBaseUrl;
+  static const String defaultCloudBaseUrl =
+      ProviderEndpointRegistry.defaultOllamaCloudBaseUrl;
 
   /// Positive `/api/show` capability cache TTL ([D-1005]).
-  static const Duration positiveShowCacheTtl = Duration(minutes: 10);
+  static const Duration positiveShowCacheTtl =
+      OllamaMetadataClient.defaultPositiveCacheTtl;
 
   /// Negative `/api/show` failure cache TTL ([D-1005]).
-  static const Duration negativeShowCacheTtl = Duration(seconds: 30);
+  static const Duration negativeShowCacheTtl =
+      OllamaMetadataClient.defaultNegativeThinkingCacheTtl;
 
   /// Maximum timeout for `/api/show` capability probes ([D-1005]).
-  static const Duration showProbeTimeout = Duration(seconds: 5);
+  static const Duration showProbeTimeout =
+      OllamaMetadataClient.defaultProbeTimeout;
 
   @override
   final LlmProviderId providerId;
@@ -114,11 +127,8 @@ class OllamaDriver implements LlmDriver {
   final String? _explicitApiKey;
   final LlmEnvLoader? _envLoader;
   final SecretRedactor _redactor;
-  final http.Client _httpClient;
-  final bool _ownsClient;
-  final DateTime Function() _clock;
-  final Map<(String, String), _OllamaShowCacheEntry> _showCapabilityCache =
-      <(String, String), _OllamaShowCacheEntry>{};
+  late final LlmHttpTransport _transport;
+  late final OllamaMetadataClient _metadataClient;
 
   /// Keep-alive duration sent to Ollama to prevent premature VRAM KV-cache eviction.
   final String keepAlive;
@@ -126,202 +136,84 @@ class OllamaDriver implements LlmDriver {
   /// Timeout waiting for HTTP response headers / connection.
   final Duration requestTimeout;
 
+  /// Shared `/api/show` metadata client backing this driver ([D-1305]).
+  OllamaMetadataClient get metadataClient => _metadataClient;
+
   /// Normalizes an Ollama base URL (e.g. `OLLAMA_HOST=http://192.168.0.5:11434/v1` or `0.0.0.0` / `[::]`)
   /// into the native `/api/chat` endpoint URI ([D-008], OM-07).
   static Uri normalizeChatEndpoint(String rawBaseUrl) {
-    var trimmed = rawBaseUrl.trim();
-    if (trimmed.isEmpty) {
-      trimmed = defaultLocalBaseUrl;
-    }
-
-    final hasScheme = RegExp(r'^[a-zA-Z][a-zA-Z0-9+.-]*://').hasMatch(trimmed);
-    if (!hasScheme) {
-      if (trimmed == '::') {
-        trimmed = '[::]';
-      }
-      trimmed = 'http://$trimmed';
-    }
-
-    var uri = Uri.parse(trimmed);
-    final hostLower = uri.host.toLowerCase();
-    if (hostLower == '0.0.0.0' || hostLower == '::' || hostLower == '[::]') {
-      uri = uri.replace(
-        host: '127.0.0.1',
-        port: (!hasScheme && !uri.hasPort) ? 11434 : uri.port,
-      );
-    }
-
-    var path = uri.path;
-    while (path.endsWith('/')) {
-      path = path.substring(0, path.length - 1);
-    }
-    if (path.endsWith('/v1')) {
-      path = path.substring(0, path.length - '/v1'.length);
-    }
-    while (path.endsWith('/')) {
-      path = path.substring(0, path.length - 1);
-    }
-    if (!path.endsWith('/api/chat')) {
-      path = '$path/api/chat';
-    }
-
-    return Uri(
-      scheme: uri.scheme,
-      userInfo: uri.userInfo.isEmpty ? null : uri.userInfo,
-      host: uri.host,
-      port: uri.hasPort ? uri.port : null,
-      path: path,
+    return ProviderEndpointRegistry.normalizeOllamaEndpoint(
+      rawBaseUrl,
+      '/api/chat',
     );
   }
 
   /// Resolves the target `/api/chat` endpoint URI for this driver.
   Uri resolveEndpoint() {
-    if (_explicitBaseUrl != null && _explicitBaseUrl.trim().isNotEmpty) {
-      return normalizeChatEndpoint(_explicitBaseUrl);
-    }
-    if (providerId == LlmProviderId.ollamaCloud) {
-      final envCloudUrl = _envLoader?.get('OLLAMA_CLOUD_HOST') ??
-          Platform.environment['OLLAMA_CLOUD_HOST'];
-      return normalizeChatEndpoint(
-        (envCloudUrl != null && envCloudUrl.trim().isNotEmpty)
-            ? envCloudUrl
-            : defaultCloudBaseUrl,
-      );
-    }
-    final envHost =
-        _envLoader?.get('OLLAMA_HOST') ?? Platform.environment['OLLAMA_HOST'];
-    return normalizeChatEndpoint(
-      (envHost != null && envHost.trim().isNotEmpty)
-          ? envHost
-          : defaultLocalBaseUrl,
-    );
+    final raw = ProviderEndpointRegistry.resolveRawBaseUrl(
+          providerId,
+          explicitBaseUrl: _explicitBaseUrl,
+          envLoader: _envLoader,
+        ) ??
+        (providerId == LlmProviderId.ollamaCloud
+            ? defaultCloudBaseUrl
+            : defaultLocalBaseUrl);
+    return normalizeChatEndpoint(raw);
   }
 
   String? _resolveApiKey() {
-    if (_explicitApiKey != null && _explicitApiKey.trim().isNotEmpty) {
-      final key = _explicitApiKey.trim();
-      _redactor.registerSecret(key);
-      return key;
-    }
-    final fromEnv = _envLoader != null
-        ? (_envLoader.get('OLLAMA_API_KEY') ??
-            _envLoader.get('OLLAMA_CLOUD_API_KEY'))
-        : (Platform.environment['OLLAMA_API_KEY'] ??
-            Platform.environment['OLLAMA_CLOUD_API_KEY']);
-    if (fromEnv != null && fromEnv.trim().isNotEmpty) {
-      final key = fromEnv.trim();
-      _redactor.registerSecret(key);
-      return key;
-    }
-    return null;
+    return ProviderEndpointRegistry.resolveApiKey(
+      LlmProviderId.ollamaCloud,
+      explicitApiKey: _explicitApiKey,
+      envLoader: _envLoader,
+      redactor: _redactor,
+    );
   }
 
   /// Derives the normalized root URI (without `/api/chat`) used as cache key and `/api/show` base ([D-1005]).
   Uri resolveRootUri() {
-    final chatUri = resolveEndpoint();
-    var path = chatUri.path;
-    if (path.endsWith('/api/chat')) {
-      path = path.substring(0, path.length - '/api/chat'.length);
-    }
-    return chatUri.replace(path: path);
+    final raw = ProviderEndpointRegistry.resolveRawBaseUrl(
+          providerId,
+          explicitBaseUrl: _explicitBaseUrl,
+          envLoader: _envLoader,
+        ) ??
+        (providerId == LlmProviderId.ollamaCloud
+            ? defaultCloudBaseUrl
+            : defaultLocalBaseUrl);
+    return ProviderEndpointRegistry.normalizeOllamaRootUri(raw);
   }
 
   /// Resolves the target `/api/show` endpoint URI for this driver ([D-1005]).
   Uri resolveShowEndpoint() {
-    final rootUri = resolveRootUri();
-    return rootUri.replace(path: '${rootUri.path}/api/show');
-  }
-
-  (String, String) _showCacheKey(String modelName) {
-    return (resolveRootUri().toString(), modelName.trim().toLowerCase());
+    return ProviderEndpointRegistry.appendPath(resolveRootUri(), '/api/show');
   }
 
   /// Returns a warm, unexpired positive `/api/show` capability for [modelName],
   /// or `null` if uncached, expired, or negatively cached. Never performs HTTP ([D-1004], [D-1005]).
   OllamaThinkingCapability? cachedThinkingCapability(String modelName) {
-    final key = _showCacheKey(modelName);
-    final entry = _showCapabilityCache[key];
-    if (entry == null) {
-      return null;
-    }
-    final now = _clock().toUtc();
-    if (!now.isBefore(entry.expiresAt)) {
-      _showCapabilityCache.remove(key);
-      return null;
-    }
-    return entry.isNegative ? null : entry.capability;
+    return _metadataClient.cachedThinkingCapability(
+      resolveRootUri(),
+      modelName,
+    );
   }
 
   Future<OllamaThinkingCapability?> _resolveThinkingCapability(
     String modelName, {
     String? apiKey,
     CancellationToken? cancelToken,
-  }) async {
-    final key = _showCacheKey(modelName);
-    final now = _clock().toUtc();
-    final existing = _showCapabilityCache[key];
-    if (existing != null) {
-      if (now.isBefore(existing.expiresAt)) {
-        return existing.isNegative ? null : existing.capability;
-      }
-      _showCapabilityCache.remove(key);
-    }
-
-    final showUri = resolveShowEndpoint();
-    final effectiveTimeout = requestTimeout < showProbeTimeout
-        ? requestTimeout
-        : showProbeTimeout;
-    final showRequest = http.Request('POST', showUri)
-      ..headers['Content-Type'] = 'application/json'
-      ..headers['Accept'] = 'application/json'
-      ..body = jsonEncode(<String, dynamic>{'model': modelName});
-    if (apiKey != null && apiKey.isNotEmpty) {
-      showRequest.headers['Authorization'] = 'Bearer $apiKey';
-    }
-
-    try {
-      final response = await _sendWithCancellation(showRequest, cancelToken)
-          .timeout(effectiveTimeout);
-      if (response.statusCode >= 200 && response.statusCode < 300) {
-        final rawBody = await response.stream
-            .transform(utf8.decoder)
-            .join()
-            .timeout(effectiveTimeout);
-        final decoded = jsonDecode(rawBody);
-        if (decoded is Map<String, dynamic>) {
-          final parsed = OllamaThinkingCapability.tryParseShowPayload(decoded);
-          if (parsed != null) {
-            _showCapabilityCache[key] = _OllamaShowCacheEntry(
-              capability: parsed,
-              expiresAt: _clock().toUtc().add(positiveShowCacheTtl),
-              isNegative: false,
-            );
-            return parsed;
-          }
-        }
-      } else {
-        try {
-          await response.stream
-              .drain<void>()
-              .timeout(const Duration(seconds: 2));
-        } catch (_) {
-          // Best-effort drain on non-2xx /api/show response.
-        }
-      }
-    } on LlmDriverException catch (e) {
-      if (e.error.code == SyscallErrorCode.ecancelled) {
-        rethrow;
-      }
-    } catch (_) {
-      // Fall through to negative cache + offline static family fallback.
-    }
-
-    _showCapabilityCache[key] = _OllamaShowCacheEntry(
-      capability: null,
-      expiresAt: _clock().toUtc().add(negativeShowCacheTtl),
-      isNegative: true,
+  }) {
+    final effectiveTimeout =
+        requestTimeout < showProbeTimeout ? requestTimeout : showProbeTimeout;
+    final headers = (apiKey != null && apiKey.isNotEmpty)
+        ? <String, String>{'Authorization': 'Bearer $apiKey'}
+        : null;
+    return _metadataClient.resolveThinkingCapability(
+      resolveRootUri(),
+      modelName,
+      headers: headers,
+      timeout: effectiveTimeout,
+      cancelToken: cancelToken,
     );
-    return null;
   }
 
   /// Builds the native Ollama `/api/chat` JSON payload from a canonical [LlmChatRequest].
@@ -482,78 +374,35 @@ class OllamaDriver implements LlmDriver {
     }
 
     final stopwatch = Stopwatch()..start();
-    final http.StreamedResponse response;
-    try {
-      response = await _sendWithCancellation(httpRequest, cancelToken)
-          .timeout(requestTimeout);
-    } on LlmDriverException {
-      rethrow;
-    } on TimeoutException {
-      throw LlmDriverException(
-        SyscallError(
-          code: SyscallErrorCode.etimedout,
-          reason: 'PROVIDER_TIMEOUT',
-          message:
-              'Ollama request to $endpointStr timed out after ${requestTimeout.inMilliseconds}ms.',
-          recoverable: true,
-        ),
-      );
-    } catch (e) {
-      throw LlmDriverException(
-        SyscallError(
-          code: SyscallErrorCode.eprovider,
-          reason: 'CONNECTION_FAILED',
-          message: _redactor.redactString(
-            'Failed to connect to Ollama ($endpointStr): $e',
-          ),
-          recoverable: true,
-        ),
-      );
-    }
+    final response = await _transport.send(
+      httpRequest,
+      cancelToken: cancelToken,
+      endpointStr: endpointStr,
+    );
 
     if (response.statusCode < 200 || response.statusCode >= 300) {
-      String errorBody = '';
-      try {
-        errorBody = await response.stream
-            .transform(utf8.decoder)
-            .join()
-            .timeout(const Duration(seconds: 5));
-      } catch (_) {
-        errorBody = '';
-      }
-      final reason = switch (response.statusCode) {
-        401 || 403 => 'UNAUTHORIZED',
-        429 => 'RATE_LIMITED',
-        _ => 'HTTP_${response.statusCode}',
-      };
-      final redactedBody = _redactor.redactString(errorBody).trim();
-      throw LlmDriverException(
-        SyscallError(
-          code: SyscallErrorCode.eprovider,
-          reason: reason,
-          message: redactedBody.isEmpty
-              ? 'Ollama HTTP ${response.statusCode} from $endpointStr.'
-              : 'Ollama HTTP ${response.statusCode}: $redactedBody',
-          recoverable: response.statusCode == 429 || response.statusCode >= 500,
-          details: <String, dynamic>{'statusCode': response.statusCode},
-        ),
+      final errorBody = await _transport.readErrorBody(response);
+      throw _transport.mapHttpError(
+        statusCode: response.statusCode,
+        errorBody: errorBody,
+        endpointStr: endpointStr,
+        unauthorizedReason: 'UNAUTHORIZED',
+        mapBadRequestAndServerError: false,
       );
     }
 
-    final contentBuffer = StringBuffer();
-    final thoughtBuffer = StringBuffer();
-    final collectedToolCalls = <LlmToolCallSpec>[];
-    int? ttftMs;
-    var promptTokens = 0;
-    var completionTokens = 0;
-    int? cachedTokens;
-    String? finishReason;
+    final accumulator = StreamingChatAccumulator(
+      stopwatch: stopwatch,
+      endpointStr: endpointStr,
+    );
     var sawDone = false;
 
-    final lineStream =
-        response.stream.transform(utf8.decoder).transform(const LineSplitter());
+    final lineStream = response.stream
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .transform(const LineSplitter());
 
-    await for (final rawLine in _withStreamCancellation(lineStream, cancelToken)) {
+    await for (final rawLine
+        in _transport.withStreamCancellation(lineStream, cancelToken)) {
       final line = rawLine.trim();
       if (line.isEmpty) {
         continue;
@@ -592,18 +441,16 @@ class OllamaDriver implements LlmDriver {
 
       final message = chunk['message'];
       if (message is Map<String, dynamic>) {
-        final thinking = message['thinking'];
-        if (thinking is String && thinking.isNotEmpty) {
-          ttftMs ??= stopwatch.elapsedMilliseconds;
-          thoughtBuffer.write(thinking);
-          yield LlmThoughtDelta(thinking);
+        final thoughtEv = accumulator.appendThought(
+          message['thinking'] as String?,
+        );
+        if (thoughtEv != null) {
+          yield thoughtEv;
         }
 
-        final content = message['content'];
-        if (content is String && content.isNotEmpty) {
-          ttftMs ??= stopwatch.elapsedMilliseconds;
-          contentBuffer.write(content);
-          yield LlmTextDelta(content);
+        final textEv = accumulator.appendContent(message['content'] as String?);
+        if (textEv != null) {
+          yield textEv;
         }
 
         final rawToolCalls = message['tool_calls'];
@@ -612,7 +459,6 @@ class OllamaDriver implements LlmDriver {
             if (item is! Map) {
               continue;
             }
-            ttftMs ??= stopwatch.elapsedMilliseconds;
             final tcMap = Map<String, dynamic>.from(item);
             final fnRaw = tcMap['function'];
             final fnMap = fnRaw is Map
@@ -623,14 +469,14 @@ class OllamaDriver implements LlmDriver {
             final rawId = (tcMap['id'] as String?)?.trim();
             final id = (rawId != null && rawId.isNotEmpty)
                 ? rawId
-                : 'call_${collectedToolCalls.length + 1}';
+                : 'call_${accumulator.directToolCalls.length + 1}';
 
             final spec = LlmToolCallSpec(
               id: id,
               name: name,
               arguments: args,
             );
-            collectedToolCalls.add(spec);
+            accumulator.addDirectToolCall(spec);
             yield LlmToolCallEvent(spec);
           }
         }
@@ -638,17 +484,14 @@ class OllamaDriver implements LlmDriver {
 
       if (chunk['done'] == true) {
         sawDone = true;
-        ttftMs ??= stopwatch.elapsedMilliseconds;
-        promptTokens = (chunk['prompt_eval_count'] as num?)?.toInt() ?? 0;
-        completionTokens = (chunk['eval_count'] as num?)?.toInt() ?? 0;
+        accumulator.markFirstToken();
         final cached = chunk['prompt_eval_cached_count'];
-        if (cached is num) {
-          cachedTokens = cached.toInt();
-        }
-        final doneReason = chunk['done_reason'];
-        if (doneReason is String && doneReason.isNotEmpty) {
-          finishReason = doneReason;
-        }
+        accumulator.recordUsage(
+          promptTokens: (chunk['prompt_eval_count'] as num?)?.toInt() ?? 0,
+          completionTokens: (chunk['eval_count'] as num?)?.toInt() ?? 0,
+          cachedTokens: cached is num ? cached.toInt() : null,
+        );
+        accumulator.recordFinishReason(chunk['done_reason'] as String?);
       }
     }
 
@@ -663,135 +506,23 @@ class OllamaDriver implements LlmDriver {
       );
     }
 
-    stopwatch.stop();
+    final collectedToolCalls = accumulator.directToolCalls;
     final resolvedFinishReason = collectedToolCalls.isNotEmpty
         ? 'tool_calls'
-        : (finishReason ?? 'stop');
+        : (accumulator.finishReason ?? 'stop');
 
     yield LlmDoneEvent(
-      LlmChatResponse(
-        content: contentBuffer.toString(),
-        thoughtText: thoughtBuffer.isEmpty ? null : thoughtBuffer.toString(),
+      accumulator.buildResponse(
         toolCalls: collectedToolCalls,
-        finishReason: resolvedFinishReason,
-        endpoint: endpointStr,
-        usage: LlmUsageTelemetry(
-          promptTokens: promptTokens,
-          completionTokens: completionTokens,
-          cachedTokens: cachedTokens,
-          ttftMs: ttftMs,
-          durationMs: stopwatch.elapsedMilliseconds,
-        ),
+        finishReasonOverride: resolvedFinishReason,
+        fallbackTtftToDuration: false,
       ),
     );
   }
 
   /// Releases the internal HTTP client if owned by this driver.
   void close() {
-    if (_ownsClient) {
-      _httpClient.close();
-    }
-  }
-
-  Future<http.StreamedResponse> _sendWithCancellation(
-    http.Request request,
-    CancellationToken? cancelToken,
-  ) {
-    final sendFuture = _httpClient.send(request);
-    if (cancelToken == null) {
-      return sendFuture;
-    }
-    return Future.any<http.StreamedResponse>(<Future<http.StreamedResponse>>[
-      sendFuture,
-      cancelToken.onCancel.then<http.StreamedResponse>((_) {
-        throw const LlmDriverException(
-          SyscallError(
-            code: SyscallErrorCode.ecancelled,
-            reason: 'CANCELLED',
-            message: 'Ollama request cancelled while awaiting response.',
-            recoverable: true,
-          ),
-        );
-      }),
-    ]);
-  }
-
-  Stream<String> _withStreamCancellation(
-    Stream<String> source,
-    CancellationToken? cancelToken,
-  ) {
-    if (cancelToken == null) {
-      return source;
-    }
-    late final StreamController<String> controller;
-    StreamSubscription<String>? sub;
-    var cancelledByToken = false;
-
-    controller = StreamController<String>(
-      onListen: () {
-        if (cancelToken.isCancelled) {
-          controller.addError(
-            const LlmDriverException(
-              SyscallError(
-                code: SyscallErrorCode.ecancelled,
-                reason: 'CANCELLED',
-                message: 'Ollama stream cancelled.',
-                recoverable: true,
-              ),
-            ),
-          );
-          controller.close();
-          return;
-        }
-        sub = source.listen(
-          controller.add,
-          onError: (Object error, StackTrace stack) {
-            if (!controller.isClosed) {
-              controller.addError(
-                LlmDriverException(
-                  SyscallError(
-                    code: SyscallErrorCode.eprovider,
-                    reason: 'STREAM_READ_ERROR',
-                    message:
-                        _redactor.redactString('Ollama stream error: $error'),
-                    recoverable: true,
-                  ),
-                ),
-                stack,
-              );
-            }
-          },
-          onDone: () {
-            if (!cancelledByToken && !controller.isClosed) {
-              controller.close();
-            }
-          },
-          cancelOnError: true,
-        );
-        cancelToken.onCancel.then((_) async {
-          cancelledByToken = true;
-          await sub?.cancel();
-          if (!controller.isClosed) {
-            controller.addError(
-              const LlmDriverException(
-                SyscallError(
-                  code: SyscallErrorCode.ecancelled,
-                  reason: 'CANCELLED',
-                  message: 'Ollama stream cancelled.',
-                  recoverable: true,
-                ),
-              ),
-            );
-            await controller.close();
-          }
-        });
-      },
-      onCancel: () async {
-        await sub?.cancel();
-      },
-    );
-
-    return controller.stream;
+    _transport.close();
   }
 
   Map<String, dynamic> _decodeArguments(Object? raw) {

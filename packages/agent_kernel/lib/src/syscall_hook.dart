@@ -59,7 +59,7 @@ class HookBlock extends HookBeforeResult {
   final String? hint;
 }
 
-/// Decision returned by Stage 6 [SyscallAfterTransformHook.transformAfterSyscall] ([D-220]).
+/// Decision returned by Stage 6 [SyscallHook.transformAfterSyscall] ([D-220], [D-1315]).
 sealed class HookAfterResult {
   const HookAfterResult();
 }
@@ -79,12 +79,18 @@ class HookAfterReplace extends HookAfterResult {
   final Map<String, dynamic> payload;
 }
 
-/// Kernel syscall hook interface executed at Stage 3 and Stage 6 ([D-002], [D-017]).
+/// Kernel syscall hook interface executed at Stage 3 and Stage 6 ([D-002], [D-017], [D-220], [D-1315]).
 abstract interface class SyscallHook {
   String get name;
 
   /// Invoked at Stage 3 prior to Ring 2 approval gating.
   Future<HookBeforeResult> beforeSyscall(SyscallHookContext context);
+
+  /// Stage 6 output transformation invoked prior to Stage 7 [IoPayloadCapper] and Stage 8 [SecretRedactor].
+  Future<HookAfterResult> transformAfterSyscall(
+    SyscallHookContext context,
+    SyscallResult<Map<String, dynamic>> result,
+  );
 
   /// Invoked at Stage 6 after Stage 5 driver execution completes (read-only observation).
   Future<void> afterSyscall(
@@ -93,19 +99,8 @@ abstract interface class SyscallHook {
   );
 }
 
-/// Extended [SyscallHook] supporting Stage 6 output transformation ([D-220]).
-abstract interface class SyscallAfterTransformHook implements SyscallHook {
-  /// Optional Stage 6 output transformation invoked prior to Stage 7 [IoPayloadCapper] and Stage 8 [SecretRedactor].
-  Future<HookAfterResult> transformAfterSyscall(
-    SyscallHookContext context,
-    SyscallResult<Map<String, dynamic>> result,
-  );
-}
-
-/// Convenience base class providing default allow/no-op implementations for [SyscallHook] and [SyscallAfterTransformHook].
-///
-/// Stage 1 hooks extending [BaseSyscallHook] remain 100% source- and behavior-compatible ([D-220]).
-abstract class BaseSyscallHook implements SyscallAfterTransformHook {
+/// Convenience base class providing default allow/no-op implementations for [SyscallHook] ([D-220], [D-1315]).
+abstract class BaseSyscallHook implements SyscallHook {
   @override
   Future<HookBeforeResult> beforeSyscall(SyscallHookContext context) async =>
       const HookAllow();

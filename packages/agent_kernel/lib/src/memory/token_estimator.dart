@@ -1,0 +1,144 @@
+import 'dart:convert';
+import 'dart:math' as math;
+
+import 'page_types.dart';
+
+/// UTF-8 byte-based token estimator avoiding CJK/JSON underestimation ([D-206], `OM-202`, [D-1309]).
+class TokenEstimator {
+  const TokenEstimator();
+
+  /// Per-message chat template structural overhead.
+  static const int messageOverheadTokens = 6;
+
+  /// Per-tool schema structural overhead.
+  static const int toolSchemaOverheadTokens = 4;
+
+  /// Estimates tokens for a plain string as `ceil(utf8Bytes / 3.0)`.
+  int estimateTextTokens(String text) {
+    if (text.isEmpty) {
+      return 0;
+    }
+    return (utf8.encode(text).length / 3.0).ceil();
+  }
+
+  /// Estimates fixed tokens for Segment 0 (system instruction + tool schemas) ([D-206]).
+  int estimateSystemSegmentTokens(PinnedSystemInstruction pinned) {
+    var total = estimateTextTokens(pinned.instruction) + messageOverheadTokens;
+    for (final tool in pinned.tools) {
+      total +=
+          estimateTextTokens(jsonEncode(tool.toJson())) +
+          toolSchemaOverheadTokens;
+    }
+    return total;
+  }
+
+  /// Estimates tokens for a single Segment 1 [CanonicalTurn].
+  int estimateTurnTokens(CanonicalTurn turn) {
+    switch (turn) {
+      case CanonicalUserTurn(:final text):
+        return estimateTextTokens(text) + messageOverheadTokens;
+      case CanonicalAssistantTurn():
+        var total = estimateTextTokens(turn.content) + messageOverheadTokens;
+        if (turn.thoughtText != null && turn.thoughtText!.isNotEmpty) {
+          total += estimateTextTokens(turn.thoughtText!);
+        }
+        for (final tc in turn.toolCalls) {
+          total +=
+              estimateTextTokens(tc.name) +
+              estimateTextTokens(jsonEncode(tc.arguments)) +
+              toolSchemaOverheadTokens;
+        }
+        return total;
+      case CanonicalToolResultTurn():
+        return estimateTextTokens(turn.content) +
+            estimateTextTokens(turn.toolName) +
+            messageOverheadTokens;
+      case CanonicalSummaryTurn(:final text):
+        return estimateTextTokens(text) + messageOverheadTokens;
+    }
+  }
+
+  /// Estimates tokens for Segment 2 [EphemeralTailSegment].
+  int estimateEphemeralSegmentTokens(EphemeralTailSegment ephemeral) {
+    final tail = ephemeral.renderTailContent();
+    if (tail == null || tail.isEmpty) {
+      return 0;
+    }
+    return estimateTextTokens(tail) + messageOverheadTokens;
+  }
+
+  /// Estimates total heuristic prompt tokens across Segments 0, 1, and 2.
+  int estimateMemoryHeuristicTotal(ContextMemorySegments memory) {
+    var total = estimateSystemSegmentTokens(memory.systemSegment.pinned);
+    for (final turn in memory.historySegment.turns) {
+      total += estimateTurnTokens(turn);
+    }
+    total += estimateEphemeralSegmentTokens(memory.ephemeralSegment);
+    return total;
+  }
+}
+
+/// High/Low watermark configuration governing batch Clean Page eviction ([D-207], `OM-202`).
+class PagerWatermarkConfig {
+  const PagerWatermarkConfig({
+    this.highWatermarkRatio = 0.85,
+    this.lowWatermarkRatio = 0.55,
+    this.minKeepRecentTurns = 1,
+  }) : assert(
+         lowWatermarkRatio > 0 && lowWatermarkRatio <= highWatermarkRatio,
+         'lowWatermarkRatio must be in (0, highWatermarkRatio]',
+       ),
+       assert(
+         highWatermarkRatio <= 1.0,
+         'highWatermarkRatio must be <= 1.0',
+       ),
+       assert(
+         minKeepRecentTurns >= 0,
+         'minKeepRecentTurns must be >= 0',
+       );
+
+  final double highWatermarkRatio;
+  final double lowWatermarkRatio;
+  final int minKeepRecentTurns;
+
+  int highWatermarkTokens(int effectiveInputBudget) =>
+      (effectiveInputBudget * highWatermarkRatio).floor();
+
+  int lowWatermarkTokens(int effectiveInputBudget) =>
+      (effectiveInputBudget * lowWatermarkRatio).floor();
+}
+
+/// Resolved effective context window specification for a target model ([D-203], [D-209]).
+class ContextWindowSpec {
+  const ContextWindowSpec({
+    required this.contextWindowTokens,
+    this.maxCompletionTokens,
+    this.isLoadedExact = false,
+    this.source = 'fallback',
+  });
+
+  final int contextWindowTokens;
+  final int? maxCompletionTokens;
+  final bool isLoadedExact;
+  final String source;
+
+  /// Computes output headroom reservation per `[D-203]` §3.1(2)(4).
+  int reservedOutputTokens({int? requestedMaxTokens}) {
+    if (requestedMaxTokens != null && requestedMaxTokens > 0) {
+      return requestedMaxTokens;
+    }
+    if (contextWindowTokens <= 2048) {
+      return math.max(128, contextWindowTokens ~/ 4);
+    }
+    final pct = (contextWindowTokens * 0.15).round();
+    return pct.clamp(512, 8192);
+  }
+
+  /// Computes `effectiveInputBudget = max(256, contextWindow - reservedOutputTokens)` ([D-203]).
+  int effectiveInputBudget({int? requestedMaxTokens}) {
+    final reserved = reservedOutputTokens(
+      requestedMaxTokens: requestedMaxTokens,
+    );
+    return math.max(256, contextWindowTokens - reserved);
+  }
+}

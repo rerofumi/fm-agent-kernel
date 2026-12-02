@@ -5,6 +5,8 @@ import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/driver_test_support.dart';
+
 Future<void> _initJjRepo(Directory dir) async {
   final res = await Process.run(
     'jj',
@@ -51,11 +53,7 @@ void main() {
         ..createSync(recursive: true);
     });
 
-    tearDown(() {
-      if (tempRoot.existsSync()) {
-        tempRoot.deleteSync(recursive: true);
-      }
-    });
+    tearDown(() => safeDeleteDir(tempRoot));
 
     test(
         'enforces 5-tier First-Win priority, hides root ./skills from sub-persona, and gates tier 5 on !isTargetDerivedFromAgentHome',
@@ -365,7 +363,7 @@ void main() {
 
       // Freshness checker stays fresh against pinned snapshotSha256.
       final checker = WorkspacePageFreshnessChecker(namespace: ns);
-      final freshnessMap = await checker.checkFreshnessForProcess(
+      final freshnessMap = await checker.checkFreshness(
         <ContextPage>[cleanPage],
         pcb: pcb,
       );
@@ -427,11 +425,7 @@ void main() {
       await _initJjRepo(botHome);
     });
 
-    tearDown(() {
-      if (tempRoot.existsSync()) {
-        tempRoot.deleteSync(recursive: true);
-      }
-    });
+    tearDown(() => safeDeleteDir(tempRoot));
 
     test(
         'SkillTelemetryUpdater promotes tentative -> verified at exact 3 successes & >=75% and commits [growth:<personaId>]',

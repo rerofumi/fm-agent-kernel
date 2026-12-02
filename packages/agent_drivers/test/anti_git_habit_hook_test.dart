@@ -5,6 +5,8 @@ import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:test/test.dart';
 
+import 'support/driver_test_support.dart';
+
 void main() {
   group('AntiGitHabitGuardHook [D-002], [D-017]', () {
     late Directory repoDir;
@@ -30,6 +32,7 @@ void main() {
       auditLogger = AuditLogger(
         workspaceHostRoot: repoDir.path,
         sessionId: sessionId,
+        sink: FileAuditLogSink(workspaceHostRoot: repoDir.path),
       );
       processTable = KernelProcessTable();
       pcb = ProcessControlBlock(
@@ -94,11 +97,7 @@ void main() {
       );
     });
 
-    tearDown(() {
-      if (repoDir.existsSync()) {
-        repoDir.deleteSync(recursive: true);
-      }
-    });
+    tearDown(() => safeDeleteDir(repoDir));
 
     Future<void> expectBlocked(
       Map<String, dynamic> args, {

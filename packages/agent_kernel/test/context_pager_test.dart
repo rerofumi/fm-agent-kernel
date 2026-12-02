@@ -10,8 +10,9 @@ class _FakeFreshnessChecker implements PageFreshnessChecker {
 
   @override
   Future<Map<String, PageFreshnessStatus>> checkFreshness(
-    Iterable<ContextPage> cleanPages,
-  ) async {
+    Iterable<ContextPage> cleanPages, {
+    ProcessControlBlock? pcb,
+  }) async {
     return <String, PageFreshnessStatus>{
       for (final page in cleanPages)
         if (statuses.containsKey(page.pageId))
@@ -261,7 +262,7 @@ void main() {
   });
 
   group('ContextPager Batch Eviction, Prefix Invariance & Tool Pair Integrity [D-207], [D-208], [D-209]', () {
-    test('preserves Segment 0 and Segment 1 byte-for-byte when below high watermark', () {
+    test('preserves Segment 0 and Segment 1 byte-for-byte when below high watermark', () async {
       final memory = _createMemory();
       const pager = ContextPager();
 
@@ -304,7 +305,7 @@ void main() {
         ),
       );
 
-      final result = pager.prepareFrameForModel(
+      final result = await pager.prepareFrameForModelAsync(
         memory: memory,
         targetModel: localModel,
         windowSpec: const ContextWindowSpec(contextWindowTokens: 32768),
@@ -325,7 +326,7 @@ void main() {
       expect(afterSnapshot, equals(beforeSnapshot));
     });
 
-    test('batch-evicts oldest Clean Pages from high to low watermark while preserving tool_call_id pairs and Dirty/Pinned pages', () {
+    test('batch-evicts oldest Clean Pages from high to low watermark while preserving tool_call_id pairs and Dirty/Pinned pages', () async {
       final memory = _createMemory();
       const pager = ContextPager(
         config: PagerWatermarkConfig(
@@ -417,7 +418,7 @@ void main() {
       final windowTokens = targetBudget + 1024;
       final spec = ContextWindowSpec(contextWindowTokens: windowTokens);
 
-      final result = pager.prepareFrameForModel(
+      final result = await pager.prepareFrameForModelAsync(
         memory: memory,
         targetModel: localModel,
         windowSpec: spec,
@@ -544,7 +545,7 @@ void main() {
       );
 
       // Force eviction of pageA via small window.
-      final res = pager.prepareFrameForModel(
+      final res = await pager.prepareFrameForModelAsync(
         memory: memory,
         targetModel: localModel,
         windowSpec: const ContextWindowSpec(contextWindowTokens: 1024),
@@ -587,7 +588,7 @@ void main() {
       expect(memory.pageTable.stalePagesCount, equals(2));
     });
 
-    test('returns EDQUOT CONTEXT_FRAME_EXCEEDED without silent truncation when Dirty Pages exceed target budget', () {
+    test('returns EDQUOT CONTEXT_FRAME_EXCEEDED without silent truncation when Dirty Pages exceed target budget', () async {
       final memory = _createMemory();
       const pager = ContextPager();
 
@@ -596,7 +597,7 @@ void main() {
       memory.appendUserTurn(hugeDirtyText);
 
       // Switch to tiny 2048-token window -> effectiveInputBudget = 1536 tokens.
-      final result = pager.prepareFrameForModel(
+      final result = await pager.prepareFrameForModelAsync(
         memory: memory,
         targetModel: localModel,
         windowSpec: const ContextWindowSpec(contextWindowTokens: 2048),

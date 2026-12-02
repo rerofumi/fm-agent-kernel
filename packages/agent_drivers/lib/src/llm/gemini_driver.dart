@@ -1,12 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 
 import 'llm_env_loader.dart';
+import 'llm_http_transport.dart';
+import 'llm_sse_decoder.dart';
+import 'provider_endpoint_registry.dart';
 import 'reasoning_effort_mapper.dart';
 
 class _GeminiCachedContentEntry {
@@ -39,13 +41,13 @@ class _PreparedSegment0 {
   final List<Map<String, dynamic>>? tools;
 }
 
-/// Google AI Studio (`v1beta`) native REST driver for Gemini ([D-402], [D-404], [D-607]).
+/// Google AI Studio (`v1beta`) native REST driver for Gemini ([D-402], [D-404], [D-607], [D-1304]).
 ///
 /// Implements:
 /// - `POST .../v1beta/models/{model}:streamGenerateContent?alt=sse` (or `:generateContent`)
 /// - Native explicit Context Caching via `v1beta/cachedContents` (`POST` / `PATCH` / `DELETE`)
 /// - Authentication strictly via `x-goog-api-key` header (`?key=` query parameter is never used)
-/// - `GEMINI_API_KEY` with fallback to `GOOGLE_API_KEY`
+/// - `GEMINI_API_KEY` with fallback to `GOOGLE_API_KEY` via [ProviderEndpointRegistry]
 /// - `part.thoughtSignature` / `thought: true` preservation in `rawReasoningDetails` and
 ///   same-model echo-back (cleared automatically by [CanonicalIrProjector] on model switch)
 /// - Coalescing consecutive `ProjectedRole.tool` messages into a single `user` turn
@@ -69,8 +71,7 @@ class GeminiDriver implements LlmDriver {
         _explicitApiKey = apiKey,
         _envLoader = envLoader,
         _redactor = redactor ?? envLoader?.redactor ?? SecretRedactor(),
-        _httpClient = httpClient ?? http.Client(),
-        _ownsClient = httpClient == null,
+        _httpClientInit = httpClient,
         _explicitEnableCaching = enableExplicitCaching,
         _explicitCacheTtl = explicitCacheTtl,
         _explicitCacheRenewWindow = explicitCacheRenewWindow,
@@ -83,9 +84,11 @@ class GeminiDriver implements LlmDriver {
   }
 
   static const String defaultBaseUrl =
-      'https://generativelanguage.googleapis.com';
+      ProviderEndpointRegistry.defaultGeminiBaseUrl;
 
   static const Duration _defaultExplicitCacheTtl = Duration(seconds: 300);
+
+  static const LlmSseDecoder _sseDecoder = LlmSseDecoder();
 
   static const Set<String> _unsupportedSchemaKeys = <String>{
     r'$schema',
@@ -100,8 +103,7 @@ class GeminiDriver implements LlmDriver {
   final String? _explicitApiKey;
   final LlmEnvLoader? _envLoader;
   final SecretRedactor _redactor;
-  final http.Client _httpClient;
-  final bool _ownsClient;
+  final http.Client? _httpClientInit;
   final Duration requestTimeout;
   final bool? _explicitEnableCaching;
   final Duration? _explicitCacheTtl;
@@ -109,6 +111,13 @@ class GeminiDriver implements LlmDriver {
   final int? _explicitCacheMinTokensOverride;
   final int _maxCachedEntries;
   final DateTime Function() _clock;
+
+  late final LlmHttpTransport _transport = LlmHttpTransport(
+    providerDisplayName: 'Gemini',
+    httpClient: _httpClientInit,
+    redactor: _redactor,
+    requestTimeout: requestTimeout,
+  );
 
   final Map<String, _GeminiCachedContentEntry> _cacheEntries =
       <String, _GeminiCachedContentEntry>{};
@@ -184,108 +193,53 @@ class GeminiDriver implements LlmDriver {
     return _explicitCacheRenewWindow;
   }
 
-  Uri _resolveBaseUri() {
-    final explicit = _explicitBaseUrl?.trim();
-    var raw = (explicit != null && explicit.isNotEmpty)
-        ? explicit
-        : (_resolveEnv('GEMINI_BASE_URL') ?? defaultBaseUrl);
-    if (raw.isEmpty) {
-      raw = defaultBaseUrl;
-    }
-    return Uri.parse(raw);
-  }
-
-  static String _normalizedBasePath(Uri uri) {
-    var path = uri.path;
-    while (path.endsWith('/')) {
-      path = path.substring(0, path.length - 1);
-    }
-    return path;
-  }
-
-  static Uri _stripKeyQueryParam(Uri uri, String targetPath) {
-    final mergedQuery = Map<String, String>.from(uri.queryParameters);
-    mergedQuery.remove('key');
-    return Uri(
-      scheme: uri.scheme,
-      userInfo: uri.userInfo,
-      host: uri.host,
-      port: uri.hasPort ? uri.port : null,
-      path: targetPath,
-      queryParameters: mergedQuery.isEmpty ? null : mergedQuery,
-    );
+  String _resolveRawBaseUrl() {
+    return ProviderEndpointRegistry.resolveRawBaseUrl(
+          LlmProviderId.gemini,
+          explicitBaseUrl: _explicitBaseUrl,
+          envLoader: _envLoader,
+        ) ??
+        defaultBaseUrl;
   }
 
   /// Resolves the `v1beta/cachedContents` collection endpoint URI without any `?key=` query parameter.
   Uri resolveCachedContentsEndpoint() {
-    final uri = _resolveBaseUri();
-    final path = _normalizedBasePath(uri);
-    final targetPath = path.endsWith('/v1beta')
-        ? '$path/cachedContents'
-        : '$path/v1beta/cachedContents';
-    return _stripKeyQueryParam(uri, targetPath);
+    return ProviderEndpointRegistry.normalizeGeminiCachedContentsUri(
+      _resolveRawBaseUrl(),
+    );
   }
 
   /// Resolves the `v1beta/{resourceName}` cachedContent resource endpoint URI without any `?key=` query parameter.
   Uri resolveCachedContentResourceEndpoint(String resourceName) {
-    final uri = _resolveBaseUri();
-    final path = _normalizedBasePath(uri);
-    var cleanName = resourceName.trim();
-    while (cleanName.startsWith('/')) {
-      cleanName = cleanName.substring(1);
-    }
-    final targetPath = path.endsWith('/v1beta')
-        ? '$path/$cleanName'
-        : '$path/v1beta/$cleanName';
-    return _stripKeyQueryParam(uri, targetPath);
+    return ProviderEndpointRegistry.normalizeGeminiCachedContentResourceUri(
+      _resolveRawBaseUrl(),
+      resourceName,
+    );
   }
 
   /// Resolves the `v1beta` generate endpoint URI without any `?key=` query parameter.
   Uri resolveEndpoint(String modelName, {required bool stream}) {
-    final uri = _resolveBaseUri();
-    final path = _normalizedBasePath(uri);
-    final cleanModel = _cleanModelName(modelName);
-
-    final action = stream ? 'streamGenerateContent' : 'generateContent';
-    final targetPath = path.endsWith('/v1beta')
-        ? '$path/models/$cleanModel:$action'
-        : '$path/v1beta/models/$cleanModel:$action';
-
-    if (stream) {
-      final mergedQuery = Map<String, String>.from(uri.queryParameters);
-      mergedQuery.remove('key');
-      mergedQuery['alt'] = 'sse';
-      return uri.replace(path: targetPath, queryParameters: mergedQuery);
-    }
-
-    return _stripKeyQueryParam(uri, targetPath);
+    return ProviderEndpointRegistry.normalizeGeminiGenerateUri(
+      _resolveRawBaseUrl(),
+      modelName,
+      stream: stream,
+    );
   }
 
   String? _resolveApiKey() {
-    final explicit = _explicitApiKey?.trim();
-    if (explicit != null && explicit.isNotEmpty) {
-      _redactor.registerSecret(explicit);
-      return explicit;
-    }
-    final key =
-        _resolveEnv('GEMINI_API_KEY') ?? _resolveEnv('GOOGLE_API_KEY');
-    if (key != null && key.isNotEmpty) {
-      _redactor.registerSecret(key);
-      return key;
-    }
-    return null;
+    return ProviderEndpointRegistry.resolveApiKey(
+      LlmProviderId.gemini,
+      explicitApiKey: _explicitApiKey,
+      envLoader: _envLoader,
+      redactor: _redactor,
+    );
   }
 
   String? _resolveEnv(String key) {
-    final fromLoader = _envLoader?.get(key);
-    if (fromLoader != null && fromLoader.trim().isNotEmpty) {
-      return fromLoader.trim();
-    }
-    final fromProc = Platform.environment[key];
-    if (fromProc != null && fromProc.trim().isNotEmpty) {
-      return fromProc.trim();
-    }
-    return null;
+    return ProviderEndpointRegistry.resolveEnv(
+      key,
+      envLoader: _envLoader,
+    );
   }
 
   Map<String, dynamic>? _extractSystemInstruction(LlmChatRequest request) {
@@ -584,13 +538,7 @@ class GeminiDriver implements LlmDriver {
     // Transparent 1-time fallback if the referenced cachedContent expired or was rejected (404 / 400).
     if (cacheEntry != null &&
         (response.statusCode == 404 || response.statusCode == 400)) {
-      try {
-        await response.stream
-            .drain<void>()
-            .timeout(const Duration(seconds: 5));
-      } catch (_) {
-        // Ignore drain errors on expired cache error response.
-      }
+      await _transport.drainQuietly(response);
       if (_cacheEntries[cacheEntry.cacheKey]?.resourceName ==
           cacheEntry.resourceName) {
         _cacheEntries.remove(cacheEntry.cacheKey);
@@ -606,19 +554,12 @@ class GeminiDriver implements LlmDriver {
     }
 
     if (response.statusCode < 200 || response.statusCode >= 300) {
-      String errorBody = '';
-      try {
-        errorBody = await response.stream
-            .transform(utf8.decoder)
-            .join()
-            .timeout(const Duration(seconds: 5));
-      } catch (_) {
-        errorBody = '';
-      }
-      throw _mapHttpError(
+      final errorBody = await _transport.readErrorBody(response);
+      throw _transport.mapHttpError(
         statusCode: response.statusCode,
         errorBody: errorBody,
         endpointStr: endpointStr,
+        unauthorizedReason: 'AUTH_FAILED',
       );
     }
 
@@ -646,7 +587,7 @@ class GeminiDriver implements LlmDriver {
     required LlmChatRequest request,
     required String? cachedContentName,
     CancellationToken? cancelToken,
-  }) async {
+  }) {
     final httpRequest = http.Request('POST', endpoint)
       ..headers.addAll(<String, String>{
         'Content-Type': 'application/json',
@@ -658,34 +599,11 @@ class GeminiDriver implements LlmDriver {
       ..body = jsonEncode(
         buildRequestBody(request, cachedContentName: cachedContentName),
       );
-
-    try {
-      return await _sendWithCancellation(httpRequest, cancelToken)
-          .timeout(requestTimeout);
-    } on LlmDriverException {
-      rethrow;
-    } on TimeoutException {
-      throw LlmDriverException(
-        SyscallError(
-          code: SyscallErrorCode.etimedout,
-          reason: 'PROVIDER_TIMEOUT',
-          message:
-              'Gemini request to $endpointStr timed out after ${requestTimeout.inMilliseconds}ms.',
-          recoverable: true,
-        ),
-      );
-    } catch (e) {
-      throw LlmDriverException(
-        SyscallError(
-          code: SyscallErrorCode.eprovider,
-          reason: 'PROVIDER_UNREACHABLE',
-          message: _redactor.redactString(
-            'Failed to connect to Gemini ($endpointStr): $e',
-          ),
-          recoverable: true,
-        ),
-      );
-    }
+    return _transport.send(
+      httpRequest,
+      cancelToken: cancelToken,
+      endpointStr: endpointStr,
+    );
   }
 
   Future<_GeminiCachedContentEntry?> _resolveOrCreateCachedContent(
@@ -786,16 +704,13 @@ class GeminiDriver implements LlmDriver {
       ..body = jsonEncode(body);
 
     try {
-      final response = await _sendWithCancellation(httpRequest, cancelToken)
-          .timeout(requestTimeout);
+      final response = await _transport.sendRaw(
+        httpRequest,
+        cancelToken: cancelToken,
+        timeout: requestTimeout,
+      );
       if (response.statusCode < 200 || response.statusCode >= 300) {
-        try {
-          await response.stream
-              .drain<void>()
-              .timeout(const Duration(seconds: 5));
-        } catch (_) {
-          // Best-effort drain.
-        }
+        await _transport.drainQuietly(response);
         if (response.statusCode == 400) {
           _rejectedKeys[prepared.cacheKey] =
               _now().add(const Duration(minutes: 5));
@@ -807,7 +722,7 @@ class GeminiDriver implements LlmDriver {
       }
 
       final rawJson = await response.stream
-          .transform(utf8.decoder)
+          .transform(const Utf8Decoder(allowMalformed: true))
           .join()
           .timeout(const Duration(seconds: 10));
       final decoded = jsonDecode(rawJson);
@@ -882,11 +797,14 @@ class GeminiDriver implements LlmDriver {
         : const Duration(seconds: 10);
 
     try {
-      final response = await _sendWithCancellation(httpRequest, cancelToken)
-          .timeout(patchTimeout);
+      final response = await _transport.sendRaw(
+        httpRequest,
+        cancelToken: cancelToken,
+        timeout: patchTimeout,
+      );
       if (response.statusCode >= 200 && response.statusCode < 300) {
         final rawJson = await response.stream
-            .transform(utf8.decoder)
+            .transform(const Utf8Decoder(allowMalformed: true))
             .join()
             .timeout(const Duration(seconds: 5));
         final decoded = jsonDecode(rawJson);
@@ -898,13 +816,7 @@ class GeminiDriver implements LlmDriver {
         }
         entry.expireTime = parsedExpire ?? now.add(ttl);
       } else {
-        try {
-          await response.stream
-              .drain<void>()
-              .timeout(const Duration(seconds: 5));
-        } catch (_) {
-          // Best-effort drain.
-        }
+        await _transport.drainQuietly(response);
       }
     } on LlmDriverException catch (e) {
       if (e.error.code == SyscallErrorCode.ecancelled ||
@@ -955,16 +867,14 @@ class GeminiDriver implements LlmDriver {
       final endpoint = resolveCachedContentResourceEndpoint(resourceName);
       final httpRequest = http.Request('DELETE', endpoint)
         ..headers['x-goog-api-key'] = apiKey;
-      final response = await _httpClient
-          .send(httpRequest)
-          .timeout(const Duration(seconds: 3));
-      try {
-        await response.stream
-            .drain<void>()
-            .timeout(const Duration(seconds: 2));
-      } catch (_) {
-        // Best-effort drain.
-      }
+      final response = await _transport.sendRaw(
+        httpRequest,
+        timeout: const Duration(seconds: 3),
+      );
+      await _transport.drainQuietly(
+        response,
+        timeout: const Duration(seconds: 2),
+      );
     } catch (_) {
       // Best-effort cleanup ignores network/timeout errors.
     }
@@ -976,56 +886,19 @@ class GeminiDriver implements LlmDriver {
     required String endpointStr,
     CancellationToken? cancelToken,
   }) async* {
-    final contentBuffer = StringBuffer();
-    final thoughtBuffer = StringBuffer();
-    final collectedToolCalls = <LlmToolCallSpec>[];
+    final accumulator = StreamingChatAccumulator(
+      stopwatch: stopwatch,
+      endpointStr: endpointStr,
+    );
     final collectedModelParts = <Map<String, dynamic>>[];
     var hasThoughtOrSignature = false;
 
-    int? ttftMs;
-    var promptTokens = 0;
-    var completionTokens = 0;
-    int? totalTokens;
-    int? cachedTokens;
-    String? finishReason;
-    var toolCallCounter = 0;
-
-    final lineStream =
-        byteStream.transform(utf8.decoder).transform(const LineSplitter());
-
-    await for (final rawLine in _withStreamCancellation(lineStream, cancelToken)) {
-      final line = rawLine.trim();
-      if (line.isEmpty || line.startsWith(':')) {
-        continue;
-      }
-      if (!line.startsWith('data:')) {
-        continue;
-      }
-      final payload = line.substring('data:'.length).trim();
-      if (payload == '[DONE]') {
-        break;
-      }
-
-      final Map<String, dynamic> chunk;
-      try {
-        final decoded = jsonDecode(payload);
-        if (decoded is! Map<String, dynamic>) {
-          throw const FormatException('Expected JSON object SSE payload.');
-        }
-        chunk = decoded;
-      } on FormatException catch (e) {
-        throw LlmDriverException(
-          SyscallError(
-            code: SyscallErrorCode.eprovider,
-            reason: 'INVALID_RESPONSE_FORMAT',
-            message: _redactor.redactString(
-              'Invalid SSE JSON chunk from Gemini: $e',
-            ),
-            recoverable: true,
-          ),
-        );
-      }
-
+    await for (final frame in _sseDecoder.decodeJsonStream(
+      byteStream,
+      transport: _transport,
+      cancelToken: cancelToken,
+    )) {
+      final chunk = frame.json;
       if (chunk['error'] != null) {
         throw LlmDriverException(
           SyscallError(
@@ -1037,105 +910,27 @@ class GeminiDriver implements LlmDriver {
         );
       }
 
-      final candidates = chunk['candidates'];
-      if (candidates is List && candidates.isNotEmpty && candidates.first is Map) {
-        final candidate = Map<String, dynamic>.from(candidates.first as Map);
-        final chunkFinish = candidate['finishReason'];
-        if (chunkFinish is String && chunkFinish.isNotEmpty) {
-          finishReason = chunkFinish;
-        }
-        final content = candidate['content'];
-        if (content is Map) {
-          final parts = content['parts'];
-          if (parts is List) {
-            for (final rawPart in parts) {
-              if (rawPart is! Map) {
-                continue;
-              }
-              final part = Map<String, dynamic>.from(rawPart);
-              _appendCollectedPart(collectedModelParts, part);
-              if (part['thought'] == true || part['thoughtSignature'] != null) {
-                hasThoughtOrSignature = true;
-              }
-
-              final text = part['text'];
-              if (text is String && text.isNotEmpty) {
-                ttftMs ??= stopwatch.elapsedMilliseconds;
-                if (part['thought'] == true) {
-                  thoughtBuffer.write(text);
-                  yield LlmThoughtDelta(text);
-                } else {
-                  contentBuffer.write(text);
-                  yield LlmTextDelta(text);
-                }
-              }
-
-              final fc = part['functionCall'];
-              if (fc is Map) {
-                ttftMs ??= stopwatch.elapsedMilliseconds;
-                final fcMap = Map<String, dynamic>.from(fc);
-                final name = (fcMap['name'] as String?) ?? '';
-                final args = fcMap['args'] is Map
-                    ? Map<String, dynamic>.from(fcMap['args'] as Map)
-                    : <String, dynamic>{};
-                toolCallCounter++;
-                collectedToolCalls.add(
-                  LlmToolCallSpec(
-                    id: 'gemini_call_$toolCallCounter',
-                    name: name,
-                    arguments: args,
-                  ),
-                );
-              }
-            }
-          }
-        }
-      }
-
-      final usage = chunk['usageMetadata'];
-      if (usage is Map) {
-        final usageMap = Map<String, dynamic>.from(usage);
-        promptTokens =
-            (usageMap['promptTokenCount'] as num?)?.toInt() ?? promptTokens;
-        completionTokens =
-            (usageMap['candidatesTokenCount'] as num?)?.toInt() ??
-                completionTokens;
-        totalTokens =
-            (usageMap['totalTokenCount'] as num?)?.toInt() ?? totalTokens;
-        final cached = (usageMap['cachedContentTokenCount'] as num?)?.toInt();
-        if (cached != null) {
-          cachedTokens = cached;
-        }
+      final events = _consumeGeminiPayload(
+        chunk,
+        accumulator: accumulator,
+        collectedModelParts: collectedModelParts,
+        onThoughtOrSignature: () => hasThoughtOrSignature = true,
+      );
+      for (final ev in events) {
+        yield ev;
       }
     }
 
-    for (final spec in collectedToolCalls) {
+    for (final spec in accumulator.directToolCalls) {
       yield LlmToolCallEvent(spec);
     }
 
-    stopwatch.stop();
-    final resolvedFinishReason = collectedToolCalls.isNotEmpty
-        ? (finishReason ?? 'tool_calls')
-        : (finishReason ?? 'stop');
-
     yield LlmDoneEvent(
-      LlmChatResponse(
-        content: contentBuffer.toString(),
-        thoughtText: thoughtBuffer.isEmpty ? null : thoughtBuffer.toString(),
+      accumulator.buildResponse(
+        toolCalls: accumulator.directToolCalls,
         rawReasoningDetails: hasThoughtOrSignature
             ? List<Map<String, dynamic>>.unmodifiable(collectedModelParts)
             : null,
-        toolCalls: collectedToolCalls,
-        finishReason: resolvedFinishReason,
-        endpoint: endpointStr,
-        usage: LlmUsageTelemetry(
-          promptTokens: promptTokens,
-          completionTokens: completionTokens,
-          totalTokens: totalTokens,
-          cachedTokens: cachedTokens,
-          ttftMs: ttftMs ?? stopwatch.elapsedMilliseconds,
-          durationMs: stopwatch.elapsedMilliseconds,
-        ),
       ),
     );
   }
@@ -1145,7 +940,8 @@ class GeminiDriver implements LlmDriver {
     required Stopwatch stopwatch,
     required String endpointStr,
   }) async* {
-    final rawJson = await byteStream.transform(utf8.decoder).join();
+    final rawJson =
+        await byteStream.transform(const Utf8Decoder(allowMalformed: true)).join();
     final Map<String, dynamic> decoded;
     try {
       final parsed = jsonDecode(rawJson);
@@ -1177,19 +973,49 @@ class GeminiDriver implements LlmDriver {
       );
     }
 
-    final ttftMs = stopwatch.elapsedMilliseconds;
-    final contentBuffer = StringBuffer();
-    final thoughtBuffer = StringBuffer();
-    final collectedToolCalls = <LlmToolCallSpec>[];
+    final accumulator = StreamingChatAccumulator(
+      stopwatch: stopwatch,
+      endpointStr: endpointStr,
+      initialTtftMs: stopwatch.elapsedMilliseconds,
+    );
     final collectedModelParts = <Map<String, dynamic>>[];
     var hasThoughtOrSignature = false;
-    var toolCallCounter = 0;
-    String? finishReason;
 
-    final candidates = decoded['candidates'];
+    final events = _consumeGeminiPayload(
+      decoded,
+      accumulator: accumulator,
+      collectedModelParts: collectedModelParts,
+      onThoughtOrSignature: () => hasThoughtOrSignature = true,
+    );
+    for (final ev in events) {
+      yield ev;
+    }
+
+    for (final spec in accumulator.directToolCalls) {
+      yield LlmToolCallEvent(spec);
+    }
+
+    yield LlmDoneEvent(
+      accumulator.buildResponse(
+        toolCalls: accumulator.directToolCalls,
+        rawReasoningDetails: hasThoughtOrSignature
+            ? List<Map<String, dynamic>>.unmodifiable(collectedModelParts)
+            : null,
+      ),
+    );
+  }
+
+  List<LlmStreamEvent> _consumeGeminiPayload(
+    Map<String, dynamic> payload, {
+    required StreamingChatAccumulator accumulator,
+    required List<Map<String, dynamic>> collectedModelParts,
+    required void Function() onThoughtOrSignature,
+  }) {
+    final emitted = <LlmStreamEvent>[];
+    final candidates = payload['candidates'];
     if (candidates is List && candidates.isNotEmpty && candidates.first is Map) {
       final candidate = Map<String, dynamic>.from(candidates.first as Map);
-      finishReason = candidate['finishReason'] as String?;
+      accumulator.recordFinishReason(candidate['finishReason'] as String?);
       final content = candidate['content'];
       if (content is Map) {
         final parts = content['parts'];
@@ -1201,17 +1027,21 @@ class GeminiDriver implements LlmDriver {
             final part = Map<String, dynamic>.from(rawPart);
             _appendCollectedPart(collectedModelParts, part);
             if (part['thought'] == true || part['thoughtSignature'] != null) {
-              hasThoughtOrSignature = true;
+              onThoughtOrSignature();
             }
 
             final text = part['text'];
             if (text is String && text.isNotEmpty) {
               if (part['thought'] == true) {
-                thoughtBuffer.write(text);
-                yield LlmThoughtDelta(text);
+                final ev = accumulator.appendThought(text);
+                if (ev != null) {
+                  emitted.add(ev);
+                }
               } else {
-                contentBuffer.write(text);
-                yield LlmTextDelta(text);
+                final ev = accumulator.appendContent(text);
+                if (ev != null) {
+                  emitted.add(ev);
+                }
               }
             }
 
@@ -1222,10 +1052,10 @@ class GeminiDriver implements LlmDriver {
               final args = fcMap['args'] is Map
                   ? Map<String, dynamic>.from(fcMap['args'] as Map)
                   : <String, dynamic>{};
-              toolCallCounter++;
-              collectedToolCalls.add(
+              final nextIdx = accumulator.directToolCalls.length + 1;
+              accumulator.addDirectToolCall(
                 LlmToolCallSpec(
-                  id: 'gemini_call_$toolCallCounter',
+                  id: 'gemini_call_$nextIdx',
                   name: name,
                   arguments: args,
                 ),
@@ -1236,49 +1066,22 @@ class GeminiDriver implements LlmDriver {
       }
     }
 
-    var promptTokens = 0;
-    var completionTokens = 0;
-    int? totalTokens;
-    int? cachedTokens;
-    final usage = decoded['usageMetadata'];
+    final usage = payload['usageMetadata'];
     if (usage is Map) {
       final usageMap = Map<String, dynamic>.from(usage);
-      promptTokens = (usageMap['promptTokenCount'] as num?)?.toInt() ?? 0;
-      completionTokens =
-          (usageMap['candidatesTokenCount'] as num?)?.toInt() ?? 0;
-      totalTokens = (usageMap['totalTokenCount'] as num?)?.toInt();
-      cachedTokens = (usageMap['cachedContentTokenCount'] as num?)?.toInt();
+      final cached = (usageMap['cachedContentTokenCount'] as num?)?.toInt();
+      accumulator.recordUsage(
+        promptTokens: (usageMap['promptTokenCount'] as num?)?.toInt() ??
+            accumulator.promptTokens,
+        completionTokens: (usageMap['candidatesTokenCount'] as num?)?.toInt() ??
+            accumulator.completionTokens,
+        totalTokens: (usageMap['totalTokenCount'] as num?)?.toInt() ??
+            accumulator.totalTokens,
+        cachedTokens: cached ?? accumulator.cachedTokens,
+      );
     }
 
-    for (final spec in collectedToolCalls) {
-      yield LlmToolCallEvent(spec);
-    }
-
-    stopwatch.stop();
-    final resolvedFinishReason = collectedToolCalls.isNotEmpty
-        ? (finishReason ?? 'tool_calls')
-        : (finishReason ?? 'stop');
-
-    yield LlmDoneEvent(
-      LlmChatResponse(
-        content: contentBuffer.toString(),
-        thoughtText: thoughtBuffer.isEmpty ? null : thoughtBuffer.toString(),
-        rawReasoningDetails: hasThoughtOrSignature
-            ? List<Map<String, dynamic>>.unmodifiable(collectedModelParts)
-            : null,
-        toolCalls: collectedToolCalls,
-        finishReason: resolvedFinishReason,
-        endpoint: endpointStr,
-        usage: LlmUsageTelemetry(
-          promptTokens: promptTokens,
-          completionTokens: completionTokens,
-          totalTokens: totalTokens,
-          cachedTokens: cachedTokens,
-          ttftMs: ttftMs,
-          durationMs: stopwatch.elapsedMilliseconds,
-        ),
-      ),
-    );
+    return emitted;
   }
 
   static void _appendCollectedPart(
@@ -1305,132 +1108,6 @@ class GeminiDriver implements LlmDriver {
     target.add(part);
   }
 
-  LlmDriverException _mapHttpError({
-    required int statusCode,
-    required String errorBody,
-    required String endpointStr,
-  }) {
-    final reason = switch (statusCode) {
-      401 || 403 => 'AUTH_FAILED',
-      429 => 'RATE_LIMITED',
-      400 || 404 || 422 => 'PROVIDER_BAD_REQUEST',
-      >= 500 => 'PROVIDER_ERROR',
-      _ => 'HTTP_$statusCode',
-    };
-    final redactedBody = _redactor.redactString(errorBody).trim();
-    return LlmDriverException(
-      SyscallError(
-        code: SyscallErrorCode.eprovider,
-        reason: reason,
-        message: redactedBody.isEmpty
-            ? 'Gemini HTTP $statusCode from $endpointStr.'
-            : 'Gemini HTTP $statusCode: $redactedBody',
-        recoverable: statusCode == 429 || statusCode >= 500,
-        details: <String, dynamic>{'statusCode': statusCode},
-      ),
-    );
-  }
-
-  Future<http.StreamedResponse> _sendWithCancellation(
-    http.Request request,
-    CancellationToken? cancelToken,
-  ) {
-    final sendFuture = _httpClient.send(request);
-    if (cancelToken == null) {
-      return sendFuture;
-    }
-    return Future.any<http.StreamedResponse>(<Future<http.StreamedResponse>>[
-      sendFuture,
-      cancelToken.onCancel.then<http.StreamedResponse>((_) {
-        throw const LlmDriverException(
-          SyscallError(
-            code: SyscallErrorCode.ecancelled,
-            reason: 'CANCELLED',
-            message: 'Gemini request cancelled while awaiting response.',
-            recoverable: true,
-          ),
-        );
-      }),
-    ]);
-  }
-
-  Stream<String> _withStreamCancellation(
-    Stream<String> source,
-    CancellationToken? cancelToken,
-  ) {
-    if (cancelToken == null) {
-      return source;
-    }
-    late final StreamController<String> controller;
-    StreamSubscription<String>? sub;
-    var cancelledByToken = false;
-
-    controller = StreamController<String>(
-      onListen: () {
-        if (cancelToken.isCancelled) {
-          controller.addError(
-            const LlmDriverException(
-              SyscallError(
-                code: SyscallErrorCode.ecancelled,
-                reason: 'CANCELLED',
-                message: 'Gemini stream cancelled.',
-                recoverable: true,
-              ),
-            ),
-          );
-          controller.close();
-          return;
-        }
-        sub = source.listen(
-          controller.add,
-          onError: (Object error, StackTrace stack) {
-            if (!controller.isClosed) {
-              controller.addError(
-                LlmDriverException(
-                  SyscallError(
-                    code: SyscallErrorCode.eprovider,
-                    reason: 'STREAM_READ_ERROR',
-                    message: _redactor.redactString('Gemini stream error: $error'),
-                    recoverable: true,
-                  ),
-                ),
-                stack,
-              );
-            }
-          },
-          onDone: () {
-            if (!cancelledByToken && !controller.isClosed) {
-              controller.close();
-            }
-          },
-          cancelOnError: true,
-        );
-        cancelToken.onCancel.then((_) async {
-          cancelledByToken = true;
-          await sub?.cancel();
-          if (!controller.isClosed) {
-            controller.addError(
-              const LlmDriverException(
-                SyscallError(
-                  code: SyscallErrorCode.ecancelled,
-                  reason: 'CANCELLED',
-                  message: 'Gemini stream cancelled.',
-                  recoverable: true,
-                ),
-              ),
-            );
-            await controller.close();
-          }
-        });
-      },
-      onCancel: () async {
-        await sub?.cancel();
-      },
-    );
-
-    return controller.stream;
-  }
-
   /// Best-effort deletes all active explicit cache resources and closes the HTTP client if owned ([D-607]).
   Future<void> dispose() async {
     final entries = _cacheEntries.values.toList(growable: false);
@@ -1446,17 +1123,13 @@ class GeminiDriver implements LlmDriver {
       );
     }
 
-    if (_ownsClient) {
-      _httpClient.close();
-    }
+    _transport.close();
   }
 
   /// Releases the internal HTTP client if owned by this driver.
   void close() {
     _cacheEntries.clear();
     _rejectedKeys.clear();
-    if (_ownsClient) {
-      _httpClient.close();
-    }
+    _transport.close();
   }
 }

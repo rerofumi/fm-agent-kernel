@@ -5,6 +5,8 @@ import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/driver_test_support.dart';
+
 void main() {
   group('SkillMutationDriver 7 syscalls & Kernel Validator [D-810]', () {
     late Directory tempRoot;
@@ -16,11 +18,7 @@ void main() {
         ..createSync(recursive: true);
     });
 
-    tearDown(() {
-      if (tempRoot.existsSync()) {
-        tempRoot.deleteSync(recursive: true);
-      }
-    });
+    tearDown(() => safeDeleteDir(tempRoot));
 
     ProcessControlBlock buildPcb({
       required CapabilityTable cspace,
@@ -463,5 +461,65 @@ void main() {
       expect(deniedDaytime.error?.code, equals(SyscallErrorCode.eperm));
       expect(deniedDaytime.error?.reason, equals('CONSOLIDATE_REQUIRES_SLEEP_JOB'));
     });
+
+    test(
+      'skillPatch reuses CasFileEditor for CRLF block matching and SyscallArgsReader rejects invalid args with EINVAL ([D-1308], [D-1314])',
+      () async {
+        final driver = SkillMutationDriver(
+          workspaceRoot: wsRoot.path,
+          personaId: 'default',
+          personaAllowedCapabilitiesCeiling: const <CapRight>{CapRight.read},
+        );
+        final createRes = await driver.skillCreate(
+          name: 'eol-patch-skill',
+          description: 'Test CasFileEditor EOL block replacement',
+          bodyMarkdown: '# Title\nLine one\nLine two\n',
+        );
+        expect(createRes.ok, isTrue, reason: '${createRes.error}');
+
+        final patchRes = await driver.skillPatch(
+          name: 'eol-patch-skill',
+          summaryOfLearning: 'Verify CRLF input matches LF body via CasFileEditor',
+          oldBlock: 'Line one\r\nLine two',
+          newBlock: 'Line one\r\nLine two updated',
+        );
+        expect(patchRes.ok, isTrue, reason: '${patchRes.error}');
+        expect(patchRes.value!['version'], equals(2));
+
+        // Verify SyscallArgsReader rejects non-string args via SyscallGate.
+        final defs = driver.buildSyscallDefinitions();
+        final patchDef = defs.firstWhere((d) => d.name == 'sys_skill_patch');
+        final growCspace = CapabilityTable()
+          ..grant(
+            CapabilityEntry(
+              handle: const CapHandle('cap_grow'),
+              resourceScope: '/workspace',
+              rights: const <CapRight>{CapRight.skillGrow},
+            ),
+          );
+        final pcb = buildPcb(cspace: growCspace);
+        final badRes = await patchDef.handler(
+          SyscallExecutionContext(
+            syscallName: 'sys_skill_patch',
+            syscallSeq: 1,
+            context: const SyscallContext(
+              sessionId: 'sess_mut',
+              pid: 1,
+              capHandle: CapHandle('cap_grow'),
+            ),
+            pcb: pcb,
+            args: const <String, dynamic>{
+              'name': 123,
+              'summaryOfLearning': 'sum',
+              'oldBlock': 'a',
+              'newBlock': 'b',
+            },
+          ),
+        );
+        expect(badRes.ok, isFalse);
+        expect(badRes.error?.code, equals(SyscallErrorCode.einval));
+        expect(badRes.error?.reason, equals('INVALID_ARGS'));
+      },
+    );
   });
 }

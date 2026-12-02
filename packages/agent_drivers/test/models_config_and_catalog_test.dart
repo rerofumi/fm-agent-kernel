@@ -11,6 +11,8 @@ import 'package:http/testing.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/driver_test_support.dart';
+
 void main() {
   group('ModelsConfigLoader & ModelsConfig [D-406]', () {
     late Directory tempRoot;
@@ -23,11 +25,7 @@ void main() {
       currentDir = Directory(p.join(tempRoot.path, 'current'))..createSync();
     });
 
-    tearDown(() {
-      if (tempRoot.existsSync()) {
-        tempRoot.deleteSync(recursive: true);
-      }
-    });
+    tearDown(() => safeDeleteDir(tempRoot));
 
     test('prioritizes <sessionCwd>/.agent_os/models.json over <Directory.current>/.agent_os/models.json', () {
       final sessionConfigDir = Directory(p.join(sessionDir.path, '.agent_os'))
@@ -190,11 +188,7 @@ void main() {
       isolatedDir = Directory.systemTemp.createTempSync('model_policy_test_');
     });
 
-    tearDown(() {
-      if (isolatedDir.existsSync()) {
-        isolatedDir.deleteSync(recursive: true);
-      }
-    });
+    tearDown(() => safeDeleteDir(isolatedDir));
 
     test('enforces enable: false and API key / baseUrl matrix', () {
       final config = ModelsConfig.parseJsonString(
@@ -316,11 +310,7 @@ void main() {
       isolatedDir = Directory.systemTemp.createTempSync('model_catalog_test_');
     });
 
-    tearDown(() {
-      if (isolatedDir.existsSync()) {
-        isolatedDir.deleteSync(recursive: true);
-      }
-    });
+    tearDown(() => safeDeleteDir(isolatedDir));
 
     test('makes 0 HTTP calls when autoFetch: false and returns only manual models', () async {
       var httpCalls = 0;
@@ -617,11 +607,7 @@ void main() {
           .writeAsStringSync('{}');
     });
 
-    tearDown(() {
-      if (workspaceDir.existsSync()) {
-        workspaceDir.deleteSync(recursive: true);
-      }
-    });
+    tearDown(() => safeDeleteDir(workspaceDir));
 
     test('rejects read/write access to /workspace/.agent_os/models.json with EACCES', () {
       final vfs = VfsNamespace(workspaceHostRoot: workspaceDir.path);

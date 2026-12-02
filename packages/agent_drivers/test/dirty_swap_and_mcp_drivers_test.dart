@@ -9,29 +9,21 @@ import 'package:http/testing.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
-class _StubLlmDriver implements LlmDriver {
-  @override
-  LlmProviderId get providerId => LlmProviderId.localOllama;
+import 'support/driver_test_support.dart';
 
-  @override
-  Stream<LlmStreamEvent> chatStream(
-    LlmChatRequest request, {
-    CancellationToken? cancelToken,
-  }) async* {
-    yield const LlmTextDelta('ok');
-    yield LlmDoneEvent(
-      LlmChatResponse(
-        content: 'ok',
-        usage: const LlmUsageTelemetry(
-          promptTokens: 120,
-          completionTokens: 10,
-          durationMs: 15,
+LlmDriver _stubLlmDriver() => FakeLlmDriver(
+      onChat: (_, _) => <LlmStreamEvent>[
+        const LlmTextDelta('ok'),
+        makeLlmDoneEvent(
+          content: 'ok',
+          usage: const LlmUsageTelemetry(
+            promptTokens: 120,
+            completionTokens: 10,
+            durationMs: 15,
+          ),
         ),
-        finishReason: 'stop',
-      ),
+      ],
     );
-  }
-}
 
 class _StubApprovalHandler implements ApprovalHandler {
   _StubApprovalHandler({required this.decision});
@@ -56,11 +48,7 @@ void main() {
     tempDir = await Directory.systemTemp.createTemp('fm_wp4_test_');
   });
 
-  tearDown(() async {
-    if (tempDir.existsSync()) {
-      await tempDir.delete(recursive: true);
-    }
-  });
+  tearDown(() => safeDeleteDir(tempDir));
 
   group('WP-4 Dirty Page Swap & --max-context-tokens ([D-316], [D-317])', () {
     test('① maxContextTokens clamps provider window and rejects < minRequiredWindow with EINVAL', () async {
@@ -176,7 +164,7 @@ void main() {
 
       final router = LlmRouter(
         drivers: <LlmProviderId, LlmDriver>{
-          LlmProviderId.localOllama: _StubLlmDriver(),
+          LlmProviderId.localOllama: _stubLlmDriver(),
         },
       );
       final windowResolver = ContextWindowResolver(
@@ -232,6 +220,7 @@ void main() {
         workspaceHostRoot: tempDir.path,
         sessionId: 'sess_dirty_swap',
         redactor: redactor,
+        sink: FileAuditLogSink(workspaceHostRoot: tempDir.path),
       );
       final swapStore = JsonlDirtySwapStore(
         workspaceHostRoot: tempDir.path,
@@ -311,7 +300,7 @@ void main() {
 
       final router = LlmRouter(
         drivers: <LlmProviderId, LlmDriver>{
-          LlmProviderId.localOllama: _StubLlmDriver(),
+          LlmProviderId.localOllama: _stubLlmDriver(),
         },
       );
       final windowResolver = ContextWindowResolver(
@@ -609,6 +598,7 @@ void main() {
         workspaceHostRoot: tempDir.path,
         sessionId: 'sess_mcp',
         redactor: redactor,
+        sink: FileAuditLogSink(workspaceHostRoot: tempDir.path),
       );
       final gate = SyscallGate(
         processTable: table,

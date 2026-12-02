@@ -1,16 +1,13 @@
 import 'dart:convert';
-import 'dart:io';
 import 'dart:math' as math;
-
-import 'package:path/path.dart' as p;
 
 final RegExp _unsafeAgentOsSegmentChars = RegExp(r'[^a-zA-Z0-9_.-]');
 final RegExp _onlyDotsPattern = RegExp(r'^\.+$');
 final RegExp _trailingDotsPattern = RegExp(r'\.+$');
 
 /// Sanitizes a single path segment under `.agent_os/` so `.` / `..` / empty /
-/// trailing-dot inputs cannot escape parent directories ([D-1204]).
-String sanitizeAgentOsPathSegment(
+/// trailing-dot / control-character inputs cannot escape parent directories ([D-1204], [D-1321]).
+String sanitizeSinglePathSegment(
   String raw, {
   String fallback = '_',
 }) {
@@ -30,17 +27,73 @@ String sanitizeAgentOsPathSegment(
   return cleaned;
 }
 
-/// Ensures `<workspaceHostRoot>/.agent_os/.gitignore` exists with `*\n` ([D-003]).
-void ensureAgentOsGitignoreSync(String workspaceHostRoot) {
-  final agentOsDir = Directory(p.join(workspaceHostRoot, '.agent_os'));
-  if (!agentOsDir.existsSync()) {
-    agentOsDir.createSync(recursive: true);
-  }
-  final gitignoreFile = File(p.join(agentOsDir.path, '.gitignore'));
-  const expectedContent = '*\n';
-  if (!gitignoreFile.existsSync() ||
-      gitignoreFile.readAsStringSync() != expectedContent) {
-    gitignoreFile.writeAsStringSync(expectedContent, flush: true);
+/// Backward-compatible alias of [sanitizeSinglePathSegment] ([D-1204]).
+String sanitizeAgentOsPathSegment(
+  String raw, {
+  String fallback = '_',
+}) =>
+    sanitizeSinglePathSegment(raw, fallback: fallback);
+
+/// Abstract overflow spill destination separating Ring 0 [IoPayloadCapper] from host I/O ([D-1321]).
+abstract interface class PayloadSpillBackend {
+  /// Persists truncated overflow [content] and returns its virtual spill path
+  /// (e.g. `/workspace/.agent_os/io_spill/<session>/<seq>_<syscall>.txt`), or
+  /// `null` if spilling is disabled or unavailable.
+  ///
+  /// [IoPayloadCapper] pre-sanitizes [sessionId], [syscallName], and
+  /// [fieldSuffix] via [sanitizeSinglePathSegment].
+  String? writeSpillSync({
+    required String syscallName,
+    required String fieldSuffix,
+    required String content,
+    String sessionId = '_',
+    int syscallSeq = 0,
+  });
+}
+
+/// No-op [PayloadSpillBackend] that discards overflow payloads without host I/O ([D-1321]).
+final class NoopPayloadSpillBackend implements PayloadSpillBackend {
+  const NoopPayloadSpillBackend();
+
+  @override
+  String? writeSpillSync({
+    required String syscallName,
+    required String fieldSuffix,
+    required String content,
+    String sessionId = '_',
+    int syscallSeq = 0,
+  }) =>
+      null;
+}
+
+/// Pure in-memory [PayloadSpillBackend] for Ring 0 unit tests ([D-1321]).
+final class InMemoryPayloadSpillBackend implements PayloadSpillBackend {
+  final Map<String, String> _spilledFiles = <String, String>{};
+
+  /// Virtual spill path -> full spilled content.
+  Map<String, String> get spilledFiles =>
+      Map<String, String>.unmodifiable(_spilledFiles);
+
+  void clear() => _spilledFiles.clear();
+
+  @override
+  String? writeSpillSync({
+    required String syscallName,
+    required String fieldSuffix,
+    required String content,
+    String sessionId = '_',
+    int syscallSeq = 0,
+  }) {
+    final safeSession = sanitizeSinglePathSegment(sessionId, fallback: '_');
+    final safeSyscall =
+        sanitizeSinglePathSegment(syscallName, fallback: 'syscall');
+    final safeSuffix = fieldSuffix.trim().isEmpty
+        ? ''
+        : '_${sanitizeSinglePathSegment(fieldSuffix, fallback: 'field')}';
+    final fileName = '${syscallSeq}_$safeSyscall$safeSuffix.txt';
+    final virtualSpillPath = '/workspace/.agent_os/io_spill/$safeSession/$fileName';
+    _spilledFiles[virtualSpillPath] = content;
+    return virtualSpillPath;
   }
 }
 
@@ -98,15 +151,25 @@ class IoCapResult {
   final String? spillPath;
 }
 
-/// Deterministic kernel I/O output size capper preventing single-turn context overflow ([D-006]).
+/// Deterministic kernel I/O output size capper preventing single-turn context overflow ([D-006], [D-1321]).
 class IoPayloadCapper {
   IoPayloadCapper({
     this.config = const IoCapConfig(),
     this.workspaceHostRoot,
-  });
+    PayloadSpillBackend? spillBackend,
+    this.onSpillError,
+  }) : _spillBackend = spillBackend ?? const NoopPayloadSpillBackend();
 
   final IoCapConfig config;
   final String? workspaceHostRoot;
+  final PayloadSpillBackend _spillBackend;
+
+  /// Optional observer invoked when [spillBackend] throws; exceptions from both
+  /// the backend and this observer are isolated so syscall results are never broken.
+  final void Function(Object error, StackTrace stackTrace)? onSpillError;
+
+  /// Active spill backend receiving truncated payloads.
+  PayloadSpillBackend get spillBackend => _spillBackend;
 
   /// Applies line and UTF-8 byte limits to [text], spilling full content on overflow ([D-006]).
   Future<IoCapResult> capText({
@@ -330,28 +393,28 @@ class IoPayloadCapper {
     required String syscallName,
     required String fieldSuffix,
   }) async {
-    final safeSession = sanitizeAgentOsPathSegment(sessionId, fallback: '_');
+    final safeSession = sanitizeSinglePathSegment(sessionId, fallback: '_');
     final safeSyscall =
-        sanitizeAgentOsPathSegment(syscallName, fallback: 'syscall');
-    final safeSuffix = fieldSuffix.trim().isEmpty
+        sanitizeSinglePathSegment(syscallName, fallback: 'syscall');
+    final safeFieldSuffix = fieldSuffix.trim().isEmpty
         ? ''
-        : '_${sanitizeAgentOsPathSegment(fieldSuffix, fallback: 'field')}';
-    final fileName = '${syscallSeq}_$safeSyscall$safeSuffix.txt';
-    final virtualSpillPath = '/workspace/.agent_os/io_spill/$safeSession/$fileName';
-
-    final hostRoot = workspaceHostRoot;
-    if (hostRoot == null || hostRoot.isEmpty) {
-      return virtualSpillPath;
+        : sanitizeSinglePathSegment(fieldSuffix, fallback: 'field');
+    try {
+      return _spillBackend.writeSpillSync(
+        sessionId: safeSession,
+        syscallSeq: syscallSeq,
+        syscallName: safeSyscall,
+        fieldSuffix: safeFieldSuffix,
+        content: text,
+      );
+    } on Object catch (error, stackTrace) {
+      try {
+        onSpillError?.call(error, stackTrace);
+      } on Object {
+        // Never allow observer errors to break syscall execution.
+      }
+      return null;
     }
-
-    ensureAgentOsGitignoreSync(hostRoot);
-    final spillDir = Directory(p.join(hostRoot, '.agent_os', 'io_spill', safeSession));
-    if (!spillDir.existsSync()) {
-      await spillDir.create(recursive: true);
-    }
-    final spillFile = File(p.join(spillDir.path, fileName));
-    await spillFile.writeAsString(text, flush: true);
-    return virtualSpillPath;
   }
 
   static int _countLines(String text) {

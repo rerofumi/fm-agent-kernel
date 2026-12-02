@@ -7,6 +7,8 @@ import 'package:agent_kernel/agent_kernel.dart';
 import 'package:http/http.dart' as http;
 import 'package:test/test.dart';
 
+import 'support/driver_test_support.dart';
+
 typedef _MockHandler = Future<http.StreamedResponse> Function(
   http.BaseRequest request,
   String bodyText,
@@ -670,8 +672,7 @@ void main() {
         ]);
       });
 
-      final envDir = Directory.systemTemp.createTempSync('gemini_env_');
-      addTearDown(() => envDir.deleteSync(recursive: true));
+      final envDir = createTempTestDir('gemini_env_');
       final agentOsDir = Directory('${envDir.path}${Platform.pathSeparator}.agent_os')
         ..createSync(recursive: true);
       File('${agentOsDir.path}${Platform.pathSeparator}.env')
@@ -1188,8 +1189,7 @@ void main() {
         equals('http://127.0.0.1:8080/v1/chat/completions'),
       );
 
-      final emptyDir = Directory.systemTemp.createTempSync('compat_empty_');
-      addTearDown(() => emptyDir.deleteSync(recursive: true));
+      final emptyDir = createTempTestDir('compat_empty_');
       final envLoader = LlmEnvLoader(
         sessionCwd: emptyDir.path,
         currentDirectoryPath: emptyDir.path,
@@ -1227,8 +1227,7 @@ void main() {
         ]);
       });
 
-      final emptyDir = Directory.systemTemp.createTempSync('compat_noauth_');
-      addTearDown(() => emptyDir.deleteSync(recursive: true));
+      final emptyDir = createTempTestDir('compat_noauth_');
       final envLoader = LlmEnvLoader(
         sessionCwd: emptyDir.path,
         currentDirectoryPath: emptyDir.path,

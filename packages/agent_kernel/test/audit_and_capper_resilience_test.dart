@@ -5,6 +5,8 @@ import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/kernel_test_support.dart';
+
 void main() {
   group('SecretRedactor sorted cache invalidation [D-1201]', () {
     test('invalidates cache on new registerSecret so longer superset secret wins',
@@ -40,30 +42,22 @@ void main() {
       workspaceDir = Directory.systemTemp.createTempSync('audit_resilience_');
     });
 
-    tearDown(() {
-      if (workspaceDir.existsSync()) {
-        workspaceDir.deleteSync(recursive: true);
-      }
-    });
+    tearDown(() => safeDeleteDir(workspaceDir));
 
     test('AuditLogger recovers _writeChain after a transient write failure',
         () async {
       var attempt = 0;
+      final sink = InMemoryAuditLogSink();
       final logger = AuditLogger(
         workspaceHostRoot: workspaceDir.path,
         sessionId: 'sess_recover_01',
-        writeLineOverride: (String filePath, String line) async {
-          attempt += 1;
-          if (attempt == 1) {
-            throw const FileSystemException('Simulated transient I/O error');
-          }
-          await File(filePath).writeAsString(
-            '$line\n',
-            mode: FileMode.append,
-            encoding: utf8,
-            flush: true,
-          );
-        },
+        sink: _FlakyAuditSink(
+          delegate: sink,
+          shouldFail: () {
+            attempt += 1;
+            return attempt == 1;
+          },
+        ),
       );
 
       final record1 = SyscallAuditRecord(
@@ -121,13 +115,13 @@ void main() {
       );
       await logger.flush();
 
-      final syscallLines = File(logger.syscallsLogPath).readAsLinesSync();
+      final syscallLines = sink.syscallsLines;
       expect(syscallLines, hasLength(1));
       final parsedSyscall =
           jsonDecode(syscallLines.single) as Map<String, dynamic>;
       expect(parsedSyscall['seq'], equals(2));
 
-      final llmLines = File(logger.llmIoLogPath).readAsLinesSync();
+      final llmLines = sink.llmIoLines;
       expect(llmLines, hasLength(1));
       final parsedLlm = jsonDecode(llmLines.single) as Map<String, dynamic>;
       expect(parsedLlm['model'], equals('test-model'));
@@ -232,11 +226,7 @@ void main() {
       workspaceDir = Directory.systemTemp.createTempSync('audit_traversal_');
     });
 
-    tearDown(() {
-      if (workspaceDir.existsSync()) {
-        workspaceDir.deleteSync(recursive: true);
-      }
-    });
+    tearDown(() => safeDeleteDir(workspaceDir));
 
     test('AuditLogger isolates "..", ".", "", "...", "a/../b", trailing dots under .agent_os/logs/',
         () async {
@@ -253,9 +243,11 @@ void main() {
       ];
 
       for (final sid in maliciousSessionIds) {
+        final sink = InMemoryAuditLogSink();
         final logger = AuditLogger(
           workspaceHostRoot: workspaceDir.path,
           sessionId: sid,
+          sink: sink,
         );
         final normalizedLogDir = p.normalize(logger.sessionLogDirPath);
         expect(
@@ -285,17 +277,21 @@ void main() {
             durationMs: 1,
           ),
         );
-        expect(File(logger.syscallsLogPath).existsSync(), isTrue);
+        expect(sink.records, hasLength(1));
+        expect(sink.records.single.sessionId, isNot(contains('..')));
+        expect(sink.records.single.sessionId, isNot(equals('.')));
       }
     });
 
-    test('IoPayloadCapper isolates malicious sessionId, syscallName, and fieldSuffix under .agent_os/io_spill/',
+    test('IoPayloadCapper isolates malicious sessionId, syscallName, and fieldSuffix and isolates spill exceptions',
         () async {
       final spillRoot =
           p.normalize(p.join(workspaceDir.path, '.agent_os', 'io_spill'));
+      final spillBackend = InMemoryPayloadSpillBackend();
       final capper = IoPayloadCapper(
         config: const IoCapConfig(maxLines: 4, headLines: 2, tailLines: 1),
         workspaceHostRoot: workspaceDir.path,
+        spillBackend: spillBackend,
       );
 
       final bigText = List<String>.generate(20, (i) => 'line_$i').join('\n');
@@ -317,8 +313,63 @@ void main() {
           capped.spillPath!.substring('/workspace/'.length);
       final hostSpillPath = p.normalize(p.join(workspaceDir.path, relFromWorkspace));
       expect(p.isWithin(spillRoot, hostSpillPath), isTrue);
-      expect(File(hostSpillPath).existsSync(), isTrue);
-      expect(File(hostSpillPath).readAsStringSync(), equals(bigText));
+      expect(spillBackend.spilledFiles[capped.spillPath!], equals(bigText));
+
+      // Failing spill backend must NOT crash capText ([D-1321]).
+      final observedSpillErrors = <Object>[];
+      final failingCapper = IoPayloadCapper(
+        config: const IoCapConfig(maxLines: 4, headLines: 2, tailLines: 1),
+        spillBackend: _ThrowingPayloadSpillBackend(),
+        onSpillError: (e, _) => observedSpillErrors.add(e),
+      );
+      final degraded = await failingCapper.capText(
+        text: bigText,
+        sessionId: 'sess_fail',
+        syscallSeq: 8,
+        syscallName: 'sys_read_lines',
+      );
+      expect(degraded.truncated, isTrue);
+      expect(degraded.spillPath, isNull);
+      expect(observedSpillErrors, hasLength(1));
     });
   });
+}
+
+final class _FlakyAuditSink implements AuditLogSink {
+  _FlakyAuditSink({required this.delegate, required this.shouldFail});
+
+  final AuditLogSink delegate;
+  final bool Function() shouldFail;
+
+  @override
+  Future<void> appendRecord({
+    required String sessionId,
+    required String fileName,
+    required String encodedJsonLine,
+  }) async {
+    if (shouldFail()) {
+      throw const FileSystemException('Simulated transient I/O error');
+    }
+    await delegate.appendRecord(
+      sessionId: sessionId,
+      fileName: fileName,
+      encodedJsonLine: encodedJsonLine,
+    );
+  }
+
+  @override
+  Future<void> flush() => delegate.flush();
+}
+
+final class _ThrowingPayloadSpillBackend implements PayloadSpillBackend {
+  @override
+  String? writeSpillSync({
+    required String syscallName,
+    required String fieldSuffix,
+    required String content,
+    String sessionId = '_',
+    int syscallSeq = 0,
+  }) {
+    throw const FileSystemException('Simulated spill disk full');
+  }
 }

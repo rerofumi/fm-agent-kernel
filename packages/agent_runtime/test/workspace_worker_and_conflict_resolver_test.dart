@@ -8,6 +8,8 @@ import 'package:agent_runtime/agent_runtime.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/runtime_test_support.dart';
+
 void main() {
   group('WorkspaceWorker Step 3-1 Integration ([D-306]..[D-308])', () {
     late Directory repoDir;
@@ -102,18 +104,7 @@ void main() {
       runCmdSync('jj', <String>['new', '-m', 'user wip']);
     });
 
-    tearDown(() {
-      if (repoDir.existsSync()) {
-        for (var i = 0; i < 3; i++) {
-          try {
-            repoDir.deleteSync(recursive: true);
-            break;
-          } on FileSystemException {
-            sleep(const Duration(milliseconds: 50));
-          }
-        }
-      }
-    });
+    tearDown(() => safeDeleteDir(repoDir));
 
     test(
       'parallel Isolate WorkspaceWorkers edit Pub Workspaces independently, pass dart analyze/test, attribute jjChangeId, and clean up',
@@ -324,7 +315,7 @@ void main() {
             llmDrivers: <LlmProviderId, LlmDriver>{
               LlmProviderId.localOllama: fakeLlm,
             },
-            contextWindowSource: _StaticWindowSource(32768),
+            contextWindowSource: _staticWindowSource(32768),
             approvalHandler: _CountingApprovalHandler((_) async {
               approvalCalls++;
               return const ApprovalDecision.allowOnce();
@@ -558,7 +549,7 @@ void main() {
             llmDrivers: <LlmProviderId, LlmDriver>{
               LlmProviderId.localOllama: fakeLlm,
             },
-            contextWindowSource: _StaticWindowSource(32768),
+            contextWindowSource: _staticWindowSource(32768),
             approvalHandler: _CountingApprovalHandler((_) async {
               approvalCalls++;
               return const ApprovalDecision.allowOnce();
@@ -919,7 +910,7 @@ void main() {
             llmDrivers: <LlmProviderId, LlmDriver>{
               LlmProviderId.localOllama: fakeLlm,
             },
-            contextWindowSource: _StaticWindowSource(16384),
+            contextWindowSource: _staticWindowSource(16384),
             approvalHandler: _CountingApprovalHandler(
               (_) async => const ApprovalDecision.allowOnce(),
             ),
@@ -1322,7 +1313,7 @@ void main() {
             llmDrivers: <LlmProviderId, LlmDriver>{
               LlmProviderId.localOllama: fakeLlm,
             },
-            contextWindowSource: _StaticWindowSource(16384),
+            contextWindowSource: _staticWindowSource(16384),
             approvalHandler: _CountingApprovalHandler(
               (_) async => const ApprovalDecision.allowOnce(),
             ),
@@ -1384,22 +1375,8 @@ void main() {
   });
 }
 
-class _StaticWindowSource implements ContextWindowSource {
-  _StaticWindowSource(this.windowTokens);
-  final int windowTokens;
-
-  @override
-  Future<ContextWindowSpec> resolve(
-    ModelIdentifier model, {
-    bool forceRefreshPs = false,
-  }) async {
-    return ContextWindowSpec(
-      contextWindowTokens: windowTokens,
-      source: 'test_static',
-      isLoadedExact: true,
-    );
-  }
-}
+ContextWindowSource _staticWindowSource(int windowTokens) =>
+    FixedContextWindowSource.exact(windowTokens);
 
 class _CountingApprovalHandler implements ApprovalHandler {
   _CountingApprovalHandler(this._handler);

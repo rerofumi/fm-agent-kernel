@@ -7,6 +7,8 @@ import 'package:agent_runtime/agent_runtime.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/runtime_test_support.dart';
+
 void main() {
   group('WP-5 Step 1-1 Integration Gate [D-001]..[D-010], [D-022]', () {
     late Directory repoDir;
@@ -83,11 +85,7 @@ void main() {
       expect(runJjSync(<String>['status']).exitCode, equals(0));
     });
 
-    tearDown(() {
-      if (repoDir.existsSync()) {
-        repoDir.deleteSync(recursive: true);
-      }
-    });
+    tearDown(() => safeDeleteDir(repoDir));
 
     test('3-provider wire-mock switching (local-ollama <-> openrouter <-> ollama-cloud) preserves history without State Spill', () async {
       const openRouterKey = 'sk-or-v1-wp5-secret-openrouter-987654321';

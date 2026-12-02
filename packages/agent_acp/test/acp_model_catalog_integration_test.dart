@@ -3,12 +3,13 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:agent_acp/agent_acp.dart';
-import 'package:agent_acp/src/kanban/kanban_acp_bridge.dart';
 import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:agent_runtime/agent_runtime.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
+
+import 'support/acp_test_support.dart';
 
 void main() {
   group('ACP ModelCatalogService & ModelPolicy integration [D-407]..[D-410]',
@@ -28,11 +29,7 @@ void main() {
       File(p.join(repoDir.path, 'README.md')).writeAsStringSync('hello\n');
     });
 
-    tearDown(() {
-      if (repoDir.existsSync()) {
-        repoDir.deleteSync(recursive: true);
-      }
-    });
+    tearDown(() => safeDeleteDir(repoDir));
 
     test(
         'fetches model catalog once across multiple session/new calls and populates dynamic configOptions',
@@ -389,7 +386,7 @@ void main() {
     });
 
     test(
-        'agent_os_daemon exits 64 with empty stdout when default model is disabled or --model is disallowed, and KanbanAcpBridge receives dynamic availableModels',
+        'agent_os_daemon exits 64 with empty stdout when default model is disabled or --model is disallowed',
         () async {
       final agentOsDir = Directory(p.join(repoDir.path, '.agent_os'))
         ..createSync(recursive: true);
@@ -437,65 +434,6 @@ void main() {
       );
       expect(badModelRes.exitCode, equals(64));
       expect(badModelRes.stdout, isEmpty);
-
-      // 3. KanbanAcpBridge connects to daemon with loopback Ollama mock and gets dynamic availableModels.
-      modelsFile.writeAsStringSync('''
-{
-  "providers": {
-    "local-ollama": {
-      "enable": true,
-      "autoFetch": true,
-      "models": ["gemma4:12b"]
-    }
-  }
-}
-''');
-      final mockOllama = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-      addTearDown(mockOllama.close);
-      mockOllama.listen((req) async {
-        req.response.headers.contentType = ContentType.json;
-        req.response.write(
-          jsonEncode(<String, dynamic>{
-            'models': <Map<String, dynamic>>[
-              <String, dynamic>{
-                'name': 'gemma4:12b',
-                'capabilities': <String>['completion'],
-              },
-              <String, dynamic>{
-                'name': 'qwen3.8:27b',
-                'capabilities': <String>['completion'],
-              },
-            ],
-          }),
-        );
-        await req.response.close();
-      });
-
-      final bridge = await KanbanAcpBridge.spawn(
-        executable: Platform.resolvedExecutable,
-        arguments: <String>[
-          'run',
-          daemonScript,
-          '--ollama-url',
-          'http://127.0.0.1:${mockOllama.port}',
-        ],
-        cwd: repoDir.path,
-      );
-      addTearDown(bridge.dispose);
-      await bridge.connect();
-
-      final state = await bridge.getState();
-      final session = state['session'] as Map<String, dynamic>;
-      final available = (session['availableModels'] as List)
-          .map((e) => (e as Map)['value'] as String)
-          .toList(growable: false);
-      expect(
-        available,
-        containsAll(<String>[
-          'local-ollama/gemma4:12b',
-          'local-ollama/qwen3.8:27b',
-        ]),
-      );
     });
   });
 }
@@ -526,35 +464,4 @@ class _NoopLlmDriver implements LlmDriver {
   }
 }
 
-class _StreamPair {
-  _StreamPair({
-    required this.serverIn,
-    required this.serverOut,
-    required this.clientIn,
-    required this.clientOut,
-    required Future<void> Function() onClose,
-  }) : _onClose = onClose;
-
-  final Stream<List<int>> serverIn;
-  final StreamSink<List<int>> serverOut;
-  final Stream<List<int>> clientIn;
-  final StreamSink<List<int>> clientOut;
-  final Future<void> Function() _onClose;
-
-  Future<void> close() => _onClose();
-}
-
-_StreamPair _createStreamPair() {
-  final c2s = StreamController<List<int>>();
-  final s2c = StreamController<List<int>>();
-  return _StreamPair(
-    serverIn: c2s.stream,
-    serverOut: s2c.sink,
-    clientIn: s2c.stream,
-    clientOut: c2s.sink,
-    onClose: () async {
-      await c2s.close();
-      await s2c.close();
-    },
-  );
-}
+InMemoryAcpStreamPair _createStreamPair() => InMemoryAcpStreamPair();

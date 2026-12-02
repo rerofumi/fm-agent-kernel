@@ -2,10 +2,10 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:agent_acp/agent_acp.dart';
-import 'package:agent_acp/src/wire/wire_command_splitter.dart';
 import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:agent_runtime/agent_runtime.dart';
+import 'package:agent_wire/agent_wire.dart';
 import 'package:args/args.dart';
 import 'package:path/path.dart' as p;
 
@@ -273,20 +273,7 @@ Future<void> _runDaemon(List<String> args) async {
       continue;
     }
     try {
-      final wireSpec = parseWireMcpServerSpec(rawMcp);
-      for (final envVar in wireSpec.env) {
-        redactor.registerSecret(envVar.value);
-      }
-      mcpServers.add(
-        McpServerSpec(
-          name: wireSpec.name,
-          command: wireSpec.command,
-          args: wireSpec.args,
-          env: wireSpec.env
-              .map((e) => McpEnvVar(name: e.name, value: e.value))
-              .toList(growable: false),
-        ),
-      );
+      mcpServers.add(parseWireMcpServerSpec(rawMcp, redactor: redactor));
     } on FormatException catch (e) {
       stderr.writeln('Invalid --mcp-server: ${e.message}');
       exitCode = 64;

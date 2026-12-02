@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:test/test.dart';
 
+import 'support/kernel_test_support.dart';
+
 class _PrecheckObserverHook extends BaseSyscallHook {
   _PrecheckObserverHook({this.modifyTargetArgs = false, this.blockCommand});
 
@@ -242,6 +244,7 @@ void main() {
   group('D-704 sys_request_approval, one-time ApprovalGrant, Stage 4 & Stage 4.5', () {
     late Directory workspaceDir;
     late KernelProcessTable table;
+    late InMemoryAuditLogSink auditSink;
     late AuditLogger auditLogger;
     late SecretRedactor redactor;
     late ProcessControlBlock leadPcb;
@@ -280,10 +283,12 @@ void main() {
       workspaceDir = Directory.systemTemp.createTempSync('sub_apr_gate_');
       table = KernelProcessTable.stage2();
       redactor = SecretRedactor()..registerSecret('SECRET_TOKEN_XYZ');
+      auditSink = InMemoryAuditLogSink();
       auditLogger = AuditLogger(
         workspaceHostRoot: workspaceDir.path,
         sessionId: 'sess_sub_apr',
         redactor: redactor,
+        sink: auditSink,
       );
 
       final parentCspace = CapabilityTable.stage3LeadAgent();
@@ -321,11 +326,7 @@ void main() {
       expect(table.registerProcess(workerNoApproval).ok, isTrue);
     });
 
-    tearDown(() {
-      if (workspaceDir.existsSync()) {
-        workspaceDir.deleteSync(recursive: true);
-      }
-    });
+    tearDown(() => safeDeleteDir(workspaceDir));
 
     SyscallContext ctxFor(
       ProcessControlBlock pcb, {
@@ -539,8 +540,7 @@ void main() {
       expect(precheckCalls.every((c) => c.namespace != null), isTrue);
 
       // Verify audit log recorded ALLOWED + approvalRequired: false for alreadyAllowed.
-      final records = File(auditLogger.syscallsLogPath)
-          .readAsLinesSync()
+      final records = auditSink.syscallsLines
           .map((l) => jsonDecode(l) as Map<String, dynamic>)
           .toList();
       expect(records.last['decision'], 'ALLOWED');

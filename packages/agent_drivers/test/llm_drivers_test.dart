@@ -2,10 +2,12 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:agent_drivers/llm_drivers.dart';
+import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
+
+import 'support/driver_test_support.dart';
 
 void main() {
   group('OllamaDriver URL normalization [D-008], OM-07', () {
@@ -797,11 +799,7 @@ void main() {
       tempRoot = Directory.systemTemp.createTempSync('fm_wp4_env_test_');
     });
 
-    tearDown(() {
-      if (tempRoot.existsSync()) {
-        tempRoot.deleteSync(recursive: true);
-      }
-    });
+    tearDown(() => safeDeleteDir(tempRoot));
 
     test('resolves process env -> sessionCwd/.agent_os/.env -> Directory.current/.agent_os/.env and registers secrets', () {
       final sessionDir = Directory(p.join(tempRoot.path, 'session_ws'))
@@ -886,6 +884,7 @@ export OPENROUTER_API_KEY='sk-or-v1-from-session-env'
         workspaceHostRoot: tempRoot.path,
         sessionId: 'sess_router',
         redactor: redactor,
+        sink: FileAuditLogSink(workspaceHostRoot: tempRoot.path),
       );
       final processTable = KernelProcessTable();
       final pcb = ProcessControlBlock(
@@ -958,11 +957,7 @@ export OPENROUTER_API_KEY='sk-or-v1-from-session-env'
 
     test('emits PromptCacheMissWarning on 3 consecutive large-context misses via audit log and stream while continuing inference [D-1102], [D-1103]', () async {
       final tempRoot = Directory.systemTemp.createTempSync('fm_cache_miss_warn_');
-      addTearDown(() {
-        if (tempRoot.existsSync()) {
-          tempRoot.deleteSync(recursive: true);
-        }
-      });
+      addTearDown(() => safeDeleteDir(tempRoot));
 
       final usages = <LlmUsageTelemetry>[
         const LlmUsageTelemetry(
@@ -1008,6 +1003,7 @@ export OPENROUTER_API_KEY='sk-or-v1-from-session-env'
         workspaceHostRoot: tempRoot.path,
         sessionId: 'sess_miss_warn',
         redactor: redactor,
+        sink: FileAuditLogSink(workspaceHostRoot: tempRoot.path),
       );
 
       final processTable = KernelProcessTable();
@@ -1103,11 +1099,7 @@ export OPENROUTER_API_KEY='sk-or-v1-from-session-env'
 
     test('does not fire PromptCacheMissWarning on sub-threshold, null cachedTokens, model switch, recovery, or interleaved LLM error [D-1102]', () async {
       final tempRoot = Directory.systemTemp.createTempSync('fm_cache_miss_nofire_');
-      addTearDown(() {
-        if (tempRoot.existsSync()) {
-          tempRoot.deleteSync(recursive: true);
-        }
-      });
+      addTearDown(() => safeDeleteDir(tempRoot));
 
       final steps = <({String model, LlmUsageTelemetry? usage, bool fail})>[
         // Sub-threshold 3x
@@ -1223,11 +1215,7 @@ export OPENROUTER_API_KEY='sk-or-v1-from-session-env'
 
     test('restores ephemeralSegment.dynamicContextSummary on Step 1 Case A failure to prevent duplicate delta on retry [D-1101], RV-003', () async {
       final tempRoot = Directory.systemTemp.createTempSync('fm_case_a_retry_');
-      addTearDown(() {
-        if (tempRoot.existsSync()) {
-          tempRoot.deleteSync(recursive: true);
-        }
-      });
+      addTearDown(() => safeDeleteDir(tempRoot));
 
       final capturedPrompts = <ProjectedPrompt>[];
       var attempt = 0;

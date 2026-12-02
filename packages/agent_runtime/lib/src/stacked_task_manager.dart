@@ -3,89 +3,61 @@ import 'dart:async';
 import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 
-/// Callback invoked whenever a [StackedTaskNode] is created or mutated so a paired
-/// `BoardCoordinator` can atomically persist changes to `BoardCardStore` ([D-905], [D-906]).
-typedef StackedTaskMutationCallback = Future<void> Function(
-  String taskId, {
-  String? actorPersonaId,
-  bool isMutatingEdit,
-});
+import 'board/workspace_task_ledger.dart';
 
-/// Callback invoked when a leaf [StackedTaskNode] is explicitly removed ([D-905]).
-typedef StackedTaskRemovedCallback = Future<void> Function(String taskId);
-
-/// Resolver returning the [JjDriver] bound to a specific [StackedTaskNode]'s repository ([D-905]).
-typedef StackedTaskJjDriverResolver = JjDriver Function(StackedTaskNode node);
-
-/// Manages Kanban-aligned Stacked Changes task trees (`c_A -> c_B -> ...`),
-/// isolated `ws-task-<taskId>` / `ws-card-<cardId>` workspaces, and topological
-/// `update-stale` cascades ([D-311], [D-905]).
+/// Thin `sys_task_stack` and legacy `_fm_agent_os/stack_*` facade backed by the
+/// single-SSOT [WorkspaceTaskLedger] ([D-311], [D-905], [D-1323]).
+///
+/// Preserves all Stage 3 public method signatures and JSON response schemas
+/// (`task: StackedTaskNode.toJson()`, `cascadedTasks`) while delegating every
+/// mutation, persistence step, and topological cascade to [ledger].
 class StackedTaskManager {
   StackedTaskManager({
     required this.jjDriver,
-    StackedTaskRegistry? registry,
+    WorkspaceTaskLedger? ledger,
     this.persistWorkspacesOnDispose = false,
-    StackedTaskMutationCallback? onTaskMutated,
-    StackedTaskRemovedCallback? onTaskRemoved,
-    StackedTaskJjDriverResolver? jjDriverResolver,
-  })  : registry = registry ?? StackedTaskRegistry(),
-        _onTaskMutated = onTaskMutated,
-        _onTaskRemoved = onTaskRemoved,
-        _jjDriverResolver = jjDriverResolver {
-    jjDriver.stackedTaskRegistry = this.registry;
-  }
+    DateTime Function()? clock,
+  }) : ledger = ledger ??
+            WorkspaceTaskLedger(
+              agentHomeDir: null,
+              defaultTargetWorkspaceDir: jjDriver.workspaceHostRoot,
+              store: InMemoryBoardCardStore(
+                targetWorkspaceDir: jjDriver.workspaceHostRoot,
+              ),
+              repoLockRegistry: JjRepositoryLockRegistry(),
+              jjExecutable: jjDriver.jjExecutable,
+              clock: clock ?? DateTime.now,
+              resolvePubOffline: true,
+              onEmitEvent: _noopBoardEvent,
+              primaryJjDriver: jjDriver,
+              persistWorkspacesOnDispose: persistWorkspacesOnDispose,
+            );
 
   final JjDriver jjDriver;
-  final StackedTaskRegistry registry;
+
+  /// Single source of truth DAG ledger backing this facade ([D-1323]).
+  final WorkspaceTaskLedger ledger;
 
   /// When `true`, [dispose] preserves incomplete card/task `jj workspace` directories
   /// instead of calling `removeTaskWorkspace` ([D-905] §4.1).
   final bool persistWorkspacesOnDispose;
 
-  StackedTaskMutationCallback? _onTaskMutated;
-  StackedTaskRemovedCallback? _onTaskRemoved;
-  StackedTaskJjDriverResolver? _jjDriverResolver;
+  static void _noopBoardEvent(BoardEvent _) {}
 
-  int _taskSeq = 0;
+  /// Looks up a single task projection by [taskId] from [ledger].
+  StackedTaskNode? getTask(String taskId) => ledger.getTaskNode(taskId);
 
-  /// Attaches bidirectional synchronization hooks to a paired `BoardCoordinator` ([D-905]).
-  void attachBoardSyncCallbacks({
-    StackedTaskMutationCallback? onTaskMutated,
-    StackedTaskRemovedCallback? onTaskRemoved,
-    StackedTaskJjDriverResolver? jjDriverResolver,
-  }) {
-    if (onTaskMutated != null) {
-      _onTaskMutated = onTaskMutated;
-    }
-    if (onTaskRemoved != null) {
-      _onTaskRemoved = onTaskRemoved;
-    }
-    if (jjDriverResolver != null) {
-      _jjDriverResolver = jjDriverResolver;
-    }
-  }
+  /// All registered tasks projected as [StackedTaskNode]s in insertion order.
+  List<StackedTaskNode> get allTasks => ledger.allTaskNodes;
 
-  /// Notifies the paired board persistence layer that [taskId] was mutated externally
-  /// (e.g., via legacy `stack_update`, `boundTask` prompt completion, or `tx_squash`) ([D-905]).
-  Future<void> notifyTaskMutated(
-    String taskId, {
-    String? actorPersonaId,
-    bool isMutatingEdit = false,
-  }) async {
-    final cb = _onTaskMutated;
-    if (cb != null) {
-      await cb(
-        taskId,
-        actorPersonaId: actorPersonaId,
-        isMutatingEdit: isMutatingEdit,
-      );
-    }
-  }
+  /// Top-level tasks with no parent task.
+  List<StackedTaskNode> get rootTasks => ledger.rootTaskNodes;
 
-  JjDriver _driverForNode(StackedTaskNode node) {
-    final resolver = _jjDriverResolver;
-    return resolver != null ? resolver(node) : jjDriver;
-  }
+  /// All descendants of [taskId] in BFS topological order.
+  List<StackedTaskNode> descendantsInTopologicalOrder(String taskId) => ledger
+      .descendantsInTopologicalOrder(taskId)
+      .map(ledger.toTaskNode)
+      .toList(growable: false);
 
   /// Creates a new stacked task node and its isolated `--no-colocate` `jj workspace` (`action: "create"`).
   Future<SyscallResult<Map<String, dynamic>>> createTask({
@@ -97,163 +69,67 @@ class StackedTaskManager {
     String? model,
     String? reasoningEffort,
   }) async {
-    final trimmedTitle = title.trim();
-    if (trimmedTitle.isEmpty) {
-      return const SyscallResult<Map<String, dynamic>>.failure(
-        SyscallError(
-          code: SyscallErrorCode.einval,
-          reason: 'INVALID_ARGS',
-          message: 'Argument "title" must be a non-empty string.',
-          recoverable: true,
-        ),
-      );
-    }
-
-    String? normalizedModel;
-    if (model != null && model.trim().isNotEmpty) {
-      final parsedModel = ModelIdentifier.parse(model.trim());
-      if (!parsedModel.ok) {
-        return SyscallResult<Map<String, dynamic>>.failure(parsedModel.error!);
-      }
-      normalizedModel = parsedModel.value!.canonicalId;
-    }
-
-    final parsedEffortRes = ReasoningEffort.parseOptional(
-      reasoningEffort,
-      fieldName: 'reasoningEffort',
-    );
-    if (!parsedEffortRes.ok) {
-      return SyscallResult<Map<String, dynamic>>.failure(
-        parsedEffortRes.error!,
-      );
-    }
-    final normalizedEffort = parsedEffortRes.value!.effort;
-
-    late final String effectiveTaskId;
-    if (taskId != null && taskId.trim().isNotEmpty) {
-      effectiveTaskId = taskId.trim();
-      if (!StackedTaskRegistry.validTaskIdPattern.hasMatch(effectiveTaskId)) {
-        return SyscallResult<Map<String, dynamic>>.failure(
-          SyscallError(
-            code: SyscallErrorCode.einval,
-            reason: 'INVALID_TASK_ID',
-            message:
-                'Invalid taskId "$effectiveTaskId": must match [a-zA-Z0-9_-]{1,48}.',
-            recoverable: true,
-          ),
-        );
-      }
-      if (registry.getByTaskId(effectiveTaskId) != null) {
-        return SyscallResult<Map<String, dynamic>>.failure(
-          SyscallError(
-            code: SyscallErrorCode.eexist,
-            reason: 'TASK_ALREADY_EXISTS',
-            message: 'Task "$effectiveTaskId" is already registered.',
-            recoverable: true,
-          ),
-        );
-      }
-    } else {
-      do {
-        _taskSeq += 1;
-        effectiveTaskId = 'task_${_taskSeq.toString().padLeft(2, '0')}';
-      } while (registry.getByTaskId(effectiveTaskId) != null);
-    }
-
-    String? effectiveParentTaskId;
-    String? effectiveBase =
-        (baseChangeId != null && baseChangeId.trim().isNotEmpty)
-            ? baseChangeId.trim()
-            : null;
-    if (parentTaskId != null && parentTaskId.trim().isNotEmpty) {
-      effectiveParentTaskId = parentTaskId.trim();
-      final parentNode = registry.getByTaskId(effectiveParentTaskId);
-      if (parentNode == null) {
-        return SyscallResult<Map<String, dynamic>>.failure(
-          SyscallError(
-            code: SyscallErrorCode.enoent,
-            reason: 'TASK_NOT_FOUND',
-            message: 'Parent task "$effectiveParentTaskId" was not found.',
-            recoverable: true,
-          ),
-        );
-      }
-      effectiveBase = parentNode.workingChangeId;
-    }
-
-    final allocRes = await jjDriver.allocateTaskWorkspace(
-      taskId: effectiveTaskId,
-      baseChangeId: effectiveBase,
-      description: 'task($effectiveTaskId): $trimmedTitle',
-    );
-    if (!allocRes.ok) {
-      return SyscallResult<Map<String, dynamic>>.failure(allocRes.error!);
-    }
-    final ws = allocRes.value!;
-
-    // Resolve Pub Workspaces dependencies offline when pubspec.yaml exists ([D-307], [D-905] §4.2).
-    final pubRes = await JjWorkspaceOps.runDartPubGetOfflineSafe(
-      workspaceRoot: ws.workspaceRoot,
-    );
-    if (!pubRes.ok) {
-      await jjDriver.removeTaskWorkspace(
-        workspaceName: ws.workspaceName,
-        workspaceRoot: ws.workspaceRoot,
-        workingChangeId: ws.workingChangeId,
-        abandonChange: true,
-      );
-      return SyscallResult<Map<String, dynamic>>.failure(pubRes.error!);
-    }
-
-    final node = StackedTaskNode(
-      taskId: effectiveTaskId,
-      title: trimmedTitle,
+    final res = await ledger.createTaskOrCard(
+      cardId: taskId,
+      title: title,
       description: description,
-      parentTaskId: effectiveParentTaskId,
-      baseChangeId: ws.baseChangeId,
-      workingChangeId: ws.workingChangeId,
-      commitId: ws.commitId,
-      workspaceName: ws.workspaceName,
-      workspaceRoot: ws.workspaceRoot,
-      assignedModel: normalizedModel,
-      assignedReasoningEffort: normalizedEffort,
-      lastSyncedOpId: ws.currentOpId.isEmpty ? null : ws.currentOpId,
+      parentTaskId: parentTaskId,
+      baseChangeId: baseChangeId,
+      assignedModel: model,
+      assignedReasoningEffort: reasoningEffort,
+      reasoningEffortFieldName: 'reasoningEffort',
+      allocationMode: WorkspaceAllocationMode.legacyTask,
     );
-
-    final regRes = registry.register(node);
-    if (!regRes.ok) {
-      await jjDriver.removeTaskWorkspace(
-        workspaceName: ws.workspaceName,
-        workspaceRoot: ws.workspaceRoot,
-        workingChangeId: ws.workingChangeId,
-        abandonChange: true,
-      );
-      return SyscallResult<Map<String, dynamic>>.failure(regRes.error!);
+    if (!res.ok) {
+      return SyscallResult<Map<String, dynamic>>.failure(res.error!);
     }
-
-    await notifyTaskMutated(node.taskId);
-
+    final created = res.value!;
     return SyscallResult<Map<String, dynamic>>.success(<String, dynamic>{
       'action': 'create',
-      'task': node.toJson(),
-      'jjOpId': ws.currentOpId,
+      'task': ledger.toTaskNode(created.card).toJson(),
+      'jjOpId': created.jjOpId,
     });
   }
 
   /// Lists all registered stacked tasks with non-destructively refreshed commit & conflict metadata (`action: "list"`).
   Future<SyscallResult<Map<String, dynamic>>> listTasks() async {
-    for (final node in registry.allTasks) {
-      final driver = _driverForNode(node);
-      final metaRes = await driver.inspectTaskNodeMetadata(taskNode: node);
-      if (!metaRes.ok) {
-        return SyscallResult<Map<String, dynamic>>.failure(metaRes.error!);
-      }
+    final res = await ledger.listTasksRefreshed();
+    if (!res.ok) {
+      return SyscallResult<Map<String, dynamic>>.failure(res.error!);
     }
     return SyscallResult<Map<String, dynamic>>.success(<String, dynamic>{
       'action': 'list',
-      'tasks':
-          registry.allTasks.map((n) => n.toJson()).toList(growable: false),
+      'tasks': res.value!.map((n) => n.toJson()).toList(growable: false),
     });
+  }
+
+  /// Atomically validates and updates stacked task metadata on [ledger] (`_fm_agent_os/stack_update` / `tx_squash`).
+  Future<SyscallResult<StackedTaskNode>> updateTask({
+    required String taskId,
+    String? title,
+    String? description,
+    String? assignedModel,
+    bool hasReasoningEffort = false,
+    ReasoningEffort? assignedReasoningEffort,
+    StackedTaskState? stackedState,
+    BoardCardState? explicitBoardState,
+    String? workingChangeId,
+  }) async {
+    final res = await ledger.updateTaskMetadata(
+      taskId: taskId,
+      title: title,
+      description: description,
+      assignedModel: assignedModel,
+      hasReasoningEffort: hasReasoningEffort,
+      assignedReasoningEffort: assignedReasoningEffort,
+      stackedState: stackedState,
+      explicitBoardState: explicitBoardState,
+      workingChangeId: workingChangeId,
+    );
+    if (!res.ok) {
+      return SyscallResult<StackedTaskNode>.failure(res.error!);
+    }
+    return SyscallResult<StackedTaskNode>.success(ledger.toTaskNode(res.value!));
   }
 
   /// Focuses a task, optionally updating `state`, `assignedModel`, or `assignedReasoningEffort`,
@@ -265,85 +141,20 @@ class StackedTaskManager {
     String? reasoningEffort,
     bool hasReasoningEffort = false,
   }) async {
-    final node = registry.getByTaskId(taskId);
-    if (node == null) {
-      return SyscallResult<Map<String, dynamic>>.failure(
-        _taskNotFoundError(taskId),
-      );
+    final res = await ledger.focusTask(
+      taskId: taskId,
+      state: state,
+      model: model,
+      reasoningEffort: reasoningEffort,
+      hasReasoningEffort: hasReasoningEffort,
+    );
+    if (!res.ok) {
+      return SyscallResult<Map<String, dynamic>>.failure(res.error!);
     }
-
-    StackedTaskState? parsedState;
-    if (state != null && state.trim().isNotEmpty) {
-      parsedState = StackedTaskState.tryParse(state);
-      if (parsedState == null) {
-        return SyscallResult<Map<String, dynamic>>.failure(
-          SyscallError(
-            code: SyscallErrorCode.einval,
-            reason: 'INVALID_TASK_STATE',
-            message: 'Unknown StackedTaskState "$state".',
-            recoverable: true,
-          ),
-        );
-      }
-    }
-
-    String? normalizedModel;
-    if (model != null && model.trim().isNotEmpty) {
-      final parsedModel = ModelIdentifier.parse(model.trim());
-      if (!parsedModel.ok) {
-        return SyscallResult<Map<String, dynamic>>.failure(parsedModel.error!);
-      }
-      normalizedModel = parsedModel.value!.canonicalId;
-    }
-
-    final shouldUpdateEffort = hasReasoningEffort || reasoningEffort != null;
-    ReasoningEffort? nextEffort;
-    if (shouldUpdateEffort) {
-      final parsedEffort = ReasoningEffort.parseOptional(
-        reasoningEffort,
-        fieldName: 'reasoningEffort',
-      );
-      if (!parsedEffort.ok) {
-        return SyscallResult<Map<String, dynamic>>.failure(
-          parsedEffort.error!,
-        );
-      }
-      nextEffort = parsedEffort.value!.effort;
-    }
-
-    var mutated = false;
-    if (parsedState != null) {
-      node.state = parsedState;
-      mutated = true;
-    }
-    if (normalizedModel != null) {
-      node.assignedModel = normalizedModel;
-      mutated = true;
-    }
-    if (shouldUpdateEffort) {
-      node.assignedReasoningEffort = nextEffort;
-      mutated = true;
-    }
-
-    final driver = _driverForNode(node);
-    final metaRes = await driver.inspectTaskNodeMetadata(taskNode: node);
-    if (!metaRes.ok) {
-      return SyscallResult<Map<String, dynamic>>.failure(metaRes.error!);
-    }
-
-    if (mutated) {
-      await notifyTaskMutated(node.taskId);
-    }
-
-    final diffRes = await driver.diffForTask(taskNode: node);
-    if (!diffRes.ok) {
-      return SyscallResult<Map<String, dynamic>>.failure(diffRes.error!);
-    }
-
     return SyscallResult<Map<String, dynamic>>.success(<String, dynamic>{
       'action': 'focus',
-      'task': node.toJson(),
-      'diff': diffRes.value!,
+      'task': res.value!.task.toJson(),
+      'diff': res.value!.diff,
     });
   }
 
@@ -356,64 +167,23 @@ class StackedTaskManager {
     String? expectedSha256,
     String? actorPersonaId,
   }) async {
-    final node = registry.getByTaskId(taskId);
-    if (node == null) {
-      return SyscallResult<Map<String, dynamic>>.failure(
-        _taskNotFoundError(taskId),
-      );
-    }
-
-    final cleanRel = relativePath.replaceAll('\\', '/').trim();
-    if (cleanRel.isEmpty) {
-      return const SyscallResult<Map<String, dynamic>>.failure(
-        SyscallError(
-          code: SyscallErrorCode.einval,
-          reason: 'INVALID_ARGS',
-          message: 'Argument "relativePath" must be a non-empty path.',
-          recoverable: true,
-        ),
-      );
-    }
-    final virtualPath =
-        cleanRel.startsWith('/workspace/') ? cleanRel : '/workspace/$cleanRel';
-
-    final taskNs = VfsNamespace(workspaceHostRoot: node.workspaceRoot);
-    final fsDriver = HostFsDriver(namespace: taskNs);
-    final writeRes = await fsDriver.writeFile(
-      path: virtualPath,
+    final res = await ledger.editTaskFileAndCascade(
+      taskId: taskId,
+      relativePath: relativePath,
       content: content,
       expectedSha256: expectedSha256,
-      namespaceOverride: taskNs,
-    );
-    if (!writeRes.ok) {
-      return SyscallResult<Map<String, dynamic>>.failure(writeRes.error!);
-    }
-
-    final driver = _driverForNode(node);
-    final descendants = registry.descendantsInTopologicalOrder(taskId);
-    final syncRes = await driver.syncTaskWorkspaceAndCascade(
-      taskNode: node,
-      descendants: descendants,
-    );
-    if (!syncRes.ok) {
-      return SyscallResult<Map<String, dynamic>>.failure(syncRes.error!);
-    }
-
-    final payload = syncRes.value!;
-    await notifyTaskMutated(
-      node.taskId,
       actorPersonaId: actorPersonaId,
-      isMutatingEdit: true,
     );
-    for (final c in payload.cascaded) {
-      await notifyTaskMutated(c.taskId);
+    if (!res.ok) {
+      return SyscallResult<Map<String, dynamic>>.failure(res.error!);
     }
+    final outcome = res.value!;
     return SyscallResult<Map<String, dynamic>>.success(<String, dynamic>{
       'action': 'edit',
-      'task': node.toJson(),
+      'task': outcome.task.toJson(),
       'cascadedTasks':
-          payload.cascaded.map((c) => c.toJson()).toList(growable: false),
-      'jjOpId': payload.opId,
+          outcome.cascaded.map((c) => c.toJson()).toList(growable: false),
+      'jjOpId': outcome.opId,
     });
   }
 
@@ -424,42 +194,24 @@ class StackedTaskManager {
     bool abandonWorkerChanges = true,
     String? actorPersonaId,
   }) async {
-    final node = registry.getByTaskId(taskId);
-    if (node == null) {
-      return SyscallResult<Map<String, dynamic>>.failure(
-        _taskNotFoundError(taskId),
-      );
-    }
-
-    final driver = _driverForNode(node);
-    final descendants = registry.descendantsInTopologicalOrder(taskId);
-    final intRes = await driver.integrateWorkerChangesIntoTask(
-      taskNode: node,
+    final res = await ledger.integrateWorkers(
+      taskId: taskId,
       workerChangeIds: workerChangeIds,
       abandonWorkerChanges: abandonWorkerChanges,
-      descendants: descendants,
-    );
-    if (!intRes.ok) {
-      return SyscallResult<Map<String, dynamic>>.failure(intRes.error!);
-    }
-
-    final payload = intRes.value!;
-    await notifyTaskMutated(
-      node.taskId,
       actorPersonaId: actorPersonaId,
-      isMutatingEdit: true,
     );
-    for (final c in payload.cascaded) {
-      await notifyTaskMutated(c.taskId);
+    if (!res.ok) {
+      return SyscallResult<Map<String, dynamic>>.failure(res.error!);
     }
+    final outcome = res.value!;
     return SyscallResult<Map<String, dynamic>>.success(<String, dynamic>{
       'action': 'integrate_worker',
-      'task': node.toJson(),
+      'task': outcome.task.toJson(),
       'cascadedTasks':
-          payload.cascaded.map((c) => c.toJson()).toList(growable: false),
-      'hasConflicts': node.hasConflicts,
-      'conflictedFiles': List<String>.from(node.conflictedFiles),
-      'jjOpId': payload.opId,
+          outcome.cascaded.map((c) => c.toJson()).toList(growable: false),
+      'hasConflicts': outcome.task.hasConflicts,
+      'conflictedFiles': List<String>.from(outcome.task.conflictedFiles),
+      'jjOpId': outcome.opId,
     });
   }
 
@@ -467,61 +219,18 @@ class StackedTaskManager {
   Future<SyscallResult<Map<String, dynamic>>> syncTasks({
     String? taskId,
   }) async {
-    final allCascaded = <Map<String, dynamic>>[];
-    var latestOpId = '';
-
-    if (taskId != null && taskId.trim().isNotEmpty) {
-      final id = taskId.trim();
-      final node = registry.getByTaskId(id);
-      if (node == null) {
-        return SyscallResult<Map<String, dynamic>>.failure(
-          _taskNotFoundError(id),
-        );
-      }
-      final driver = _driverForNode(node);
-      final descendants = registry.descendantsInTopologicalOrder(id);
-      final syncRes = await driver.syncTaskWorkspaceAndCascade(
-        taskNode: node,
-        descendants: descendants,
-      );
-      if (!syncRes.ok) {
-        return SyscallResult<Map<String, dynamic>>.failure(syncRes.error!);
-      }
-      await notifyTaskMutated(node.taskId);
-      for (final c in syncRes.value!.cascaded) {
-        await notifyTaskMutated(c.taskId);
-      }
-      allCascaded.addAll(syncRes.value!.cascaded.map((c) => c.toJson()));
-      latestOpId = syncRes.value!.opId;
-    } else {
-      for (final root in registry.rootTasks) {
-        final driver = _driverForNode(root);
-        final descendants = registry.descendantsInTopologicalOrder(root.taskId);
-        final syncRes = await driver.syncTaskWorkspaceAndCascade(
-          taskNode: root,
-          descendants: descendants,
-        );
-        if (!syncRes.ok) {
-          return SyscallResult<Map<String, dynamic>>.failure(syncRes.error!);
-        }
-        await notifyTaskMutated(root.taskId);
-        for (final c in syncRes.value!.cascaded) {
-          await notifyTaskMutated(c.taskId);
-        }
-        allCascaded.addAll(syncRes.value!.cascaded.map((c) => c.toJson()));
-        if (syncRes.value!.opId.isNotEmpty) {
-          latestOpId = syncRes.value!.opId;
-        }
-      }
+    final res = await ledger.syncAndCascade(taskId: taskId);
+    if (!res.ok) {
+      return SyscallResult<Map<String, dynamic>>.failure(res.error!);
     }
-
+    final payload = res.value!;
     return SyscallResult<Map<String, dynamic>>.success(<String, dynamic>{
       'action': 'sync',
       'updatedTask': taskId?.trim(),
-      'tasks':
-          registry.allTasks.map((n) => n.toJson()).toList(growable: false),
-      'cascadedTasks': allCascaded,
-      'jjOpId': latestOpId,
+      'tasks': payload.tasks.map((n) => n.toJson()).toList(growable: false),
+      'cascadedTasks':
+          payload.cascaded.map((c) => c.toJson()).toList(growable: false),
+      'jjOpId': payload.opId,
     });
   }
 
@@ -530,27 +239,19 @@ class StackedTaskManager {
     required String taskId,
     bool abandonChange = false,
   }) async {
-    final remRes = registry.remove(taskId);
-    if (!remRes.ok) {
-      return SyscallResult<Map<String, dynamic>>.failure(remRes.error!);
-    }
-    final node = remRes.value!;
-    final driver = _driverForNode(node);
-    final cleanup = await driver.removeTaskWorkspace(
-      workspaceName: node.workspaceName,
-      workspaceRoot: node.workspaceRoot,
-      workingChangeId: node.workingChangeId,
+    final res = await ledger.deleteLeafTask(
+      taskId,
       abandonChange: abandonChange,
+      useLegacyTaskErrors: true,
     );
-    final removedCb = _onTaskRemoved;
-    if (removedCb != null) {
-      await removedCb(taskId);
+    if (!res.ok) {
+      return SyscallResult<Map<String, dynamic>>.failure(res.error!);
     }
     return SyscallResult<Map<String, dynamic>>.success(<String, dynamic>{
       'action': 'remove',
       'removedTaskId': taskId,
-      'workspaceCleanedUp': cleanup.cleanedUp,
-      'jjOpId': cleanup.opId,
+      'workspaceCleanedUp': res.value!.cleanedUp,
+      'jjOpId': res.value!.opId,
     });
   }
 
@@ -559,16 +260,7 @@ class StackedTaskManager {
     if (persistWorkspacesOnDispose) {
       return;
     }
-    final nodes = registry.allTasks.reversed.toList(growable: false);
-    for (final node in nodes) {
-      final driver = _driverForNode(node);
-      await driver.removeTaskWorkspace(
-        workspaceName: node.workspaceName,
-        workspaceRoot: node.workspaceRoot,
-        workingChangeId: node.workingChangeId,
-        abandonChange: false,
-      );
-    }
+    await ledger.disposeWorkspaces();
   }
 
   /// Builds the Ring 2 `sys_task_stack` [SyscallDefinition] ([D-302], [D-311], [D-906]).
@@ -706,7 +398,8 @@ class StackedTaskManager {
           },
           'model': <String, dynamic>{
             'type': 'string',
-            'description': 'Optional "<providerId>/<modelName>" for "create" or "focus".',
+            'description':
+                'Optional "<providerId>/<modelName>" for "create" or "focus".',
           },
           'reasoningEffort': <String, dynamic>{
             'type': 'string',
@@ -872,11 +565,4 @@ class StackedTaskManager {
     }
     return null;
   }
-
-  static SyscallError _taskNotFoundError(String taskId) => SyscallError(
-        code: SyscallErrorCode.enoent,
-        reason: 'TASK_NOT_FOUND',
-        message: 'Stacked task "$taskId" was not found.',
-        recoverable: true,
-      );
 }

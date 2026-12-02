@@ -7,6 +7,8 @@ import 'package:agent_runtime/agent_runtime.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/runtime_test_support.dart';
+
 void _runJjSync(String dirPath, List<String> args) {
   final res = Process.runSync(
     'jj',
@@ -51,19 +53,7 @@ void _initBotHome(String botHomePath) {
   _runJjSync(botHomePath, const <String>['commit', '-m', '[genesis:default] init']);
 }
 
-void _safeDeleteDir(Directory dir) {
-  if (!dir.existsSync()) {
-    return;
-  }
-  for (var i = 0; i < 4; i++) {
-    try {
-      dir.deleteSync(recursive: true);
-      return;
-    } on FileSystemException {
-      sleep(const Duration(milliseconds: 50));
-    }
-  }
-}
+Future<void> _safeDeleteDir(Directory dir) => safeDeleteDir(dir);
 
 class _FixedUsageLlmDriver implements LlmDriver {
   _FixedUsageLlmDriver(this._responses);
@@ -102,9 +92,7 @@ void main() {
         _initJjRepo(targetRepo, initialFile: 'main.txt');
       });
 
-      tearDown(() {
-        _safeDeleteDir(tempRoot);
-      });
+      tearDown(() => _safeDeleteDir(tempRoot));
 
       test(
         'automatically records implementedByPersonaIds across all 5 edit pathways (sys_write_file, sys_edit_block, mutating sys_exec, integrate_worker, Bot stack_edit) while NOT recording read-only ops, artifact writes, or human edits',
@@ -327,7 +315,7 @@ void main() {
           );
           await bootExec.dispose();
 
-          // Pathway 4: integrate_worker (`sys_task_stack(action: 'integrate_worker')` & `sys_proc_control(action: 'integrate_worker')`).
+          // Pathway 4: integrate_worker (`sys_task_stack(action: 'integrate_worker')` & `sys_jj_integrate`).
           final cardIntegrate = (await coord.createCard(
             cardId: 'card_integrate',
             title: 'Pathway 4 integrate_worker',
@@ -391,26 +379,44 @@ void main() {
             equals(<String>['implementer']),
           );
 
-          // Also verify hook handles sys_proc_control(action: 'integrate_worker').
-          final cardProcInt = (await coord.createCard(
-            cardId: 'card_proc_int',
-            title: 'Pathway 4b sys_proc_control integrate_worker',
+          // Also verify hook handles sys_jj_integrate and ignores non-mutating sys_kill ([D-1315]).
+          final cardJjInt = (await coord.createCard(
+            cardId: 'card_jj_int',
+            title: 'Pathway 4b sys_jj_integrate',
             initialState: BoardCardState.inProgress,
             targetWorkspaceDir: targetRepo,
           ))
               .value!;
-          final hookProc = CardImplementationTrackerHook(
+          final hookJjInt = CardImplementationTrackerHook(
             coordinator: coord,
-            cardId: cardProcInt.cardId,
+            cardId: cardJjInt.cardId,
             personaId: 'coder_b',
           );
-          await hookProc.afterSyscall(
+          await hookJjInt.afterSyscall(
             SyscallHookContext(
               pid: 1,
               ring: ProtectionRing.ring2,
-              sessionId: 's_proc',
-              syscallName: 'sys_proc_control',
-              args: const <String, dynamic>{'action': 'integrate_worker'},
+              sessionId: 's_kill',
+              syscallName: 'sys_kill',
+              args: const <String, dynamic>{'pid': 2, 'signal': 'SIGSTOP'},
+              jjContext: JjTxContext(),
+            ),
+            const SyscallResult<Map<String, dynamic>>.success(
+              <String, dynamic>{'signal': 'SIGSTOP'},
+            ),
+          );
+          expect(
+            coord.getCard('card_jj_int')!.implementedByPersonaIds,
+            isEmpty,
+            reason: 'Non-mutating sys_kill must not record an implementer',
+          );
+          await hookJjInt.afterSyscall(
+            SyscallHookContext(
+              pid: 1,
+              ring: ProtectionRing.ring2,
+              sessionId: 's_jj_int',
+              syscallName: 'sys_jj_integrate',
+              args: const <String, dynamic>{'rev': 'abc123'},
               jjContext: JjTxContext(),
             ),
             const SyscallResult<Map<String, dynamic>>.success(
@@ -418,7 +424,7 @@ void main() {
             ),
           );
           expect(
-            coord.getCard('card_proc_int')!.implementedByPersonaIds,
+            coord.getCard('card_jj_int')!.implementedByPersonaIds,
             equals(<String>['coder_b']),
           );
           await bootInt.dispose();

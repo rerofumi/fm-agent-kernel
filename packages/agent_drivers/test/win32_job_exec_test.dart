@@ -7,6 +7,8 @@ import 'package:ffi/ffi.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/driver_test_support.dart';
+
 void main() {
   group('Win32JobExecDriver & SysExecClassifier [D-016], [D-002], [D-006]', () {
     late Directory repoDir;
@@ -71,7 +73,7 @@ void main() {
         approvalGate: ApprovalGate(handler: approvalHandler),
         ioCapper: IoPayloadCapper(workspaceHostRoot: repoDir.path),
         auditLogger: auditLogger,
-        jjAuditInfoProvider: jjDriver.getAuditInfo,
+        jjAuditInfoProvider: ({pcb}) => jjDriver.getAuditInfoForProcess(pcb),
       );
       execDriver.registerSyscalls(gate);
       jjDriver.registerAllSyscalls(gate);
@@ -131,11 +133,7 @@ void main() {
       processTable.registerProcess(pcb);
     });
 
-    tearDown(() {
-      if (repoDir.existsSync()) {
-        repoDir.deleteSync(recursive: true);
-      }
-    });
+    tearDown(() => safeDeleteDir(repoDir));
 
     test(
         '[E3] 144-byte JOBOBJECT_EXTENDED_LIMIT_INFORMATION layout sets offset 16 = 0x2000 with no BREAKAWAY_OK',

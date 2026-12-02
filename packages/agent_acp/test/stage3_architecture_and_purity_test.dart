@@ -3,24 +3,11 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
-import 'package:agent_acp/src/kanban/kanban_ui_assets.dart';
 import 'package:agent_runtime/agent_runtime.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
-String _resolveRepoRoot() {
-  var dir = Directory.current;
-  for (var i = 0; i < 6; i++) {
-    if (File(p.join(dir.path, 'pubspec.yaml')).existsSync() &&
-        Directory(p.join(dir.path, 'packages', 'agent_acp')).existsSync()) {
-      return p.normalize(dir.path);
-    }
-    dir = dir.parent;
-  }
-  throw StateError(
-    'Could not locate repository root from ${Directory.current.path}',
-  );
-}
+import 'support/acp_test_support.dart';
 
 List<File> _dartFilesIn(Directory dir) {
   if (!dir.existsSync()) {
@@ -78,7 +65,7 @@ Map<String, String> _buildSdkExcludedEnv() {
 }
 
 void main() {
-  final repoRoot = _resolveRepoRoot();
+  final repoRoot = resolveRepoRoot();
   final buildDir = p.join(repoRoot, 'build');
   final daemonExe = p.join(buildDir, 'agent_os_daemon.exe');
   final cliExe = p.join(buildDir, 'acp_cli_client.exe');
@@ -87,28 +74,93 @@ void main() {
   group('Stage 3 E3 Automated Architecture & Purity Checks [D-301]..[D-324]',
       () {
     test(
-        'E3-1 [D-301]: packages/agent_kernel has 0 forbidden deps and 0 stdout refs',
+        'E3-1 [D-301], [D-1316], [D-1320], [D-1321], [D-1328]: 7-package workspace & agent_wire, agent_kernel & agent_domain enforce purity boundaries',
         () {
+      final rootPubspec =
+          File(p.join(repoRoot, 'pubspec.yaml')).readAsStringSync();
+      for (final pkg in const <String>[
+        'packages/agent_wire',
+        'packages/agent_kernel',
+        'packages/agent_domain',
+        'packages/agent_drivers',
+        'packages/agent_runtime',
+        'packages/agent_acp',
+        'packages/agent_workbench',
+      ]) {
+        expect(
+          rootPubspec,
+          contains(pkg),
+          reason: 'Root pubspec.yaml workspace must include $pkg ([D-1328])',
+        );
+      }
+
+      final wireDir = Directory(p.join(repoRoot, 'packages', 'agent_wire'));
+      final wirePubspec =
+          File(p.join(wireDir.path, 'pubspec.yaml')).readAsStringSync();
+      for (final forbiddenDep in const <String>[
+        'http:',
+        'win32:',
+        'ffi:',
+        'yaml:',
+        'html:',
+        'agent_kernel:',
+        'agent_domain:',
+        'agent_drivers:',
+        'agent_runtime:',
+        'agent_acp:',
+        'agent_workbench:',
+      ]) {
+        expect(
+          wirePubspec,
+          isNot(contains(forbiddenDep)),
+          reason: 'agent_wire pubspec.yaml must not depend on $forbiddenDep',
+        );
+      }
+
       final kernelDir = Directory(p.join(repoRoot, 'packages', 'agent_kernel'));
-      final pubspec =
+      final kernelPubspec =
           File(p.join(kernelDir.path, 'pubspec.yaml')).readAsStringSync();
       for (final forbiddenDep in const <String>[
         'http:',
         'win32:',
+        'ffi:',
         'yaml:',
         'html:',
+        'agent_domain:',
         'agent_drivers:',
         'agent_runtime:',
         'agent_acp:',
+        'agent_workbench:',
       ]) {
         expect(
-          pubspec,
+          kernelPubspec,
           isNot(contains(forbiddenDep)),
           reason: 'agent_kernel pubspec.yaml must not depend on $forbiddenDep',
         );
       }
 
-      final forbiddenPatterns = <RegExp>[
+      final domainDir = Directory(p.join(repoRoot, 'packages', 'agent_domain'));
+      final domainPubspec =
+          File(p.join(domainDir.path, 'pubspec.yaml')).readAsStringSync();
+      for (final forbiddenDep in const <String>[
+        'http:',
+        'win32:',
+        'ffi:',
+        'yaml:',
+        'html:',
+        'agent_drivers:',
+        'agent_runtime:',
+        'agent_acp:',
+        'agent_workbench:',
+      ]) {
+        expect(
+          domainPubspec,
+          isNot(contains(forbiddenDep)),
+          reason: 'agent_domain pubspec.yaml must not depend on $forbiddenDep',
+        );
+      }
+
+      final commonForbiddenPatterns = <RegExp>[
         RegExp(r"import\s+'dart:ffi'"),
         RegExp(r"import\s+'dart:mirrors'"),
         RegExp(r"import\s+'package:http/"),
@@ -118,15 +170,68 @@ void main() {
         RegExp(r"import\s+'package:agent_drivers/"),
         RegExp(r"import\s+'package:agent_runtime/"),
         RegExp(r"import\s+'package:agent_acp/"),
+        RegExp(r"import\s+'package:agent_workbench/"),
         RegExp(r'\bHttpClient\b|\bHttpServer\b'),
         RegExp(r"(?<![.\w'])\bstdout\b(?![\w'])"),
       ];
 
+      final wireForbiddenPatterns = <RegExp>[
+        ...commonForbiddenPatterns,
+        RegExp(r"import\s+'package:agent_kernel/"),
+        RegExp(r"import\s+'package:agent_domain/"),
+      ];
+
+      final kernelForbiddenPatterns = <RegExp>[
+        ...commonForbiddenPatterns,
+        RegExp(r"import\s+'package:agent_domain/"),
+        RegExp(r"export\s+'package:agent_domain/"),
+        // Ring 0 TCB must never perform host writes, process spawning, or socket I/O ([D-1321]).
+        RegExp(
+          r'\.\s*(writeAsString|writeAsStringSync|writeAsBytes|writeAsBytesSync|openWrite|create|createSync|delete|deleteSync|rename|renameSync|copy|copySync)\s*\(',
+        ),
+        RegExp(r'\bProcess\s*\.\s*(run|runSync|start)\b'),
+        RegExp(r'\b(Socket|ServerSocket|RawSocket|RawDatagramSocket)\b'),
+      ];
+
+      final domainForbiddenPatterns = <RegExp>[
+        ...commonForbiddenPatterns,
+        RegExp(r"import\s+'dart:io'"),
+      ];
+
+      final allowedKernelDartIoFile = p.normalize(
+        p.join(kernelDir.path, 'lib', 'src', 'vfs_namespace.dart'),
+      );
+      final dartIoImport = RegExp(r"import\s+'dart:io'");
+
       final violations = <String>[];
       for (final file
-          in _dartFilesIn(Directory(p.join(kernelDir.path, 'lib')))) {
+          in _dartFilesIn(Directory(p.join(wireDir.path, 'lib')))) {
         final code = _stripLineComments(file.readAsStringSync());
-        for (final pat in forbiddenPatterns) {
+        for (final pat in wireForbiddenPatterns) {
+          if (pat.hasMatch(code)) {
+            violations.add('${p.relative(file.path, from: repoRoot)}: ${pat.pattern}');
+          }
+        }
+      }
+      for (final file
+          in _dartFilesIn(Directory(p.join(kernelDir.path, 'lib')))) {
+        final normPath = p.normalize(file.path);
+        final code = _stripLineComments(file.readAsStringSync());
+        if (normPath != allowedKernelDartIoFile && dartIoImport.hasMatch(code)) {
+          violations.add(
+            '${p.relative(file.path, from: repoRoot)}: forbidden dart:io import outside vfs_namespace.dart',
+          );
+        }
+        for (final pat in kernelForbiddenPatterns) {
+          if (pat.hasMatch(code)) {
+            violations.add('${p.relative(file.path, from: repoRoot)}: ${pat.pattern}');
+          }
+        }
+      }
+      for (final file
+          in _dartFilesIn(Directory(p.join(domainDir.path, 'lib')))) {
+        final code = _stripLineComments(file.readAsStringSync());
+        for (final pat in domainForbiddenPatterns) {
           if (pat.hasMatch(code)) {
             violations.add('${p.relative(file.path, from: repoRoot)}: ${pat.pattern}');
           }
@@ -145,6 +250,7 @@ void main() {
           'agent_runtime',
           'lib',
           'src',
+          'worker',
           'child_isolate_bootstrap.dart',
         ),
       ).readAsStringSync();
@@ -185,28 +291,17 @@ void main() {
     });
 
     test(
-        'E3-3 [D-324]: daemon/engine path has 0 direct stdout refs outside JsonRpcPeer/WireJsonRpcPeer',
+        'E3-3 [D-324], [D-1316]: daemon/engine path has 0 direct stdout refs outside agent_wire JsonRpcPeer',
         () {
       final allowedStdoutFiles = <String>{
         p.normalize(
           p.join(
             repoRoot,
             'packages',
-            'agent_acp',
+            'agent_wire',
             'lib',
             'src',
             'json_rpc_peer.dart',
-          ),
-        ),
-        p.normalize(
-          p.join(
-            repoRoot,
-            'packages',
-            'agent_acp',
-            'lib',
-            'src',
-            'wire',
-            'wire_json_rpc_peer.dart',
           ),
         ),
       };
@@ -215,7 +310,9 @@ void main() {
       );
 
       final engineDirs = <Directory>[
+        Directory(p.join(repoRoot, 'packages', 'agent_wire', 'lib')),
         Directory(p.join(repoRoot, 'packages', 'agent_kernel', 'lib')),
+        Directory(p.join(repoRoot, 'packages', 'agent_domain', 'lib')),
         Directory(p.join(repoRoot, 'packages', 'agent_drivers', 'lib')),
         Directory(p.join(repoRoot, 'packages', 'agent_runtime', 'lib')),
       ];
@@ -223,9 +320,7 @@ void main() {
       final acpEngineFiles = <File>[
         ..._dartFilesIn(Directory(p.join(repoRoot, 'packages', 'agent_acp', 'lib')))
             .where(
-          (f) =>
-              !f.path.contains('${p.separator}cli${p.separator}') &&
-              !f.path.contains('${p.separator}kanban${p.separator}'),
+          (f) => !f.path.contains('${p.separator}cli${p.separator}'),
         ),
         File(daemonEntry),
       ];
@@ -264,17 +359,64 @@ void main() {
     });
 
     test(
-        'E3-4 [D-322], [D-323]: kanban transitive import graph has 0 engine imports, 0 external CDN URLs, loopbackIPv4 only',
+        'E3-4 [D-322], [D-323], [D-1318], [D-1319]: agent_workbench has 0 engine deps/imports, no agent_acp shim, 0 external CDN URLs, loopbackIPv4 only',
         () {
       final acpPkgRoot = p.join(repoRoot, 'packages', 'agent_acp');
+      final wirePkgRoot = p.join(repoRoot, 'packages', 'agent_wire');
+      final workbenchPkgRoot = p.join(repoRoot, 'packages', 'agent_workbench');
+
+      // (a) Pubspec dependency isolation: agent_workbench <-> engine/agent_acp mutually independent.
+      final workbenchPubspec =
+          File(p.join(workbenchPkgRoot, 'pubspec.yaml')).readAsStringSync();
+      for (final forbiddenDep in const <String>[
+        'agent_kernel:',
+        'agent_domain:',
+        'agent_drivers:',
+        'agent_runtime:',
+        'agent_acp:',
+      ]) {
+        expect(
+          workbenchPubspec,
+          isNot(contains(forbiddenDep)),
+          reason: 'agent_workbench pubspec.yaml must not depend on $forbiddenDep',
+        );
+      }
+      final acpPubspec =
+          File(p.join(acpPkgRoot, 'pubspec.yaml')).readAsStringSync();
+      expect(
+        acpPubspec,
+        isNot(contains('agent_workbench:')),
+        reason: 'agent_acp pubspec.yaml must not depend on agent_workbench (B-02)',
+      );
+
+      // (b) Complete migration (B-02): old agent_acp/bin/acp_kanban_app.dart & lib/src/kanban/ must not exist.
+      expect(
+        File(p.join(acpPkgRoot, 'bin', 'acp_kanban_app.dart')).existsSync(),
+        isFalse,
+        reason: 'Old packages/agent_acp/bin/acp_kanban_app.dart forwarding shim is forbidden (B-02)',
+      );
+      expect(
+        Directory(p.join(acpPkgRoot, 'lib', 'src', 'kanban')).existsSync(),
+        isFalse,
+        reason: 'Old packages/agent_acp/lib/src/kanban/ directory must be removed (B-02)',
+      );
+      final workbenchEntry =
+          p.normalize(p.join(workbenchPkgRoot, 'bin', 'acp_kanban_app.dart'));
+      expect(
+        File(workbenchEntry).existsSync(),
+        isTrue,
+        reason: 'Missing packages/agent_workbench/bin/acp_kanban_app.dart',
+      );
+
+      // (c) Transitive import graph from packages/agent_workbench/{bin/acp_kanban_app.dart, lib/**}.
       final queue = <String>[
-        p.normalize(p.join(acpPkgRoot, 'bin', 'acp_kanban_app.dart')),
-        ..._dartFilesIn(Directory(p.join(acpPkgRoot, 'lib', 'src', 'kanban')))
+        workbenchEntry,
+        ..._dartFilesIn(Directory(p.join(workbenchPkgRoot, 'lib')))
             .map((f) => p.normalize(f.path)),
       ];
       final visited = <String>{};
       final forbiddenHits = <String>[];
-      final importRegex = RegExp(r'''import\s+['"]([^'"]+)['"]''');
+      final importRegex = RegExp(r'''(?:import|export)\s+['"]([^'"]+)['"]''');
 
       while (queue.isNotEmpty) {
         final current = queue.removeLast();
@@ -285,16 +427,25 @@ void main() {
         for (final m in importRegex.allMatches(content)) {
           final uri = m.group(1)!;
           if (uri.startsWith('package:agent_kernel') ||
+              uri.startsWith('package:agent_domain') ||
               uri.startsWith('package:agent_drivers') ||
               uri.startsWith('package:agent_runtime') ||
-              uri == 'package:agent_acp/agent_acp.dart') {
+              uri.startsWith('package:agent_acp')) {
             forbiddenHits.add('${p.relative(current, from: repoRoot)} -> $uri');
             continue;
           }
           String? nextPath;
-          if (uri.startsWith('package:agent_acp/')) {
+          if (uri.startsWith('package:agent_workbench/')) {
             nextPath = p.normalize(
-              p.join(acpPkgRoot, 'lib', uri.substring('package:agent_acp/'.length)),
+              p.join(
+                workbenchPkgRoot,
+                'lib',
+                uri.substring('package:agent_workbench/'.length),
+              ),
+            );
+          } else if (uri.startsWith('package:agent_wire/')) {
+            nextPath = p.normalize(
+              p.join(wirePkgRoot, 'lib', uri.substring('package:agent_wire/'.length)),
             );
           } else if (!uri.contains(':')) {
             nextPath = p.normalize(p.join(p.dirname(current), uri));
@@ -308,16 +459,18 @@ void main() {
       expect(visited.length, greaterThanOrEqualTo(8));
       expect(forbiddenHits, isEmpty);
 
-      // TA-P4-06 / [D-919]: scan ALL UI asset `.dart` files under `lib/src/kanban/` AND the composed `kanbanIndexHtml`.
+      // (d) TA-P4-06 / [D-919] / [D-1319] / [D-1325]: filesystem scan of UI asset sources under agent_workbench/lib/ and web/.
+      // Runtime composition & HTTP GET / checks live in packages/agent_workbench/test/kanban_workbench_ui_test.dart.
       final urlPattern = RegExp(r'https?://', caseSensitive: false);
-      final kanbanDir = Directory(p.join(acpPkgRoot, 'lib', 'src', 'kanban'));
-      final uiFiles = _dartFilesIn(kanbanDir)
+      final workbenchLibDir = Directory(p.join(workbenchPkgRoot, 'lib'));
+      final uiFiles = _dartFilesIn(workbenchLibDir)
           .where((f) => p.basename(f.path).startsWith('kanban_ui_'))
           .toList(growable: false);
       expect(
-        uiFiles,
-        isNotEmpty,
-        reason: 'Expected at least one kanban_ui_*.dart file under lib/src/kanban/',
+        uiFiles.map((f) => p.basename(f.path)).toList(),
+        equals(<String>['kanban_ui_assets.dart']),
+        reason:
+            'Legacy kanban_ui_script.dart / kanban_ui_styles.dart must be consolidated into single generated kanban_ui_assets.dart ([D-1325]).',
       );
       for (final uiFile in uiFiles) {
         final content = uiFile.readAsStringSync();
@@ -328,14 +481,31 @@ void main() {
               'External http(s):// URL found in ${p.relative(uiFile.path, from: repoRoot)}',
         );
       }
+      final webDir = Directory(p.join(workbenchPkgRoot, 'web'));
       expect(
-        urlPattern.allMatches(kanbanIndexHtml),
-        isEmpty,
-        reason: 'External http(s):// URL found in composed kanbanIndexHtml',
+        webDir.existsSync(),
+        isTrue,
+        reason: 'Expected packages/agent_workbench/web/ real web asset directory ([D-1325]).',
       );
+      final webFiles =
+          webDir.listSync(recursive: true).whereType<File>().toList(growable: false);
+      expect(
+        webFiles.length,
+        greaterThanOrEqualTo(7),
+        reason: 'Expected index.html, styles.css, and 5 js/*.js files under packages/agent_workbench/web/.',
+      );
+      for (final entity in webFiles) {
+        final content = entity.readAsStringSync();
+        expect(
+          urlPattern.allMatches(content),
+          isEmpty,
+          reason:
+              'External http(s):// URL found in ${p.relative(entity.path, from: repoRoot)}',
+        );
+      }
 
       final serverCode = File(
-        p.join(acpPkgRoot, 'lib', 'src', 'kanban', 'kanban_server.dart'),
+        p.join(workbenchPkgRoot, 'lib', 'src', 'kanban_server.dart'),
       ).readAsStringSync();
       expect(serverCode, contains('InternetAddress.loopbackIPv4'));
       expect(serverCode, isNot(contains('anyIPv4')));
@@ -343,14 +513,37 @@ void main() {
     });
 
     test(
-        'E3-5 [D-315], [D-324]: production 3 binary CLIs have 0 SSRF relaxation flags or crash-injection backdoors',
+        'E3-5 [D-315], [D-324], [D-1318], [D-1324]: production 3 binary CLIs and split CLI/workbench modules have 0 SSRF relaxation flags or crash-injection backdoors',
         () {
+      final acpCliDir = Directory(
+        p.join(repoRoot, 'packages', 'agent_acp', 'lib', 'src', 'cli'),
+      );
+      final acpCliDartFiles = _dartFilesIn(acpCliDir);
+      final acpCliNames = acpCliDartFiles.map((f) => p.basename(f.path)).toSet();
+      for (final requiredSplit in const <String>[
+        'acp_cli_runner.dart',
+        'cli_slash_commands.dart',
+        'cli_session_renderer.dart',
+        'cli_permission_and_stdin.dart',
+      ]) {
+        expect(
+          acpCliNames,
+          contains(requiredSplit),
+          reason: 'Missing split CLI module $requiredSplit ([D-1324]).',
+        );
+      }
+
+      final workbenchSrcFiles = _dartFilesIn(
+        Directory(p.join(repoRoot, 'packages', 'agent_workbench', 'lib', 'src')),
+      );
+      expect(workbenchSrcFiles, isNotEmpty);
+
       final cliFiles = <File>[
         File(p.join(repoRoot, 'packages', 'agent_acp', 'bin', 'agent_os_daemon.dart')),
         File(p.join(repoRoot, 'packages', 'agent_acp', 'bin', 'acp_cli_client.dart')),
-        File(p.join(repoRoot, 'packages', 'agent_acp', 'bin', 'acp_kanban_app.dart')),
-        File(p.join(repoRoot, 'packages', 'agent_acp', 'lib', 'src', 'cli', 'acp_cli_runner.dart')),
-        File(p.join(repoRoot, 'packages', 'agent_acp', 'lib', 'src', 'kanban', 'kanban_cli_runner.dart')),
+        File(p.join(repoRoot, 'packages', 'agent_workbench', 'bin', 'acp_kanban_app.dart')),
+        ...acpCliDartFiles,
+        ...workbenchSrcFiles,
       ];
       final backdoorPatterns = <RegExp>[
         RegExp(r'allow[-_]?private[-_]?ip', caseSensitive: false),
@@ -362,10 +555,11 @@ void main() {
       ];
       final hits = <String>[];
       for (final file in cliFiles) {
+        expect(file.existsSync(), isTrue, reason: 'Missing CLI file: ${file.path}');
         final content = file.readAsStringSync();
         for (final pat in backdoorPatterns) {
           if (pat.hasMatch(content)) {
-            hits.add('${p.basename(file.path)}: ${pat.pattern}');
+            hits.add('${p.relative(file.path, from: repoRoot)}: ${pat.pattern}');
           }
         }
       }
@@ -448,12 +642,7 @@ void main() {
       expect((initFrame['result'] as Map<String, dynamic>)['protocolVersion'], 1);
 
       // 3. acp_kanban_app.exe KANBAN_READY roundtrip with sibling agent_os_daemon.exe
-      final tempRepo = Directory.systemTemp.createTempSync('fm_wp9_sdk_excl_');
-      addTearDown(() {
-        if (tempRepo.existsSync()) {
-          tempRepo.deleteSync(recursive: true);
-        }
-      });
+      final tempRepo = createTempTestDir('fm_wp9_sdk_excl_');
       final jjInit = Process.runSync(
         'jj',
         const <String>['--no-pager', 'git', 'init', '--colocate'],
@@ -503,16 +692,7 @@ void main() {
       expect(File(daemonExe).existsSync(), isTrue);
 
       final tempDir = Directory.systemTemp.createTempSync('fm_wp9_aot_purity_');
-      addTearDown(() async {
-        for (var i = 0; i < 10 && tempDir.existsSync(); i++) {
-          try {
-            tempDir.deleteSync(recursive: true);
-            break;
-          } on FileSystemException {
-            await Future<void>.delayed(const Duration(milliseconds: 100));
-          }
-        }
-      });
+      addTearDown(() => safeDeleteDir(tempDir, maxAttempts: 10));
 
       final tempRepo = Directory(p.join(tempDir.path, 'repo'))..createSync();
       Process.runSync(

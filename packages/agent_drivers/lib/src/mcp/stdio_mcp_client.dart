@@ -4,23 +4,21 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:agent_kernel/agent_kernel.dart';
+import 'package:agent_wire/agent_wire.dart';
 
-import '../common/async_mutex.dart';
 import '../exec/win32_job_exec_driver.dart';
 import 'mcp_transport.dart';
 
-/// `stdio` implementation of [McpTransport] using NDJSON framing, sanitized env,
-/// `runInShell: false`, and Win32 Job Object (`KILL_ON_JOB_CLOSE`) containment ([D-318]).
+/// `stdio` implementation of [McpTransport] using `agent_wire`'s single [JsonRpcPeer]
+/// for NDJSON framing, sanitized env, `runInShell: false`, and Win32 Job Object
+/// (`KILL_ON_JOB_CLOSE`) containment ([D-318], [D-1316]).
 class StdioMcpTransport implements McpTransport {
   StdioMcpTransport({
     required this.spec,
     required this.workspaceHostRoot,
     SecretRedactor? redactor,
     Win32Kernel32? kernel32,
-    Future<void> Function(
-      String encodedLine,
-      Future<void> Function(String) defaultWrite,
-    )? writeLineOverride,
+    JsonRpcWriteLineOverride? writeLineOverride,
   })  : redactor = redactor ?? SecretRedactor(),
         _kernel32 = kernel32,
         _writeLineOverride = writeLineOverride;
@@ -29,41 +27,35 @@ class StdioMcpTransport implements McpTransport {
   final String workspaceHostRoot;
   final SecretRedactor redactor;
   Win32Kernel32? _kernel32;
-  final Future<void> Function(
-    String encodedLine,
-    Future<void> Function(String) defaultWrite,
-  )? _writeLineOverride;
+  final JsonRpcWriteLineOverride? _writeLineOverride;
 
   Win32Kernel32 get _k32 => _kernel32 ??= Win32Kernel32();
 
   Process? _process;
   Win32JobObject? _job;
-  StreamSubscription<String>? _stdoutSub;
+  JsonRpcPeer? _peer;
   StreamSubscription<String>? _stderrSub;
   final StreamController<Map<String, dynamic>> _notificationController =
       StreamController<Map<String, dynamic>>.broadcast();
 
-  final Map<int, Completer<Map<String, dynamic>>> _pendingRequests =
-      <int, Completer<Map<String, dynamic>>>{};
   final ListQueue<String> _stderrRing = ListQueue<String>();
   static const int _maxStderrLines = 100;
 
-  int _nextRequestId = 0;
   bool _started = false;
   bool _closed = false;
-  final AsyncMutex _stdinWriteMutex = AsyncMutex();
 
   int? get osPid => _process?.pid;
   List<String> get recentStderr => List<String>.unmodifiable(_stderrRing);
 
   @override
-  bool get isConnected => _started && !_closed && _process != null;
+  bool get isConnected =>
+      _started && !_closed && _process != null && !(_peer?.isInputClosed ?? true);
 
   @override
   Stream<Map<String, dynamic>> get incomingNotifications =>
       _notificationController.stream;
 
-  /// Spawns the MCP child process, assigns it to a Win32 Job Object, and starts NDJSON listeners.
+  /// Spawns the MCP child process, assigns it to a Win32 Job Object, and attaches [JsonRpcPeer].
   Future<void> start() async {
     if (_started) {
       return;
@@ -150,14 +142,40 @@ class StdioMcpTransport implements McpTransport {
     }
 
     // Consume stdout/stderr strictly inside the driver; never forward to host stdout.
-    _stdoutSub = proc.stdout
-        .transform(const Utf8Decoder(allowMalformed: true))
-        .transform(const LineSplitter())
-        .listen(
-          _handleStdoutLine,
-          onError: (Object err) => _handleDisconnect('MCP stdout error: $err'),
-          onDone: () => _handleDisconnect('MCP server "${spec.name}" closed stdout.'),
-        );
+    final peer = JsonRpcPeer(
+      input: proc.stdout,
+      writeLine: (encodedLine) async {
+        if (!isConnected) {
+          throw McpTransportException(
+            code: SyscallErrorCode.eio,
+            reason: 'MCP_SERVER_DISCONNECTED',
+            message: 'MCP server "${spec.name}" disconnected before write.',
+          );
+        }
+        proc.stdin.write(encodedLine);
+        await proc.stdin.flush();
+      },
+      redactor: redactor,
+      redactOutgoing: false,
+      respondToParseErrors: false,
+      idStrategy: JsonRpcIdStrategy.sequentialInt(),
+      writeLineOverride: _writeLineOverride,
+      onNotification: (method, params) {
+        if (!_notificationController.isClosed) {
+          _notificationController.add(<String, dynamic>{
+            'jsonrpc': '2.0',
+            'method': method,
+            if (params.isNotEmpty) 'params': params,
+          });
+        }
+      },
+    );
+    _peer = peer;
+    unawaited(
+      peer.done.then((_) {
+        _closed = true;
+      }),
+    );
 
     _stderrSub = proc.stderr
         .transform(const Utf8Decoder(allowMalformed: true))
@@ -168,118 +186,12 @@ class StdioMcpTransport implements McpTransport {
         );
   }
 
-  void _handleStdoutLine(String rawLine) {
-    final line = rawLine.trim();
-    if (line.isEmpty) {
-      return;
-    }
-    final dynamic decoded;
-    try {
-      decoded = jsonDecode(line);
-    } catch (_) {
-      return;
-    }
-    if (decoded is! Map) {
-      return;
-    }
-    final msg = Map<String, dynamic>.from(decoded);
-    final rawId = msg['id'];
-    if (rawId is int) {
-      final completer = _pendingRequests.remove(rawId);
-      if (completer == null || completer.isCompleted) {
-        return;
-      }
-      final err = msg['error'];
-      if (err is Map) {
-        final code = (err['code'] as num?)?.toInt();
-        final message = (err['message'] as String?) ?? 'MCP JSON-RPC error';
-        completer.completeError(
-          McpTransportException(
-            code: SyscallErrorCode.eprovider,
-            reason: 'MCP_JSONRPC_ERROR',
-            message: redactor.redactString(message),
-            jsonRpcCode: code,
-            data: err['data'],
-          ),
-        );
-        return;
-      }
-      final result = msg['result'];
-      if (result is Map) {
-        completer.complete(Map<String, dynamic>.from(result));
-      } else {
-        completer.complete(<String, dynamic>{'value': result});
-      }
-      return;
-    }
-
-    final method = msg['method'];
-    if (method is String && method.isNotEmpty) {
-      if (!_notificationController.isClosed) {
-        _notificationController.add(msg);
-      }
-    }
-  }
-
   void _handleStderrLine(String rawLine) {
     final safeLine = redactor.redactString(rawLine);
     if (_stderrRing.length >= _maxStderrLines) {
       _stderrRing.removeFirst();
     }
     _stderrRing.addLast(safeLine);
-  }
-
-  void _handleDisconnect(String reasonMessage) {
-    _closed = true;
-    final pending = Map<int, Completer<Map<String, dynamic>>>.from(
-      _pendingRequests,
-    );
-    _pendingRequests.clear();
-    for (final completer in pending.values) {
-      if (!completer.isCompleted) {
-        completer.completeError(
-          McpTransportException(
-            code: SyscallErrorCode.eio,
-            reason: 'MCP_SERVER_DISCONNECTED',
-            message: redactor.redactString(reasonMessage),
-          ),
-        );
-      }
-    }
-  }
-
-  Future<void> _writeJsonLine(Map<String, dynamic> payload) {
-    final proc = _process;
-    if (!isConnected || proc == null) {
-      return Future<void>.error(
-        McpTransportException(
-          code: SyscallErrorCode.eio,
-          reason: 'MCP_SERVER_DISCONNECTED',
-          message: 'MCP server "${spec.name}" is not connected.',
-        ),
-      );
-    }
-    final encoded = '${jsonEncode(payload)}\n';
-    return _stdinWriteMutex.synchronized(() async {
-      if (!isConnected) {
-        throw McpTransportException(
-          code: SyscallErrorCode.eio,
-          reason: 'MCP_SERVER_DISCONNECTED',
-          message: 'MCP server "${spec.name}" disconnected before write.',
-        );
-      }
-      Future<void> defaultWrite(String line) async {
-        proc.stdin.write(line);
-        await proc.stdin.flush();
-      }
-
-      final override = _writeLineOverride;
-      if (override != null) {
-        await override(encoded, defaultWrite);
-        return;
-      }
-      await defaultWrite(encoded);
-    });
   }
 
   @override
@@ -289,7 +201,8 @@ class StdioMcpTransport implements McpTransport {
     Duration timeout = const Duration(seconds: 30),
     CancellationToken? cancelToken,
   }) async {
-    if (!isConnected) {
+    final peer = _peer;
+    if (!isConnected || peer == null) {
       throw McpTransportException(
         code: SyscallErrorCode.eio,
         reason: 'MCP_SERVER_DISCONNECTED',
@@ -304,75 +217,65 @@ class StdioMcpTransport implements McpTransport {
       );
     }
 
-    final id = ++_nextRequestId;
-    final completer = Completer<Map<String, dynamic>>();
-    _pendingRequests[id] = completer;
-
-    if (cancelToken != null) {
-      unawaited(
-        cancelToken.onCancel.then((_) async {
-          final pending = _pendingRequests.remove(id);
-          if (pending != null && !pending.isCompleted) {
-            if (isConnected) {
-              try {
-                await sendNotification(
-                  'notifications/cancelled',
-                  params: <String, dynamic>{
-                    'requestId': id,
-                    'reason': cancelToken.reason ?? 'Cancelled',
-                  },
-                );
-              } catch (_) {}
-            }
-            if (!pending.isCompleted) {
-              pending.completeError(
-                McpTransportException(
-                  code: SyscallErrorCode.ecancelled,
-                  reason: 'CANCELLED',
-                  message: 'MCP request "$method" cancelled.',
-                ),
-              );
-            }
-          }
-        }),
-      );
-    }
-
     try {
-      await _writeJsonLine(<String, dynamic>{
-        'jsonrpc': '2.0',
-        'id': id,
-        'method': method,
-        'params': ?params,
-      });
-    } catch (e) {
-      _pendingRequests.remove(id);
-      if (e is McpTransportException) {
-        rethrow;
+      final rawResult = await peer.sendRequest(
+        method,
+        params,
+        timeout: timeout,
+        onCancel: cancelToken?.onCancel,
+        isCancelled: cancelToken == null ? null : () => cancelToken.isCancelled,
+        onCancelledNotify: (id) async {
+          if (isConnected) {
+            await sendNotification(
+              'notifications/cancelled',
+              params: <String, dynamic>{
+                'requestId': id,
+                'reason': cancelToken?.reason ?? 'Cancelled',
+              },
+            );
+          }
+        },
+      );
+      if (rawResult is Map) {
+        return Map<String, dynamic>.from(rawResult);
       }
+      return <String, dynamic>{'value': rawResult};
+    } on McpTransportException {
+      rethrow;
+    } on TimeoutException {
+      throw McpTransportException(
+        code: SyscallErrorCode.etimedout,
+        reason: 'MCP_REQUEST_TIMEOUT',
+        message:
+            'MCP server "${spec.name}" timed out on "$method" after ${timeout.inMilliseconds}ms.',
+      );
+    } on JsonRpcPeerClosedException {
+      throw McpTransportException(
+        code: SyscallErrorCode.eio,
+        reason: 'MCP_SERVER_DISCONNECTED',
+        message: 'MCP server "${spec.name}" closed stdout.',
+      );
+    } on JsonRpcException catch (e) {
+      if (cancelToken != null && cancelToken.isCancelled) {
+        throw McpTransportException(
+          code: SyscallErrorCode.ecancelled,
+          reason: 'CANCELLED',
+          message: 'MCP request "$method" cancelled.',
+        );
+      }
+      throw McpTransportException(
+        code: SyscallErrorCode.eprovider,
+        reason: 'MCP_JSONRPC_ERROR',
+        message: redactor.redactString(e.message),
+        jsonRpcCode: e.code,
+        data: e.data,
+      );
+    } catch (e) {
       throw McpTransportException(
         code: SyscallErrorCode.eio,
         reason: 'MCP_WRITE_FAILED',
         message: 'Failed to send "$method" to MCP "${spec.name}": $e',
       );
-    }
-
-    try {
-      return await completer.future.timeout(
-        timeout,
-        onTimeout: () {
-          _pendingRequests.remove(id);
-          throw McpTransportException(
-            code: SyscallErrorCode.etimedout,
-            reason: 'MCP_REQUEST_TIMEOUT',
-            message:
-                'MCP server "${spec.name}" timed out on "$method" after ${timeout.inMilliseconds}ms.',
-          );
-        },
-      );
-    } catch (e) {
-      _pendingRequests.remove(id);
-      rethrow;
     }
   }
 
@@ -381,23 +284,45 @@ class StdioMcpTransport implements McpTransport {
     String method, {
     Map<String, dynamic>? params,
   }) async {
-    await _writeJsonLine(<String, dynamic>{
-      'jsonrpc': '2.0',
-      'method': method,
-      'params': ?params,
-    });
+    final peer = _peer;
+    if (!isConnected || peer == null) {
+      throw McpTransportException(
+        code: SyscallErrorCode.eio,
+        reason: 'MCP_SERVER_DISCONNECTED',
+        message: 'MCP server "${spec.name}" is not connected.',
+      );
+    }
+    try {
+      await peer.sendNotificationAsync(method, params);
+    } on McpTransportException {
+      rethrow;
+    } on JsonRpcPeerClosedException {
+      throw McpTransportException(
+        code: SyscallErrorCode.eio,
+        reason: 'MCP_SERVER_DISCONNECTED',
+        message: 'MCP server "${spec.name}" disconnected before write.',
+      );
+    } catch (e) {
+      throw McpTransportException(
+        code: SyscallErrorCode.eio,
+        reason: 'MCP_WRITE_FAILED',
+        message: 'Failed to send notification "$method" to MCP "${spec.name}": $e',
+      );
+    }
   }
 
   @override
   Future<void> close() async {
-    if (_closed && _process == null && _job == null) {
+    if (_closed && _process == null && _job == null && _peer == null) {
       return;
     }
     _closed = true;
     final proc = _process;
     _process = null;
+    final peer = _peer;
+    _peer = null;
 
-    _handleDisconnect('MCP server "${spec.name}" closed.');
+    await peer?.close();
 
     if (proc != null) {
       try {
@@ -427,9 +352,7 @@ class StdioMcpTransport implements McpTransport {
     }
 
     _closeJobHandle();
-    await _stdoutSub?.cancel();
     await _stderrSub?.cancel();
-    _stdoutSub = null;
     _stderrSub = null;
     if (!_notificationController.isClosed) {
       await _notificationController.close();

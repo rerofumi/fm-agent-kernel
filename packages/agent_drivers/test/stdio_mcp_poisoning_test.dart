@@ -5,6 +5,8 @@ import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/driver_test_support.dart';
+
 void main() {
   late Directory tempDir;
   late String fixtureScriptPath;
@@ -29,11 +31,7 @@ void main() {
     }
   });
 
-  tearDown(() async {
-    if (tempDir.existsSync()) {
-      await tempDir.delete(recursive: true);
-    }
-  });
+  tearDown(() => safeDeleteDir(tempDir));
 
   test('StdioMcpTransport does not poison write queue after a transient write failure ([D-1205])', () async {
     var writeAttempt = 0;

@@ -5,6 +5,8 @@ import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/driver_test_support.dart';
+
 void main() {
   group('BackgroundJobStore atomic JSON persistence [D-808]', () {
     late Directory tempRoot;
@@ -15,11 +17,7 @@ void main() {
       store = BackgroundJobStore(agentHomeDir: tempRoot.path);
     });
 
-    tearDown(() {
-      if (tempRoot.existsSync()) {
-        tempRoot.deleteSync(recursive: true);
-      }
-    });
+    tearDown(() => safeDeleteDir(tempRoot));
 
     test('saves, loads, lists chronologically, filters, and deletes records atomically',
         () async {
@@ -107,11 +105,7 @@ void main() {
       store = SessionSnapshotStore(stateRootDir: tempRoot.path);
     });
 
-    tearDown(() {
-      if (tempRoot.existsSync()) {
-        tempRoot.deleteSync(recursive: true);
-      }
-    });
+    tearDown(() => safeDeleteDir(tempRoot));
 
     test(
         'round-trips all 4 CanonicalTurn types, full PageTable, 7 counters, JjTxContext, QuotaConsumption, and preserves cryptographic signatures byte-for-byte while redacting plaintext secrets',

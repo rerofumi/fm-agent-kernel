@@ -7,6 +7,8 @@ import 'package:agent_runtime/agent_runtime.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/runtime_test_support.dart';
+
 void main() {
   group('WP-7 Step 1-2 Integration Gate [D-002], [D-006], [D-016], [D-017], [D-022]',
       () {
@@ -111,11 +113,7 @@ environment:
           .writeAsStringSync('human unsnapshotted wip edit\n');
     });
 
-    tearDown(() {
-      if (repoDir.existsSync()) {
-        repoDir.deleteSync(recursive: true);
-      }
-    });
+    tearDown(() => safeDeleteDir(repoDir));
 
     test(
         'KernelBootstrap registers all 13 Step 1-1/1-2 tool schemas sorted by name and wires AntiGitHabitGuardHook',

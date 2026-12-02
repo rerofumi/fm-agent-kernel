@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:agent_domain/agent_domain.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 

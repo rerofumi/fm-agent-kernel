@@ -8,6 +8,8 @@ import 'package:agent_runtime/agent_runtime.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/acp_test_support.dart';
+
 void main() {
   group(
     'ACP Server full-stack subprocess approval integration ([D-707]..[D-711])',
@@ -44,32 +46,12 @@ void main() {
         expect(runJjSync(<String>['new', '-m', 'wip']).exitCode, equals(0));
       });
 
-      tearDown(() async {
-        if (repoDir.existsSync()) {
-          for (var i = 0; i < 4; i++) {
-            try {
-              repoDir.deleteSync(recursive: true);
-              break;
-            } on FileSystemException {
-              await Future<void>.delayed(const Duration(milliseconds: 60));
-            }
-          }
-        }
-      });
+      tearDown(() => safeDeleteDir(repoDir));
 
-      _StreamPair createStreamPair() {
-        final c2s = StreamController<List<int>>();
-        final s2c = StreamController<List<int>>();
-        return _StreamPair(
-          clientIn: s2c.stream,
-          clientOut: c2s.sink,
-          serverIn: c2s.stream,
-          serverOut: s2c.sink,
-        );
-      }
+      InMemoryAcpStreamPair createStreamPair() => InMemoryAcpStreamPair();
 
       AcpServer createTestServer({
-        required _StreamPair pair,
+        required InMemoryAcpStreamPair pair,
         required LlmDriver llmDriver,
       }) {
         return AcpServer(
@@ -783,24 +765,7 @@ void main() {
   );
 }
 
-class _StreamPair {
-  _StreamPair({
-    required this.clientIn,
-    required this.clientOut,
-    required this.serverIn,
-    required this.serverOut,
-  });
 
-  final Stream<List<int>> clientIn;
-  final StreamSink<List<int>> clientOut;
-  final Stream<List<int>> serverIn;
-  final StreamSink<List<int>> serverOut;
-
-  Future<void> close() async {
-    await clientOut.close();
-    await serverOut.close();
-  }
-}
 
 class _ScriptedMultiProcessLlmDriver implements LlmDriver {
   _ScriptedMultiProcessLlmDriver(this._handler);

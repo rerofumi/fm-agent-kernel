@@ -5,6 +5,9 @@ import 'package:agent_kernel/agent_kernel.dart';
 import 'package:http/http.dart' as http;
 
 import 'llm_env_loader.dart';
+import 'llm_http_transport.dart';
+import 'llm_sse_decoder.dart';
+import 'provider_endpoint_registry.dart';
 import 'reasoning_effort_mapper.dart';
 
 /// Parsed token, cache, and cost telemetry from an OpenAI-compatible `usage` object ([D-403]).
@@ -28,15 +31,15 @@ class ParsedOpenAiUsage {
   final double? cacheDiscountUsd;
 }
 
-/// Shared OpenAI-compatible Chat Completions SSE base driver ([D-403]).
+/// Shared OpenAI-compatible Chat Completions SSE base driver ([D-403], [D-1304]).
 ///
 /// Centralizes:
+/// - `resolveApiKey()` via [ProviderEndpointRegistry] (`EPROVIDER: MISSING_API_KEY` when required)
 /// - `buildMessages` / `buildRequestBody`
-/// - `parseSseStream` with `[DONE]` and HTTP EOF completion guarantee (no double-emit)
-/// - `delta.reasoning_content` / `delta.reasoning` / `delta.reasoning_details` extraction
-/// - Chunked `delta.tool_calls[index]` buffering and finalization
+/// - HTTP cancellation & error mapping via [LlmHttpTransport]
+/// - SSE framing, chunked `tool_calls`, and `reasoning_details` normalization via
+///   [LlmSseDecoder] and [StreamingChatAccumulator]
 /// - `extractUsage` (`prompt_tokens_details`, `cost`, `cache_discount`) and `timings.cache_n` fallback
-/// - `mapHttpError` with [SecretRedactor] masking
 abstract class OpenAiCompatDriver implements LlmDriver {
   OpenAiCompatDriver({
     String? baseUrl,
@@ -49,26 +52,37 @@ abstract class OpenAiCompatDriver implements LlmDriver {
         explicitApiKey = apiKey,
         envLoader = envLoader,
         redactor = redactor ?? envLoader?.redactor ?? SecretRedactor(),
-        httpClient = httpClient ?? http.Client(),
-        _ownsClient = httpClient == null {
+        _httpClientInit = httpClient {
     if (apiKey != null && apiKey.trim().isNotEmpty) {
       this.redactor.registerSecret(apiKey);
     }
   }
 
+  static const LlmSseDecoder _sseDecoder = LlmSseDecoder();
+
   final String? explicitBaseUrl;
   final String? explicitApiKey;
   final LlmEnvLoader? envLoader;
   final SecretRedactor redactor;
-  final http.Client httpClient;
-  final bool _ownsClient;
+  final http.Client? _httpClientInit;
   final Duration requestTimeout;
+
+  late final LlmHttpTransport transport = LlmHttpTransport(
+    providerDisplayName: providerDisplayName,
+    httpClient: _httpClientInit,
+    redactor: redactor,
+    requestTimeout: requestTimeout,
+  );
+
+  /// Underlying HTTP client managed by [transport].
+  http.Client get httpClient => transport.httpClient;
 
   /// Human-readable provider name for error messages (e.g. `OpenRouter`, `OpenAI`).
   String get providerDisplayName;
 
   /// Primary environment variable name for the API key, used in missing-key hints.
-  String? get apiKeyEnvVarName;
+  String? get apiKeyEnvVarName =>
+      ProviderEndpointRegistry.specFor(providerId).primaryApiKeyEnvVar;
 
   /// Whether an API key is required before dispatching requests.
   bool get requiresApiKey => true;
@@ -82,8 +96,34 @@ abstract class OpenAiCompatDriver implements LlmDriver {
   /// Resolves the target `/chat/completions` endpoint URI.
   Uri resolveEndpoint();
 
-  /// Resolves the provider API key, or returns `null` if unconfigured.
-  String? resolveApiKey();
+  /// Resolves the provider API key via [ProviderEndpointRegistry] ([D-1304]).
+  ///
+  /// Returns `SyscallResult.failure(EPROVIDER: MISSING_API_KEY)` when [requiresApiKey]
+  /// is `true` and no key is configured; returns `SyscallResult.success(null)` when
+  /// [requiresApiKey] is `false` (e.g. `openai-compat`).
+  SyscallResult<String?> resolveApiKey() {
+    final envVar = apiKeyEnvVarName;
+    final key = ProviderEndpointRegistry.resolveApiKey(
+      providerId,
+      explicitApiKey: explicitApiKey,
+      envLoader: envLoader,
+      redactor: redactor,
+      overrideEnvVars: envVar != null ? <String>[envVar] : null,
+    );
+    if (key == null && requiresApiKey) {
+      final envName = envVar ?? 'API_KEY';
+      return SyscallResult<String?>.failure(
+        SyscallError(
+          code: SyscallErrorCode.eprovider,
+          reason: 'MISSING_API_KEY',
+          message: '$envName is not configured for ${providerId.id}.',
+          recoverable: true,
+          hint: 'Set $envName in environment or .agent_os/.env.',
+        ),
+      );
+    }
+    return SyscallResult<String?>.success(key);
+  }
 
   /// Builds HTTP headers for the Chat Completions request.
   Map<String, String> buildHeaders(
@@ -218,19 +258,11 @@ abstract class OpenAiCompatDriver implements LlmDriver {
       );
     }
 
-    final apiKey = resolveApiKey();
-    if (requiresApiKey && apiKey == null) {
-      final envName = apiKeyEnvVarName ?? 'API_KEY';
-      throw LlmDriverException(
-        SyscallError(
-          code: SyscallErrorCode.eprovider,
-          reason: 'MISSING_API_KEY',
-          message: '$envName is not configured for ${providerId.id}.',
-          recoverable: true,
-          hint: 'Set $envName in environment or .agent_os/.env.',
-        ),
-      );
+    final keyRes = resolveApiKey();
+    if (!keyRes.ok) {
+      throw LlmDriverException(keyRes.error!);
     }
+    final apiKey = keyRes.value;
 
     final endpoint = resolveEndpoint();
     final endpointStr = endpoint.toString();
@@ -239,45 +271,14 @@ abstract class OpenAiCompatDriver implements LlmDriver {
       ..body = jsonEncode(buildRequestBody(request));
 
     final stopwatch = Stopwatch()..start();
-    final http.StreamedResponse response;
-    try {
-      response = await _sendWithCancellation(httpRequest, cancelToken)
-          .timeout(requestTimeout);
-    } on LlmDriverException {
-      rethrow;
-    } on TimeoutException {
-      throw LlmDriverException(
-        SyscallError(
-          code: SyscallErrorCode.etimedout,
-          reason: 'PROVIDER_TIMEOUT',
-          message:
-              '$providerDisplayName request to $endpointStr timed out after ${requestTimeout.inMilliseconds}ms.',
-          recoverable: true,
-        ),
-      );
-    } catch (e) {
-      throw LlmDriverException(
-        SyscallError(
-          code: SyscallErrorCode.eprovider,
-          reason: 'PROVIDER_UNREACHABLE',
-          message: redactor.redactString(
-            'Failed to connect to $providerDisplayName ($endpointStr): $e',
-          ),
-          recoverable: true,
-        ),
-      );
-    }
+    final response = await transport.send(
+      httpRequest,
+      cancelToken: cancelToken,
+      endpointStr: endpointStr,
+    );
 
     if (response.statusCode < 200 || response.statusCode >= 300) {
-      String errorBody = '';
-      try {
-        errorBody = await response.stream
-            .transform(utf8.decoder)
-            .join()
-            .timeout(const Duration(seconds: 5));
-      } catch (_) {
-        errorBody = '';
-      }
+      final errorBody = await transport.readErrorBody(response);
       throw mapHttpError(
         statusCode: response.statusCode,
         errorBody: errorBody,
@@ -303,66 +304,24 @@ abstract class OpenAiCompatDriver implements LlmDriver {
   }
 
   /// Parses an OpenAI-compatible SSE byte stream and guarantees [LlmToolCallEvent]
-  /// and [LlmDoneEvent] emission on either `data: [DONE]` or HTTP EOF ([D-403]).
+  /// and [LlmDoneEvent] emission on either `data: [DONE]` or HTTP EOF ([D-403], [D-1304]).
   Stream<LlmStreamEvent> parseSseStream(
     Stream<List<int>> byteStream, {
     required Stopwatch stopwatch,
     required String endpointStr,
     CancellationToken? cancelToken,
   }) async* {
-    final contentBuffer = StringBuffer();
-    final thoughtBuffer = StringBuffer();
-    final pendingToolCalls = <int, _PendingToolCall>{};
-    final reasoningDetailsAccumulator = _ReasoningDetailsAccumulator();
-    Object? singleReasoningDetails;
+    final accumulator = StreamingChatAccumulator(
+      stopwatch: stopwatch,
+      endpointStr: endpointStr,
+    );
 
-    int? ttftMs;
-    var promptTokens = 0;
-    var completionTokens = 0;
-    int? totalTokens;
-    int? cachedTokens;
-    int? cacheWriteTokens;
-    int? costMicroUsd;
-    double? cacheDiscountUsd;
-    String? finishReason;
-    var completed = false;
-
-    final lineStream =
-        byteStream.transform(utf8.decoder).transform(const LineSplitter());
-
-    await for (final rawLine in _withStreamCancellation(lineStream, cancelToken)) {
-      final line = rawLine.trim();
-      if (line.isEmpty || line.startsWith(':')) {
-        continue;
-      }
-      if (!line.startsWith('data:')) {
-        continue;
-      }
-      final payload = line.substring('data:'.length).trim();
-      if (payload == '[DONE]') {
-        break;
-      }
-
-      final Map<String, dynamic> chunk;
-      try {
-        final decoded = jsonDecode(payload);
-        if (decoded is! Map<String, dynamic>) {
-          throw const FormatException('Expected JSON object SSE payload.');
-        }
-        chunk = decoded;
-      } on FormatException catch (e) {
-        throw LlmDriverException(
-          SyscallError(
-            code: SyscallErrorCode.eprovider,
-            reason: 'INVALID_RESPONSE_FORMAT',
-            message: redactor.redactString(
-              'Invalid SSE JSON chunk from $providerDisplayName: $e',
-            ),
-            recoverable: true,
-          ),
-        );
-      }
-
+    await for (final frame in _sseDecoder.decodeJsonStream(
+      byteStream,
+      transport: transport,
+      cancelToken: cancelToken,
+    )) {
+      final chunk = frame.json;
       if (chunk['error'] != null) {
         throw LlmDriverException(
           SyscallError(
@@ -377,105 +336,53 @@ abstract class OpenAiCompatDriver implements LlmDriver {
       final choices = chunk['choices'];
       if (choices is List && choices.isNotEmpty && choices.first is Map) {
         final choice = Map<String, dynamic>.from(choices.first as Map);
-        final chunkFinish = choice['finish_reason'];
-        if (chunkFinish is String && chunkFinish.isNotEmpty) {
-          finishReason = chunkFinish;
-        }
+        accumulator.recordFinishReason(choice['finish_reason'] as String?);
 
         final delta = choice['delta'];
         if (delta is Map) {
           final deltaMap = Map<String, dynamic>.from(delta);
-          final reasoning = extractReasoningText(deltaMap);
-          if (reasoning != null && reasoning.isNotEmpty) {
-            ttftMs ??= stopwatch.elapsedMilliseconds;
-            thoughtBuffer.write(reasoning);
-            yield LlmThoughtDelta(reasoning);
+          final thoughtEv = accumulator.appendThought(
+            extractReasoningText(deltaMap),
+          );
+          if (thoughtEv != null) {
+            yield thoughtEv;
           }
 
-          final rd = deltaMap['reasoning_details'];
-          if (rd != null) {
-            if (rd is List) {
-              reasoningDetailsAccumulator.addAll(rd);
-            } else {
-              singleReasoningDetails = rd;
-            }
-          }
+          accumulator.recordReasoningDetails(deltaMap['reasoning_details']);
 
-          final content = deltaMap['content'];
-          if (content is String && content.isNotEmpty) {
-            ttftMs ??= stopwatch.elapsedMilliseconds;
-            contentBuffer.write(content);
-            yield LlmTextDelta(content);
+          final textEv = accumulator.appendContent(deltaMap['content'] as String?);
+          if (textEv != null) {
+            yield textEv;
           }
 
           final rawToolCalls = deltaMap['tool_calls'];
           if (rawToolCalls is List) {
-            ttftMs ??= stopwatch.elapsedMilliseconds;
-            _accumulateToolCalls(rawToolCalls, pendingToolCalls);
+            accumulator.accumulateOpenAiToolCalls(rawToolCalls);
           }
         }
       }
 
-      final usage = chunk['usage'];
-      if (usage is Map) {
-        final parsedUsage = extractUsage(Map<String, dynamic>.from(usage));
-        promptTokens = parsedUsage.promptTokens;
-        completionTokens = parsedUsage.completionTokens;
-        totalTokens = parsedUsage.totalTokens;
-        cachedTokens = parsedUsage.cachedTokens;
-        cacheWriteTokens = parsedUsage.cacheWriteTokens;
-        costMicroUsd = parsedUsage.costMicroUsd;
-        cacheDiscountUsd = parsedUsage.cacheDiscountUsd;
-      }
-
-      final timings = chunk['timings'];
-      if (timings is Map && (cachedTokens == null || cachedTokens == 0)) {
-        final cacheN = (timings['cache_n'] as num?)?.toInt();
-        if (cacheN != null && cacheN > 0) {
-          cachedTokens = cacheN;
-        }
-      }
+      _applyUsageAndTimings(chunk, accumulator);
     }
 
-    if (!completed) {
-      completed = true;
-      final assembledToolCalls = _finalizeToolCalls(pendingToolCalls);
-      for (final spec in assembledToolCalls) {
-        yield LlmToolCallEvent(spec);
-      }
-
-      stopwatch.stop();
-      final rawReasoning = buildRawReasoningDetails(
-        collectedReasoningDetails: reasoningDetailsAccumulator.toList(),
-        singleReasoningDetails: singleReasoningDetails,
-        thoughtBuffer: thoughtBuffer,
-      );
-      final resolvedFinishReason = assembledToolCalls.isNotEmpty
-          ? (finishReason ?? 'tool_calls')
-          : (finishReason ?? 'stop');
-
-      yield LlmDoneEvent(
-        LlmChatResponse(
-          content: contentBuffer.toString(),
-          thoughtText: thoughtBuffer.isEmpty ? null : thoughtBuffer.toString(),
-          rawReasoningDetails: rawReasoning,
-          toolCalls: assembledToolCalls,
-          finishReason: resolvedFinishReason,
-          endpoint: endpointStr,
-          usage: LlmUsageTelemetry(
-            promptTokens: promptTokens,
-            completionTokens: completionTokens,
-            totalTokens: totalTokens,
-            cachedTokens: cachedTokens,
-            cacheWriteTokens: cacheWriteTokens,
-            costMicroUsd: costMicroUsd,
-            cacheDiscountUsd: cacheDiscountUsd,
-            ttftMs: ttftMs ?? stopwatch.elapsedMilliseconds,
-            durationMs: stopwatch.elapsedMilliseconds,
-          ),
-        ),
-      );
+    final assembledToolCalls =
+        accumulator.finalizeOpenAiToolCalls(redactor: redactor);
+    for (final spec in assembledToolCalls) {
+      yield LlmToolCallEvent(spec);
     }
+
+    final rawReasoning = buildRawReasoningDetails(
+      collectedReasoningDetails: accumulator.reasoningDetails.toList(),
+      singleReasoningDetails: accumulator.singleReasoningDetails,
+      thoughtBuffer: accumulator.thoughtBuffer,
+    );
+
+    yield LlmDoneEvent(
+      accumulator.buildResponse(
+        toolCalls: assembledToolCalls,
+        rawReasoningDetails: rawReasoning,
+      ),
+    );
   }
 
   Stream<LlmStreamEvent> _parseNonStreamingResponse(
@@ -483,22 +390,8 @@ abstract class OpenAiCompatDriver implements LlmDriver {
     required Stopwatch stopwatch,
     required String endpointStr,
   }) async* {
-    final contentBuffer = StringBuffer();
-    final thoughtBuffer = StringBuffer();
-    final pendingToolCalls = <int, _PendingToolCall>{};
-    Object? singleReasoningDetails;
-
-    int? ttftMs;
-    var promptTokens = 0;
-    var completionTokens = 0;
-    int? totalTokens;
-    int? cachedTokens;
-    int? cacheWriteTokens;
-    int? costMicroUsd;
-    double? cacheDiscountUsd;
-    String? finishReason;
-
-    final rawJson = await byteStream.transform(utf8.decoder).join();
+    final rawJson =
+        await byteStream.transform(const Utf8Decoder(allowMalformed: true)).join();
     final Map<String, dynamic> decoded;
     try {
       final parsed = jsonDecode(rawJson);
@@ -530,90 +423,82 @@ abstract class OpenAiCompatDriver implements LlmDriver {
       );
     }
 
-    ttftMs = stopwatch.elapsedMilliseconds;
+    final accumulator = StreamingChatAccumulator(
+      stopwatch: stopwatch,
+      endpointStr: endpointStr,
+      initialTtftMs: stopwatch.elapsedMilliseconds,
+    );
+
     final choices = decoded['choices'];
     if (choices is List && choices.isNotEmpty && choices.first is Map) {
       final choice = Map<String, dynamic>.from(choices.first as Map);
-      finishReason = choice['finish_reason'] as String?;
+      accumulator.recordFinishReason(choice['finish_reason'] as String?);
       final message = choice['message'];
       if (message is Map) {
         final msgMap = Map<String, dynamic>.from(message);
-        final reasoning = extractReasoningText(msgMap);
-        if (reasoning != null && reasoning.isNotEmpty) {
-          thoughtBuffer.write(reasoning);
-          yield LlmThoughtDelta(reasoning);
+        final thoughtEv = accumulator.appendThought(
+          extractReasoningText(msgMap),
+        );
+        if (thoughtEv != null) {
+          yield thoughtEv;
         }
         if (msgMap['reasoning_details'] != null) {
-          singleReasoningDetails = msgMap['reasoning_details'];
+          accumulator.singleReasoningDetails = msgMap['reasoning_details'];
         }
-        final content = msgMap['content'];
-        if (content is String && content.isNotEmpty) {
-          contentBuffer.write(content);
-          yield LlmTextDelta(content);
+        final textEv = accumulator.appendContent(msgMap['content'] as String?);
+        if (textEv != null) {
+          yield textEv;
         }
         final rawToolCalls = msgMap['tool_calls'];
         if (rawToolCalls is List) {
-          _accumulateToolCalls(rawToolCalls, pendingToolCalls);
+          accumulator.accumulateOpenAiToolCalls(rawToolCalls);
         }
       }
     }
 
-    final usage = decoded['usage'];
-    if (usage is Map) {
-      final parsedUsage = extractUsage(Map<String, dynamic>.from(usage));
-      promptTokens = parsedUsage.promptTokens;
-      completionTokens = parsedUsage.completionTokens;
-      totalTokens = parsedUsage.totalTokens;
-      cachedTokens = parsedUsage.cachedTokens;
-      cacheWriteTokens = parsedUsage.cacheWriteTokens;
-      costMicroUsd = parsedUsage.costMicroUsd;
-      cacheDiscountUsd = parsedUsage.cacheDiscountUsd;
-    }
+    _applyUsageAndTimings(decoded, accumulator);
 
-    final timings = decoded['timings'];
-    if (timings is Map && (cachedTokens == null || cachedTokens == 0)) {
-      final cacheN = (timings['cache_n'] as num?)?.toInt();
-      if (cacheN != null && cacheN > 0) {
-        cachedTokens = cacheN;
-      }
-    }
-
-    final assembledToolCalls = _finalizeToolCalls(pendingToolCalls);
+    final assembledToolCalls =
+        accumulator.finalizeOpenAiToolCalls(redactor: redactor);
     for (final spec in assembledToolCalls) {
       yield LlmToolCallEvent(spec);
     }
 
-    stopwatch.stop();
     final rawReasoning = buildRawReasoningDetails(
       collectedReasoningDetails: const <dynamic>[],
-      singleReasoningDetails: singleReasoningDetails,
-      thoughtBuffer: thoughtBuffer,
+      singleReasoningDetails: accumulator.singleReasoningDetails,
+      thoughtBuffer: accumulator.thoughtBuffer,
     );
-    final resolvedFinishReason = assembledToolCalls.isNotEmpty
-        ? (finishReason ?? 'tool_calls')
-        : (finishReason ?? 'stop');
 
     yield LlmDoneEvent(
-      LlmChatResponse(
-        content: contentBuffer.toString(),
-        thoughtText: thoughtBuffer.isEmpty ? null : thoughtBuffer.toString(),
-        rawReasoningDetails: rawReasoning,
+      accumulator.buildResponse(
         toolCalls: assembledToolCalls,
-        finishReason: resolvedFinishReason,
-        endpoint: endpointStr,
-        usage: LlmUsageTelemetry(
-          promptTokens: promptTokens,
-          completionTokens: completionTokens,
-          totalTokens: totalTokens,
-          cachedTokens: cachedTokens,
-          cacheWriteTokens: cacheWriteTokens,
-          costMicroUsd: costMicroUsd,
-          cacheDiscountUsd: cacheDiscountUsd,
-          ttftMs: ttftMs,
-          durationMs: stopwatch.elapsedMilliseconds,
-        ),
+        rawReasoningDetails: rawReasoning,
       ),
     );
+  }
+
+  void _applyUsageAndTimings(
+    Map<String, dynamic> payload,
+    StreamingChatAccumulator accumulator,
+  ) {
+    final usage = payload['usage'];
+    if (usage is Map) {
+      final parsedUsage = extractUsage(Map<String, dynamic>.from(usage));
+      accumulator.recordUsage(
+        promptTokens: parsedUsage.promptTokens,
+        completionTokens: parsedUsage.completionTokens,
+        totalTokens: parsedUsage.totalTokens,
+        cachedTokens: parsedUsage.cachedTokens,
+        cacheWriteTokens: parsedUsage.cacheWriteTokens,
+        costMicroUsd: parsedUsage.costMicroUsd,
+        cacheDiscountUsd: parsedUsage.cacheDiscountUsd,
+      );
+    }
+    final timings = payload['timings'];
+    if (timings is Map) {
+      accumulator.applyCacheNFallback((timings['cache_n'] as num?)?.toInt());
+    }
   }
 
   /// Maps non-2xx HTTP responses to structured [LlmDriverException] with secret redaction ([D-403]).
@@ -622,24 +507,11 @@ abstract class OpenAiCompatDriver implements LlmDriver {
     required String errorBody,
     required String endpointStr,
   }) {
-    final reason = switch (statusCode) {
-      401 || 403 => unauthorizedReason,
-      429 => 'RATE_LIMITED',
-      400 || 404 || 422 => 'PROVIDER_BAD_REQUEST',
-      >= 500 => 'PROVIDER_ERROR',
-      _ => 'HTTP_$statusCode',
-    };
-    final redactedBody = redactor.redactString(errorBody).trim();
-    return LlmDriverException(
-      SyscallError(
-        code: SyscallErrorCode.eprovider,
-        reason: reason,
-        message: redactedBody.isEmpty
-            ? '$providerDisplayName HTTP $statusCode from $endpointStr.'
-            : '$providerDisplayName HTTP $statusCode: $redactedBody',
-        recoverable: statusCode == 429 || statusCode >= 500,
-        details: <String, dynamic>{'statusCode': statusCode},
-      ),
+    return transport.mapHttpError(
+      statusCode: statusCode,
+      errorBody: errorBody,
+      endpointStr: endpointStr,
+      unauthorizedReason: unauthorizedReason,
     );
   }
 
@@ -647,11 +519,7 @@ abstract class OpenAiCompatDriver implements LlmDriver {
   static List<dynamic> mergeReasoningDetailsChunks(
     List<List<dynamic>> chunks,
   ) {
-    final accumulator = _ReasoningDetailsAccumulator();
-    for (final chunk in chunks) {
-      accumulator.addAll(chunk);
-    }
-    return accumulator.toList();
+    return ReasoningDetailsAccumulator.mergeChunks(chunks);
   }
 
   /// Extracts reasoning text from `reasoning_content`, `reasoning`, or `reasoning_details`.
@@ -679,7 +547,8 @@ abstract class OpenAiCompatDriver implements LlmDriver {
       return details.isEmpty ? null : details;
     }
     if (details is Map) {
-      for (final key in const <String>['text', 'thinking', 'reasoning', 'summary']) {
+      for (final key
+          in const <String>['text', 'thinking', 'reasoning', 'summary']) {
         final val = details[key];
         if (val is String && val.isNotEmpty) {
           return val;
@@ -735,321 +604,6 @@ abstract class OpenAiCompatDriver implements LlmDriver {
 
   /// Releases the internal HTTP client if owned by this driver.
   void close() {
-    if (_ownsClient) {
-      httpClient.close();
-    }
+    transport.close();
   }
-
-  static void _accumulateToolCalls(
-    List<dynamic> rawToolCalls,
-    Map<int, _PendingToolCall> pendingToolCalls,
-  ) {
-    for (var i = 0; i < rawToolCalls.length; i++) {
-      final raw = rawToolCalls[i];
-      if (raw is! Map) {
-        continue;
-      }
-      final tc = Map<String, dynamic>.from(raw);
-      final idx = (tc['index'] as num?)?.toInt() ?? i;
-      final pending = pendingToolCalls.putIfAbsent(idx, _PendingToolCall.new);
-
-      final id = tc['id'];
-      if (id is String && id.isNotEmpty) {
-        pending.id = id;
-      }
-
-      final fn = tc['function'];
-      if (fn is Map) {
-        final fnMap = Map<String, dynamic>.from(fn);
-        final name = fnMap['name'];
-        if (name is String && name.isNotEmpty && pending.name.isEmpty) {
-          pending.name = name;
-        }
-        final args = fnMap['arguments'];
-        if (args is String) {
-          pending.argumentsBuffer.write(args);
-        } else if (args is Map) {
-          pending.argumentsBuffer.clear();
-          pending.argumentsBuffer.write(jsonEncode(args));
-        }
-      }
-    }
-  }
-
-  List<LlmToolCallSpec> _finalizeToolCalls(
-    Map<int, _PendingToolCall> pendingToolCalls,
-  ) {
-    if (pendingToolCalls.isEmpty) {
-      return const <LlmToolCallSpec>[];
-    }
-    final sortedKeys = pendingToolCalls.keys.toList()..sort();
-    final specs = <LlmToolCallSpec>[];
-    for (final idx in sortedKeys) {
-      final pending = pendingToolCalls[idx]!;
-      final rawArgs = pending.argumentsBuffer.toString().trim();
-      Map<String, dynamic> parsedArgs = const <String, dynamic>{};
-      if (rawArgs.isNotEmpty) {
-        try {
-          final decoded = jsonDecode(rawArgs);
-          if (decoded is! Map) {
-            throw const FormatException('Tool arguments JSON must be an object.');
-          }
-          parsedArgs = Map<String, dynamic>.from(decoded);
-        } on FormatException catch (e) {
-          throw LlmDriverException(
-            SyscallError(
-              code: SyscallErrorCode.eprovider,
-              reason: 'INVALID_TOOL_ARGUMENTS',
-              message: redactor.redactString(
-                'Invalid tool call JSON arguments for "${pending.name}": $e',
-              ),
-              recoverable: true,
-            ),
-          );
-        }
-      }
-      final id = (pending.id != null && pending.id!.isNotEmpty)
-          ? pending.id!
-          : 'call_${specs.length + 1}';
-      specs.add(
-        LlmToolCallSpec(
-          id: id,
-          name: pending.name,
-          arguments: parsedArgs,
-        ),
-      );
-    }
-    return specs;
-  }
-
-  Future<http.StreamedResponse> _sendWithCancellation(
-    http.Request request,
-    CancellationToken? cancelToken,
-  ) {
-    final sendFuture = httpClient.send(request);
-    if (cancelToken == null) {
-      return sendFuture;
-    }
-    return Future.any<http.StreamedResponse>(<Future<http.StreamedResponse>>[
-      sendFuture,
-      cancelToken.onCancel.then<http.StreamedResponse>((_) {
-        throw LlmDriverException(
-          SyscallError(
-            code: SyscallErrorCode.ecancelled,
-            reason: 'CANCELLED',
-            message:
-                '$providerDisplayName request cancelled while awaiting response.',
-            recoverable: true,
-          ),
-        );
-      }),
-    ]);
-  }
-
-  Stream<String> _withStreamCancellation(
-    Stream<String> source,
-    CancellationToken? cancelToken,
-  ) {
-    if (cancelToken == null) {
-      return source;
-    }
-    late final StreamController<String> controller;
-    StreamSubscription<String>? sub;
-    var cancelledByToken = false;
-
-    controller = StreamController<String>(
-      onListen: () {
-        if (cancelToken.isCancelled) {
-          controller.addError(
-            LlmDriverException(
-              SyscallError(
-                code: SyscallErrorCode.ecancelled,
-                reason: 'CANCELLED',
-                message: '$providerDisplayName stream cancelled.',
-                recoverable: true,
-              ),
-            ),
-          );
-          controller.close();
-          return;
-        }
-        sub = source.listen(
-          controller.add,
-          onError: (Object error, StackTrace stack) {
-            if (!controller.isClosed) {
-              controller.addError(
-                LlmDriverException(
-                  SyscallError(
-                    code: SyscallErrorCode.eprovider,
-                    reason: 'STREAM_READ_ERROR',
-                    message: redactor
-                        .redactString('$providerDisplayName stream error: $error'),
-                    recoverable: true,
-                  ),
-                ),
-                stack,
-              );
-            }
-          },
-          onDone: () {
-            if (!cancelledByToken && !controller.isClosed) {
-              controller.close();
-            }
-          },
-          cancelOnError: true,
-        );
-        cancelToken.onCancel.then((_) async {
-          cancelledByToken = true;
-          await sub?.cancel();
-          if (!controller.isClosed) {
-            controller.addError(
-              LlmDriverException(
-                SyscallError(
-                  code: SyscallErrorCode.ecancelled,
-                  reason: 'CANCELLED',
-                  message: '$providerDisplayName stream cancelled.',
-                  recoverable: true,
-                ),
-              ),
-            );
-            await controller.close();
-          }
-        });
-      },
-      onCancel: () async {
-        await sub?.cancel();
-      },
-    );
-
-    return controller.stream;
-  }
-}
-
-class _PendingToolCall {
-  String? id;
-  String name = '';
-  final StringBuffer argumentsBuffer = StringBuffer();
-}
-
-class _ReasoningDetailKey {
-  const _ReasoningDetailKey({
-    required this.index,
-    required this.type,
-    required this.id,
-    required this.format,
-  });
-
-  final int? index;
-  final String? type;
-  final String? id;
-  final String? format;
-
-  bool get isIdentifiable =>
-      index != null || type != null || id != null || format != null;
-
-  @override
-  bool operator ==(Object other) {
-    return other is _ReasoningDetailKey &&
-        other.index == index &&
-        other.type == type &&
-        other.id == id &&
-        other.format == format;
-  }
-
-  @override
-  int get hashCode => Object.hash(index, type, id, format);
-}
-
-class _ReasoningDetailsAccumulator {
-  final List<dynamic> _items = <dynamic>[];
-  final Map<_ReasoningDetailKey, int> _keyToIndex = <_ReasoningDetailKey, int>{};
-
-  void addAll(List<dynamic> chunk) {
-    for (final Object? item in chunk) {
-      if (item is! Map) {
-        _items.add(item);
-        continue;
-      }
-      final map = item is Map<String, dynamic>
-          ? Map<String, dynamic>.from(item)
-          : <String, dynamic>{
-              for (final entry in item.entries)
-                entry.key.toString(): entry.value,
-            };
-
-      final rawIndex = map['index'];
-      final index = rawIndex is num ? rawIndex.toInt() : null;
-      final rawType = map['type'];
-      final type = rawType is String ? rawType : null;
-      final rawId = map['id'];
-      final id = rawId is String ? rawId : null;
-      final rawFormat = map['format'];
-      final format = rawFormat is String ? rawFormat : null;
-
-      final key = _ReasoningDetailKey(
-        index: index,
-        type: type,
-        id: id,
-        format: format,
-      );
-      if (!key.isIdentifiable) {
-        _items.add(map);
-        continue;
-      }
-
-      final existingIdx = _keyToIndex[key];
-      if (existingIdx == null) {
-        _items.add(map);
-        _keyToIndex[key] = _items.length - 1;
-        continue;
-      }
-
-      final existing = _items[existingIdx] as Map<String, dynamic>;
-      _mergeInto(existing, map, type);
-    }
-  }
-
-  static void _mergeInto(
-    Map<String, dynamic> existing,
-    Map<String, dynamic> incoming,
-    String? type,
-  ) {
-    for (final entry in incoming.entries) {
-      final k = entry.key;
-      final v = entry.value;
-      if (k == 'index' || k == 'type' || k == 'id' || k == 'format') {
-        continue;
-      }
-      if (type == 'reasoning.text') {
-        if (k == 'text' && v is String) {
-          final prev = existing['text'];
-          existing['text'] = prev is String ? '$prev$v' : v;
-          continue;
-        }
-        if (k == 'signature' && v is String) {
-          if (v.isNotEmpty) {
-            existing['signature'] = v;
-          }
-          continue;
-        }
-      } else if (type == 'reasoning.summary') {
-        if (k == 'summary' && v is String) {
-          final prev = existing['summary'];
-          existing['summary'] = prev is String ? '$prev$v' : v;
-          continue;
-        }
-      } else if (type == 'reasoning.encrypted') {
-        if (k == 'data' && v is String) {
-          final prev = existing['data'];
-          existing['data'] = prev is String ? '$prev$v' : v;
-          continue;
-        }
-      }
-      if (v != null) {
-        existing[k] = v;
-      }
-    }
-  }
-
-  List<dynamic> toList() => List<dynamic>.unmodifiable(_items);
 }

@@ -1,3 +1,6 @@
+import 'package:agent_wire/agent_wire.dart'
+    show wireReasoningEffortDefaultToken, wireReasoningEffortLevels;
+
 import 'syscall_error.dart';
 
 /// Provider-agnostic reasoning effort scale ordered from [off] (0) to [max] (6) ([D-1002]).
@@ -19,18 +22,10 @@ enum ReasoningEffort {
   final String wireValue;
 
   /// Reserved token representing an explicit reset / clear to unspecified.
-  static const String defaultToken = 'default';
+  static const String defaultToken = wireReasoningEffortDefaultToken;
 
   /// Canonical wire values of all 7 levels in ascending order.
-  static const List<String> allowedWireValues = <String>[
-    'off',
-    'minimal',
-    'low',
-    'medium',
-    'high',
-    'xhigh',
-    'max',
-  ];
+  static const List<String> allowedWireValues = wireReasoningEffortLevels;
 
   /// Wire representation for OpenAI / OpenRouter / OpenAI-Compat (`off` -> `"none"`).
   String get openAiWireValue =>

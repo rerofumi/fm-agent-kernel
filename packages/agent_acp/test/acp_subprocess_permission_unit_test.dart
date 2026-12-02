@@ -3,13 +3,12 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:agent_acp/agent_acp.dart';
-import 'package:agent_acp/src/kanban/kanban_acp_bridge.dart';
-import 'package:agent_acp/src/kanban/kanban_server.dart';
-import 'package:agent_acp/src/kanban/kanban_ui_assets.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:agent_runtime/agent_runtime.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
+
+import 'support/acp_test_support.dart';
 
 class _PeerPair {
   _PeerPair()
@@ -718,8 +717,7 @@ void main() {
         }
       };
 
-      final tempDir = Directory.systemTemp.createTempSync('fm_acp_mapper_');
-      addTearDown(() => tempDir.deleteSync(recursive: true));
+      final tempDir = createTempTestDir('fm_acp_mapper_');
 
       final mapper = AcpEventMapper(
         sessionId: 'sess_1',
@@ -870,11 +868,7 @@ void main() {
       compiledMockDaemon = exe;
     });
 
-    tearDownAll(() {
-      if (binDir.existsSync()) {
-        binDir.deleteSync(recursive: true);
-      }
-    });
+    tearDownAll(() => safeDeleteDir(binDir));
 
     setUp(() {
       tempDir = Directory.systemTemp.createTempSync('fm_wp3_cli_');
@@ -882,11 +876,7 @@ void main() {
       Directory(p.join(repoDir.path, '.jj')).createSync();
     });
 
-    tearDown(() {
-      if (tempDir.existsSync()) {
-        tempDir.deleteSync(recursive: true);
-      }
-    });
+    tearDown(() => safeDeleteDir(tempDir));
 
     List<Map<String, dynamic>> readDaemonEvents() {
       final f = File(p.join(repoDir.path, 'daemon_events.jsonl'));
@@ -1069,186 +1059,6 @@ void main() {
         ((seq['o2'] as Map)['outcome'] as Map)['optionId'],
         equals('reject_once'),
       );
-    });
-  });
-
-  group('KanbanAcpBridge, KanbanServer & UI Assets Subprocess Approval Tests [D-709], [D-710]',
-      () {
-    late Directory tempDir;
-    late Directory repoDir;
-    late File mockDaemonFile;
-    late KanbanAcpBridge bridge;
-    late KanbanServer server;
-    late StringBuffer outBuf;
-    late StringBuffer errBuf;
-
-    setUp(() async {
-      tempDir = Directory.systemTemp.createTempSync('fm_wp3_kanban_');
-      repoDir = Directory(p.join(tempDir.path, 'repo'))..createSync();
-      Directory(p.join(repoDir.path, '.jj')).createSync();
-      mockDaemonFile = File(p.join(tempDir.path, 'mock_perm_daemon.dart'))
-        ..writeAsStringSync(_mockPermDaemonSource);
-
-      outBuf = StringBuffer();
-      errBuf = StringBuffer();
-
-      bridge = await KanbanAcpBridge.spawn(
-        executable: Platform.resolvedExecutable,
-        arguments: <String>[mockDaemonFile.path],
-        cwd: repoDir.path,
-        environment: <String, String>{'MOCK_STATE_DIR': tempDir.path},
-        onDaemonStderr: (line) => errBuf.writeln(line),
-      );
-      await bridge.connect();
-      server = await KanbanServer.start(
-        bridge: bridge,
-        port: 0,
-        out: outBuf,
-        err: errBuf,
-      );
-    });
-
-    tearDown(() async {
-      await server.shutdown();
-      if (tempDir.existsSync()) {
-        tempDir.deleteSync(recursive: true);
-      }
-    });
-
-    Future<({int status, String body})> httpCall(
-      String method,
-      String path, {
-      Map<String, String>? headers,
-      Object? jsonBody,
-    }) async {
-      final client = HttpClient();
-      try {
-        final req = await client.openUrl(
-          method,
-          Uri.parse('http://127.0.0.1:${server.port}$path'),
-        );
-        headers?.forEach((k, v) => req.headers.set(k, v));
-        if (jsonBody != null) {
-          req.headers.contentType = ContentType.json;
-          req.write(jsonEncode(jsonBody));
-        }
-        final res = await req.close();
-        final body = await utf8.decoder.bind(res).join();
-        return (status: res.statusCode, body: body);
-      } finally {
-        client.close(force: true);
-      }
-    }
-
-    test('Kanban exposes approvalMeta, supports all 3 options, rejects invalid optionId, and clears on permission_cancelled & turn end',
-        () async {
-      final csrf = <String, String>{'X-CSRF-Token': server.csrfToken};
-      final ws = await WebSocket.connect(
-        'ws://127.0.0.1:${server.port}/ws?token=${server.csrfToken}',
-      );
-      final wsEvents = <Map<String, dynamic>>[];
-      final wsSub = ws.listen((raw) {
-        wsEvents.add(jsonDecode(raw as String) as Map<String, dynamic>);
-      });
-      addTearDown(() async {
-        await wsSub.cancel();
-        await ws.close();
-      });
-
-      // 1. Subprocess permission with stale mismatched cancel -> remains pending, responds with allow_always.
-      final run1 = bridge.enqueueRun(
-        taskId: 't_perm_1',
-        prompt: 'SCENARIO_MISMATCH_THEN_MATCH',
-      );
-
-      Map<String, dynamic>? pending1;
-      for (var i = 0; i < 40; i++) {
-        await Future<void>.delayed(const Duration(milliseconds: 25));
-        final stRes = await httpCall('GET', '/api/state', headers: csrf);
-        final st = jsonDecode(stRes.body) as Map<String, dynamic>;
-        final perms = (st['pendingPermissions'] as List<dynamic>)
-            .cast<Map<String, dynamic>>();
-        if (perms.isNotEmpty) {
-          pending1 = perms.first;
-          break;
-        }
-      }
-      expect(pending1, isNotNull);
-      final meta1 = pending1!['approvalMeta'] as Map<String, dynamic>;
-      expect(meta1['pid'], equals(2));
-      expect(meta1['profile'], equals('workspace_worker'));
-      expect(meta1['reason'], equals('Locate dart binary'));
-      expect(meta1['allowAlwaysScope'], equals('pid'));
-
-      // Wait briefly so the daemon's mismatched cancel for apr_1 is processed.
-      await Future<void>.delayed(const Duration(milliseconds: 80));
-
-      // Invalid optionId must be rejected with 400 and leave permission pending.
-      final badOpt = await httpCall(
-        'POST',
-        '/api/permissions/respond',
-        headers: csrf,
-        jsonBody: <String, dynamic>{
-          'requestId': pending1['requestId'],
-          'optionId': 'invalid_choice',
-        },
-      );
-      expect(badOpt.status, equals(400));
-
-      // Valid allow_always resolves the pending permission.
-      final okOpt = await httpCall(
-        'POST',
-        '/api/permissions/respond',
-        headers: csrf,
-        jsonBody: <String, dynamic>{
-          'requestId': pending1['requestId'],
-          'optionId': 'allow_always',
-        },
-      );
-      expect(okOpt.status, equals(200));
-      final r1 = await run1.timeout(const Duration(seconds: 5));
-      expect(r1['stopReason'], equals('end_turn'));
-
-      // 2. Matching _fm_agent_os/permission_cancelled clears pendingPermissions and broadcasts WS event.
-      final run2 = bridge.enqueueRun(
-        taskId: 't_perm_2',
-        prompt: 'SCENARIO_MATCH_CANCEL',
-      );
-      await run2.timeout(const Duration(seconds: 5));
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-
-      expect(
-        wsEvents.any((e) => e['type'] == 'permission_cancelled'),
-        isTrue,
-      );
-      final stAfterCancel =
-          jsonDecode((await httpCall('GET', '/api/state', headers: csrf)).body)
-              as Map<String, dynamic>;
-      expect(stAfterCancel['pendingPermissions'], isEmpty);
-
-      // 3. Stale pending permission still open when session/prompt finishes is cleared in finally.
-      final run3 = bridge.enqueueRun(
-        taskId: 't_perm_3',
-        prompt: 'SCENARIO_STALE_ON_TURN_END',
-      );
-      await run3.timeout(const Duration(seconds: 5));
-      final stAfterTurn =
-          jsonDecode((await httpCall('GET', '/api/state', headers: csrf)).body)
-              as Map<String, dynamic>;
-      expect(stAfterTurn['pendingPermissions'], isEmpty);
-    });
-
-    test('kanban_ui_assets.dart renders #global-permissions and 3 options with 0 http(s):// URLs',
-        () {
-      expect(
-        RegExp(r'https?://', caseSensitive: false).allMatches(kanbanIndexHtml),
-        isEmpty,
-      );
-      expect(kanbanIndexHtml, contains('id="global-permissions"'));
-      expect(kanbanIndexHtml, contains('function buildPermissionBox(perm)'));
-      expect(kanbanIndexHtml, contains('Subprocess PID '));
-      expect(kanbanIndexHtml, contains("optionId: 'allow_always'"));
-      expect(kanbanIndexHtml, contains('/api/permissions/respond'));
     });
   });
 }

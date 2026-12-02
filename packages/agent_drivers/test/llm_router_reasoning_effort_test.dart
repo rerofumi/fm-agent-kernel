@@ -7,6 +7,8 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:test/test.dart';
 
+import 'support/driver_test_support.dart';
+
 class _CapturingDriver implements LlmDriver {
   _CapturingDriver({
     required this.providerId,
@@ -106,20 +108,7 @@ class _RecordingHook extends BaseLlmHook {
   }
 }
 
-Directory _createTempDir(String prefix) {
-  final dir = Directory.systemTemp.createTempSync(prefix);
-  addTearDown(() async {
-    for (var i = 0; i < 8 && dir.existsSync(); i++) {
-      try {
-        dir.deleteSync(recursive: true);
-        break;
-      } on FileSystemException {
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-      }
-    }
-  });
-  return dir;
-}
+Directory _createTempDir(String prefix) => createTempTestDir(prefix);
 
 List<Map<String, dynamic>> _readJsonl(File file) {
   if (!file.existsSync()) {
@@ -148,6 +137,7 @@ Future<({
     workspaceHostRoot: tempDir.path,
     sessionId: 'sess_effort_test',
     redactor: redactor,
+    sink: FileAuditLogSink(workspaceHostRoot: tempDir.path),
   );
   final hook = _RecordingHook(
     blockBefore: blockBefore,

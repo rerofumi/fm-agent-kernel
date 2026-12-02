@@ -8,23 +8,13 @@ import 'package:agent_runtime/agent_runtime.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/runtime_test_support.dart';
+
 LlmDoneEvent _done({
   String content = '',
   List<LlmToolCallSpec> toolCalls = const <LlmToolCallSpec>[],
-}) {
-  return LlmDoneEvent(
-    LlmChatResponse(
-      content: content,
-      toolCalls: toolCalls,
-      usage: const LlmUsageTelemetry(
-        promptTokens: 10,
-        completionTokens: 5,
-        durationMs: 1,
-      ),
-      finishReason: toolCalls.isEmpty ? 'stop' : 'tool_calls',
-    ),
-  );
-}
+}) =>
+    makeLlmDoneEvent(content: content, toolCalls: toolCalls);
 
 class _ScriptedLlmDriver implements LlmDriver {
   _ScriptedLlmDriver(this._handlers);
@@ -69,11 +59,7 @@ void main() {
       tempRoot = Directory.systemTemp.createTempSync('fm_wp4_stop_');
     });
 
-    tearDown(() {
-      if (tempRoot.existsSync()) {
-        tempRoot.deleteSync(recursive: true);
-      }
-    });
+    tearDown(() => safeDeleteDir(tempRoot));
 
     test(
       'sys_request_input closes all trailing unexecuted toolCalls with SKIPPED_DUE_TO_TURN_SUSPEND (0 orphan tool_call_ids)',
@@ -245,11 +231,7 @@ void main() {
       tempRoot = Directory.systemTemp.createTempSync('fm_wp4_worker_iso_');
     });
 
-    tearDown(() {
-      if (tempRoot.existsSync()) {
-        tempRoot.deleteSync(recursive: true);
-      }
-    });
+    tearDown(() => safeDeleteDir(tempRoot));
 
     test(
       'two concurrent sessions sharing JjRepositoryLockRegistry spawn pid==2 WorkspaceWorkers '

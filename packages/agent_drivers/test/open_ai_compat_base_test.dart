@@ -27,9 +27,6 @@ class _TestOpenAiCompatDriver extends OpenAiCompatDriver {
 
   @override
   Uri resolveEndpoint() => endpointUri;
-
-  @override
-  String? resolveApiKey() => explicitApiKey;
 }
 
 ProjectedPrompt _buildPrompt() {

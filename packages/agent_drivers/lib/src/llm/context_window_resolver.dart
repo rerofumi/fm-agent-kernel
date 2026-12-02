@@ -1,17 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:http/http.dart' as http;
 
-import 'gemini_driver.dart';
 import 'llm_env_loader.dart';
-import 'local_openai_compat_driver.dart';
-import 'nous_portal_driver.dart';
-import 'ollama_driver.dart';
-import 'openrouter_driver.dart';
+import 'ollama_metadata_client.dart';
+import 'provider_endpoint_registry.dart';
 
 /// Configuration and explicit overrides for [ContextWindowResolver] ([D-203], [D-209], [D-316], [D-405]).
 class ContextWindowConfig {
@@ -74,7 +70,8 @@ class _CatalogModelMeta {
   final int? maxCompletionTokens;
 }
 
-/// 7-provider effective context window resolver with session caching and safe fallbacks ([D-203], [D-204], [D-209], [D-405]).
+/// 7-provider effective context window resolver with session caching and safe fallbacks
+/// ([D-203], [D-204], [D-209], [D-405], [D-1304], [D-1305]).
 class ContextWindowResolver implements ContextWindowSource {
   ContextWindowResolver({
     this.config = const ContextWindowConfig(),
@@ -88,7 +85,9 @@ class ContextWindowResolver implements ContextWindowSource {
     LlmEnvLoader? envLoader,
     SecretRedactor? redactor,
     http.Client? httpClient,
+    OllamaMetadataClient? ollamaMetadataClient,
     Map<String, String>? processEnvironment,
+    DateTime Function()? clock,
   })  : _explicitLocalBaseUrl = localOllamaBaseUrl,
         _explicitCloudBaseUrl = ollamaCloudBaseUrl,
         _explicitOpenRouterBaseUrl = openRouterBaseUrl,
@@ -100,7 +99,14 @@ class ContextWindowResolver implements ContextWindowSource {
         _redactor = redactor ?? envLoader?.redactor ?? SecretRedactor(),
         _httpClient = httpClient ?? http.Client(),
         _ownsClient = httpClient == null,
-        _processEnvironment = processEnvironment;
+        _processEnvironment = processEnvironment {
+    _ollamaMetadataClient = ollamaMetadataClient ??
+        OllamaMetadataClient(
+          httpClient: _httpClient,
+          redactor: _redactor,
+          clock: clock,
+        );
+  }
 
   final ContextWindowConfig config;
   final String? _explicitLocalBaseUrl;
@@ -117,12 +123,12 @@ class ContextWindowResolver implements ContextWindowSource {
   final http.Client _httpClient;
   final bool _ownsClient;
   final Map<String, String>? _processEnvironment;
+  late final OllamaMetadataClient _ollamaMetadataClient;
+
+  /// Shared `/api/show` metadata client used for Ollama context window probing ([D-1305]).
+  OllamaMetadataClient get ollamaMetadataClient => _ollamaMetadataClient;
 
   final Map<String, ContextWindowSpec> _localPsCache =
-      <String, ContextWindowSpec>{};
-  final Map<String, Map<String, dynamic>> _localShowCache =
-      <String, Map<String, dynamic>>{};
-  final Map<String, ContextWindowSpec> _cloudShowCache =
       <String, ContextWindowSpec>{};
   Map<String, _CatalogModelMeta>? _openRouterCatalogCache;
   Map<String, _CatalogModelMeta>? _geminiCatalogCache;
@@ -241,18 +247,13 @@ class ContextWindowResolver implements ContextWindowSource {
       _localPsCache.remove(modelKey);
     }
 
-    // Step B: Probe POST /api/show (cached per model on success; never negatively cached [D-204]).
-    var showPayload = _localShowCache[modelKey];
-    if (showPayload == null) {
-      showPayload = await _probeOllamaShow(
-        rootUri,
-        modelKey,
-        timeout: config.localProbeTimeout,
-      );
-      if (showPayload != null) {
-        _localShowCache[modelKey] = showPayload;
-      }
-    }
+    // Step B: Probe POST /api/show via shared OllamaMetadataClient
+    // (10m positive cache shared with OllamaDriver; failures are never negatively cached [D-204], [D-1305]).
+    final showPayload = await _ollamaMetadataClient.fetchShowForContextWindow(
+      rootUri,
+      modelKey,
+      timeout: config.localProbeTimeout,
+    );
 
     if (showPayload != null) {
       // B-1: Explicit `num_ctx` in Modelfile `parameters` string.
@@ -287,30 +288,31 @@ class ContextWindowResolver implements ContextWindowSource {
 
   Future<ContextWindowSpec> _resolveOllamaCloud(ModelIdentifier model) async {
     final modelKey = model.modelName;
-    final cached = _cloudShowCache[modelKey];
-    if (cached != null) {
-      return cached;
-    }
-
     final rootUri = _resolveOllamaRootUri(isCloud: true);
-    final apiKey = _resolveOllamaCloudApiKey();
+    final apiKey = ProviderEndpointRegistry.resolveApiKey(
+      LlmProviderId.ollamaCloud,
+      envLoader: _envLoader,
+      redactor: _redactor,
+      processEnvironment: _processEnvironment,
+    );
+    final headers = (apiKey != null && apiKey.isNotEmpty)
+        ? <String, String>{'Authorization': 'Bearer $apiKey'}
+        : null;
 
-    final showPayload = await _probeOllamaShow(
+    final showPayload = await _ollamaMetadataClient.fetchShowForContextWindow(
       rootUri,
       modelKey,
-      apiKey: apiKey,
+      headers: headers,
       timeout: config.remoteProbeTimeout,
     );
     if (showPayload != null) {
       final archMax = _extractArchContextLength(showPayload['model_info']);
       if (archMax != null && archMax > 0) {
-        final spec = ContextWindowSpec(
+        return ContextWindowSpec(
           contextWindowTokens: archMax,
           isLoadedExact: true,
           source: 'ollama-cloud:/api/show',
         );
-        _cloudShowCache[modelKey] = spec;
-        return spec;
       }
     }
 
@@ -326,7 +328,12 @@ class ContextWindowResolver implements ContextWindowSource {
     if (catalog == null) {
       catalog = await _fetchOpenRouterCompatibleCatalog(
         uri: _resolveOpenRouterModelsUri(),
-        apiKey: _resolveEnv('OPENROUTER_API_KEY'),
+        apiKey: ProviderEndpointRegistry.resolveApiKey(
+          LlmProviderId.openRouter,
+          envLoader: _envLoader,
+          redactor: _redactor,
+          processEnvironment: _processEnvironment,
+        ),
       );
       if (catalog != null) {
         _openRouterCatalogCache = catalog;
@@ -421,7 +428,12 @@ class ContextWindowResolver implements ContextWindowSource {
     if (catalog == null) {
       catalog = await _fetchOpenRouterCompatibleCatalog(
         uri: _resolveNousPortalModelsUri(),
-        apiKey: _resolveEnv('NOUS_API_KEY'),
+        apiKey: ProviderEndpointRegistry.resolveApiKey(
+          LlmProviderId.nousPortal,
+          envLoader: _envLoader,
+          redactor: _redactor,
+          processEnvironment: _processEnvironment,
+        ),
       );
       if (catalog != null) {
         _nousPortalCatalogCache = catalog;
@@ -454,8 +466,12 @@ class ContextWindowResolver implements ContextWindowSource {
       return cached;
     }
 
-    final rawBase = _nonEmpty(_explicitOpenAiCompatBaseUrl) ??
-        _resolveEnv('OPENAI_COMPAT_BASE_URL');
+    final rawBase = ProviderEndpointRegistry.resolveRawBaseUrl(
+      LlmProviderId.openaiCompat,
+      explicitBaseUrl: _explicitOpenAiCompatBaseUrl,
+      envLoader: _envLoader,
+      processEnvironment: _processEnvironment,
+    );
     if (rawBase == null) {
       return ContextWindowSpec(
         contextWindowTokens: config.defaultOpenAiCompatFallback,
@@ -466,7 +482,7 @@ class ContextWindowResolver implements ContextWindowSource {
 
     final Uri rootUri;
     try {
-      rootUri = LocalOpenAiCompatDriver.deriveRootUri(rawBase);
+      rootUri = ProviderEndpointRegistry.deriveOpenAiCompatRootUri(rawBase);
     } on LlmDriverException {
       return ContextWindowSpec(
         contextWindowTokens: config.defaultOpenAiCompatFallback,
@@ -475,17 +491,19 @@ class ContextWindowResolver implements ContextWindowSource {
       );
     }
 
-    final apiKey = _resolveEnv('OPENAI_COMPAT_API_KEY');
-    if (apiKey != null) {
-      _redactor.registerSecret(apiKey);
-    }
+    final apiKey = ProviderEndpointRegistry.resolveApiKey(
+      LlmProviderId.openaiCompat,
+      envLoader: _envLoader,
+      redactor: _redactor,
+      processEnvironment: _processEnvironment,
+    );
     final headers = <String, String>{
       'Accept': 'application/json',
       if (apiKey != null) 'Authorization': 'Bearer $apiKey',
     };
 
     // Step 1: Probe GET <root>/props for llama-server default_generation_settings.n_ctx ([D-405]).
-    final propsUri = _appendPath(rootUri, '/props');
+    final propsUri = ProviderEndpointRegistry.appendPath(rootUri, '/props');
     try {
       final response = await _httpClient
           .get(propsUri, headers: headers)
@@ -513,7 +531,7 @@ class ContextWindowResolver implements ContextWindowSource {
     }
 
     // Step 2: Probe GET <root>/v1/models for data[].meta.n_ctx_train ([D-405]).
-    final modelsUri = _appendPath(rootUri, '/v1/models');
+    final modelsUri = ProviderEndpointRegistry.appendPath(rootUri, '/v1/models');
     try {
       final response = await _httpClient
           .get(modelsUri, headers: headers)
@@ -567,7 +585,7 @@ class ContextWindowResolver implements ContextWindowSource {
   }
 
   Future<int?> _probeLocalOllamaPs(Uri rootUri, String modelName) async {
-    final uri = _appendPath(rootUri, '/api/ps');
+    final uri = ProviderEndpointRegistry.appendPath(rootUri, '/api/ps');
     try {
       final response = await _httpClient
           .get(uri, headers: const <String, String>{'Accept': 'application/json'})
@@ -597,39 +615,6 @@ class ContextWindowResolver implements ContextWindowSource {
             return ctx;
           }
         }
-      }
-      return null;
-    } catch (_) {
-      return null;
-    }
-  }
-
-  Future<Map<String, dynamic>?> _probeOllamaShow(
-    Uri rootUri,
-    String modelName, {
-    String? apiKey,
-    required Duration timeout,
-  }) async {
-    final uri = _appendPath(rootUri, '/api/show');
-    final headers = <String, String>{
-      'Content-Type': 'application/json',
-      'Accept': 'application/json',
-      if (apiKey != null && apiKey.isNotEmpty) 'Authorization': 'Bearer $apiKey',
-    };
-    try {
-      final response = await _httpClient
-          .post(
-            uri,
-            headers: headers,
-            body: jsonEncode(<String, dynamic>{'model': modelName}),
-          )
-          .timeout(timeout);
-      if (response.statusCode < 200 || response.statusCode >= 300) {
-        return null;
-      }
-      final decoded = jsonDecode(response.body);
-      if (decoded is Map) {
-        return Map<String, dynamic>.from(decoded);
       }
       return null;
     } catch (_) {
@@ -698,11 +683,12 @@ class ContextWindowResolver implements ContextWindowSource {
 
   Future<Map<String, _CatalogModelMeta>?> _fetchGeminiCatalog() async {
     final uri = _resolveGeminiModelsUri();
-    final apiKey =
-        _resolveEnv('GEMINI_API_KEY') ?? _resolveEnv('GOOGLE_API_KEY');
-    if (apiKey != null) {
-      _redactor.registerSecret(apiKey);
-    }
+    final apiKey = ProviderEndpointRegistry.resolveApiKey(
+      LlmProviderId.gemini,
+      envLoader: _envLoader,
+      redactor: _redactor,
+      processEnvironment: _processEnvironment,
+    );
     final headers = <String, String>{
       'Accept': 'application/json',
       'x-goog-api-key': ?apiKey,
@@ -754,97 +740,64 @@ class ContextWindowResolver implements ContextWindowSource {
   }
 
   Uri _resolveOllamaRootUri({required bool isCloud}) {
-    final String raw;
-    if (isCloud) {
-      raw = _nonEmpty(_explicitCloudBaseUrl) ??
-          _resolveEnv('OLLAMA_CLOUD_HOST') ??
-          OllamaDriver.defaultCloudBaseUrl;
-    } else {
-      raw = _nonEmpty(_explicitLocalBaseUrl) ??
-          _resolveEnv('OLLAMA_HOST') ??
-          OllamaDriver.defaultLocalBaseUrl;
-    }
-    final chatUri = OllamaDriver.normalizeChatEndpoint(raw);
-    var path = chatUri.path;
-    if (path.endsWith('/api/chat')) {
-      path = path.substring(0, path.length - '/api/chat'.length);
-    }
-    return chatUri.replace(path: path);
+    final provider =
+        isCloud ? LlmProviderId.ollamaCloud : LlmProviderId.localOllama;
+    final raw = ProviderEndpointRegistry.resolveRawBaseUrl(
+          provider,
+          explicitBaseUrl:
+              isCloud ? _explicitCloudBaseUrl : _explicitLocalBaseUrl,
+          envLoader: _envLoader,
+          processEnvironment: _processEnvironment,
+        ) ??
+        ProviderEndpointRegistry.defaultBaseUrl(provider)!;
+    return ProviderEndpointRegistry.normalizeOllamaRootUri(raw);
   }
 
   Uri _resolveOpenRouterModelsUri() {
-    var raw = _nonEmpty(_explicitOpenRouterBaseUrl) ??
-        _resolveEnv('OPENROUTER_BASE_URL') ??
-        OpenRouterDriver.defaultBaseUrl;
-    if (raw.isEmpty) {
-      raw = OpenRouterDriver.defaultBaseUrl;
-    }
-    return _normalizeModelsUri(raw, defaultApiPrefix: '/api/v1');
+    final raw = ProviderEndpointRegistry.resolveRawBaseUrl(
+          LlmProviderId.openRouter,
+          explicitBaseUrl: _explicitOpenRouterBaseUrl,
+          envLoader: _envLoader,
+          processEnvironment: _processEnvironment,
+        ) ??
+        ProviderEndpointRegistry.defaultOpenRouterBaseUrl;
+    return ProviderEndpointRegistry.normalizeModelsCatalogUri(
+      LlmProviderId.openRouter,
+      raw,
+    );
   }
 
   Uri _resolveNousPortalModelsUri() {
-    var raw = _nonEmpty(_explicitNousPortalBaseUrl) ??
-        _resolveEnv('NOUS_BASE_URL') ??
-        NousPortalDriver.defaultBaseUrl;
-    if (raw.isEmpty) {
-      raw = NousPortalDriver.defaultBaseUrl;
-    }
-    return _normalizeModelsUri(raw, defaultApiPrefix: '/v1');
+    final raw = ProviderEndpointRegistry.resolveRawBaseUrl(
+          LlmProviderId.nousPortal,
+          explicitBaseUrl: _explicitNousPortalBaseUrl,
+          envLoader: _envLoader,
+          processEnvironment: _processEnvironment,
+        ) ??
+        ProviderEndpointRegistry.defaultNousPortalBaseUrl;
+    return ProviderEndpointRegistry.normalizeModelsCatalogUri(
+      LlmProviderId.nousPortal,
+      raw,
+    );
   }
 
   Uri _resolveGeminiModelsUri() {
-    var raw = _nonEmpty(_explicitGeminiBaseUrl) ??
-        _resolveEnv('GEMINI_BASE_URL') ??
-        GeminiDriver.defaultBaseUrl;
-    if (raw.isEmpty) {
-      raw = GeminiDriver.defaultBaseUrl;
-    }
-    final uri = Uri.parse(raw);
-    var path = uri.path;
-    while (path.endsWith('/')) {
-      path = path.substring(0, path.length - 1);
-    }
-    if (path.endsWith('/models')) {
-      return uri.replace(path: path);
-    }
-    if (path.endsWith('/v1beta')) {
-      return uri.replace(path: '$path/models');
-    }
-    return uri.replace(path: '$path/v1beta/models');
-  }
-
-  static Uri _normalizeModelsUri(
-    String raw, {
-    required String defaultApiPrefix,
-  }) {
-    final uri = Uri.parse(raw);
-    var path = uri.path;
-    while (path.endsWith('/')) {
-      path = path.substring(0, path.length - 1);
-    }
-    if (path.endsWith('/chat/completions')) {
-      path = path.substring(0, path.length - '/chat/completions'.length);
-    }
-    if (path.endsWith('/models')) {
-      return uri.replace(path: path);
-    }
-    if (path.endsWith('/api/v1') || path.endsWith('/v1')) {
-      return uri.replace(path: '$path/models');
-    }
-    return uri.replace(path: '$path$defaultApiPrefix/models');
-  }
-
-  String? _resolveOllamaCloudApiKey() {
-    final key =
-        _resolveEnv('OLLAMA_API_KEY') ?? _resolveEnv('OLLAMA_CLOUD_API_KEY');
-    if (key != null) {
-      _redactor.registerSecret(key);
-    }
-    return key;
+    final raw = ProviderEndpointRegistry.resolveRawBaseUrl(
+          LlmProviderId.gemini,
+          explicitBaseUrl: _explicitGeminiBaseUrl,
+          envLoader: _envLoader,
+          processEnvironment: _processEnvironment,
+        ) ??
+        ProviderEndpointRegistry.defaultGeminiBaseUrl;
+    return ProviderEndpointRegistry.normalizeGeminiModelsUri(raw);
   }
 
   int _resolveLocalUnloadedCap() {
-    final raw = _resolveEnv('OLLAMA_CONTEXT_LENGTH');
+    final raw = ProviderEndpointRegistry.resolveEnv(
+      'OLLAMA_CONTEXT_LENGTH',
+      envLoader: _envLoader,
+      processEnvironment: _processEnvironment,
+    );
     if (raw != null) {
       final parsed = int.tryParse(raw.trim());
       if (parsed != null && parsed > 0) {
@@ -852,35 +805,6 @@ class ContextWindowResolver implements ContextWindowSource {
       }
     }
     return config.defaultLocalUnloadedCap;
-  }
-
-  String? _resolveEnv(String key) {
-    final fromLoader = _envLoader?.get(key);
-    if (fromLoader != null && fromLoader.trim().isNotEmpty) {
-      return fromLoader.trim();
-    }
-    final envMap = _processEnvironment ?? Platform.environment;
-    final fromProc = envMap[key];
-    if (fromProc != null && fromProc.trim().isNotEmpty) {
-      return fromProc.trim();
-    }
-    return null;
-  }
-
-  static Uri _appendPath(Uri root, String suffix) {
-    var base = root.path;
-    while (base.endsWith('/')) {
-      base = base.substring(0, base.length - 1);
-    }
-    return root.replace(path: '$base$suffix');
-  }
-
-  static String? _nonEmpty(String? raw) {
-    if (raw == null) {
-      return null;
-    }
-    final trimmed = raw.trim();
-    return trimmed.isEmpty ? null : trimmed;
   }
 
   static bool _ollamaModelNamesMatch(String psEntryName, String requestedName) {

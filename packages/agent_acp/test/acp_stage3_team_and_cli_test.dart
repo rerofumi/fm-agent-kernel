@@ -2,14 +2,14 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:agent_acp/agent_acp.dart';
-import 'package:agent_acp/src/kanban/kanban_cli_runner.dart';
-import 'package:agent_acp/src/wire/wire_command_splitter.dart';
-import 'package:agent_acp/src/wire/wire_redactor.dart';
 import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:agent_runtime/agent_runtime.dart';
+import 'package:agent_wire/agent_wire.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
+
+import 'support/acp_test_support.dart';
 
 void main() {
   group('WP-7 Stage 3 ACP Team, Stacked, Signal, MCP, Swap & CLI Integration',
@@ -38,22 +38,9 @@ void main() {
       expect(runJjSync(<String>['new', '-m', 'wip']).exitCode, 0);
     });
 
-    tearDown(() {
-      if (repoDir.existsSync()) {
-        repoDir.deleteSync(recursive: true);
-      }
-    });
+    tearDown(() => safeDeleteDir(repoDir));
 
-    _StreamPair createStreamPair() {
-      final c2s = StreamController<List<int>>();
-      final s2c = StreamController<List<int>>();
-      return _StreamPair(
-        clientIn: s2c.stream,
-        clientOut: c2s.sink,
-        serverIn: c2s.stream,
-        serverOut: s2c.sink,
-      );
-    }
+    InMemoryAcpStreamPair createStreamPair() => InMemoryAcpStreamPair();
 
     test(
         'session/new rejects unsupported mcpServers transport, duplicate names, and too-small maxContextTokens with -32602',
@@ -729,18 +716,12 @@ void main() {
       expect(shortSpec.args, equals(<String>['--flag', 'hello world']));
     });
 
-    test('AcpCliRunner and KanbanCliRunner default --max-steps to 64, forward --max-syscalls, and validate invalid values', () async {
+    test('AcpCliRunner defaults --max-steps to 64, forwards --max-syscalls, and validates invalid values', () async {
       final cliParsed = AcpCliRunner.buildArgParser().parse(const <String>[]);
       expect(cliParsed.option('max-steps'), equals('64'));
       expect(cliParsed.option('max-syscalls'), isNull);
 
-      final kanbanParsed =
-          KanbanCliRunner.buildArgParser().parse(const <String>[]);
-      expect(kanbanParsed.option('max-steps'), equals('64'));
-      expect(kanbanParsed.option('max-syscalls'), isNull);
-
-      final tempDir = Directory.systemTemp.createTempSync('acp_cli_opts_');
-      addTearDown(() => tempDir.deleteSync(recursive: true));
+      final tempDir = createTempTestDir('acp_cli_opts_');
       Directory('${tempDir.path}/.jj').createSync();
       final fakeDaemon = File('${tempDir.path}/fake_daemon.exe')
         ..writeAsBytesSync(const <int>[0]);
@@ -753,17 +734,6 @@ void main() {
       expect(cliLaunch, isNotNull);
       expect(
         cliLaunch!.arguments,
-        containsAllInOrder(<String>['--max-steps', '64', '--max-syscalls', '300']),
-      );
-
-      final kanbanLaunch = KanbanCliRunner.resolveDaemonLaunch(
-        explicitDaemonPath: fakeDaemon.path,
-        maxSteps: 64,
-        maxSyscalls: 300,
-      );
-      expect(kanbanLaunch, isNotNull);
-      expect(
-        kanbanLaunch!.arguments,
         containsAllInOrder(<String>['--max-steps', '64', '--max-syscalls', '300']),
       );
 
@@ -793,18 +763,6 @@ void main() {
         equals(64),
       );
       expect(cliErr2.toString(), contains('Invalid --max-syscalls: abc'));
-
-      final kanbanErr = StringBuffer();
-      final kanbanRunner = KanbanCliRunner(
-        out: StringBuffer(),
-        err: kanbanErr,
-      );
-      expect(
-        await kanbanRunner
-            .run(<String>['--cwd', tempDir.path, '--max-syscalls', '-5']),
-        equals(64),
-      );
-      expect(kanbanErr.toString(), contains('Invalid --max-syscalls: -5'));
     });
 
     test('AcpCliRunner.writeTurnEndedSummary prints structured error details when present and preserves fallback', () {
@@ -858,12 +816,7 @@ void main() {
     test(
         'AcpCliRunner.resolveDaemonLaunch shares [D-915] VM-vs-AOT priority, upward search, fail-closed, and option forwarding [D-1211]',
         () {
-      final tempRoot = Directory.systemTemp.createTempSync('acp_cli_resolve_');
-      addTearDown(() {
-        if (tempRoot.existsSync()) {
-          tempRoot.deleteSync(recursive: true);
-        }
-      });
+      final tempRoot = createTempTestDir('acp_cli_resolve_');
 
       final fakeWs = Directory(p.join(tempRoot.path, 'ws'))..createSync();
       final nestedDir = Directory(p.join(fakeWs.path, 'sub', 'deep'))
@@ -931,24 +884,7 @@ void main() {
   });
 }
 
-class _StreamPair {
-  _StreamPair({
-    required this.clientIn,
-    required this.clientOut,
-    required this.serverIn,
-    required this.serverOut,
-  });
 
-  final Stream<List<int>> clientIn;
-  final StreamSink<List<int>> clientOut;
-  final Stream<List<int>> serverIn;
-  final StreamSink<List<int>> serverOut;
-
-  Future<void> close() async {
-    await clientOut.close();
-    await serverOut.close();
-  }
-}
 
 class _ScriptedLlmDriver implements LlmDriver {
   _ScriptedLlmDriver({

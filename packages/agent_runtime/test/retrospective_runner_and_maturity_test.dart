@@ -8,18 +8,9 @@ import 'package:agent_runtime/agent_runtime.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
-void _initJjRepo(String dirPath) {
-  Directory(dirPath).createSync(recursive: true);
-  final res = Process.runSync(
-    'jj',
-    const <String>['git', 'init', '--colocate'],
-    workingDirectory: dirPath,
-    environment: JjDriver.buildNonInteractiveEnvironment(),
-  );
-  if (res.exitCode != 0) {
-    throw StateError('jj git init failed in $dirPath: ${res.stderr}');
-  }
-}
+import 'support/runtime_test_support.dart';
+
+void _initJjRepo(String dirPath) => initJjRepoAt(dirPath);
 
 void _jjCommit(String dirPath, String message) {
   final desc = Process.runSync(
@@ -129,11 +120,7 @@ void main() {
         tempRoot = Directory.systemTemp.createTempSync('fm_wp5_retro_');
       });
 
-      tearDown(() {
-        if (tempRoot.existsSync()) {
-          tempRoot.deleteSync(recursive: true);
-        }
-      });
+      tearDown(() => safeDeleteDir(tempRoot));
 
       test(
         'RetrospectiveRunner isolates ws-retro-<jobId>, enforces Retrospective ACL, creates skill via sys_skill_create, '
@@ -744,6 +731,270 @@ void main() {
           );
 
           await scheduler.dispose();
+        },
+      );
+
+      test(
+        '[D-1301][D-1305] Drift #4 resolved: RetrospectiveRunner shares LlmRuntimeFactory '
+        '(models.json openai-compat baseUrl, Ollama keepAlive, and shared OllamaMetadataClient)',
+        () async {
+          final botHome = p.join(tempRoot.path, 'bot_drift4_retro');
+          _initJjRepo(botHome);
+          File(p.join(botHome, 'SOUL.md')).writeAsStringSync('# Retro Soul\n');
+          File(p.join(botHome, 'AGENTS.md')).writeAsStringSync('# Retro Role\n');
+          _jjCommit(botHome, '[genesis:default] init retro drift4');
+
+          // Spin up a local loopback server acting as BOTH openai-compat and local-ollama.
+          final compatPaths = <String>[];
+          final ollamaKeepAlives = <Object?>[];
+          final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+          addTearDown(() => server.close(force: true));
+
+          server.listen((req) async {
+            final body = await utf8.decoder.bind(req).join();
+            final path = req.uri.path;
+            if (path == '/v1/chat/completions') {
+              compatPaths.add(path);
+              req.response
+                ..statusCode = 200
+                ..headers.contentType = ContentType.json
+                ..write(
+                  jsonEncode(<String, dynamic>{
+                    'id': 'chatcmpl-retro-1',
+                    'object': 'chat.completion',
+                    'choices': <Map<String, dynamic>>[
+                      <String, dynamic>{
+                        'index': 0,
+                        'finish_reason': 'tool_calls',
+                        'message': <String, dynamic>{
+                          'role': 'assistant',
+                          'content': null,
+                          'tool_calls': <Map<String, dynamic>>[
+                            <String, dynamic>{
+                              'id': 'call_noop_1',
+                              'type': 'function',
+                              'function': <String, dynamic>{
+                                'name': 'sys_skill_noop',
+                                'arguments': jsonEncode(<String, dynamic>{
+                                  'reason': 'models.json baseUrl verified',
+                                }),
+                              },
+                            },
+                          ],
+                        },
+                      },
+                    ],
+                    'usage': <String, dynamic>{
+                      'prompt_tokens': 16,
+                      'completion_tokens': 8,
+                    },
+                  }),
+                );
+              await req.response.close();
+              return;
+            }
+            if (path == '/api/ps') {
+              req.response
+                ..statusCode = 200
+                ..headers.contentType = ContentType.json
+                ..write(jsonEncode(<String, dynamic>{'models': <dynamic>[]}));
+              await req.response.close();
+              return;
+            }
+            if (path == '/api/show') {
+              req.response
+                ..statusCode = 200
+                ..headers.contentType = ContentType.json
+                ..write(
+                  jsonEncode(<String, dynamic>{
+                    'model_info': <String, dynamic>{
+                      'general.architecture': 'gemma',
+                      'gemma.context_length': 32768,
+                    },
+                  }),
+                );
+              await req.response.close();
+              return;
+            }
+            if (path == '/api/chat') {
+              final decoded = jsonDecode(body) as Map<String, dynamic>;
+              ollamaKeepAlives.add(decoded['keep_alive']);
+              final messages = (decoded['messages'] as List<dynamic>? ?? const []);
+              final hasToolMsg = messages.any(
+                (m) => m is Map && m['role'] == 'tool',
+              );
+              req.response
+                ..statusCode = 200
+                ..headers.contentType = ContentType.json
+                ..writeln(
+                  jsonEncode(<String, dynamic>{
+                    'model': decoded['model'],
+                    'message': hasToolMsg
+                        ? <String, dynamic>{
+                            'role': 'assistant',
+                            'content': 'Done.',
+                          }
+                        : <String, dynamic>{
+                            'role': 'assistant',
+                            'content': '',
+                            'tool_calls': <Map<String, dynamic>>[
+                              <String, dynamic>{
+                                'function': <String, dynamic>{
+                                  'name': 'sys_skill_noop',
+                                  'arguments': <String, dynamic>{
+                                    'reason': 'ollama keepAlive verified',
+                                  },
+                                },
+                              },
+                            ],
+                          },
+                    'done': true,
+                    'done_reason': 'stop',
+                    'prompt_eval_count': 12,
+                    'eval_count': 6,
+                  }),
+                );
+              await req.response.close();
+              return;
+            }
+            req.response.statusCode = 404;
+            await req.response.close();
+          });
+
+          final compatBaseUrl = 'http://127.0.0.1:${server.port}/v1';
+          final ollamaBaseUrl = 'http://127.0.0.1:${server.port}';
+          final agentOsDir = Directory(p.join(botHome, '.agent_os'))
+            ..createSync(recursive: true);
+          File(p.join(agentOsDir.path, 'models.json')).writeAsStringSync('''
+{
+  "providers": {
+    "openai-compat": {
+      "enable": true,
+      "baseUrl": "$compatBaseUrl"
+    }
+  }
+}
+''');
+
+          final emptyEnv = LlmEnvLoader(
+            sessionCwd: botHome,
+            agentHomeDir: botHome,
+            currentDirectoryPath: botHome,
+            processEnvironment: const <String, String>{},
+          );
+
+          final runner = RetrospectiveRunner(
+            repoLockRegistry: JjRepositoryLockRegistry(),
+            providerQueue: ProviderExecutionQueue(),
+            envLoader: emptyEnv,
+            startupModel: 'openai-compat/retro-model',
+            localOllamaBaseUrl: ollamaBaseUrl,
+            keepAlive: '25m',
+          );
+
+          // 1. Inspect LlmRuntimeBundle built by RetrospectiveRunner.
+          final bundle = runner.buildLlmRuntimeBundle(agentHomeDir: botHome);
+          addTearDown(bundle.dispose);
+
+          final compatDriver =
+              bundle.router.driverFor(LlmProviderId.openaiCompat)
+                  as LocalOpenAiCompatDriver;
+          final localOllamaDriver =
+              bundle.router.driverFor(LlmProviderId.localOllama)
+                  as OllamaDriver;
+          final cloudOllamaDriver =
+              bundle.router.driverFor(LlmProviderId.ollamaCloud)
+                  as OllamaDriver;
+          final windowResolver =
+              bundle.contextWindowResolver as ContextWindowResolver;
+
+          expect(
+            compatDriver.resolveEndpoint().toString(),
+            equals('$compatBaseUrl/chat/completions'),
+          );
+          expect(localOllamaDriver.keepAlive, equals('25m'));
+          expect(cloudOllamaDriver.keepAlive, equals('25m'));
+          expect(
+            identical(
+              bundle.ollamaMetadataClient,
+              localOllamaDriver.metadataClient,
+            ),
+            isTrue,
+          );
+          expect(
+            identical(
+              bundle.ollamaMetadataClient,
+              cloudOllamaDriver.metadataClient,
+            ),
+            isTrue,
+          );
+          expect(
+            identical(
+              bundle.ollamaMetadataClient,
+              windowResolver.ollamaMetadataClient,
+            ),
+            isTrue,
+          );
+
+          // 2. End-to-end RetrospectiveRunner.runJob targeting openai-compat via models.json baseUrl!
+          final nowIso = DateTime.utc(2026, 12, 2).toIso8601String();
+          final jobCompat = BackgroundJobRecord(
+            jobId: 'job_drift4_compat',
+            kind: BackgroundJobKind.retrospective,
+            agentHomeDir: botHome,
+            personaId: 'default',
+            originSessionId: 'sess_drift4',
+            triggerReason: 'manual_reflect',
+            status: BackgroundJobStatus.running,
+            createdAtUtc: nowIso,
+            updatedAtUtc: nowIso,
+            trajectory: DistilledTrajectory(
+              initialUserPrompt: 'Verify models.json openai-compat baseUrl',
+              finalResponseSummary: 'Completed task.',
+              outcome: 'succeeded',
+            ).toJson(),
+          );
+          final compatRes = await runner.runJob(jobCompat);
+          expect(
+            compatRes.status,
+            equals(BackgroundJobStatus.noop),
+            reason: 'error=${compatRes.errorMessage}',
+          );
+          expect(compatPaths, isNotEmpty);
+
+          // 3. End-to-end RetrospectiveRunner.runJob targeting local-ollama verifies keep_alive!
+          final ollamaRunner = RetrospectiveRunner(
+            repoLockRegistry: JjRepositoryLockRegistry(),
+            providerQueue: ProviderExecutionQueue(),
+            envLoader: emptyEnv,
+            startupModel: 'local-ollama/retro-model',
+            localOllamaBaseUrl: ollamaBaseUrl,
+            keepAlive: '25m',
+          );
+          final jobOllama = BackgroundJobRecord(
+            jobId: 'job_drift4_ollama',
+            kind: BackgroundJobKind.retrospective,
+            agentHomeDir: botHome,
+            personaId: 'default',
+            originSessionId: 'sess_drift4',
+            triggerReason: 'manual_reflect',
+            status: BackgroundJobStatus.running,
+            createdAtUtc: nowIso,
+            updatedAtUtc: nowIso,
+            trajectory: DistilledTrajectory(
+              initialUserPrompt: 'Verify Ollama keep_alive propagation',
+              finalResponseSummary: 'Completed task.',
+              outcome: 'succeeded',
+            ).toJson(),
+          );
+          final ollamaRes = await ollamaRunner.runJob(jobOllama);
+          expect(
+            ollamaRes.status,
+            equals(BackgroundJobStatus.noop),
+            reason: 'error=${ollamaRes.errorMessage}',
+          );
+          expect(ollamaKeepAlives, isNotEmpty);
+          expect(ollamaKeepAlives, everyElement(equals('25m')));
         },
       );
     },

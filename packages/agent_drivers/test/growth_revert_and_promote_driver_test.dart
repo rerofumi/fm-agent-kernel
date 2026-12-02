@@ -6,20 +6,9 @@ import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
-Directory _createTempDir(String prefix) {
-  final dir = Directory.systemTemp.createTempSync(prefix);
-  addTearDown(() async {
-    for (var i = 0; i < 8 && dir.existsSync(); i++) {
-      try {
-        dir.deleteSync(recursive: true);
-        break;
-      } on FileSystemException {
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-      }
-    }
-  });
-  return dir;
-}
+import 'support/driver_test_support.dart';
+
+Directory _createTempDir(String prefix) => createTempTestDir(prefix);
 
 ProcessResult _runJj(String repoDir, List<String> args) {
   final res = Process.runSync(

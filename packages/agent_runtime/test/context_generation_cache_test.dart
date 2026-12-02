@@ -2,29 +2,18 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:agent_runtime/agent_runtime.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/runtime_test_support.dart';
+
 LlmDoneEvent _done({
   String content = '',
   List<LlmToolCallSpec> toolCalls = const <LlmToolCallSpec>[],
-}) {
-  return LlmDoneEvent(
-    LlmChatResponse(
-      content: content,
-      toolCalls: toolCalls,
-      usage: const LlmUsageTelemetry(
-        promptTokens: 10,
-        completionTokens: 5,
-        durationMs: 1,
-      ),
-      finishReason: toolCalls.isEmpty ? 'stop' : 'tool_calls',
-    ),
-  );
-}
+}) =>
+    makeLlmDoneEvent(content: content, toolCalls: toolCalls);
 
 class _ScriptedLlmDriver implements LlmDriver {
   _ScriptedLlmDriver(this._handlers);
@@ -50,18 +39,7 @@ class _ScriptedLlmDriver implements LlmDriver {
   }
 }
 
-void _initJjRepo(String dirPath) {
-  Directory(dirPath).createSync(recursive: true);
-  final res = Process.runSync(
-    'jj',
-    const <String>['git', 'init', '--colocate'],
-    workingDirectory: dirPath,
-    environment: JjDriver.buildNonInteractiveEnvironment(),
-  );
-  if (res.exitCode != 0) {
-    throw StateError('jj git init failed in $dirPath: ${res.stderr}');
-  }
-}
+void _initJjRepo(String dirPath) => initJjRepoAt(dirPath);
 
 void main() {
   group('Mode A backward compatibility & 6-slot ContextAssembler ([D-805], [D-818])',
@@ -72,11 +50,7 @@ void main() {
       tempRoot = Directory.systemTemp.createTempSync('fm_wp4_ctx_gen_');
     });
 
-    tearDown(() {
-      if (tempRoot.existsSync()) {
-        tempRoot.deleteSync(recursive: true);
-      }
-    });
+    tearDown(() => safeDeleteDir(tempRoot));
 
     test(
       'Mode A without AGENTS.md or skills matches AgentPrompts.buildLeadInstruction byte-for-byte and preserves tool set',

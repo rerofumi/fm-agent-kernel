@@ -1,4 +1,4 @@
-import 'jj_driver.dart';
+import '../common/async_mutex.dart';
 import 'jj_repository_identity.dart';
 
 /// Daemon-wide registry mapping canonical `.jj/repo` store keys to shared FIFO [AsyncMutex] instances ([D-813]).

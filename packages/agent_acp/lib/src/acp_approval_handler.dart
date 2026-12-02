@@ -132,10 +132,10 @@ class AcpApprovalHandler implements ApprovalHandler {
     };
 
     try {
-      final rawResult = await _peer.sendRequest(
+      final rawResult = await _peer.sendRequestWithToken(
         'session/request_permission',
         params,
-        cancelToken,
+        cancelToken: cancelToken,
       );
       if (cancelToken?.isCancelled ?? false) {
         _emitPermissionCancelled(

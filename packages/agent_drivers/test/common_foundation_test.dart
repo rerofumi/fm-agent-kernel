@@ -11,6 +11,8 @@ import 'package:agent_drivers/src/common/yaml_frontmatter_parser.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
+
+import 'support/driver_test_support.dart';
 import 'package:yaml/yaml.dart';
 
 void main() {
@@ -20,11 +22,7 @@ void main() {
     tempDir = await Directory.systemTemp.createTemp('fm_common_foundation_');
   });
 
-  tearDown(() async {
-    if (tempDir.existsSync()) {
-      await tempDir.delete(recursive: true);
-    }
-  });
+  tearDown(() => safeDeleteDir(tempDir));
 
   group('AtomicFileWriter ([D-1206])', () {
     test('retries transient FileSystemException on rename and succeeds cleanly', () async {

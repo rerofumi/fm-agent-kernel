@@ -1,3 +1,4 @@
+import 'package:agent_domain/agent_domain.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 
 /// Syscall name for requesting human/caller input and suspending the turn ([D-817]).
@@ -39,32 +40,44 @@ List<SyscallDefinition> buildStructuredStopSyscallDefinitions({
           'targetActor': v['targetActor'],
         };
       },
-      handler: (exec) async {
-        final question = (exec.args['question'] as String).trim();
-        final contextSummary = (exec.args['contextSummary'] as String).trim();
-        final rawOptions = exec.args['options'] as List<dynamic>?;
-        final options = rawOptions == null
-            ? const <String>[]
-            : rawOptions
-                .cast<String>()
-                .map((e) => e.trim())
-                .toList(growable: false);
-        final rawTarget = (exec.args['targetActor'] as String?)?.trim();
-        final targetActor =
-            (rawTarget == null || rawTarget.isEmpty) ? 'user' : rawTarget;
-        final requestId = 'req_${exec.syscallSeq.toString().padLeft(4, '0')}';
-        final requestedAtUtc = effectiveClock().toUtc().toIso8601String();
+      handler: (exec) => SyscallArgsReader.runHandler<Map<String, dynamic>>(
+        exec.args,
+        (reader) async {
+          final question = reader.requireString(
+            'question',
+            reason: 'EMPTY_INPUT_QUESTION',
+          );
+          final contextSummary = reader.requireString(
+            'contextSummary',
+            reason: 'EMPTY_CONTEXT_SUMMARY',
+          );
+          final options = reader.optionalStringList(
+                'options',
+                trimItems: true,
+                allowEmptyItems: false,
+                reason: 'INVALID_INPUT_OPTIONS',
+              ) ??
+              const <String>[];
+          final targetActor = reader.optionalString(
+                'targetActor',
+                trim: true,
+                emptyAsNull: true,
+              ) ??
+              'user';
+          final requestId = 'req_${exec.syscallSeq.toString().padLeft(4, '0')}';
+          final requestedAtUtc = effectiveClock().toUtc().toIso8601String();
 
-        return SyscallResult<Map<String, dynamic>>.success(<String, dynamic>{
-          'status': 'suspended_for_input',
-          'requestId': requestId,
-          'question': question,
-          'options': options,
-          'contextSummary': contextSummary,
-          'targetActor': targetActor,
-          'requestedAtUtc': requestedAtUtc,
-        });
-      },
+          return SyscallResult<Map<String, dynamic>>.success(<String, dynamic>{
+            'status': 'suspended_for_input',
+            'requestId': requestId,
+            'question': question,
+            'options': options,
+            'contextSummary': contextSummary,
+            'targetActor': targetActor,
+            'requestedAtUtc': requestedAtUtc,
+          });
+        },
+      ),
     ),
     SyscallDefinition(
       name: sysReportBlockedName,
@@ -84,25 +97,35 @@ List<SyscallDefinition> buildStructuredStopSyscallDefinitions({
           'blockerType': v['blockerType'],
         };
       },
-      handler: (exec) async {
-        final reason = (exec.args['reason'] as String).trim();
-        final blockerType = (exec.args['blockerType'] as String).trim();
-        final rawDetails = exec.args['details'] as String?;
-        final details = (rawDetails == null || rawDetails.trim().isEmpty)
-            ? null
-            : rawDetails.trim();
-        final reportId = 'blk_${exec.syscallSeq.toString().padLeft(4, '0')}';
-        final reportedAtUtc = effectiveClock().toUtc().toIso8601String();
+      handler: (exec) => SyscallArgsReader.runHandler<Map<String, dynamic>>(
+        exec.args,
+        (reader) async {
+          final reason = reader.requireString(
+            'reason',
+            reason: 'EMPTY_BLOCK_REASON',
+          );
+          final blockerType = reader.requireString(
+            'blockerType',
+            reason: 'INVALID_BLOCKER_TYPE',
+          );
+          final details = reader.optionalString(
+            'details',
+            trim: true,
+            emptyAsNull: true,
+          );
+          final reportId = 'blk_${exec.syscallSeq.toString().padLeft(4, '0')}';
+          final reportedAtUtc = effectiveClock().toUtc().toIso8601String();
 
-        return SyscallResult<Map<String, dynamic>>.success(<String, dynamic>{
-          'status': 'suspended_blocked',
-          'reportId': reportId,
-          'reason': reason,
-          'blockerType': blockerType,
-          'details': details,
-          'reportedAtUtc': reportedAtUtc,
-        });
-      },
+          return SyscallResult<Map<String, dynamic>>.success(<String, dynamic>{
+            'status': 'suspended_blocked',
+            'reportId': reportId,
+            'reason': reason,
+            'blockerType': blockerType,
+            'details': details,
+            'reportedAtUtc': reportedAtUtc,
+          });
+        },
+      ),
     ),
   ];
 }
@@ -170,79 +193,72 @@ List<SyscallToolSchema> buildStructuredStopToolSchemas() {
 }
 
 SyscallError? _validateRequestInputArgs(Map<String, dynamic> args) {
-  final question = args['question'];
-  if (question is! String || question.trim().isEmpty) {
-    return const SyscallError(
-      code: SyscallErrorCode.einval,
+  return SyscallArgsReader.validate(args, (reader) {
+    reader.requireString(
+      'question',
       reason: 'EMPTY_INPUT_QUESTION',
       message: 'Argument "question" must be a non-empty string.',
-      recoverable: true,
     );
-  }
-  final contextSummary = args['contextSummary'];
-  if (contextSummary is! String || contextSummary.trim().isEmpty) {
-    return const SyscallError(
-      code: SyscallErrorCode.einval,
+    reader.requireString(
+      'contextSummary',
       reason: 'EMPTY_CONTEXT_SUMMARY',
       message: 'Argument "contextSummary" must be a non-empty string.',
-      recoverable: true,
     );
-  }
-  final options = args['options'];
-  if (options != null) {
-    if (options is! List ||
-        options.length > maxRequestInputOptions ||
-        options.any((e) => e is! String || e.trim().isEmpty)) {
-      return const SyscallError(
-        code: SyscallErrorCode.einval,
-        reason: 'INVALID_INPUT_OPTIONS',
-        message:
-            'Argument "options" must be an array of up to $maxRequestInputOptions non-empty strings.',
-        recoverable: true,
+    final options = reader.optionalStringList(
+      'options',
+      trimItems: true,
+      allowEmptyItems: false,
+      reason: 'INVALID_INPUT_OPTIONS',
+      message:
+          'Argument "options" must be an array of up to $maxRequestInputOptions non-empty strings.',
+    );
+    if (options != null && options.length > maxRequestInputOptions) {
+      throw const SyscallArgValidationException(
+        SyscallError(
+          code: SyscallErrorCode.einval,
+          reason: 'INVALID_INPUT_OPTIONS',
+          message:
+              'Argument "options" must be an array of up to $maxRequestInputOptions non-empty strings.',
+          recoverable: true,
+        ),
       );
     }
-  }
-  final targetActor = args['targetActor'];
-  if (targetActor != null && targetActor is! String) {
-    return const SyscallError(
-      code: SyscallErrorCode.einval,
-      reason: 'INVALID_ARGS',
+    reader.optionalString(
+      'targetActor',
+      trim: false,
       message: 'Argument "targetActor" must be a string when provided.',
-      recoverable: true,
     );
-  }
-  return null;
+  });
 }
 
 SyscallError? _validateReportBlockedArgs(Map<String, dynamic> args) {
-  final reason = args['reason'];
-  if (reason is! String || reason.trim().isEmpty) {
-    return const SyscallError(
-      code: SyscallErrorCode.einval,
+  return SyscallArgsReader.validate(args, (reader) {
+    reader.requireString(
+      'reason',
       reason: 'EMPTY_BLOCK_REASON',
       message: 'Argument "reason" must be a non-empty string.',
-      recoverable: true,
     );
-  }
-  final blockerType = args['blockerType'];
-  if (blockerType is! String ||
-      !BlockReport.validBlockerTypes.contains(blockerType.trim())) {
-    return const SyscallError(
-      code: SyscallErrorCode.einval,
+    final blockerType = reader.requireString(
+      'blockerType',
       reason: 'INVALID_BLOCKER_TYPE',
       message:
           'Argument "blockerType" must be one of: dependency, replan_required, environment.',
-      recoverable: true,
     );
-  }
-  final details = args['details'];
-  if (details != null && details is! String) {
-    return const SyscallError(
-      code: SyscallErrorCode.einval,
-      reason: 'INVALID_ARGS',
+    if (!BlockReport.validBlockerTypes.contains(blockerType)) {
+      throw const SyscallArgValidationException(
+        SyscallError(
+          code: SyscallErrorCode.einval,
+          reason: 'INVALID_BLOCKER_TYPE',
+          message:
+              'Argument "blockerType" must be one of: dependency, replan_required, environment.',
+          recoverable: true,
+        ),
+      );
+    }
+    reader.optionalString(
+      'details',
+      trim: false,
       message: 'Argument "details" must be a string when provided.',
-      recoverable: true,
     );
-  }
-  return null;
+  });
 }

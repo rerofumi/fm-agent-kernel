@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 
+import '../audit/file_audit_log_sink.dart';
 import '../common/async_mutex.dart';
 
 /// JSONL-backed [DirtySwapBackend] persisting evicted Dirty Page Turn Groups

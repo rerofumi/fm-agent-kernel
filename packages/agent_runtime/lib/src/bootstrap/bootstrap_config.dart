@@ -1,0 +1,933 @@
+import 'package:agent_drivers/agent_drivers.dart';
+import 'package:agent_kernel/agent_kernel.dart';
+// ignore: depend_on_referenced_packages
+import 'package:meta/meta.dart';
+
+import '../board/board_coordinator.dart';
+import '../board/persona_board_syscalls.dart';
+import '../stacked_task_manager.dart';
+import '../sub_agent_worker.dart';
+
+/// Immutable workspace, persona root, session identity, and Jujutsu binding settings ([D-1303]).
+class WorkspaceRootsConfig {
+  const WorkspaceRootsConfig({
+    required this.workspaceHostRoot,
+    this.agentHomeDir,
+    this.personaId,
+    this.executionRoots,
+    this.runPhaseOverride,
+    this.sessionId,
+    this.sessionUuid,
+    this.jjWorkspaceName,
+    this.jjWorkspaceRoot,
+    this.initialJjTxContext,
+    this.jjExecutable = 'jj',
+  });
+
+  final String workspaceHostRoot;
+
+  /// Optional Bot Home jj repository root for Mode B / Mode C ([D-802]).
+  final String? agentHomeDir;
+
+  /// Optional persona identifier (`'default'` for Mode B, `<id>` for Mode C; [D-802]).
+  final String? personaId;
+
+  /// Optional pre-resolved [ExecutionRoots] bypassing re-resolution ([D-802]).
+  final ExecutionRoots? executionRoots;
+
+  /// Optional explicit [SessionRunPhase] override (e.g., for testing or RetrospectiveRunner).
+  final SessionRunPhase? runPhaseOverride;
+
+  final String? sessionId;
+  final String? sessionUuid;
+
+  /// Optional isolated Jujutsu workspace name bound to the LeadAgent PCB (e.g. `ws-card-<cardId>`; [D-905]).
+  final String? jjWorkspaceName;
+
+  /// Optional isolated Jujutsu workspace host directory bound to the LeadAgent PCB ([D-905]).
+  final String? jjWorkspaceRoot;
+
+  /// Optional initial [JjTxContext] seed for isolated card/task sessions ([D-905]).
+  final JjTxContext? initialJjTxContext;
+
+  final String jjExecutable;
+
+  WorkspaceRootsConfig copyWith({
+    String? workspaceHostRoot,
+    String? agentHomeDir,
+    String? personaId,
+    ExecutionRoots? executionRoots,
+    SessionRunPhase? runPhaseOverride,
+    String? sessionId,
+    String? sessionUuid,
+    String? jjWorkspaceName,
+    String? jjWorkspaceRoot,
+    JjTxContext? initialJjTxContext,
+    String? jjExecutable,
+  }) {
+    return WorkspaceRootsConfig(
+      workspaceHostRoot: workspaceHostRoot ?? this.workspaceHostRoot,
+      agentHomeDir: agentHomeDir ?? this.agentHomeDir,
+      personaId: personaId ?? this.personaId,
+      executionRoots: executionRoots ?? this.executionRoots,
+      runPhaseOverride: runPhaseOverride ?? this.runPhaseOverride,
+      sessionId: sessionId ?? this.sessionId,
+      sessionUuid: sessionUuid ?? this.sessionUuid,
+      jjWorkspaceName: jjWorkspaceName ?? this.jjWorkspaceName,
+      jjWorkspaceRoot: jjWorkspaceRoot ?? this.jjWorkspaceRoot,
+      initialJjTxContext: initialJjTxContext ?? this.initialJjTxContext,
+      jjExecutable: jjExecutable ?? this.jjExecutable,
+    );
+  }
+}
+
+/// Immutable LLM provider endpoints, model/reasoning defaults, policy, paging, and
+/// context window configuration ([D-1303]).
+class ModelRuntimeConfig {
+  const ModelRuntimeConfig({
+    this.startupModel,
+    this.startupFallbackModel,
+    this.startupReasoningEffort,
+    this.localOllamaBaseUrl,
+    this.ollamaCloudBaseUrl,
+    this.openRouterBaseUrl,
+    this.openAiBaseUrl,
+    this.geminiBaseUrl,
+    this.nousPortalBaseUrl,
+    this.openAiCompatBaseUrl,
+    this.keepAlive = '15m',
+    this.requestTimeout = const Duration(seconds: 120),
+    this.maxContextTokens,
+    this.modelPolicy,
+    this.llmDrivers,
+    this.llmRouter,
+    this.envLoader,
+    this.redactor,
+    this.projector = const CanonicalIrProjector(),
+    this.contextWindowSource,
+    this.contextWindowConfig = const ContextWindowConfig(),
+    this.pagerWatermarkConfig = const PagerWatermarkConfig(),
+    this.pageFreshnessChecker,
+    this.dirtySwapBackend,
+    this.ollamaMetadataClient,
+  });
+
+  /// Explicit CLI `--model` override (Priority 3 in 6-stage [ModelResolver]).
+  final String? startupModel;
+
+  /// Daemon `--default-model` fallback (Priority 5 in 6-stage [ModelResolver], [D-807]).
+  final String? startupFallbackModel;
+
+  /// Explicit CLI `--reasoning-effort` override (Priority 3 in 6-stage [ReasoningEffortResolver], [D-1007]).
+  final String? startupReasoningEffort;
+
+  final String? localOllamaBaseUrl;
+  final String? ollamaCloudBaseUrl;
+  final String? openRouterBaseUrl;
+  final String? openAiBaseUrl;
+  final String? geminiBaseUrl;
+  final String? nousPortalBaseUrl;
+  final String? openAiCompatBaseUrl;
+  final String keepAlive;
+  final Duration requestTimeout;
+  final int? maxContextTokens;
+  final ModelPolicy? modelPolicy;
+  final Map<LlmProviderId, LlmDriver>? llmDrivers;
+  final LlmRouter? llmRouter;
+  final LlmEnvLoader? envLoader;
+  final SecretRedactor? redactor;
+  final CanonicalIrProjector projector;
+  final ContextWindowSource? contextWindowSource;
+  final ContextWindowConfig contextWindowConfig;
+  final PagerWatermarkConfig pagerWatermarkConfig;
+  final PageFreshnessChecker? pageFreshnessChecker;
+  final DirtySwapBackend? dirtySwapBackend;
+  final OllamaMetadataClient? ollamaMetadataClient;
+
+  /// Convenience aliases matching `[D-1303]` naming.
+  String? get ollamaBaseUrl => localOllamaBaseUrl;
+  String get ollamaKeepAlive => keepAlive;
+  ContextWindowSource? get contextWindowResolver => contextWindowSource;
+
+  ModelRuntimeConfig copyWith({
+    String? startupModel,
+    String? startupFallbackModel,
+    String? startupReasoningEffort,
+    String? localOllamaBaseUrl,
+    String? ollamaCloudBaseUrl,
+    String? openRouterBaseUrl,
+    String? openAiBaseUrl,
+    String? geminiBaseUrl,
+    String? nousPortalBaseUrl,
+    String? openAiCompatBaseUrl,
+    String? keepAlive,
+    Duration? requestTimeout,
+    int? maxContextTokens,
+    ModelPolicy? modelPolicy,
+    Map<LlmProviderId, LlmDriver>? llmDrivers,
+    LlmRouter? llmRouter,
+    LlmEnvLoader? envLoader,
+    SecretRedactor? redactor,
+    CanonicalIrProjector? projector,
+    ContextWindowSource? contextWindowSource,
+    ContextWindowConfig? contextWindowConfig,
+    PagerWatermarkConfig? pagerWatermarkConfig,
+    PageFreshnessChecker? pageFreshnessChecker,
+    DirtySwapBackend? dirtySwapBackend,
+    OllamaMetadataClient? ollamaMetadataClient,
+  }) {
+    return ModelRuntimeConfig(
+      startupModel: startupModel ?? this.startupModel,
+      startupFallbackModel: startupFallbackModel ?? this.startupFallbackModel,
+      startupReasoningEffort:
+          startupReasoningEffort ?? this.startupReasoningEffort,
+      localOllamaBaseUrl: localOllamaBaseUrl ?? this.localOllamaBaseUrl,
+      ollamaCloudBaseUrl: ollamaCloudBaseUrl ?? this.ollamaCloudBaseUrl,
+      openRouterBaseUrl: openRouterBaseUrl ?? this.openRouterBaseUrl,
+      openAiBaseUrl: openAiBaseUrl ?? this.openAiBaseUrl,
+      geminiBaseUrl: geminiBaseUrl ?? this.geminiBaseUrl,
+      nousPortalBaseUrl: nousPortalBaseUrl ?? this.nousPortalBaseUrl,
+      openAiCompatBaseUrl: openAiCompatBaseUrl ?? this.openAiCompatBaseUrl,
+      keepAlive: keepAlive ?? this.keepAlive,
+      requestTimeout: requestTimeout ?? this.requestTimeout,
+      maxContextTokens: maxContextTokens ?? this.maxContextTokens,
+      modelPolicy: modelPolicy ?? this.modelPolicy,
+      llmDrivers: llmDrivers ?? this.llmDrivers,
+      llmRouter: llmRouter ?? this.llmRouter,
+      envLoader: envLoader ?? this.envLoader,
+      redactor: redactor ?? this.redactor,
+      projector: projector ?? this.projector,
+      contextWindowSource: contextWindowSource ?? this.contextWindowSource,
+      contextWindowConfig: contextWindowConfig ?? this.contextWindowConfig,
+      pagerWatermarkConfig: pagerWatermarkConfig ?? this.pagerWatermarkConfig,
+      pageFreshnessChecker: pageFreshnessChecker ?? this.pageFreshnessChecker,
+      dirtySwapBackend: dirtySwapBackend ?? this.dirtySwapBackend,
+      ollamaMetadataClient: ollamaMetadataClient ?? this.ollamaMetadataClient,
+    );
+  }
+}
+
+/// Immutable stage, quota, step budget, and idle reload settings ([D-1303]).
+class QuotaAndStepConfig {
+  const QuotaAndStepConfig({
+    this.enableStage2Multiprocess = false,
+    this.enableStage3Team = false,
+    this.quota = ResourceQuota.stage1Default,
+    this.quotaLedger,
+    this.maxStepsPerTurn = 64,
+    this.maxActiveProcesses,
+    this.ioCapConfig = const IoCapConfig(),
+    this.contextReloadIdleThreshold = const Duration(minutes: 15),
+    this.executionPriority = ExecutionPriority.normal,
+    this.consultBudget,
+  });
+
+  final bool enableStage2Multiprocess;
+  final bool enableStage3Team;
+  final ResourceQuota quota;
+  final QuotaLedger? quotaLedger;
+  final int maxStepsPerTurn;
+  final int? maxActiveProcesses;
+  final IoCapConfig ioCapConfig;
+
+  /// Idle duration threshold before pending context updates trigger a Segment 0 generation reload ([D-805]).
+  final Duration contextReloadIdleThreshold;
+
+  /// Initial [ExecutionPriority] assigned to the LeadAgent PCB ([D-816]).
+  final ExecutionPriority executionPriority;
+
+  /// Optional consultation mini-bucket budget override ([D-908] §7.2).
+  final PersonaConsultBudget? consultBudget;
+
+  /// Effective runtime stage (`1`, `2`, or `3`).
+  int get stage {
+    if (enableStage3Team) {
+      return 3;
+    }
+    if (enableStage2Multiprocess || quota.maxChildProcesses > 0) {
+      return 2;
+    }
+    return 1;
+  }
+
+  int get maxSyscallsPerTurn => quota.maxSyscallCountPerTurn;
+  int? get maxTotalTokens => quota.maxTotalTokens;
+  int? get maxWallTimeMs => quota.maxWallTimeMs;
+  int get maxChildProcesses => quota.maxChildProcesses;
+
+  QuotaAndStepConfig copyWith({
+    bool? enableStage2Multiprocess,
+    bool? enableStage3Team,
+    ResourceQuota? quota,
+    QuotaLedger? quotaLedger,
+    int? maxStepsPerTurn,
+    int? maxActiveProcesses,
+    IoCapConfig? ioCapConfig,
+    Duration? contextReloadIdleThreshold,
+    ExecutionPriority? executionPriority,
+    PersonaConsultBudget? consultBudget,
+  }) {
+    return QuotaAndStepConfig(
+      enableStage2Multiprocess:
+          enableStage2Multiprocess ?? this.enableStage2Multiprocess,
+      enableStage3Team: enableStage3Team ?? this.enableStage3Team,
+      quota: quota ?? this.quota,
+      quotaLedger: quotaLedger ?? this.quotaLedger,
+      maxStepsPerTurn: maxStepsPerTurn ?? this.maxStepsPerTurn,
+      maxActiveProcesses: maxActiveProcesses ?? this.maxActiveProcesses,
+      ioCapConfig: ioCapConfig ?? this.ioCapConfig,
+      contextReloadIdleThreshold:
+          contextReloadIdleThreshold ?? this.contextReloadIdleThreshold,
+      executionPriority: executionPriority ?? this.executionPriority,
+      consultBudget: consultBudget ?? this.consultBudget,
+    );
+  }
+}
+
+/// Immutable skills, MCP, execution policy, and syscall extension settings ([D-1303]).
+class McpAndSkillsConfig {
+  const McpAndSkillsConfig({
+    this.skillsDirs = const <String>[],
+    this.skillsDirEnv,
+    this.mcpServers = const <McpServerSpec>[],
+    this.mcpServerManager,
+    this.execPolicy,
+    this.onExecPolicyWarning,
+    this.systemInstruction,
+    this.enableAntiGitHabitGuard = true,
+    this.leadCspace,
+    this.extraSyscalls = const <SyscallDefinition>[],
+    this.extraToolSchemas = const <SyscallToolSchema>[],
+  });
+
+  /// Repeatable `--skills-dir <path>` directories in priority order ([D-203], [D-219], [D-806]).
+  final List<String> skillsDirs;
+
+  /// Optional override for `AGENT_OS_SKILLS_DIR` environment value ([D-203], [D-219], [D-806]).
+  final String? skillsDirEnv;
+
+  final List<McpServerSpec> mcpServers;
+  final McpServerManager? mcpServerManager;
+  final ExecPolicyConfig? execPolicy;
+  final void Function(String message)? onExecPolicyWarning;
+  final String? systemInstruction;
+  final bool enableAntiGitHabitGuard;
+  final CapabilityTable? leadCspace;
+  final List<SyscallDefinition> extraSyscalls;
+  final List<SyscallToolSchema> extraToolSchemas;
+
+  /// Convenience alias matching `[D-1303]` naming.
+  McpServerManager? get mcpManager => mcpServerManager;
+
+  McpAndSkillsConfig copyWith({
+    List<String>? skillsDirs,
+    String? skillsDirEnv,
+    List<McpServerSpec>? mcpServers,
+    McpServerManager? mcpServerManager,
+    ExecPolicyConfig? execPolicy,
+    void Function(String message)? onExecPolicyWarning,
+    String? systemInstruction,
+    bool? enableAntiGitHabitGuard,
+    CapabilityTable? leadCspace,
+    List<SyscallDefinition>? extraSyscalls,
+    List<SyscallToolSchema>? extraToolSchemas,
+  }) {
+    return McpAndSkillsConfig(
+      skillsDirs: skillsDirs ?? this.skillsDirs,
+      skillsDirEnv: skillsDirEnv ?? this.skillsDirEnv,
+      mcpServers: mcpServers ?? this.mcpServers,
+      mcpServerManager: mcpServerManager ?? this.mcpServerManager,
+      execPolicy: execPolicy ?? this.execPolicy,
+      onExecPolicyWarning: onExecPolicyWarning ?? this.onExecPolicyWarning,
+      systemInstruction: systemInstruction ?? this.systemInstruction,
+      enableAntiGitHabitGuard:
+          enableAntiGitHabitGuard ?? this.enableAntiGitHabitGuard,
+      leadCspace: leadCspace ?? this.leadCspace,
+      extraSyscalls: extraSyscalls ?? this.extraSyscalls,
+      extraToolSchemas: extraToolSchemas ?? this.extraToolSchemas,
+    );
+  }
+}
+
+/// Immutable daemon collaborators, hooks, approval handlers, and event observers ([D-1303]).
+class RuntimeCollaboratorsConfig {
+  const RuntimeCollaboratorsConfig({
+    this.repoLockRegistry,
+    this.providerExecutionQueue,
+    this.boardCoordinator,
+    this.stackedTaskManager,
+    this.childWorkerBackend,
+    this.hooks = const <SyscallHook>[],
+    this.llmHooks = const <LlmHook>[],
+    this.txHooks = const <TxHook>[],
+    this.approvalHandler,
+    this.webSearchBackend,
+    @visibleForTesting this.webFetchTransport,
+    this.enableStructuredStopSyscalls = false,
+    this.isConsultSession = false,
+    this.onLlmStreamEvent,
+    this.onProcessLlmStreamEvent,
+    this.onPagingReport,
+    this.onTeamEvent,
+    this.clock,
+  });
+
+  /// Daemon-shared `.jj/repo` lock registry ([D-813]).
+  final JjRepositoryLockRegistry? repoLockRegistry;
+
+  /// Daemon-shared provider priority execution queue ([D-816], `TA-01`).
+  final ProviderExecutionQueue? providerExecutionQueue;
+
+  /// Optional daemon-shared [BoardCoordinator] backing `sys_dispatch_card`, `sys_board_transition`,
+  /// and `card:*` trajectory capture ([D-905], [D-909], [D-911]).
+  final BoardCoordinator? boardCoordinator;
+
+  final StackedTaskManager? stackedTaskManager;
+  final ChildWorkerBackend? childWorkerBackend;
+  final List<SyscallHook> hooks;
+
+  /// Pre/Post LLM hooks invoked in FIFO order around `sys_llm_chat` ([D-203], [D-220]).
+  final List<LlmHook> llmHooks;
+
+  /// Stage 3.5 transaction hooks invoked in FIFO order before `sys_tx_squash` approval ([D-202], [D-220]).
+  final List<TxHook> txHooks;
+
+  final ApprovalHandler? approvalHandler;
+
+  /// Optional custom [WebSearchBackend] (defaults to [OllamaWebSearchBackend], [D-216]).
+  final WebSearchBackend? webSearchBackend;
+
+  /// Test-only [WebFetchTransport] DI hook for Layer B injection tests ([D-205]).
+  final WebFetchTransport? webFetchTransport;
+
+  /// Explicitly enables `sys_request_input` / `sys_report_blocked` even in Mode A ([D-817]).
+  final bool enableStructuredStopSyscalls;
+
+  /// When `true`, constructs a strictly read-only short-lived `sys_ask_persona` consultation session ([D-909]).
+  final bool isConsultSession;
+
+  final LlmStreamObserver? onLlmStreamEvent;
+  final LlmPidStreamObserver? onProcessLlmStreamEvent;
+  final PagingReportObserver? onPagingReport;
+
+  /// Optional callback notified on `sys_ask_persona` / `sys_dispatch_card` team collaboration events ([D-914]).
+  final void Function(TeamEvent event)? onTeamEvent;
+
+  /// Injectable clock for deterministic generation reload & structured stop timestamps (`TA-03`).
+  final DateTime Function()? clock;
+
+  RuntimeCollaboratorsConfig copyWith({
+    JjRepositoryLockRegistry? repoLockRegistry,
+    ProviderExecutionQueue? providerExecutionQueue,
+    BoardCoordinator? boardCoordinator,
+    StackedTaskManager? stackedTaskManager,
+    ChildWorkerBackend? childWorkerBackend,
+    List<SyscallHook>? hooks,
+    List<LlmHook>? llmHooks,
+    List<TxHook>? txHooks,
+    ApprovalHandler? approvalHandler,
+    WebSearchBackend? webSearchBackend,
+    WebFetchTransport? webFetchTransport,
+    bool? enableStructuredStopSyscalls,
+    bool? isConsultSession,
+    LlmStreamObserver? onLlmStreamEvent,
+    LlmPidStreamObserver? onProcessLlmStreamEvent,
+    PagingReportObserver? onPagingReport,
+    void Function(TeamEvent event)? onTeamEvent,
+    bool clearOnTeamEvent = false,
+    DateTime Function()? clock,
+  }) {
+    return RuntimeCollaboratorsConfig(
+      repoLockRegistry: repoLockRegistry ?? this.repoLockRegistry,
+      providerExecutionQueue:
+          providerExecutionQueue ?? this.providerExecutionQueue,
+      boardCoordinator: boardCoordinator ?? this.boardCoordinator,
+      stackedTaskManager: stackedTaskManager ?? this.stackedTaskManager,
+      childWorkerBackend: childWorkerBackend ?? this.childWorkerBackend,
+      hooks: hooks ?? this.hooks,
+      llmHooks: llmHooks ?? this.llmHooks,
+      txHooks: txHooks ?? this.txHooks,
+      approvalHandler: approvalHandler ?? this.approvalHandler,
+      webSearchBackend: webSearchBackend ?? this.webSearchBackend,
+      // ignore: invalid_use_of_visible_for_testing_member
+      webFetchTransport: webFetchTransport ?? this.webFetchTransport,
+      enableStructuredStopSyscalls:
+          enableStructuredStopSyscalls ?? this.enableStructuredStopSyscalls,
+      isConsultSession: isConsultSession ?? this.isConsultSession,
+      onLlmStreamEvent: onLlmStreamEvent ?? this.onLlmStreamEvent,
+      onProcessLlmStreamEvent:
+          onProcessLlmStreamEvent ?? this.onProcessLlmStreamEvent,
+      onPagingReport: onPagingReport ?? this.onPagingReport,
+      onTeamEvent: clearOnTeamEvent ? null : (onTeamEvent ?? this.onTeamEvent),
+      clock: clock ?? this.clock,
+    );
+  }
+}
+
+/// Configuration options for [KernelBootstrap.create] structured into 5 concern-oriented
+/// immutable value objects while preserving 100% flat constructor/getter compatibility
+/// and providing an exhaustive single [copyWith] ([D-001], [D-022], [D-802]..[D-818], [D-1303]).
+class KernelBootstrapConfig {
+  KernelBootstrapConfig({
+    required String workspaceHostRoot,
+    String? agentHomeDir,
+    String? personaId,
+    ExecutionRoots? executionRoots,
+    SessionRunPhase? runPhaseOverride,
+    String? sessionId,
+    String? sessionUuid,
+    String? startupModel,
+    String? startupFallbackModel,
+    String? startupReasoningEffort,
+    String? systemInstruction,
+    ApprovalHandler? approvalHandler,
+    List<SyscallHook> hooks = const <SyscallHook>[],
+    bool enableAntiGitHabitGuard = true,
+    Map<LlmProviderId, LlmDriver>? llmDrivers,
+    LlmRouter? llmRouter,
+    LlmEnvLoader? envLoader,
+    SecretRedactor? redactor,
+    String? localOllamaBaseUrl,
+    String? ollamaCloudBaseUrl,
+    String? openRouterBaseUrl,
+    String? openAiBaseUrl,
+    String? geminiBaseUrl,
+    String? nousPortalBaseUrl,
+    String? openAiCompatBaseUrl,
+    ModelPolicy? modelPolicy,
+    ExecPolicyConfig? execPolicy,
+    void Function(String message)? onExecPolicyWarning,
+    String keepAlive = '15m',
+    Duration requestTimeout = const Duration(seconds: 120),
+    IoCapConfig ioCapConfig = const IoCapConfig(),
+    ResourceQuota quota = ResourceQuota.stage1Default,
+    int maxStepsPerTurn = 64,
+    String jjExecutable = 'jj',
+    CanonicalIrProjector projector = const CanonicalIrProjector(),
+    List<SyscallDefinition> extraSyscalls = const <SyscallDefinition>[],
+    List<SyscallToolSchema> extraToolSchemas = const <SyscallToolSchema>[],
+    LlmStreamObserver? onLlmStreamEvent,
+    LlmPidStreamObserver? onProcessLlmStreamEvent,
+    ContextWindowSource? contextWindowSource,
+    ContextWindowConfig contextWindowConfig = const ContextWindowConfig(),
+    PagerWatermarkConfig pagerWatermarkConfig = const PagerWatermarkConfig(),
+    PageFreshnessChecker? pageFreshnessChecker,
+    PagingReportObserver? onPagingReport,
+    bool enableStage2Multiprocess = false,
+    bool enableStage3Team = false,
+    int? maxContextTokens,
+    DirtySwapBackend? dirtySwapBackend,
+    OllamaMetadataClient? ollamaMetadataClient,
+    List<McpServerSpec> mcpServers = const <McpServerSpec>[],
+    McpServerManager? mcpServerManager,
+    StackedTaskManager? stackedTaskManager,
+    ChildWorkerBackend? childWorkerBackend,
+    QuotaLedger? quotaLedger,
+    CapabilityTable? leadCspace,
+    int? maxActiveProcesses,
+    List<String> skillsDirs = const <String>[],
+    String? skillsDirEnv,
+    List<LlmHook> llmHooks = const <LlmHook>[],
+    List<TxHook> txHooks = const <TxHook>[],
+    WebSearchBackend? webSearchBackend,
+    JjRepositoryLockRegistry? repoLockRegistry,
+    ProviderExecutionQueue? providerExecutionQueue,
+    DateTime Function()? clock,
+    Duration contextReloadIdleThreshold = const Duration(minutes: 15),
+    bool enableStructuredStopSyscalls = false,
+    ExecutionPriority executionPriority = ExecutionPriority.normal,
+    BoardCoordinator? boardCoordinator,
+    bool isConsultSession = false,
+    PersonaConsultBudget? consultBudget,
+    void Function(TeamEvent event)? onTeamEvent,
+    String? jjWorkspaceName,
+    String? jjWorkspaceRoot,
+    JjTxContext? initialJjTxContext,
+    @visibleForTesting WebFetchTransport? webFetchTransport,
+  })  : workspaceRoots = WorkspaceRootsConfig(
+          workspaceHostRoot: workspaceHostRoot,
+          agentHomeDir: agentHomeDir,
+          personaId: personaId,
+          executionRoots: executionRoots,
+          runPhaseOverride: runPhaseOverride,
+          sessionId: sessionId,
+          sessionUuid: sessionUuid,
+          jjWorkspaceName: jjWorkspaceName,
+          jjWorkspaceRoot: jjWorkspaceRoot,
+          initialJjTxContext: initialJjTxContext,
+          jjExecutable: jjExecutable,
+        ),
+        modelRuntime = ModelRuntimeConfig(
+          startupModel: startupModel,
+          startupFallbackModel: startupFallbackModel,
+          startupReasoningEffort: startupReasoningEffort,
+          localOllamaBaseUrl: localOllamaBaseUrl,
+          ollamaCloudBaseUrl: ollamaCloudBaseUrl,
+          openRouterBaseUrl: openRouterBaseUrl,
+          openAiBaseUrl: openAiBaseUrl,
+          geminiBaseUrl: geminiBaseUrl,
+          nousPortalBaseUrl: nousPortalBaseUrl,
+          openAiCompatBaseUrl: openAiCompatBaseUrl,
+          keepAlive: keepAlive,
+          requestTimeout: requestTimeout,
+          maxContextTokens: maxContextTokens,
+          modelPolicy: modelPolicy,
+          llmDrivers: llmDrivers,
+          llmRouter: llmRouter,
+          envLoader: envLoader,
+          redactor: redactor,
+          projector: projector,
+          contextWindowSource: contextWindowSource,
+          contextWindowConfig: contextWindowConfig,
+          pagerWatermarkConfig: pagerWatermarkConfig,
+          pageFreshnessChecker: pageFreshnessChecker,
+          dirtySwapBackend: dirtySwapBackend,
+          ollamaMetadataClient: ollamaMetadataClient,
+        ),
+        quotaAndSteps = QuotaAndStepConfig(
+          enableStage2Multiprocess: enableStage2Multiprocess,
+          enableStage3Team: enableStage3Team,
+          quota: quota,
+          quotaLedger: quotaLedger,
+          maxStepsPerTurn: maxStepsPerTurn,
+          maxActiveProcesses: maxActiveProcesses,
+          ioCapConfig: ioCapConfig,
+          contextReloadIdleThreshold: contextReloadIdleThreshold,
+          executionPriority: executionPriority,
+          consultBudget: consultBudget,
+        ),
+        mcpAndSkills = McpAndSkillsConfig(
+          skillsDirs: skillsDirs,
+          skillsDirEnv: skillsDirEnv,
+          mcpServers: mcpServers,
+          mcpServerManager: mcpServerManager,
+          execPolicy: execPolicy,
+          onExecPolicyWarning: onExecPolicyWarning,
+          systemInstruction: systemInstruction,
+          enableAntiGitHabitGuard: enableAntiGitHabitGuard,
+          leadCspace: leadCspace,
+          extraSyscalls: extraSyscalls,
+          extraToolSchemas: extraToolSchemas,
+        ),
+        collaborators = RuntimeCollaboratorsConfig(
+          repoLockRegistry: repoLockRegistry,
+          providerExecutionQueue: providerExecutionQueue,
+          boardCoordinator: boardCoordinator,
+          stackedTaskManager: stackedTaskManager,
+          childWorkerBackend: childWorkerBackend,
+          hooks: hooks,
+          llmHooks: llmHooks,
+          txHooks: txHooks,
+          approvalHandler: approvalHandler,
+          webSearchBackend: webSearchBackend,
+          // ignore: invalid_use_of_visible_for_testing_member
+          webFetchTransport: webFetchTransport,
+          enableStructuredStopSyscalls: enableStructuredStopSyscalls,
+          isConsultSession: isConsultSession,
+          onLlmStreamEvent: onLlmStreamEvent,
+          onProcessLlmStreamEvent: onProcessLlmStreamEvent,
+          onPagingReport: onPagingReport,
+          onTeamEvent: onTeamEvent,
+          clock: clock,
+        );
+
+  /// Constructs a [KernelBootstrapConfig] directly from its 5 concern-oriented sub-configs ([D-1303]).
+  const KernelBootstrapConfig.fromSections({
+    required this.workspaceRoots,
+    this.modelRuntime = const ModelRuntimeConfig(),
+    this.quotaAndSteps = const QuotaAndStepConfig(),
+    this.mcpAndSkills = const McpAndSkillsConfig(),
+    this.collaborators = const RuntimeCollaboratorsConfig(),
+  });
+
+  final WorkspaceRootsConfig workspaceRoots;
+  final ModelRuntimeConfig modelRuntime;
+  final QuotaAndStepConfig quotaAndSteps;
+  final McpAndSkillsConfig mcpAndSkills;
+  final RuntimeCollaboratorsConfig collaborators;
+
+  // --- WorkspaceRootsConfig compatibility getters ---
+  String get workspaceHostRoot => workspaceRoots.workspaceHostRoot;
+  String? get agentHomeDir => workspaceRoots.agentHomeDir;
+  String? get personaId => workspaceRoots.personaId;
+  ExecutionRoots? get executionRoots => workspaceRoots.executionRoots;
+  SessionRunPhase? get runPhaseOverride => workspaceRoots.runPhaseOverride;
+  String? get sessionId => workspaceRoots.sessionId;
+  String? get sessionUuid => workspaceRoots.sessionUuid;
+  String? get jjWorkspaceName => workspaceRoots.jjWorkspaceName;
+  String? get jjWorkspaceRoot => workspaceRoots.jjWorkspaceRoot;
+  JjTxContext? get initialJjTxContext => workspaceRoots.initialJjTxContext;
+  String get jjExecutable => workspaceRoots.jjExecutable;
+
+  // --- ModelRuntimeConfig compatibility getters ---
+  String? get startupModel => modelRuntime.startupModel;
+  String? get startupFallbackModel => modelRuntime.startupFallbackModel;
+  String? get startupReasoningEffort => modelRuntime.startupReasoningEffort;
+  String? get localOllamaBaseUrl => modelRuntime.localOllamaBaseUrl;
+  String? get ollamaCloudBaseUrl => modelRuntime.ollamaCloudBaseUrl;
+  String? get openRouterBaseUrl => modelRuntime.openRouterBaseUrl;
+  String? get openAiBaseUrl => modelRuntime.openAiBaseUrl;
+  String? get geminiBaseUrl => modelRuntime.geminiBaseUrl;
+  String? get nousPortalBaseUrl => modelRuntime.nousPortalBaseUrl;
+  String? get openAiCompatBaseUrl => modelRuntime.openAiCompatBaseUrl;
+  String get keepAlive => modelRuntime.keepAlive;
+  Duration get requestTimeout => modelRuntime.requestTimeout;
+  int? get maxContextTokens => modelRuntime.maxContextTokens;
+  ModelPolicy? get modelPolicy => modelRuntime.modelPolicy;
+  Map<LlmProviderId, LlmDriver>? get llmDrivers => modelRuntime.llmDrivers;
+  LlmRouter? get llmRouter => modelRuntime.llmRouter;
+  LlmEnvLoader? get envLoader => modelRuntime.envLoader;
+  SecretRedactor? get redactor => modelRuntime.redactor;
+  CanonicalIrProjector get projector => modelRuntime.projector;
+  ContextWindowSource? get contextWindowSource =>
+      modelRuntime.contextWindowSource;
+  ContextWindowConfig get contextWindowConfig =>
+      modelRuntime.contextWindowConfig;
+  PagerWatermarkConfig get pagerWatermarkConfig =>
+      modelRuntime.pagerWatermarkConfig;
+  PageFreshnessChecker? get pageFreshnessChecker =>
+      modelRuntime.pageFreshnessChecker;
+  DirtySwapBackend? get dirtySwapBackend => modelRuntime.dirtySwapBackend;
+  OllamaMetadataClient? get ollamaMetadataClient =>
+      modelRuntime.ollamaMetadataClient;
+
+  // --- QuotaAndStepConfig compatibility getters ---
+  bool get enableStage2Multiprocess => quotaAndSteps.enableStage2Multiprocess;
+  bool get enableStage3Team => quotaAndSteps.enableStage3Team;
+  ResourceQuota get quota => quotaAndSteps.quota;
+  QuotaLedger? get quotaLedger => quotaAndSteps.quotaLedger;
+  int get maxStepsPerTurn => quotaAndSteps.maxStepsPerTurn;
+  int? get maxActiveProcesses => quotaAndSteps.maxActiveProcesses;
+  IoCapConfig get ioCapConfig => quotaAndSteps.ioCapConfig;
+  Duration get contextReloadIdleThreshold =>
+      quotaAndSteps.contextReloadIdleThreshold;
+  ExecutionPriority get executionPriority => quotaAndSteps.executionPriority;
+  PersonaConsultBudget? get consultBudget => quotaAndSteps.consultBudget;
+
+  // --- McpAndSkillsConfig compatibility getters ---
+  List<String> get skillsDirs => mcpAndSkills.skillsDirs;
+  String? get skillsDirEnv => mcpAndSkills.skillsDirEnv;
+  List<McpServerSpec> get mcpServers => mcpAndSkills.mcpServers;
+  McpServerManager? get mcpServerManager => mcpAndSkills.mcpServerManager;
+  ExecPolicyConfig? get execPolicy => mcpAndSkills.execPolicy;
+  void Function(String message)? get onExecPolicyWarning =>
+      mcpAndSkills.onExecPolicyWarning;
+  String? get systemInstruction => mcpAndSkills.systemInstruction;
+  bool get enableAntiGitHabitGuard => mcpAndSkills.enableAntiGitHabitGuard;
+  CapabilityTable? get leadCspace => mcpAndSkills.leadCspace;
+  List<SyscallDefinition> get extraSyscalls => mcpAndSkills.extraSyscalls;
+  List<SyscallToolSchema> get extraToolSchemas => mcpAndSkills.extraToolSchemas;
+
+  // --- RuntimeCollaboratorsConfig compatibility getters ---
+  JjRepositoryLockRegistry? get repoLockRegistry =>
+      collaborators.repoLockRegistry;
+  ProviderExecutionQueue? get providerExecutionQueue =>
+      collaborators.providerExecutionQueue;
+  BoardCoordinator? get boardCoordinator => collaborators.boardCoordinator;
+  StackedTaskManager? get stackedTaskManager =>
+      collaborators.stackedTaskManager;
+  ChildWorkerBackend? get childWorkerBackend =>
+      collaborators.childWorkerBackend;
+  List<SyscallHook> get hooks => collaborators.hooks;
+  List<LlmHook> get llmHooks => collaborators.llmHooks;
+  List<TxHook> get txHooks => collaborators.txHooks;
+  ApprovalHandler? get approvalHandler => collaborators.approvalHandler;
+  WebSearchBackend? get webSearchBackend => collaborators.webSearchBackend;
+  @visibleForTesting
+  WebFetchTransport? get webFetchTransport => collaborators.webFetchTransport;
+  bool get enableStructuredStopSyscalls =>
+      collaborators.enableStructuredStopSyscalls;
+  bool get isConsultSession => collaborators.isConsultSession;
+  LlmStreamObserver? get onLlmStreamEvent => collaborators.onLlmStreamEvent;
+  LlmPidStreamObserver? get onProcessLlmStreamEvent =>
+      collaborators.onProcessLlmStreamEvent;
+  PagingReportObserver? get onPagingReport => collaborators.onPagingReport;
+  void Function(TeamEvent event)? get onTeamEvent => collaborators.onTeamEvent;
+  DateTime Function()? get clock => collaborators.clock;
+
+  /// Returns a copy of this config preserving ALL fields unless explicitly overridden ([D-1303]).
+  KernelBootstrapConfig copyWith({
+    // Optional whole-section overrides
+    WorkspaceRootsConfig? workspaceRoots,
+    ModelRuntimeConfig? modelRuntime,
+    QuotaAndStepConfig? quotaAndSteps,
+    McpAndSkillsConfig? mcpAndSkills,
+    RuntimeCollaboratorsConfig? collaborators,
+    // WorkspaceRootsConfig fields
+    String? workspaceHostRoot,
+    String? agentHomeDir,
+    String? personaId,
+    ExecutionRoots? executionRoots,
+    SessionRunPhase? runPhaseOverride,
+    String? sessionId,
+    String? sessionUuid,
+    String? jjWorkspaceName,
+    String? jjWorkspaceRoot,
+    JjTxContext? initialJjTxContext,
+    String? jjExecutable,
+    // ModelRuntimeConfig fields
+    String? startupModel,
+    String? startupFallbackModel,
+    String? startupReasoningEffort,
+    String? localOllamaBaseUrl,
+    String? ollamaCloudBaseUrl,
+    String? openRouterBaseUrl,
+    String? openAiBaseUrl,
+    String? geminiBaseUrl,
+    String? nousPortalBaseUrl,
+    String? openAiCompatBaseUrl,
+    String? keepAlive,
+    Duration? requestTimeout,
+    int? maxContextTokens,
+    ModelPolicy? modelPolicy,
+    Map<LlmProviderId, LlmDriver>? llmDrivers,
+    LlmRouter? llmRouter,
+    LlmEnvLoader? envLoader,
+    SecretRedactor? redactor,
+    CanonicalIrProjector? projector,
+    ContextWindowSource? contextWindowSource,
+    ContextWindowConfig? contextWindowConfig,
+    PagerWatermarkConfig? pagerWatermarkConfig,
+    PageFreshnessChecker? pageFreshnessChecker,
+    DirtySwapBackend? dirtySwapBackend,
+    OllamaMetadataClient? ollamaMetadataClient,
+    // QuotaAndStepConfig fields
+    bool? enableStage2Multiprocess,
+    bool? enableStage3Team,
+    ResourceQuota? quota,
+    QuotaLedger? quotaLedger,
+    int? maxStepsPerTurn,
+    int? maxActiveProcesses,
+    IoCapConfig? ioCapConfig,
+    Duration? contextReloadIdleThreshold,
+    ExecutionPriority? executionPriority,
+    PersonaConsultBudget? consultBudget,
+    // McpAndSkillsConfig fields
+    List<String>? skillsDirs,
+    String? skillsDirEnv,
+    List<McpServerSpec>? mcpServers,
+    McpServerManager? mcpServerManager,
+    ExecPolicyConfig? execPolicy,
+    void Function(String message)? onExecPolicyWarning,
+    String? systemInstruction,
+    bool? enableAntiGitHabitGuard,
+    CapabilityTable? leadCspace,
+    List<SyscallDefinition>? extraSyscalls,
+    List<SyscallToolSchema>? extraToolSchemas,
+    // RuntimeCollaboratorsConfig fields
+    JjRepositoryLockRegistry? repoLockRegistry,
+    ProviderExecutionQueue? providerExecutionQueue,
+    BoardCoordinator? boardCoordinator,
+    StackedTaskManager? stackedTaskManager,
+    ChildWorkerBackend? childWorkerBackend,
+    List<SyscallHook>? hooks,
+    List<LlmHook>? llmHooks,
+    List<TxHook>? txHooks,
+    ApprovalHandler? approvalHandler,
+    WebSearchBackend? webSearchBackend,
+    @visibleForTesting WebFetchTransport? webFetchTransport,
+    bool? enableStructuredStopSyscalls,
+    bool? isConsultSession,
+    LlmStreamObserver? onLlmStreamEvent,
+    LlmPidStreamObserver? onProcessLlmStreamEvent,
+    PagingReportObserver? onPagingReport,
+    void Function(TeamEvent event)? onTeamEvent,
+    bool clearOnTeamEvent = false,
+    DateTime Function()? clock,
+  }) {
+    final baseRoots = workspaceRoots ?? this.workspaceRoots;
+    final baseModel = modelRuntime ?? this.modelRuntime;
+    final baseQuota = quotaAndSteps ?? this.quotaAndSteps;
+    final baseMcpSkills = mcpAndSkills ?? this.mcpAndSkills;
+    final baseCollab = collaborators ?? this.collaborators;
+
+    return KernelBootstrapConfig.fromSections(
+      workspaceRoots: baseRoots.copyWith(
+        workspaceHostRoot: workspaceHostRoot,
+        agentHomeDir: agentHomeDir,
+        personaId: personaId,
+        executionRoots: executionRoots,
+        runPhaseOverride: runPhaseOverride,
+        sessionId: sessionId,
+        sessionUuid: sessionUuid,
+        jjWorkspaceName: jjWorkspaceName,
+        jjWorkspaceRoot: jjWorkspaceRoot,
+        initialJjTxContext: initialJjTxContext,
+        jjExecutable: jjExecutable,
+      ),
+      modelRuntime: baseModel.copyWith(
+        startupModel: startupModel,
+        startupFallbackModel: startupFallbackModel,
+        startupReasoningEffort: startupReasoningEffort,
+        localOllamaBaseUrl: localOllamaBaseUrl,
+        ollamaCloudBaseUrl: ollamaCloudBaseUrl,
+        openRouterBaseUrl: openRouterBaseUrl,
+        openAiBaseUrl: openAiBaseUrl,
+        geminiBaseUrl: geminiBaseUrl,
+        nousPortalBaseUrl: nousPortalBaseUrl,
+        openAiCompatBaseUrl: openAiCompatBaseUrl,
+        keepAlive: keepAlive,
+        requestTimeout: requestTimeout,
+        maxContextTokens: maxContextTokens,
+        modelPolicy: modelPolicy,
+        llmDrivers: llmDrivers,
+        llmRouter: llmRouter,
+        envLoader: envLoader,
+        redactor: redactor,
+        projector: projector,
+        contextWindowSource: contextWindowSource,
+        contextWindowConfig: contextWindowConfig,
+        pagerWatermarkConfig: pagerWatermarkConfig,
+        pageFreshnessChecker: pageFreshnessChecker,
+        dirtySwapBackend: dirtySwapBackend,
+        ollamaMetadataClient: ollamaMetadataClient,
+      ),
+      quotaAndSteps: baseQuota.copyWith(
+        enableStage2Multiprocess: enableStage2Multiprocess,
+        enableStage3Team: enableStage3Team,
+        quota: quota,
+        quotaLedger: quotaLedger,
+        maxStepsPerTurn: maxStepsPerTurn,
+        maxActiveProcesses: maxActiveProcesses,
+        ioCapConfig: ioCapConfig,
+        contextReloadIdleThreshold: contextReloadIdleThreshold,
+        executionPriority: executionPriority,
+        consultBudget: consultBudget,
+      ),
+      mcpAndSkills: baseMcpSkills.copyWith(
+        skillsDirs: skillsDirs,
+        skillsDirEnv: skillsDirEnv,
+        mcpServers: mcpServers,
+        mcpServerManager: mcpServerManager,
+        execPolicy: execPolicy,
+        onExecPolicyWarning: onExecPolicyWarning,
+        systemInstruction: systemInstruction,
+        enableAntiGitHabitGuard: enableAntiGitHabitGuard,
+        leadCspace: leadCspace,
+        extraSyscalls: extraSyscalls,
+        extraToolSchemas: extraToolSchemas,
+      ),
+      collaborators: baseCollab.copyWith(
+        repoLockRegistry: repoLockRegistry,
+        providerExecutionQueue: providerExecutionQueue,
+        boardCoordinator: boardCoordinator,
+        stackedTaskManager: stackedTaskManager,
+        childWorkerBackend: childWorkerBackend,
+        hooks: hooks,
+        llmHooks: llmHooks,
+        txHooks: txHooks,
+        approvalHandler: approvalHandler,
+        webSearchBackend: webSearchBackend,
+        webFetchTransport: webFetchTransport,
+        enableStructuredStopSyscalls: enableStructuredStopSyscalls,
+        isConsultSession: isConsultSession,
+        onLlmStreamEvent: onLlmStreamEvent,
+        onProcessLlmStreamEvent: onProcessLlmStreamEvent,
+        onPagingReport: onPagingReport,
+        onTeamEvent: onTeamEvent,
+        clearOnTeamEvent: clearOnTeamEvent,
+        clock: clock,
+      ),
+    );
+  }
+}

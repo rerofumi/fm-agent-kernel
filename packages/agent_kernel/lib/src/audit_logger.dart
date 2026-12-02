@@ -1,147 +1,99 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
+import 'package:agent_wire/agent_wire.dart' show SecretRedactor;
 import 'package:path/path.dart' as p;
 
 import 'io_payload_capper.dart';
 import 'pcb.dart';
 import 'prompt_cache_miss_monitor.dart';
 
-/// Redacts API keys, Bearer tokens, and secret fields before logging or reporting ([D-004]).
-class SecretRedactor {
-  SecretRedactor({
-    Iterable<String> initialSecrets = const <String>[],
-  }) {
-    for (final secret in initialSecrets) {
-      registerSecret(secret);
-    }
-  }
+export 'package:agent_wire/agent_wire.dart' show SecretRedactor;
 
-  static const String redactedToken = '<REDACTED>';
-
-  static final RegExp _bearerPattern =
-      RegExp(r'Bearer\s+[A-Za-z0-9._\-~+/]+=*', caseSensitive: false);
-  static final RegExp _openRouterKeyPattern =
-      RegExp(r'sk-or-v1-[A-Za-z0-9_-]{8,}');
-  static final RegExp _genericSkKeyPattern = RegExp(r'sk-[A-Za-z0-9_-]{16,}');
-  static final RegExp _secretEnvKeyPattern = RegExp(
-    r'^(OPENROUTER_API_KEY|OLLAMA_API_KEY|.*_(API_KEY|SECRET|TOKEN|PASSWORD))$',
-    caseSensitive: false,
-  );
-  static const Set<String> _secretJsonFieldNames = <String>{
-    'authorization',
-    'x-api-key',
-    'api_key',
-    'apikey',
-    'secret',
-    'password',
-    'access_token',
-    'auth_token',
-    'bearer_token',
-  };
-  static const Set<String> _preservedOpaqueBlobFieldNames = <String>{
-    'signature',
-    'thoughtSignature',
-    'thought_signature',
-    'encrypted_content',
-  };
-
-  final Set<String> _registeredSecrets = <String>{};
-  List<String>? _sortedSecretsCache;
-
-  List<String> get _sortedSecrets => _sortedSecretsCache ??=
-      (_registeredSecrets.toList(growable: false)
-        ..sort((a, b) => b.length.compareTo(a.length)));
-
-  /// Registers an explicit secret value to be masked across all outputs.
-  void registerSecret(String? secret) {
-    if (secret == null) {
-      return;
-    }
-    final trimmed = secret.trim();
-    if (trimmed.length >= 4 && _registeredSecrets.add(trimmed)) {
-      _sortedSecretsCache = null;
-    }
-  }
-
-  /// Registers any secret environment variable values without exposing them.
-  void registerFromEnvironment(Map<String, String> environment) {
-    for (final entry in environment.entries) {
-      if (_secretEnvKeyPattern.hasMatch(entry.key)) {
-        registerSecret(entry.value);
-      }
-    }
-  }
-
-  /// Redacts all registered secrets and token patterns from [input].
-  String redactString(String input) {
-    if (input.isEmpty) {
-      return input;
-    }
-    var result = input;
-    if (_registeredSecrets.isNotEmpty) {
-      for (final secret in _sortedSecrets) {
-        if (result.contains(secret)) {
-          result = result.replaceAll(secret, redactedToken);
-        }
-      }
-    }
-    result = result.replaceAll(_bearerPattern, 'Bearer $redactedToken');
-    result = result.replaceAll(_openRouterKeyPattern, redactedToken);
-    result = result.replaceAll(_genericSkKeyPattern, redactedToken);
-    return result;
-  }
-
-  /// Recursively redacts strings and known secret keys inside JSON-like structures.
+/// Abstract audit log output destination separating Ring 0 [AuditLogger] from host I/O ([D-1321]).
+abstract interface class AuditLogSink {
+  /// Appends a single redacted JSONL record line for [sessionId] into [fileName].
   ///
-  /// Preserves opaque cryptographic reasoning signatures and encrypted reasoning
-  /// blobs (`signature`, `thoughtSignature`, `thought_signature`,
-  /// `encrypted_content`, and `data` inside `type == 'reasoning.encrypted'`
-  /// objects) byte-for-byte ([D-817] §5.3).
-  dynamic redactJson(
-    dynamic value, {
-    String? keyName,
-    bool inEncryptedReasoningObject = false,
-  }) {
-    if (keyName != null &&
-        (_preservedOpaqueBlobFieldNames.contains(keyName) ||
-            (inEncryptedReasoningObject && keyName == 'data'))) {
-      return value;
-    }
+  /// [AuditLogger] pre-sanitizes [sessionId] via [sanitizeSinglePathSegment].
+  Future<void> appendRecord({
+    required String sessionId,
+    required String fileName,
+    required String encodedJsonLine,
+  });
 
-    if (keyName != null &&
-        _secretJsonFieldNames.contains(keyName.toLowerCase()) &&
-        value is String &&
-        value.trim().isNotEmpty) {
-      if (keyName.toLowerCase() == 'authorization' &&
-          value.trimLeft().toLowerCase().startsWith('bearer ')) {
-        return 'Bearer $redactedToken';
-      }
-      return redactedToken;
-    }
+  /// Flushes any buffered records to the underlying storage.
+  Future<void> flush();
+}
 
-    if (value is String) {
-      return redactString(value);
-    }
-    if (value is Map) {
-      final isEncryptedReasoning = value['type'] == 'reasoning.encrypted';
-      final out = <String, dynamic>{};
-      for (final entry in value.entries) {
-        final k = entry.key.toString();
-        out[k] = redactJson(
-          entry.value,
-          keyName: k,
-          inEncryptedReasoningObject: isEncryptedReasoning,
-        );
-      }
-      return out;
-    }
-    if (value is List) {
-      return value.map((item) => redactJson(item)).toList(growable: false);
-    }
-    return value;
+/// No-op [AuditLogSink] for headless or lightweight invocations that do not persist audit logs ([D-1321]).
+final class NoopAuditLogSink implements AuditLogSink {
+  const NoopAuditLogSink();
+
+  @override
+  Future<void> appendRecord({
+    required String sessionId,
+    required String fileName,
+    required String encodedJsonLine,
+  }) =>
+      Future<void>.value();
+
+  @override
+  Future<void> flush() => Future<void>.value();
+}
+
+/// Captured record entry held by [InMemoryAuditLogSink] ([D-1321]).
+final class InMemoryAuditRecord {
+  const InMemoryAuditRecord({
+    required this.sessionId,
+    required this.fileName,
+    required this.encodedJsonLine,
+  });
+
+  final String sessionId;
+  final String fileName;
+  final String encodedJsonLine;
+}
+
+/// Pure in-memory [AuditLogSink] for Ring 0 unit tests and headless inspection ([D-1321]).
+final class InMemoryAuditLogSink implements AuditLogSink {
+  final List<InMemoryAuditRecord> _records = <InMemoryAuditRecord>[];
+
+  /// All captured records in append order.
+  List<InMemoryAuditRecord> get records =>
+      List<InMemoryAuditRecord>.unmodifiable(_records);
+
+  /// Encoded JSON lines appended to [fileName] (e.g. `'syscalls.jsonl'`).
+  List<String> linesFor(String fileName) => _records
+      .where((r) => r.fileName == fileName)
+      .map((r) => r.encodedJsonLine)
+      .toList(growable: false);
+
+  /// Convenience getter for `syscalls.jsonl` lines.
+  List<String> get syscallsLines => linesFor('syscalls.jsonl');
+
+  /// Convenience getter for `llm_io.jsonl` lines.
+  List<String> get llmIoLines => linesFor('llm_io.jsonl');
+
+  /// Clears all captured records.
+  void clear() => _records.clear();
+
+  @override
+  Future<void> appendRecord({
+    required String sessionId,
+    required String fileName,
+    required String encodedJsonLine,
+  }) async {
+    _records.add(
+      InMemoryAuditRecord(
+        sessionId: sessionId,
+        fileName: fileName,
+        encodedJsonLine: encodedJsonLine,
+      ),
+    );
   }
+
+  @override
+  Future<void> flush() => Future<void>.value();
 }
 
 /// Decision value recorded in `syscalls.jsonl` ([D-010]).
@@ -367,7 +319,11 @@ class LlmIoAuditRecord {
   }
 }
 
-/// Writes redacted JSONL audit records to `.agent_os/logs/<sessionId>/` ([D-003], [D-010], [D-803]).
+/// Writes redacted JSONL audit records via an injected [AuditLogSink] ([D-003], [D-010], [D-803], [D-1321]).
+///
+/// Ring 0 [AuditLogger] performs no direct host file I/O: it handles redaction,
+/// JSON serialization, single-segment `sessionId` sanitization, and poison-safe
+/// serialized enqueueing before delegating writes to [sink].
 class AuditLogger {
   AuditLogger({
     required this.workspaceHostRoot,
@@ -375,42 +331,40 @@ class AuditLogger {
     SecretRedactor? redactor,
     this.personaId,
     this.targetWorkspaceDir,
+    AuditLogSink? sink,
     Future<void> Function(String filePath, String line)? writeLineOverride,
   })  : redactor = redactor ?? SecretRedactor(),
-        _writeLineOverride = writeLineOverride {
-    _ensureGitignoreOnce();
-  }
+        _sink = sink ?? const NoopAuditLogSink(),
+        _writeLineOverride = writeLineOverride;
+
+  static const String syscallsFileName = 'syscalls.jsonl';
+  static const String llmIoFileName = 'llm_io.jsonl';
 
   final String workspaceHostRoot;
   final String sessionId;
   final SecretRedactor redactor;
   final String? personaId;
   final String? targetWorkspaceDir;
+  final AuditLogSink _sink;
   final Future<void> Function(String filePath, String line)? _writeLineOverride;
 
-  bool _gitignoreEnsured = false;
   Future<void> _writeChain = Future<void>.value();
 
-  String get _safeSessionId =>
-      sanitizeAgentOsPathSegment(sessionId, fallback: '_');
+  /// Active audit sink receiving sanitized, redacted JSONL lines.
+  AuditLogSink get sink => _sink;
 
-  void _ensureGitignoreOnce() {
-    if (_gitignoreEnsured) {
-      return;
-    }
-    ensureAgentOsGitignoreSync(workspaceHostRoot);
-    _gitignoreEnsured = true;
-  }
+  String get _safeSessionId =>
+      sanitizeSinglePathSegment(sessionId, fallback: '_');
 
   /// Directory containing `syscalls.jsonl` and `llm_io.jsonl` for this session.
   String get sessionLogDirPath =>
       p.join(workspaceHostRoot, '.agent_os', 'logs', _safeSessionId);
 
   /// Full host path to `syscalls.jsonl`.
-  String get syscallsLogPath => p.join(sessionLogDirPath, 'syscalls.jsonl');
+  String get syscallsLogPath => p.join(sessionLogDirPath, syscallsFileName);
 
   /// Full host path to `llm_io.jsonl`.
-  String get llmIoLogPath => p.join(sessionLogDirPath, 'llm_io.jsonl');
+  String get llmIoLogPath => p.join(sessionLogDirPath, llmIoFileName);
 
   /// Appends a redacted [SyscallAuditRecord] to `syscalls.jsonl`.
   Future<void> logSyscall(SyscallAuditRecord record) {
@@ -422,7 +376,7 @@ class AuditLogger {
       json['targetWorkspaceDir'] = targetWorkspaceDir;
     }
     final redacted = redactor.redactJson(json) as Map<String, dynamic>;
-    return _enqueueAppend(syscallsLogPath, jsonEncode(redacted));
+    return _enqueueAppend(syscallsFileName, jsonEncode(redacted));
   }
 
   /// Appends a redacted [LlmIoAuditRecord] to `llm_io.jsonl`.
@@ -435,34 +389,32 @@ class AuditLogger {
       json['targetWorkspaceDir'] = targetWorkspaceDir;
     }
     final redacted = redactor.redactJson(json) as Map<String, dynamic>;
-    return _enqueueAppend(llmIoLogPath, jsonEncode(redacted));
+    return _enqueueAppend(llmIoFileName, jsonEncode(redacted));
   }
 
-  /// Waits for all queued JSONL writes to finish flushing to disk.
-  Future<void> flush() => _writeChain;
+  /// Waits for all queued JSONL writes to finish and flushes [sink].
+  Future<void> flush() async {
+    await _writeChain;
+    await _sink.flush();
+  }
 
-  Future<void> _enqueueAppend(String filePath, String jsonLine) {
+  Future<void> _enqueueAppend(String fileName, String jsonLine) {
+    final safeSession = _safeSessionId;
+    final filePath = p.join(sessionLogDirPath, fileName);
     final result = _writeChain.then((_) async {
-      _ensureGitignoreOnce();
-      final dir = Directory(sessionLogDirPath);
-      if (!dir.existsSync()) {
-        await dir.create(recursive: true);
-      }
       final override = _writeLineOverride;
       if (override != null) {
         await override(filePath, jsonLine);
         return;
       }
-      final file = File(filePath);
-      await file.writeAsString(
-        '$jsonLine\n',
-        mode: FileMode.append,
-        encoding: utf8,
-        flush: true,
+      await _sink.appendRecord(
+        sessionId: safeSession,
+        fileName: fileName,
+        encodedJsonLine: jsonLine,
       );
     });
     // Keep internal chain alive after an I/O error while propagating the original
-    // error to the caller of logSyscall/logLlmIo ([D-1203]).
+    // error to the caller of logSyscall/logLlmIo ([D-1203], [D-1321]).
     _writeChain = result.catchError((Object _, StackTrace _) {});
     return result;
   }

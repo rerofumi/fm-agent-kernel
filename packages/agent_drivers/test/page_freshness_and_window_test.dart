@@ -9,6 +9,8 @@ import 'package:http/testing.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/driver_test_support.dart';
+
 Future<void> _initJjRepo(Directory dir) async {
   final env = JjDriver.buildNonInteractiveEnvironment();
   final initRes = await Process.run(
@@ -125,11 +127,7 @@ void main() {
       );
     });
 
-    tearDown(() async {
-      if (tempDir.existsSync()) {
-        await tempDir.delete(recursive: true);
-      }
-    });
+    tearDown(() => safeDeleteDir(tempDir));
 
     test(
       'detects all 4 freshness cases without false positives/negatives, preserves Segment 1, and keeps jj op log unchanged',
@@ -301,7 +299,7 @@ void main() {
           approvalGate: ApprovalGate(handler: PolicyApprovalHandler.alwaysAllow()),
           ioCapper: IoPayloadCapper(workspaceHostRoot: tempDir.path),
           auditLogger: auditLogger,
-          jjAuditInfoProvider: jjDriver.getAuditInfo,
+          jjAuditInfoProvider: ({pcb}) => jjDriver.getAuditInfoForProcess(pcb),
         );
         gate.registerSyscall(
           buildMemPageinSyscallDefinition(
@@ -757,11 +755,7 @@ void main() {
       tempDir = await Directory.systemTemp.createTemp('fm_wp2_router_');
     });
 
-    tearDown(() async {
-      if (tempDir.existsSync()) {
-        await tempDir.delete(recursive: true);
-      }
-    });
+    tearDown(() => safeDeleteDir(tempDir));
 
     test(
       'auto-evicts Clean Pages on large-to-small model switch, logs paging telemetry, and returns EDQUOT when Dirty exceeds small window',
@@ -769,6 +763,7 @@ void main() {
         final auditLogger = AuditLogger(
           workspaceHostRoot: tempDir.path,
           sessionId: 'sess_resize_test',
+          sink: FileAuditLogSink(workspaceHostRoot: tempDir.path),
         );
         final namespace = VfsNamespace(workspaceHostRoot: tempDir.path);
         final memory = VirtualContextMemory(

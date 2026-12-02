@@ -36,14 +36,17 @@ Windows 上で動作する、**防波堤カーネル内蔵・Jujutsu (`jj`) ネ�
 
 ## 1. パッケージ構成
 
-Pub Workspaces（ルート [pubspec.yaml](./pubspec.yaml)）により以下の 4 パッケージで構成されています。
+Pub Workspaces（ルート [pubspec.yaml](./pubspec.yaml)）により、厳密な有向非巡回依存グラフ（`agent_wire <- agent_kernel <- agent_domain <- agent_drivers <- agent_runtime <- agent_acp` および `agent_workbench -> agent_wire`）を持つ以下の **7 パッケージ** で構成されています。
 
 | パッケージ | 責務 | 主なコンポーネント |
 | :--- | :--- | :--- |
-| [`packages/agent_kernel`](./packages/agent_kernel/pubspec.yaml) | Ring 0 TCB カーネルコア（外部通信・FFI・HTML/YAML・UI 依存なし） | `SyscallGate`、`ApprovalGate`、`ProcessControlBlock` / `ProtectionRing`（Ring 0/2/3）・`ProcessProfile` / `SpawnSpec` / `ChildHeartbeatSnapshot`（`WorkspaceWorker` / `ConflictResolver` / `Explorer` / `WebResearcher`）、Capability（`CapRight.skillGrow` 含む） / `QuotaLedger`（`uncachedPromptTokens` 監視含む）、`BoardCard` / `BoardStateMachine`（職務分掌・差し戻し上限） / `CardBudget`、`VfsNamespace`（多層 Path ACL・`/workspace`・`/workspace/board` 保護＆`artifacts/` 例外・`/skills`）、`ExecutionRoots` / `PersonaManifest` / `ContextAssembler` / `ModelResolver` / `ReasoningEffort`（最近傍シフト契約）、`SessionKey` / `ExecutionPriority` / `StopReason`、`ContextPager` / `PageTable` / `DirtyPageSwapper`、`BoundedMailbox`、`SkillRegistry`（5 階層スナップショット）、`SyscallHook` / `LlmHook` / `TxHook`、Canonical IR、`IoPayloadCapper`、`AuditLogger` / `SecretRedactor` |
-| [`packages/agent_drivers`](./packages/agent_drivers/pubspec.yaml) | OS・VCS・LLM・Web・MCP・Skill・Board・Hook・永続ストアの具体ドライバ | `HostFsDriver`（探索＋SHA-256 CAS 編集）、`JjDriver`（単一 `_mutex` 直列化・`JjRepositoryIdentity` / `JjRepositoryLockRegistry`・一意ワークスペース命名・`--ignore-working-copy` / `--at-op` 読取・自動 `update-stale` 回復・多親マージ・First-Class Conflicts・`squash` / `op restore`）、`OllamaDriver` / `OpenRouterDriver` / `OpenAiDriver` / `GeminiDriver` / `NousPortalDriver` / `OpenAiCompatDriver` / `LlmRouter` / `ReasoningEffortMapper` / `ProviderExecutionQueue` / `LlmEnvLoader` / `ModelCatalogService` / `ModelsConfigLoader`、`PersonaContextLoader`、`ContextWindowResolver`、`WorkspacePageFreshnessChecker`、`ExecPolicyConfigLoader` / `SysExecClassifier` / `Win32JobExecDriver`、`OllamaWebSearchBackend` / `WebFetchDriver`（`SsrfGuard` + `HtmlMarkdownExtractor`）、`McpStdioClient`、`SkillDirectoryLoader` / `SkillMutationDriver` / `SkillTelemetryUpdater` / `SharedSkillPromoter` / `GrowthRevertDriver`、`BoardCardStore`、`BackgroundJobStore` / `SessionSnapshotStore`、`AntiGitHabitGuardHook` |
-| [`packages/agent_runtime`](./packages/agent_runtime/pubspec.yaml) | ユーザー空間ランタイムとコンパイル時配線 | `LeadAgent`（ReAct ループ・構造化停止）、`ReasoningEffortResolver`、`ActorSessionManager`、`BoardCoordinator` / `BoardEventBus` / `PersonaBoardSyscalls`、`TrajectoryDistiller` / `RetrospectiveRunner` / `BackgroundJobScheduler`、`IsolateWorkerHost` / `ChildIsolateBootstrap` / `SubAgentWorker`、`ProcessSupervisor`（自動回復・クオータ会計）、`StackedTaskManager`（`sys_task_stack`・終了時ワークスペース保持）、`GreenTaskProcessRunner`、`KernelBootstrap`、`AgentPrompts`（[`agent_prompts.dart`](./packages/agent_runtime/lib/src/prompts/agent_prompts.dart)） |
-| [`packages/agent_acp`](./packages/agent_acp/pubspec.yaml) | ACP v1（JSON-RPC 2.0 over `stdio`）サーバー・CLI・ローカル Web ワークベンチ | `AcpServer`（`configOptions` `thought_level`・`_fm_agent_os/*` ワークベンチ RPC・単一 `JjRepositoryLockRegistry` / `ProviderExecutionQueue` / `ActorSessionManager` / `BoardCoordinator` / `BackgroundJobScheduler` 配線） / `AcpApprovalHandler` / `AcpEventMapper` / `JsonRpcPeer`（`stdout` 単一所有）、`agent_os_daemon`、`acp_cli_client`（`AcpCliRunner`・`context inspect` 診断）、`acp_kanban_app`（Pure-Wire `KanbanServer` / `KanbanAcpBridge` / `KanbanCliRunner` / `wire_reasoning_effort`・3 ペイン統合 Web UI） |
+| [`packages/agent_wire`](./packages/agent_wire/pubspec.yaml) | エンジン非依存の通信・共通 Wire 基盤（`path` 依存のみ・外部通信/FFI 依存ゼロ） | `JsonRpcPeer`（NDJSON フレーミング・BOM 処理・ID 戦略・`stdout` 単一境界）、`WireAsyncMutex`、`SecretRedactor`（`[D-817] §5.3` 暗号署名バイト保護・ソートキャッシュ）、`CommandSplitter`、`McpServerSpec` / `McpEnvVar`、`ReasoningEffort` wire 定数、`SharedDaemonLauncher`（6 階層親遡及探索） |
+| [`packages/agent_kernel`](./packages/agent_kernel/pubspec.yaml) | Ring 0 TCB カーネルコア（ホスト書込・外部通信・FFI・`agent_domain` 依存ゼロ） | `SyscallGate` / `ApprovalTicketSyscalls`、`ApprovalGate`、`ProcessControlBlock` / `ProtectionRing`（Ring 0/2/3）・`ProcessProfile` / `SpawnSpec` / `ChildHeartbeatSnapshot`、Capability（`CapRight.skillGrow` 含む） / `QuotaLedger`（`uncachedPromptTokens` 監視含む）、`VfsNamespace`（多層 Path ACL・`/workspace`・`/workspace/board` 保護＆`artifacts/` 例外・`/skills`）、`ExecutionPriority`、`ReasoningEffort`、`ContextPager` / `PageTable` / `DirtyPageSwapper`（`memory/*` 分割）、`BoundedMailbox`、`SkillRegistry`、`SyscallHook` / `LlmHook` / `TxHook`、Canonical IR、`SyscallArgsReader` / `JsonMapReader`、`IoPayloadCapper`（`PayloadSpillBackend` 抽象化）、`AuditLogger`（`AuditLogSink` 抽象化） |
+| [`packages/agent_domain`](./packages/agent_domain/pubspec.yaml) | 純粋上位ドメインモデル層（`dart:io`・ドライバ・ランタイム依存ゼロ） | イミュータブル `BoardCard` / `BoardStateMachine`（職務分掌・差し戻し上限） / `CardBudget`、`StackedTaskNode` / `StackedTaskStatus`、`PersonaManifest`、`ContextAssembler`（6 スロット合成）、`StopReason`、`ExecutionRoots`、`SessionKey`、`SkillMaturityEvaluator` |
+| [`packages/agent_drivers`](./packages/agent_drivers/pubspec.yaml) | OS・VCS・LLM・Web・MCP・Skill・Board・監査シンク・Hook・永続ストアの具体ドライバ | `HostFsDriver`（5 分割・`CasFileEditor` 共有）、`JjDriver`（6 分割・`JjCliRunner` 唯一 `jj` 実行層・単一 `_mutex` 直列化・`JjRepositoryIdentity` / `JjRepositoryLockRegistry`・多親マージ・First-Class Conflicts・`squash` / `op restore`）、`LlmHttpTransport` / `LlmSseDecoder` / `ProviderEndpointRegistry` / `OllamaMetadataClient` / `LlmChatSyscallExecutor` / 7 プロバイダドライバ / `LlmRouter` / `ReasoningEffortMapper` / `ProviderExecutionQueue` / `LlmEnvLoader` / `ModelCatalogService` / `ModelsConfigLoader`、`PersonaContextLoader`、`ContextWindowResolver`、`WorkspacePageFreshnessChecker`、`ExecPolicyConfigLoader` / `SysExecClassifier` / `Win32JobExecDriver`、`OllamaWebSearchBackend` / `WebFetchDriver`（`SsrfGuard` + `HtmlMarkdownExtractor`）、`McpStdioClient`（`JsonRpcPeer` 委譲）、`SkillDirectoryLoader` / `SkillMutationDriver` / `SkillTelemetryUpdater` / `SharedSkillPromoter` / `GrowthRevertDriver`、`BoardCardStore`、`BackgroundJobStore` / `SessionSnapshotStore`、`FileAuditLogSink` / `FilePayloadSpillBackend`、`AntiGitHabitGuardHook` |
+| [`packages/agent_runtime`](./packages/agent_runtime/pubspec.yaml) | ユーザー空間ランタイム・単一 DAG 台帳・コンパイル時配線 | `LeadAgent`（ReAct ループ・構造化停止）、`ModelResolver` / `ReasoningEffortResolver`、`LlmRuntimeFactory` / `SessionContextCompiler` / `KernelBootstrapConfig`（構造化＋完全 `copyWith`） / `KernelBootstrap`、`MemoryTurnRecorder`、`ActorSessionManager`、`PersonaInspectionService` / `TaskBoundTurnRunner` / `ProcessSignalDispatcher`、`WorkspaceTaskLedger`（単一 SSOT DAG 台帳） / `BoardCoordinator` / `BoardEventBus` / `PersonaBoardSyscalls`、`StackedTaskManager`（`WorkspaceTaskLedger` ファサード）、`TrajectoryDistiller` / `RetrospectiveRunner` / `BackgroundJobScheduler`、`IsolateWorkerHost`（5 分割） / `ChildIsolateBootstrap` / `SubAgentWorker`、`ProcessSupervisor`、`AgentPrompts`（[`agent_prompts.dart`](./packages/agent_runtime/lib/src/prompts/agent_prompts.dart)） |
+| [`packages/agent_acp`](./packages/agent_acp/pubspec.yaml) | ACP v1（JSON-RPC 2.0 over `stdio`）サーバー・対話 CLI クライアント | `AcpServer`（`server/*` 4 ドメイン RPC ハンドラ分割・`AcpRpcParams`） / `AcpApprovalHandler` / `AcpEventMapper`、`bin/agent_os_daemon.dart`、`bin/acp_cli_client.dart`（`cli/*` 4 分割 `AcpCliRunner`・スラッシュコマンド・ANSI 描画・承認/stdin ルーター・`context inspect` 診断） |
+| [`packages/agent_workbench`](./packages/agent_workbench/pubspec.yaml) | Pure-Wire ローカル Web 仮 Bot＆カンバン統合ワークベンチ（エンジン層非依存・`agent_wire` のみ依存） | `bin/acp_kanban_app.dart`、`KanbanServer`（`127.0.0.1` 限定・CSRF 保護・WS 差分更新） / `KanbanAcpBridge` / `KanbanCliRunner`、実 Web UI アセット（`web/{index.html,styles.css,js/*.js}`）＋決定論的埋め込み生成スクリプト（`tool/embed_web_assets.dart` → `lib/src/kanban_ui_assets.dart`） |
 
 ### 実装済みシステムコール（全 45 種）
 
@@ -165,10 +168,15 @@ mise exec -- dart pub get
 # 2. 静的解析
 mise exec -- dart analyze
 
-# 3. 全パッケージ自動テスト（94 テストファイル・計 600 件）
-mise exec -- dart test packages/agent_kernel/test packages/agent_drivers/test packages/agent_runtime/test packages/agent_acp/test
+# 3. Web UI 実アセット（packages/agent_workbench/web/**）の埋め込み同期確認
+mise exec -- dart run packages/agent_workbench/tool/embed_web_assets.dart --check
+# Web UI アセット編集後の再生成:
+# mise exec -- dart run packages/agent_workbench/tool/embed_web_assets.dart
 
-# 4. ネイティブ実行ファイル（AOT .exe 全 3 本）ビルド
+# 4. 全 7 パッケージ自動テスト（mise run test でも実行可）
+mise exec -- dart test packages/agent_wire/test packages/agent_kernel/test packages/agent_domain/test packages/agent_drivers/test packages/agent_runtime/test packages/agent_acp/test packages/agent_workbench/test
+
+# 5. ネイティブ実行ファイル（AOT .exe 全 3 本）ビルド
 mise run build
 
 # 個別にビルドする場合:
@@ -220,7 +228,7 @@ build\acp_cli_client.exe context inspect --bot-home <bot_home_jj_repo> --persona
 
 ```powershell
 # モード B/C（仮 Bot＆カンバン 3 ペイン統合ワークベンチ：dart run 起動）
-mise exec -- dart run packages/agent_acp/bin/acp_kanban_app.dart --bot-home <bot_home_jj_repo> --cwd <target_jj_repo> --port 8765 --model local-ollama/gemma4:12b
+mise exec -- dart run packages/agent_workbench/bin/acp_kanban_app.dart --bot-home <bot_home_jj_repo> --cwd <target_jj_repo> --port 8765 --model local-ollama/gemma4:12b
 
 # モード B/C（単体 AOT .exe 起動：--cwd 省略時は --bot-home を作業対象として使用）
 build\acp_kanban_app.exe --bot-home <bot_home_jj_repo> --port 8765 --default-model local-ollama/gemma4:12b
@@ -320,7 +328,7 @@ build\acp_kanban_app.exe --daemon build\agent_os_daemon.exe --cwd <jj_repo> --po
   - プロバイダ別並列度（`ProviderExecutionQueue`）の既定上限はローカル/互換 2 プロバイダ（`local-ollama`, `openai-compat`）が `1`、クラウド 5 プロバイダ（`openrouter`, `openai`, `gemini`, `ollama-cloud`, `nous-portal`）が `4` です（`.agent_os/models.json` の `maxConcurrentRequests` で上書き可能）。
 - **永続カンバン・職務分掌・二階層予算・ペルソナ間連携・成長打ち消し**:
   - モード B/C では `/workspace/board` 配下を VFS Read-Only 保護し（`/workspace/board/cards/*/artifacts` のみ例外許可）、エージェントのファイル編集ツールによる `card.md` や `implementedByPersonaIds` の直接改ざんを `EACCES` で遮断します。
-  - `review -> done` 遷移は Ring 0 `BoardStateMachine` で検査され、`implementedByPersonaIds` に含まれる実装ペルソナ自身の承認は `EPERM: SEGREGATION_OF_DUTIES_VIOLATION` で拒否されます。差し戻し回数が上限（`maxReworks`）または再計画上限（`maxReplans`）に達した場合は自動的に `needs_input` へエスカレーションします。
+  - `review -> done` 遷移は純粋ドメイン層（`agent_domain`）の `BoardStateMachine` で検査され、`implementedByPersonaIds` に含まれる実装ペルソナ自身の承認は `EPERM: SEGREGATION_OF_DUTIES_VIOLATION` で拒否されます。差し戻し回数が上限（`maxReworks`）または再計画上限（`maxReplans`）に達した場合は自動的に `needs_input` へエスカレーションします。
   - デーモン再起動時は未完了カードの隔離ワークスペースを保持したまま `jj workspace list` と突合し、中断時点で `in_progress` だったカードは安全のため自動的に `paused` へ降格復元します（自動再開暴走を防止）。
   - カード実行は独立セッション上の `CardBudget` に計上され（代表 Bot の調整予算を減算しません）、`uncachedPromptTokens` 等の予算上限超過（`EDQUOT: UNCACHED_TOKEN_QUOTA_EXCEEDED` 等）時はカードを `needs_input` へ停止します。`sys_ask_persona` は Read-Only・再帰禁止・独立ミニバケットで動作します。
   - `_fm_agent_os/growth_revert` は `[growth:*]` コミットのみを対象とし、`jj revert --onto` 2 段階ステージングにより後続パッチと競合する際は本線を一切汚染せず `ECONFLICT` で安全中止します。またスキル自動昇格・共有昇格はパス限定 `jj commit` により本線 `@` の未コミット `card.md` を巻き込みません。

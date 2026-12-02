@@ -7,6 +7,8 @@ import 'package:agent_runtime/agent_runtime.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/runtime_test_support.dart';
+
 void _runJjSync(String dirPath, List<String> args) {
   final res = Process.runSync(
     'jj',
@@ -86,37 +88,13 @@ void _initBotHome(
   );
 }
 
-void _safeDeleteDir(Directory dir) {
-  if (!dir.existsSync()) {
-    return;
-  }
-  for (var i = 0; i < 6; i++) {
-    try {
-      dir.deleteSync(recursive: true);
-      return;
-    } on FileSystemException {
-      sleep(const Duration(milliseconds: 60));
-    }
-  }
-}
+Future<void> _safeDeleteDir(Directory dir) => safeDeleteDir(dir);
 
 LlmDoneEvent _done({
   String content = 'ok',
   List<LlmToolCallSpec> toolCalls = const <LlmToolCallSpec>[],
-}) {
-  return LlmDoneEvent(
-    LlmChatResponse(
-      content: content,
-      toolCalls: toolCalls,
-      usage: const LlmUsageTelemetry(
-        promptTokens: 20,
-        completionTokens: 8,
-        durationMs: 1,
-      ),
-      finishReason: toolCalls.isEmpty ? 'stop' : 'tool_calls',
-    ),
-  );
-}
+}) =>
+    makeLlmDoneEvent(content: content, toolCalls: toolCalls);
 
 class _RecordingLlmDriver implements LlmDriver {
   _RecordingLlmDriver(
@@ -147,18 +125,7 @@ class _RecordingLlmDriver implements LlmDriver {
   }
 }
 
-class _StaticContextWindowSource implements ContextWindowSource {
-  @override
-  Future<ContextWindowSpec> resolve(
-    ModelIdentifier model, {
-    bool forceRefreshPs = false,
-  }) async {
-    return const ContextWindowSpec(
-      contextWindowTokens: 65536,
-      source: 'static_test',
-    );
-  }
-}
+typedef _StaticContextWindowSource = FixedContextWindowSource;
 
 class _RecordingLlmSyscallHook extends BaseSyscallHook {
   _RecordingLlmSyscallHook(this.recordedArgs);
@@ -330,9 +297,7 @@ void main() {
         tempRoot = Directory.systemTemp.createTempSync('wp3_effort_d1007_');
       });
 
-      tearDown(() {
-        _safeDeleteDir(tempRoot);
-      });
+      tearDown(() => _safeDeleteDir(tempRoot));
 
       test(
         'LeadAgent omits reasoningEffort when null (B-01), passes wireValue when set, and keeps turnOverride non-persistent',
@@ -744,9 +709,7 @@ void main() {
         tempRoot = Directory.systemTemp.createTempSync('wp3_effort_d1008_');
       });
 
-      tearDown(() {
-        _safeDeleteDir(tempRoot);
-      });
+      tearDown(() => _safeDeleteDir(tempRoot));
 
       test(
         'sys_spawn inherits parent turn effort, supports explicit override, "default" clear, and EINVAL (GreenTask)',
@@ -1074,9 +1037,7 @@ void main() {
         tempRoot = Directory.systemTemp.createTempSync('wp3_effort_d1009_');
       });
 
-      tearDown(() {
-        _safeDeleteDir(tempRoot);
-      });
+      tearDown(() => _safeDeleteDir(tempRoot));
 
       test(
         'StackedTaskManager createTask/focusTask validates, updates, clears, and syncs assignedReasoningEffort to BoardCard',
@@ -1084,25 +1045,11 @@ void main() {
           final repoDir = p.join(tempRoot.path, 'repo_stack');
           _initJjRepo(repoDir);
 
-          final jjDriver = JjDriver.forWorkspace(repoDir);
-          final manager = StackedTaskManager(jjDriver: jjDriver);
           final coordinator = BoardCoordinator(
             defaultTargetWorkspaceDir: repoDir,
-            stackedTaskRegistry: manager.registry,
           );
-          manager.attachBoardSyncCallbacks(
-            onTaskMutated: (
-              taskId, {
-              String? actorPersonaId,
-              bool isMutatingEdit = false,
-            }) =>
-                coordinator.syncFromTaskNode(
-              taskId,
-              actorPersonaId: actorPersonaId,
-              isMutatingEdit: isMutatingEdit,
-            ),
-          );
-          addTearDown(manager.dispose);
+          final manager = coordinator.stackedTaskManager;
+          addTearDown(coordinator.dispose);
 
           // Invalid effort fails closed
           final badCreate = await manager.createTask(
@@ -1139,7 +1086,7 @@ void main() {
           expect(badFocus.ok, isFalse);
           expect(badFocus.error!.reason, equals('INVALID_REASONING_EFFORT'));
           expect(
-            manager.registry.getByTaskId('task_effort_1')!.state,
+            manager.getTask('task_effort_1')!.state,
             equals(StackedTaskState.todo),
           );
 

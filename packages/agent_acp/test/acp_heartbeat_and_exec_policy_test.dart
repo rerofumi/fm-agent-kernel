@@ -9,6 +9,8 @@ import 'package:agent_runtime/agent_runtime.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/acp_test_support.dart';
+
 void main() {
   group('REQ-03 / REQ-05: ACP _fm_agent_os/processes heartbeat, CLI /ps, and session exec_policy', () {
     late Directory repoDir;
@@ -43,29 +45,9 @@ void main() {
       repoDir = createTempJjRepo('fm_wp3_acp_hb_');
     });
 
-    tearDown(() {
-      if (repoDir.existsSync()) {
-        for (var i = 0; i < 4; i++) {
-          try {
-            repoDir.deleteSync(recursive: true);
-            break;
-          } on FileSystemException {
-            sleep(const Duration(milliseconds: 50));
-          }
-        }
-      }
-    });
+    tearDown(() => safeDeleteDir(repoDir));
 
-    _StreamPair createStreamPair() {
-      final c2s = StreamController<List<int>>();
-      final s2c = StreamController<List<int>>();
-      return _StreamPair(
-        clientIn: s2c.stream,
-        clientOut: c2s.sink,
-        serverIn: c2s.stream,
-        serverOut: s2c.sink,
-      );
-    }
+    InMemoryAcpStreamPair createStreamPair() => InMemoryAcpStreamPair();
 
     test(
         'ACP _fm_agent_os/processes exposes processes[].heartbeat during non-destructive sys_wait and CLI /ps formats step/idle [D-504]',
@@ -209,7 +191,7 @@ void main() {
               execPolicy: cfg.execPolicy,
               onPagingReport: cfg.onPagingReport,
               onLlmStreamEvent: cfg.onLlmStreamEvent,
-              contextWindowSource: _StaticWindowSource(32768),
+              contextWindowSource: _staticWindowSource(32768),
               childWorkerBackend: const IsolateChildWorkerBackend(),
               llmDrivers: <LlmProviderId, LlmDriver>{
                 LlmProviderId.localOllama: fakeLlm,
@@ -314,9 +296,9 @@ void main() {
         () async {
       final repoA = createTempJjRepo('fm_wp3_acp_pol_a_');
       final repoB = createTempJjRepo('fm_wp3_acp_pol_b_');
-      addTearDown(() {
-        if (repoA.existsSync()) repoA.deleteSync(recursive: true);
-        if (repoB.existsSync()) repoB.deleteSync(recursive: true);
+      addTearDown(() async {
+        await safeDeleteDir(repoA);
+        await safeDeleteDir(repoB);
       });
 
       Directory(p.join(repoA.path, '.agent_os')).createSync(recursive: true);
@@ -347,7 +329,7 @@ void main() {
                 enableStage2Multiprocess: cfg.enableStage2Multiprocess,
                 enableStage3Team: cfg.enableStage3Team,
                 execPolicy: cfg.execPolicy,
-                contextWindowSource: _StaticWindowSource(32768),
+                contextWindowSource: _staticWindowSource(32768),
                 llmDrivers: <LlmProviderId, LlmDriver>{
                   LlmProviderId.localOllama: _AsyncRoutingLlmDriver(
                     onRequest: (_) async => LlmChatResponse(
@@ -441,7 +423,7 @@ void main() {
                 enableStage2Multiprocess: cfg.enableStage2Multiprocess,
                 enableStage3Team: cfg.enableStage3Team,
                 execPolicy: cfg.execPolicy,
-                contextWindowSource: _StaticWindowSource(32768),
+                contextWindowSource: _staticWindowSource(32768),
                 llmDrivers: <LlmProviderId, LlmDriver>{
                   LlmProviderId.localOllama: _AsyncRoutingLlmDriver(
                     onRequest: (_) async => LlmChatResponse(
@@ -483,41 +465,8 @@ void main() {
   });
 }
 
-class _StreamPair {
-  _StreamPair({
-    required this.clientIn,
-    required this.clientOut,
-    required this.serverIn,
-    required this.serverOut,
-  });
-
-  final Stream<List<int>> clientIn;
-  final StreamSink<List<int>> clientOut;
-  final Stream<List<int>> serverIn;
-  final StreamSink<List<int>> serverOut;
-
-  Future<void> close() async {
-    await clientOut.close();
-    await serverOut.close();
-  }
-}
-
-class _StaticWindowSource implements ContextWindowSource {
-  _StaticWindowSource(this.windowTokens);
-  final int windowTokens;
-
-  @override
-  Future<ContextWindowSpec> resolve(
-    ModelIdentifier model, {
-    bool forceRefreshPs = false,
-  }) async {
-    return ContextWindowSpec(
-      contextWindowTokens: windowTokens,
-      source: 'test_static',
-      isLoadedExact: true,
-    );
-  }
-}
+ContextWindowSource _staticWindowSource(int windowTokens) =>
+    FixedContextWindowSource.exact(windowTokens);
 
 class _AsyncRoutingLlmDriver implements LlmDriver {
   _AsyncRoutingLlmDriver({required this.onRequest});

@@ -10,6 +10,8 @@ import 'package:agent_runtime/agent_runtime.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/acp_test_support.dart';
+
 void main() {
   group('WP-4 ACP Reasoning Effort & CLI Integration [REQ-05][REQ-06] ([D-1010], [D-1011])',
       () {
@@ -43,22 +45,9 @@ void main() {
       initJjRepo(repoDir);
     });
 
-    tearDown(() {
-      if (repoDir.existsSync()) {
-        repoDir.deleteSync(recursive: true);
-      }
-    });
+    tearDown(() => safeDeleteDir(repoDir));
 
-    _StreamPair createStreamPair() {
-      final c2s = StreamController<List<int>>();
-      final s2c = StreamController<List<int>>();
-      return _StreamPair(
-        clientIn: s2c.stream,
-        clientOut: c2s.sink,
-        serverIn: c2s.stream,
-        serverOut: s2c.sink,
-      );
-    }
+    InMemoryAcpStreamPair createStreamPair() => InMemoryAcpStreamPair();
 
     test(
         'session/new, configOptions (thought_level, dynamic default label, root purity), '
@@ -330,12 +319,7 @@ void main() {
         'boundTask.assignedReasoningEffort fallback, _onStackUpdate 0-side-effect validation, '
         '_onBoardCreate, _onContextInspect, and Bot Mode snapshot + persona + session_resume',
         () async {
-      final botHome = Directory.systemTemp.createTempSync('fm_wp4_bot_home_');
-      addTearDown(() {
-        if (botHome.existsSync()) {
-          botHome.deleteSync(recursive: true);
-        }
-      });
+      final botHome = createTempTestDir('fm_wp4_bot_home_');
       initJjRepo(botHome);
       File(p.join(botHome.path, 'SOUL.md')).writeAsStringSync(
         '---\n'
@@ -840,24 +824,7 @@ void main() {
   });
 }
 
-class _StreamPair {
-  const _StreamPair({
-    required this.clientIn,
-    required this.clientOut,
-    required this.serverIn,
-    required this.serverOut,
-  });
 
-  final Stream<List<int>> clientIn;
-  final StreamSink<List<int>> clientOut;
-  final Stream<List<int>> serverIn;
-  final StreamSink<List<int>> serverOut;
-
-  Future<void> close() async {
-    await clientOut.close();
-    await serverOut.close();
-  }
-}
 
 KernelBootstrapConfig _cloneBootstrapWithDrivers(
   KernelBootstrapConfig cfg,

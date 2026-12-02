@@ -3,10 +3,13 @@ library;
 
 import 'package:agent_kernel/agent_kernel.dart';
 
+export 'package:agent_domain/agent_domain.dart';
 export 'fs_jj_drivers.dart';
 export 'llm_drivers.dart';
 export 'mcp_drivers.dart';
 export 'skill_drivers.dart';
+export 'src/audit/file_audit_log_sink.dart';
+export 'src/audit/file_payload_spill_backend.dart';
 export 'src/common/async_mutex.dart';
 export 'src/common/host_path_utils.dart';
 export 'src/exec/exec_policy_config.dart';

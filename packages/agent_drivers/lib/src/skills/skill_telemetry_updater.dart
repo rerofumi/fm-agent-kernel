@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:agent_domain/agent_domain.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 
@@ -200,50 +201,28 @@ class SkillTelemetryUpdater {
     required String description,
     required List<String> relativePaths,
   }) async {
-    final env = JjDriver.buildNonInteractiveEnvironment();
-    final commitProc = await Process.run(
-      jjDriver.jjExecutable,
-      <String>[
-        '--no-pager',
-        'commit',
-        '-m',
-        description,
-        ...relativePaths,
-      ],
+    final cli = jjDriver.cliRunner;
+    final commitRes = await cli.commitPaths(
+      message: description,
+      paths: relativePaths,
       workingDirectory: agentHomeDir,
-      runInShell: false,
-      environment: env,
     );
-    if (commitProc.exitCode != 0) {
+    if (!commitRes.ok) {
       return SyscallResult<String?>.failure(
         SyscallError(
           code: SyscallErrorCode.eio,
           reason: 'JJ_PROMOTE_COMMIT_FAILED',
           message:
-              'jj commit failed while recording skill promotion: ${commitProc.stderr}',
+              'jj commit failed while recording skill promotion: ${commitRes.error!.message}',
           recoverable: false,
         ),
       );
     }
 
-    final idProc = await Process.run(
-      jjDriver.jjExecutable,
-      const <String>[
-        '--no-pager',
-        'log',
-        '--no-graph',
-        '-r',
-        '@-',
-        '--ignore-working-copy',
-        '-T',
-        'change_id.short(12)',
-      ],
+    final changeId = await cli.readShortChangeId(
+      rev: '@-',
       workingDirectory: agentHomeDir,
-      runInShell: false,
-      environment: env,
     );
-    final changeId =
-        idProc.exitCode == 0 ? (idProc.stdout as String).trim() : null;
 
     return SyscallResult<String?>.success(
       (changeId == null || changeId.isEmpty) ? null : changeId,

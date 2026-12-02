@@ -5,6 +5,7 @@ import 'package:agent_kernel/agent_kernel.dart';
 import 'package:crypto/crypto.dart';
 
 import '../fs/host_fs_driver.dart';
+import '../jj/jj_cli_runner.dart';
 import '../jj/jj_driver.dart';
 import '../skills/skill_directory_loader.dart';
 
@@ -15,8 +16,7 @@ import '../skills/skill_directory_loader.dart';
 /// - Never triggers a `jj` working-copy snapshot or advances `jj op log`.
 /// - Detects unsnapshotted external edits via `FileStat` + `SHA-256` (zero false negatives).
 /// - Keeps unaffected files `fresh` even when an unrelated file changes `@` `commit_id` (zero false positives).
-class WorkspacePageFreshnessChecker
-    implements ProcessAwarePageFreshnessChecker {
+class WorkspacePageFreshnessChecker implements PageFreshnessChecker {
   WorkspacePageFreshnessChecker({
     required this.namespace,
     this.jjDriver,
@@ -31,12 +31,6 @@ class WorkspacePageFreshnessChecker
 
   @override
   Future<Map<String, PageFreshnessStatus>> checkFreshness(
-    Iterable<ContextPage> cleanPages,
-  ) =>
-      checkFreshnessForProcess(cleanPages);
-
-  @override
-  Future<Map<String, PageFreshnessStatus>> checkFreshnessForProcess(
     Iterable<ContextPage> cleanPages, {
     ProcessControlBlock? pcb,
   }) async {
@@ -153,33 +147,11 @@ class WorkspacePageFreshnessChecker
       if (jjDriver != null) {
         return jjDriver!.getCurrentCommitIdForPcb(pcb);
       }
-      try {
-        final result = await Process.run(
-          jjExecutable,
-          <String>[
-            '--no-pager',
-            '-R',
-            pcb.jjWorkspaceRoot!,
-            'log',
-            '--no-graph',
-            '-r',
-            '@',
-            '--ignore-working-copy',
-            '-T',
-            'commit_id',
-          ],
-          workingDirectory: namespace.workspaceHostRoot,
-          runInShell: false,
-          environment: JjDriver.buildNonInteractiveEnvironment(),
-        );
-        if (result.exitCode != 0) {
-          return null;
-        }
-        final commitId = (result.stdout as String).trim();
-        return commitId.isEmpty ? null : commitId;
-      } catch (_) {
-        return null;
-      }
+      final cli = JjCliRunner(
+        jjExecutable: jjExecutable,
+        defaultWorkingDirectory: namespace.workspaceHostRoot,
+      );
+      return cli.readCurrentCommitId(repositoryPath: pcb.jjWorkspaceRoot);
     }
     if (_currentCommitIdProvider != null) {
       try {
@@ -193,31 +165,12 @@ class WorkspacePageFreshnessChecker
     if (jjDriver != null) {
       return jjDriver!.getCurrentCommitIdNonDestructive();
     }
-    // Fallback direct non-destructive `jj` invocation always passing `--ignore-working-copy`.
-    try {
-      final result = await Process.run(
-        jjExecutable,
-        const <String>[
-          'log',
-          '--no-graph',
-          '-r',
-          '@',
-          '--ignore-working-copy',
-          '-T',
-          'commit_id',
-        ],
-        workingDirectory: namespace.workspaceHostRoot,
-        runInShell: false,
-        environment: JjDriver.buildNonInteractiveEnvironment(),
-      );
-      if (result.exitCode != 0) {
-        return null;
-      }
-      final commitId = (result.stdout as String).trim();
-      return commitId.isEmpty ? null : commitId;
-    } catch (_) {
-      return null;
-    }
+    // Fallback direct non-destructive `jj` invocation via lock-free JjCliRunner ([D-1307]).
+    final cli = JjCliRunner(
+      jjExecutable: jjExecutable,
+      defaultWorkingDirectory: namespace.workspaceHostRoot,
+    );
+    return cli.readCurrentCommitId();
   }
 }
 
@@ -259,20 +212,27 @@ SyscallDefinition buildMemPageinSyscallDefinition({
     requiredRight: CapRight.memManage,
     kind: 'read',
     applyIoCap: true,
-    validateArgs: (args) {
-      final rawPageId = args['pageId'];
-      if (rawPageId is! String ||
-          !_pageIdPattern.hasMatch(rawPageId.trim())) {
-        return const SyscallError(
-          code: SyscallErrorCode.einval,
-          reason: 'INVALID_PAGE_ID',
-          message:
-              'Argument "pageId" must be a non-empty page identifier like "pg_0001".',
-          recoverable: true,
+    validateArgs: (args) => SyscallArgsReader.validate(args, (r) {
+      final pageId = r.requireString(
+        'pageId',
+        trim: true,
+        allowEmpty: false,
+        reason: 'INVALID_PAGE_ID',
+        message:
+            'Argument "pageId" must be a non-empty page identifier like "pg_0001".',
+      );
+      if (!_pageIdPattern.hasMatch(pageId)) {
+        throw const SyscallArgValidationException(
+          SyscallError(
+            code: SyscallErrorCode.einval,
+            reason: 'INVALID_PAGE_ID',
+            message:
+                'Argument "pageId" must be a non-empty page identifier like "pg_0001".',
+            recoverable: true,
+          ),
         );
       }
-      return null;
-    },
+    }),
     evaluatePolicy: (_, _) async => RingDecision.allow,
     resultSummaryBuilder: (args, result) {
       if (!result.ok || result.value == null) {
@@ -409,12 +369,10 @@ SyscallDefinition buildMemPageinSyscallDefinition({
       // Determine whether the page was stale prior to reloading.
       var wasStale = page.freshness != PageFreshnessStatus.fresh;
       if (freshnessChecker != null) {
-        final freshMap = freshnessChecker is ProcessAwarePageFreshnessChecker
-            ? await freshnessChecker.checkFreshnessForProcess(
-                <ContextPage>[page],
-                pcb: execContext.pcb,
-              )
-            : await freshnessChecker.checkFreshness(<ContextPage>[page]);
+        final freshMap = await freshnessChecker.checkFreshness(
+          <ContextPage>[page],
+          pcb: execContext.pcb,
+        );
         final latestStatus = freshMap[pageId];
         if (latestStatus != null) {
           wasStale = latestStatus != PageFreshnessStatus.fresh;

@@ -124,59 +124,39 @@ class BootstrapCommitDriver {
         createdFiles.add('WORKSPACE.md');
       }
 
-      final env = JjDriver.buildNonInteractiveEnvironment();
-      final descProc = await Process.run(
-        jjDriver.jjExecutable,
-        <String>['--no-pager', 'describe', '-m', genesisCommitDescription],
+      final cli = jjDriver.cliRunner;
+      final descRes = await cli.describe(
+        message: genesisCommitDescription,
         workingDirectory: agentHomeDir,
-        runInShell: false,
-        environment: env,
       );
-      if (descProc.exitCode != 0) {
+      if (!descRes.ok) {
         return SyscallResult<Map<String, dynamic>>.failure(
           SyscallError(
             code: SyscallErrorCode.eio,
             reason: 'JJ_GENESIS_DESCRIBE_FAILED',
             message:
-                'jj describe failed for genesis commit: ${descProc.stderr}',
+                'jj describe failed for genesis commit: ${descRes.error!.message}',
             recoverable: false,
           ),
         );
       }
 
-      final idProc = await Process.run(
-        jjDriver.jjExecutable,
-        const <String>[
-          '--no-pager',
-          'log',
-          '--no-graph',
-          '-r',
-          '@',
-          '--ignore-working-copy',
-          '-T',
-          'change_id.short(12)',
-        ],
+      final genesisChangeId = await cli.readShortChangeId(
+        rev: '@',
         workingDirectory: agentHomeDir,
-        runInShell: false,
-        environment: env,
       );
-      final genesisChangeId =
-          idProc.exitCode == 0 ? (idProc.stdout as String).trim() : null;
 
-      final newProc = await Process.run(
-        jjDriver.jjExecutable,
-        const <String>['--no-pager', 'new', '-m', 'agent-os: working change'],
+      final newRes = await cli.newWorkingCopy(
+        message: 'agent-os: working change',
         workingDirectory: agentHomeDir,
-        runInShell: false,
-        environment: env,
       );
-      if (newProc.exitCode != 0) {
+      if (!newRes.ok) {
         return SyscallResult<Map<String, dynamic>>.failure(
           SyscallError(
             code: SyscallErrorCode.eio,
             reason: 'JJ_GENESIS_NEW_FAILED',
             message:
-                'jj new failed after genesis commit: ${newProc.stderr}',
+                'jj new failed after genesis commit: ${newRes.error!.message}',
             recoverable: false,
           ),
         );
@@ -211,44 +191,45 @@ class BootstrapCommitDriver {
       kind: 'edit',
       applyIoCap: false,
       evaluatePolicy: (_, _) async => RingDecision.allow,
-      handler: (exec) {
-        final soul = exec.args['soulMarkdown'];
-        final agents = exec.args['agentsMarkdown'];
-        final memory = exec.args['memoryMarkdown'];
-        final workspace = exec.args['workspaceMarkdown'];
-        if (soul is! String || agents is! String || memory is! String) {
-          return Future<SyscallResult<Map<String, dynamic>>>.value(
-            const SyscallResult<Map<String, dynamic>>.failure(
-              SyscallError(
-                code: SyscallErrorCode.einval,
-                reason: 'INVALID_BOOTSTRAP_CONTENT',
-                message:
-                    'Arguments "soulMarkdown", "agentsMarkdown", and "memoryMarkdown" must be strings.',
-                recoverable: true,
-              ),
-            ),
-          );
-        }
-        if (workspace != null && workspace is! String) {
-          return Future<SyscallResult<Map<String, dynamic>>>.value(
-            const SyscallResult<Map<String, dynamic>>.failure(
-              SyscallError(
-                code: SyscallErrorCode.einval,
-                reason: 'INVALID_BOOTSTRAP_CONTENT',
-                message:
-                    'Argument "workspaceMarkdown" must be a string when provided.',
-                recoverable: true,
-              ),
-            ),
-          );
-        }
+      handler: (exec) => SyscallArgsReader.runHandler(exec.args, (r) {
+        final soul = r.requireString(
+          'soulMarkdown',
+          trim: false,
+          allowEmpty: true,
+          reason: 'INVALID_BOOTSTRAP_CONTENT',
+          message:
+              'Arguments "soulMarkdown", "agentsMarkdown", and "memoryMarkdown" must be strings.',
+        );
+        final agents = r.requireString(
+          'agentsMarkdown',
+          trim: false,
+          allowEmpty: true,
+          reason: 'INVALID_BOOTSTRAP_CONTENT',
+          message:
+              'Arguments "soulMarkdown", "agentsMarkdown", and "memoryMarkdown" must be strings.',
+        );
+        final memory = r.requireString(
+          'memoryMarkdown',
+          trim: false,
+          allowEmpty: true,
+          reason: 'INVALID_BOOTSTRAP_CONTENT',
+          message:
+              'Arguments "soulMarkdown", "agentsMarkdown", and "memoryMarkdown" must be strings.',
+        );
+        final workspace = r.optionalString(
+          'workspaceMarkdown',
+          trim: false,
+          reason: 'INVALID_BOOTSTRAP_CONTENT',
+          message:
+              'Argument "workspaceMarkdown" must be a string when provided.',
+        );
         return commitBootstrap(
           soulMarkdown: soul,
           agentsMarkdown: agents,
           memoryMarkdown: memory,
-          workspaceMarkdown: workspace as String?,
+          workspaceMarkdown: workspace,
         );
-      },
+      }),
     );
   }
 

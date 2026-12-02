@@ -7,39 +7,12 @@ import 'package:agent_runtime/agent_runtime.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
-void _initJjRepo(String dirPath) {
-  Directory(dirPath).createSync(recursive: true);
-  final res = Process.runSync(
-    'jj',
-    const <String>['git', 'init', '--colocate'],
-    workingDirectory: dirPath,
-    environment: JjDriver.buildNonInteractiveEnvironment(),
-  );
-  if (res.exitCode != 0) {
-    throw StateError('jj git init failed in $dirPath: ${res.stderr}');
-  }
-}
+import 'support/runtime_test_support.dart';
 
-void _jjCommit(String dirPath, String message) {
-  final desc = Process.runSync(
-    'jj',
-    <String>['--no-pager', 'describe', '-m', message],
-    workingDirectory: dirPath,
-    environment: JjDriver.buildNonInteractiveEnvironment(),
-  );
-  if (desc.exitCode != 0) {
-    throw StateError('jj describe failed: ${desc.stderr}');
-  }
-  final next = Process.runSync(
-    'jj',
-    const <String>['--no-pager', 'new', '-m', 'working'],
-    workingDirectory: dirPath,
-    environment: JjDriver.buildNonInteractiveEnvironment(),
-  );
-  if (next.exitCode != 0) {
-    throw StateError('jj new failed: ${next.stderr}');
-  }
-}
+void _initJjRepo(String dirPath) => initJjRepoAt(dirPath);
+
+void _jjCommit(String dirPath, String message) =>
+    jjDescribeAndNew(dirPath, message);
 
 class _FakeRetroExecutor implements RetrospectiveJobExecutor {
   _FakeRetroExecutor({
@@ -70,28 +43,9 @@ class _FakeRetroExecutor implements RetrospectiveJobExecutor {
   }
 }
 
-class _SimpleLlmDriver implements LlmDriver {
-  @override
-  LlmProviderId get providerId => LlmProviderId.localOllama;
-
-  @override
-  Stream<LlmStreamEvent> chatStream(
-    LlmChatRequest request, {
-    CancellationToken? cancelToken,
-  }) async* {
-    yield LlmDoneEvent(
-      LlmChatResponse(
-        content: 'Done.',
-        usage: const LlmUsageTelemetry(
-          promptTokens: 10,
-          completionTokens: 4,
-          durationMs: 1,
-        ),
-        finishReason: 'stop',
-      ),
+LlmDriver _simpleLlmDriver() => ScriptedFakeLlmDriver(
+      defaultResponseContent: 'Done.',
     );
-  }
-}
 
 void main() {
   group('BackgroundJobScheduler & TrajectoryDistiller ([D-808], [D-809], REQ-06)', () {
@@ -101,11 +55,7 @@ void main() {
       tempRoot = Directory.systemTemp.createTempSync('fm_wp5_bg_distill_');
     });
 
-    tearDown(() {
-      if (tempRoot.existsSync()) {
-        tempRoot.deleteSync(recursive: true);
-      }
-    });
+    tearDown(() => safeDeleteDir(tempRoot));
 
     test(
       'TrajectoryDistiller deterministically extracts goal, skills, [Suspect Tentative Skill], '
@@ -206,7 +156,7 @@ void main() {
             agentHomeDir: botHome,
             enableStage2Multiprocess: true,
             llmDrivers: <LlmProviderId, LlmDriver>{
-              LlmProviderId.localOllama: _SimpleLlmDriver(),
+              LlmProviderId.localOllama: _simpleLlmDriver(),
             },
           ),
         );

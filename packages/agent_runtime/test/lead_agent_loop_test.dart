@@ -7,6 +7,8 @@ import 'package:agent_runtime/src/process_runner.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/runtime_test_support.dart';
+
 void main() {
   group('ModelResolver priority 1..4 [D-002] §2.1(2)', () {
     test('resolves turnOverride > sessionSelected > startupModel > default', () {
@@ -77,6 +79,7 @@ void main() {
       auditLogger = AuditLogger(
         workspaceHostRoot: tempRoot.path,
         sessionId: 'sess_loop',
+        sink: FileAuditLogSink(workspaceHostRoot: tempRoot.path),
       );
       final processTable = KernelProcessTable();
       pcb = ProcessControlBlock(
@@ -116,11 +119,7 @@ void main() {
       modelResolver = ModelResolver(startupModel: 'local-ollama/gemma4:12b');
     });
 
-    tearDown(() {
-      if (tempRoot.existsSync()) {
-        tempRoot.deleteSync(recursive: true);
-      }
-    });
+    tearDown(() => safeDeleteDir(tempRoot));
 
     test('executes multi-step tool call roundtrip strictly via SyscallGate keeping model fixed within turn', () async {
       final seenModelsInTurn = <String>[];
@@ -1412,7 +1411,8 @@ class _ToggleFreshnessChecker implements PageFreshnessChecker {
 
   @override
   Future<Map<String, PageFreshnessStatus>> checkFreshness(
-    Iterable<ContextPage> cleanPages,
-  ) async =>
+    Iterable<ContextPage> cleanPages, {
+    ProcessControlBlock? pcb,
+  }) async =>
       check(cleanPages);
 }

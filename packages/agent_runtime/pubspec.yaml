@@ -9,8 +9,11 @@ environment:
 resolution: workspace
 
 dependencies:
+  agent_domain: ^0.1.0
   agent_drivers: ^0.1.0
   agent_kernel: ^0.1.0
+  agent_wire: ^0.1.0
+  meta: ^1.15.0
   path: ^1.9.0
 
 dev_dependencies:

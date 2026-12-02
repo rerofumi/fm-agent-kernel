@@ -116,7 +116,7 @@ ACP 公式の Extensibility 仕様（`https://agentclientprotocol.com/protocol/v
 
 ## 4. `stdio` ACP クライアントにおける子デーモン終了順の知見（Stage 3 実測）
 
-- **対象版 / 確認日**: Dart SDK `3.14.1` / Windows 11 / `2026-11-21`（`packages/agent_acp/lib/src/kanban/kanban_acp_bridge.dart` `KanbanAcpBridge.dispose()`）
+- **対象版 / 確認日**: Dart SDK `3.14.1` / Windows 11 / `2026-11-21`（初測時: `packages/agent_acp/lib/src/kanban/kanban_acp_bridge.dart` `WireJsonRpcPeer`。`2026-12-03` 7 パッケージ再編後の現行所在: `packages/agent_workbench/lib/src/kanban_acp_bridge.dart` `KanbanAcpBridge.dispose()` および `packages/agent_wire/lib/src/json_rpc_peer.dart` `JsonRpcPeer`）
 - **現象と回避策**: `acp_kanban_app.exe` のように上位 ACP クライアントが `Process.start()` で `agent_os_daemon.exe` の `stdin`/`stdout` に `WireJsonRpcPeer` を接続して終了するとき、先に `peer.close()` で出力ストリームを閉じると子プロセスの `exitCode` 待機と競合する場合がある。
 - **推奨終了順**:
   1. 実行中ターンがあれば `session/cancel` 通知を送る。

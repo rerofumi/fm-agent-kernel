@@ -1,3 +1,4 @@
+import 'package:agent_domain/agent_domain.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 
 /// Centralized immutable system prompts and runtime intervention templates

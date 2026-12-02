@@ -1,9 +1,11 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:agent_domain/agent_domain.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 
+import '../audit/file_audit_log_sink.dart';
 import '../common/atomic_file_writer.dart';
 import '../common/utf8_text_guard.dart';
 import 'board_card_markdown_codec.dart';
