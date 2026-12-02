@@ -2806,13 +2806,8 @@ class BoardCoordinator {
   static String _trajectoryKey(String cardId, String personaId) =>
       '$cardId::${personaId.trim().toLowerCase()}';
 
-  static bool _pathsEqual(String a, String b) {
-    final normA = p.normalize(p.absolute(a));
-    final normB = p.normalize(p.absolute(b));
-    return Platform.isWindows
-        ? normA.toLowerCase() == normB.toLowerCase()
-        : normA == normB;
-  }
+  static bool _pathsEqual(String a, String b) =>
+      HostPathUtils.pathsEqual(a, b, makeAbsolute: true);
 
   Future<void> _handleLegacyTaskRemoved(String taskId) {
     return _cardMutex.synchronized(() async {

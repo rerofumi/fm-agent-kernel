@@ -5,6 +5,7 @@ import 'package:agent_kernel/agent_kernel.dart';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
+import '../common/atomic_file_writer.dart';
 import 'skill_frontmatter_codec.dart';
 
 /// Recorded mutation event emitted by [SkillMutationDriver] during a retrospective run ([D-810], [D-811]).
@@ -1604,15 +1605,8 @@ class SkillMutationDriver {
     return count;
   }
 
-  static Future<void> _writeFileAtomic(String targetPath, String content) async {
-    final file = File(targetPath);
-    await file.parent.create(recursive: true);
-    final tmpPath =
-        '$targetPath.tmp.$pid.${DateTime.now().microsecondsSinceEpoch}';
-    final tmpFile = File(tmpPath);
-    await tmpFile.writeAsString(content, flush: true);
-    await tmpFile.rename(targetPath);
-  }
+  static Future<void> _writeFileAtomic(String targetPath, String content) =>
+      AtomicFileWriter.writeStringAtomic(targetPath, content);
 
   // ---------------------------------------------------------------------------
   // Deterministic tokenizers & Jaccard similarity (English + CJK) ([D-810])

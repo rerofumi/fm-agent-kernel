@@ -1,7 +1,8 @@
 import 'dart:convert';
 
 import 'package:agent_kernel/agent_kernel.dart';
-import 'package:yaml/yaml.dart';
+
+import '../common/yaml_frontmatter_parser.dart';
 
 /// Parsed YAML frontmatter and body of a `SKILL.md` document ([D-806], [D-810]).
 class ParsedSkillDocument {
@@ -56,39 +57,8 @@ final class SkillFrontmatterCodec {
   /// Strips one or more leading YAML frontmatter blocks (`---` ... `---`/`...`) from [rawMarkdown].
   ///
   /// Also removes a leading UTF-8 BOM and normalizes line endings to `\n`.
-  static String stripLeadingFrontmatter(String rawMarkdown) {
-    var text = rawMarkdown;
-    if (text.startsWith('\uFEFF')) {
-      text = text.substring(1);
-    }
-    text = text.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
-
-    while (true) {
-      final leadingTrimmed = text.trimLeft();
-      if (!leadingTrimmed.startsWith('---')) {
-        break;
-      }
-      final lines = const LineSplitter().convert(leadingTrimmed);
-      if (lines.isEmpty || lines.first.trimRight() != '---') {
-        break;
-      }
-      var closingIndex = -1;
-      for (var i = 1; i < lines.length; i++) {
-        final line = lines[i].trimRight();
-        if (line == '---' || line == '...') {
-          closingIndex = i;
-          break;
-        }
-      }
-      if (closingIndex < 0) {
-        // Unterminated forged fence: strip only the opening marker line and stop.
-        break;
-      }
-      text = lines.sublist(closingIndex + 1).join('\n');
-    }
-
-    return text.replaceFirst(RegExp(r'^\n+'), '');
-  }
+  static String stripLeadingFrontmatter(String rawMarkdown) =>
+      YamlFrontmatterParser.stripAllLeadingFrontmatter(rawMarkdown);
 
   /// Parses YAML frontmatter and body from [rawContent].
   ///
@@ -98,50 +68,20 @@ final class SkillFrontmatterCodec {
     String rawContent, {
     SkillMaturity defaultMaturity = SkillMaturity.verified,
   }) {
-    var text = rawContent;
-    if (text.startsWith('\uFEFF')) {
-      text = text.substring(1);
-    }
-    text = text.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
-
-    final lines = const LineSplitter().convert(text);
-    if (lines.isEmpty || lines.first.trimRight() != '---') {
-      return SkillFrontmatterParseResult.success(
-        ParsedSkillDocument(
-          metadata: const <String, dynamic>{},
-          bodyMarkdown: text,
-          maturity: defaultMaturity,
-          version: 1,
-          stats: const SkillTelemetryStats(),
-        ),
-      );
-    }
-
-    var closingIndex = -1;
-    for (var i = 1; i < lines.length; i++) {
-      final line = lines[i].trimRight();
-      if (line == '---' || line == '...') {
-        closingIndex = i;
-        break;
-      }
-    }
-    if (closingIndex < 0) {
+    final YamlFrontmatterSplit split;
+    try {
+      split = YamlFrontmatterParser.split(rawContent);
+    } on FormatException {
       return const SkillFrontmatterParseResult.failure(
         'Unterminated YAML frontmatter block (missing closing "---").',
       );
     }
 
-    final yamlSource = lines.sublist(1, closingIndex).join('\n');
-    final body = lines
-        .sublist(closingIndex + 1)
-        .join('\n')
-        .replaceFirst(RegExp(r'^\n+'), '');
-
-    if (yamlSource.trim().isEmpty) {
+    if (!split.hasFrontmatter) {
       return SkillFrontmatterParseResult.success(
         ParsedSkillDocument(
           metadata: const <String, dynamic>{},
-          bodyMarkdown: body,
+          bodyMarkdown: split.bodyMarkdown,
           maturity: defaultMaturity,
           version: 1,
           stats: const SkillTelemetryStats(),
@@ -149,20 +89,20 @@ final class SkillFrontmatterCodec {
       );
     }
 
-    final dynamic parsed;
+    final yamlSource = split.yamlSource ?? '';
+    final body = split.bodyMarkdown.replaceFirst(RegExp(r'^\n+'), '');
+
+    final Map<String, dynamic> unwrapped;
     try {
-      parsed = loadYaml(yamlSource);
-    } on YamlException catch (e) {
-      return SkillFrontmatterParseResult.failure(
-        'Invalid YAML frontmatter: ${e.message}',
+      unwrapped = YamlFrontmatterParser.parseYamlMap(
+        yamlSource,
+        allowEmpty: true,
       );
-    } on Object catch (e) {
-      return SkillFrontmatterParseResult.failure(
-        'Failed to parse YAML frontmatter: $e',
-      );
+    } on FormatException catch (e) {
+      return SkillFrontmatterParseResult.failure(e.message);
     }
 
-    if (parsed == null) {
+    if (unwrapped.isEmpty) {
       return SkillFrontmatterParseResult.success(
         ParsedSkillDocument(
           metadata: const <String, dynamic>{},
@@ -171,13 +111,6 @@ final class SkillFrontmatterCodec {
           version: 1,
           stats: const SkillTelemetryStats(),
         ),
-      );
-    }
-
-    final unwrapped = unwrapYamlValue(parsed);
-    if (unwrapped is! Map<String, dynamic>) {
-      return const SkillFrontmatterParseResult.failure(
-        'YAML frontmatter root must be a mapping/object.',
       );
     }
 
@@ -258,32 +191,8 @@ final class SkillFrontmatterCodec {
 
   /// Recursively unwraps `package:yaml` [YamlMap] / [YamlList] nodes into plain
   /// Dart `Map<String, dynamic>` / `List<dynamic>` safe for JSON & Isolate transfer ([D-219]).
-  static dynamic unwrapYamlValue(dynamic value) {
-    if (value is YamlMap) {
-      final out = <String, dynamic>{};
-      for (final entry in value.entries) {
-        out[entry.key.toString()] = unwrapYamlValue(entry.value);
-      }
-      return out;
-    }
-    if (value is Map) {
-      final out = <String, dynamic>{};
-      for (final entry in value.entries) {
-        out[entry.key.toString()] = unwrapYamlValue(entry.value);
-      }
-      return out;
-    }
-    if (value is YamlList) {
-      return value.map<dynamic>(unwrapYamlValue).toList(growable: false);
-    }
-    if (value is List) {
-      return value.map<dynamic>(unwrapYamlValue).toList(growable: false);
-    }
-    if (value == null || value is String || value is num || value is bool) {
-      return value;
-    }
-    return value.toString();
-  }
+  static dynamic unwrapYamlValue(dynamic value) =>
+      YamlFrontmatterParser.unwrapYamlValue(value);
 
   static String _yamlScalar(String value) {
     // Double-quoted JSON string syntax is a strict subset of YAML 1.2 scalars.

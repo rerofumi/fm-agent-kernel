@@ -5,38 +5,12 @@ import 'dart:io';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 
+import '../common/async_mutex.dart';
+import '../common/utf8_text_guard.dart';
 import 'jj_repository_lock_registry.dart';
 import 'jj_workspace_ops.dart';
 
-/// Strict FIFO asynchronous mutex serializing Jujutsu operations ([D-014]).
-class AsyncMutex {
-  bool _locked = false;
-  final List<Completer<void>> _waiters = <Completer<void>>[];
-
-  /// Whether the mutex is currently held by an active operation.
-  bool get isLocked => _locked;
-
-  /// Executes [action] exclusively in strict FIFO arrival order.
-  Future<T> synchronized<T>(Future<T> Function() action) async {
-    if (_locked) {
-      final waiter = Completer<void>();
-      _waiters.add(waiter);
-      await waiter.future;
-    } else {
-      _locked = true;
-    }
-    try {
-      return await action();
-    } finally {
-      if (_waiters.isNotEmpty) {
-        final next = _waiters.removeAt(0);
-        next.complete();
-      } else {
-        _locked = false;
-      }
-    }
-  }
-}
+export '../common/async_mutex.dart';
 
 /// Jujutsu (`jj 0.46.0`) CLI driver providing serialized, non-destructive reads ([D-003], [D-014]).
 ///
@@ -3540,12 +3514,7 @@ class JjDriver {
         return null;
       }
       final bytes = res.stdout as List<int>;
-      for (var i = 0; i < bytes.length; i++) {
-        if (bytes[i] == 0) {
-          return null;
-        }
-      }
-      return utf8.decode(bytes, allowMalformed: false);
+      return Utf8TextGuard.tryDecodeStrictUtf8(bytes);
     } on Object {
       return null;
     }

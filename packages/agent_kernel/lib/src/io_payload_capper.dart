@@ -4,6 +4,32 @@ import 'dart:math' as math;
 
 import 'package:path/path.dart' as p;
 
+final RegExp _unsafeAgentOsSegmentChars = RegExp(r'[^a-zA-Z0-9_.-]');
+final RegExp _onlyDotsPattern = RegExp(r'^\.+$');
+final RegExp _trailingDotsPattern = RegExp(r'\.+$');
+
+/// Sanitizes a single path segment under `.agent_os/` so `.` / `..` / empty /
+/// trailing-dot inputs cannot escape parent directories ([D-1204]).
+String sanitizeAgentOsPathSegment(
+  String raw, {
+  String fallback = '_',
+}) {
+  var cleaned = raw.trim().replaceAll(_unsafeAgentOsSegmentChars, '_');
+  if (cleaned.isEmpty ||
+      cleaned == '.' ||
+      cleaned == '..' ||
+      _onlyDotsPattern.hasMatch(cleaned)) {
+    return fallback;
+  }
+  cleaned = cleaned
+      .replaceAll('..', '_')
+      .replaceAll(_trailingDotsPattern, '_');
+  if (cleaned.isEmpty || cleaned == '.' || cleaned == '..') {
+    return fallback;
+  }
+  return cleaned;
+}
+
 /// Ensures `<workspaceHostRoot>/.agent_os/.gitignore` exists with `*\n` ([D-003]).
 void ensureAgentOsGitignoreSync(String workspaceHostRoot) {
   final agentOsDir = Directory(p.join(workspaceHostRoot, '.agent_os'));
@@ -81,8 +107,6 @@ class IoPayloadCapper {
 
   final IoCapConfig config;
   final String? workspaceHostRoot;
-
-  static final RegExp _unsafeFileNameChars = RegExp(r'[^a-zA-Z0-9_.-]');
 
   /// Applies line and UTF-8 byte limits to [text], spilling full content on overflow ([D-006]).
   Future<IoCapResult> capText({
@@ -306,11 +330,12 @@ class IoPayloadCapper {
     required String syscallName,
     required String fieldSuffix,
   }) async {
-    final safeSession = sessionId.replaceAll(_unsafeFileNameChars, '_');
-    final safeSyscall = syscallName.replaceAll(_unsafeFileNameChars, '_');
-    final safeSuffix = fieldSuffix.isEmpty
+    final safeSession = sanitizeAgentOsPathSegment(sessionId, fallback: '_');
+    final safeSyscall =
+        sanitizeAgentOsPathSegment(syscallName, fallback: 'syscall');
+    final safeSuffix = fieldSuffix.trim().isEmpty
         ? ''
-        : '_${fieldSuffix.replaceAll(_unsafeFileNameChars, '_')}';
+        : '_${sanitizeAgentOsPathSegment(fieldSuffix, fallback: 'field')}';
     final fileName = '${syscallSeq}_$safeSyscall$safeSuffix.txt';
     final virtualSpillPath = '/workspace/.agent_os/io_spill/$safeSession/$fileName';
 

@@ -1,9 +1,8 @@
 import 'dart:convert';
 
 import 'package:agent_kernel/agent_kernel.dart';
-import 'package:yaml/yaml.dart';
 
-import '../skills/skill_frontmatter_codec.dart';
+import '../common/yaml_frontmatter_parser.dart';
 
 /// Reversible YAML Frontmatter + Markdown codec for Mode B/C `card.md` files ([D-903]).
 ///
@@ -216,50 +215,31 @@ final class BoardCardMarkdownCodec {
   /// Throws [FormatException] when frontmatter is missing/invalid or required
   /// fields fail validation.
   static BoardCard decode(String rawContent) {
-    var text = rawContent;
-    if (text.startsWith('\uFEFF')) {
-      text = text.substring(1);
-    }
-    text = _normalizeNewlines(text);
-
-    final lines = const LineSplitter().convert(text);
-    if (lines.isEmpty || lines.first.trimRight() != '---') {
-      throw const FormatException(
-        'Missing YAML frontmatter opening fence ("---") in card.md.',
-      );
-    }
-
-    var closingIndex = -1;
-    for (var i = 1; i < lines.length; i++) {
-      final line = lines[i].trimRight();
-      if (line == '---' || line == '...') {
-        closingIndex = i;
-        break;
-      }
-    }
-    if (closingIndex < 0) {
+    final YamlFrontmatterSplit split;
+    try {
+      split = YamlFrontmatterParser.split(rawContent);
+    } on FormatException {
       throw const FormatException(
         'Unterminated YAML frontmatter block in card.md.',
       );
     }
 
-    final yamlSource = lines.sublist(1, closingIndex).join('\n');
+    if (!split.hasFrontmatter) {
+      throw const FormatException(
+        'Missing YAML frontmatter opening fence ("---") in card.md.',
+      );
+    }
+
+    final yamlSource = split.yamlSource ?? '';
     if (yamlSource.trim().isEmpty) {
       throw const FormatException('Empty YAML frontmatter in card.md.');
     }
 
-    final dynamic parsedYaml;
+    final Map<String, dynamic> unwrapped;
     try {
-      parsedYaml = loadYaml(yamlSource);
-    } on YamlException catch (e) {
+      unwrapped = YamlFrontmatterParser.parseYamlMap(yamlSource);
+    } on FormatException catch (e) {
       throw FormatException('Invalid YAML frontmatter in card.md: ${e.message}');
-    }
-
-    final unwrapped = SkillFrontmatterCodec.unwrapYamlValue(parsedYaml);
-    if (unwrapped is! Map<String, dynamic>) {
-      throw const FormatException(
-        'card.md YAML frontmatter root must be a mapping/object.',
-      );
     }
 
     final rawSchema = unwrapped['schemaVersion'];
@@ -276,7 +256,7 @@ final class BoardCardMarkdownCodec {
       }
     }
 
-    final body = lines.sublist(closingIndex + 1).join('\n');
+    final body = split.bodyMarkdown;
 
     final description = _extractSection(
           body,

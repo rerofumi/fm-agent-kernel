@@ -2,7 +2,8 @@ import 'dart:io';
 
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
-import 'package:yaml/yaml.dart';
+
+import '../common/yaml_frontmatter_parser.dart';
 
 /// Loaded persona metadata and raw slot inputs for Mode B / C sessions ([D-805]).
 final class PersonaContextBundle {
@@ -185,53 +186,25 @@ class PersonaContextLoader {
     required String sourceLabel,
     required String sourcePath,
   }) {
-    final cleaned = _stripBom(rawYaml);
-    if (cleaned.trim().isEmpty) {
-      return const SyscallResult<Map<String, Object?>>.success(
-        <String, Object?>{},
-      );
-    }
-    final Object? decoded;
     try {
-      decoded = loadYaml(cleaned);
-    } on YamlException catch (e) {
+      final parsed = YamlFrontmatterParser.parseYamlMap(
+        rawYaml,
+        allowEmpty: true,
+      );
+      return SyscallResult<Map<String, Object?>>.success(
+        Map<String, Object?>.from(parsed),
+      );
+    } on FormatException catch (e) {
       return SyscallResult<Map<String, Object?>>.failure(
         SyscallError(
           code: SyscallErrorCode.einval,
           reason: 'INVALID_PERSONA_MANIFEST',
           message:
-              'Invalid YAML syntax in $sourceLabel ($sourcePath): ${e.message}',
-          recoverable: true,
-        ),
-      );
-    } catch (e) {
-      return SyscallResult<Map<String, Object?>>.failure(
-        SyscallError(
-          code: SyscallErrorCode.einval,
-          reason: 'INVALID_PERSONA_MANIFEST',
-          message: 'Failed to parse YAML in $sourceLabel ($sourcePath): $e',
+              'Invalid YAML in $sourceLabel ($sourcePath): ${e.message}',
           recoverable: true,
         ),
       );
     }
-
-    if (decoded == null) {
-      return const SyscallResult<Map<String, Object?>>.success(
-        <String, Object?>{},
-      );
-    }
-    if (decoded is! YamlMap) {
-      return SyscallResult<Map<String, Object?>>.failure(
-        SyscallError(
-          code: SyscallErrorCode.einval,
-          reason: 'INVALID_PERSONA_MANIFEST',
-          message: 'Root of $sourceLabel ($sourcePath) must be a YAML mapping.',
-          recoverable: true,
-        ),
-      );
-    }
-
-    return SyscallResult<Map<String, Object?>>.success(_yamlMapToDart(decoded));
   }
 
   static SyscallResult<Map<String, Object?>?> _extractFrontmatterMap(
@@ -239,23 +212,10 @@ class PersonaContextLoader {
     required String sourceLabel,
     required String sourcePath,
   }) {
-    final normalized =
-        _stripBom(rawMarkdown).replaceAll('\r\n', '\n').replaceAll('\r', '\n');
-    final lines = normalized.split('\n');
-    if (lines.isEmpty || lines.first.trim() != '---') {
-      return const SyscallResult<Map<String, Object?>?>.success(null);
-    }
-
-    var closingIndex = -1;
-    for (var i = 1; i < lines.length; i++) {
-      final trimmed = lines[i].trim();
-      if (trimmed == '---' || trimmed == '...') {
-        closingIndex = i;
-        break;
-      }
-    }
-
-    if (closingIndex < 0) {
+    final YamlFrontmatterSplit split;
+    try {
+      split = YamlFrontmatterParser.split(rawMarkdown, trimFenceLines: true);
+    } on FormatException {
       return SyscallResult<Map<String, Object?>?>.failure(
         SyscallError(
           code: SyscallErrorCode.einval,
@@ -267,9 +227,12 @@ class PersonaContextLoader {
       );
     }
 
-    final fmBody = lines.sublist(1, closingIndex).join('\n');
+    if (!split.hasFrontmatter) {
+      return const SyscallResult<Map<String, Object?>?>.success(null);
+    }
+
     final parsed = _parseYamlMap(
-      fmBody,
+      split.yamlSource ?? '',
       sourceLabel: '$sourceLabel Frontmatter',
       sourcePath: sourcePath,
     );
@@ -582,25 +545,4 @@ class PersonaContextLoader {
     }
     return const SyscallResult<List<String>?>.success(null);
   }
-
-  static Map<String, Object?> _yamlMapToDart(YamlMap yamlMap) {
-    final result = <String, Object?>{};
-    for (final entry in yamlMap.entries) {
-      result[entry.key.toString()] = _yamlValueToDart(entry.value);
-    }
-    return result;
-  }
-
-  static Object? _yamlValueToDart(Object? value) {
-    if (value is YamlMap) {
-      return _yamlMapToDart(value);
-    }
-    if (value is YamlList) {
-      return value.map(_yamlValueToDart).toList(growable: false);
-    }
-    return value;
-  }
-
-  static String _stripBom(String raw) =>
-      raw.startsWith('\uFEFF') ? raw.substring(1) : raw;
 }

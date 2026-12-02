@@ -854,6 +854,80 @@ void main() {
       runnerEndTurn.writeTurnEndedSummary('end_turn', const <String, dynamic>{});
       expect(outEndTurn.toString(), isEmpty);
     });
+
+    test(
+        'AcpCliRunner.resolveDaemonLaunch shares [D-915] VM-vs-AOT priority, upward search, fail-closed, and option forwarding [D-1211]',
+        () {
+      final tempRoot = Directory.systemTemp.createTempSync('acp_cli_resolve_');
+      addTearDown(() {
+        if (tempRoot.existsSync()) {
+          tempRoot.deleteSync(recursive: true);
+        }
+      });
+
+      final fakeWs = Directory(p.join(tempRoot.path, 'ws'))..createSync();
+      final nestedDir = Directory(p.join(fakeWs.path, 'sub', 'deep'))
+        ..createSync(recursive: true);
+      final devScript = File(
+        p.join(fakeWs.path, 'packages', 'agent_acp', 'bin', 'agent_os_daemon.dart'),
+      )
+        ..createSync(recursive: true)
+        ..writeAsStringSync('// daemon');
+      final buildExe = File(p.join(fakeWs.path, 'build', 'agent_os_daemon.exe'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync('exe');
+
+      final aotDir = Directory(p.join(tempRoot.path, 'aot'))..createSync();
+      final siblingExe = File(p.join(aotDir.path, 'agent_os_daemon.exe'))
+        ..writeAsStringSync('sibling');
+      final fakeAotCli = p.join(aotDir.path, 'acp_cli_client.exe');
+
+      // 1. Dart VM from nested directory: upward search finds devScript over buildExe!
+      final vmSpec = AcpCliRunner.resolveDaemonLaunch(
+        model: 'local-ollama/gemma4:12b',
+        maxContextTokens: 16384,
+        mcpServerArgs: const <String>['demo=dart run srv.dart'],
+        resolvedExecutableOverride: r'C:\sdk\bin\dart.exe',
+        currentDirectoryOverride: nestedDir.path,
+      );
+      expect(vmSpec, isNotNull);
+      expect(vmSpec!.executable, equals(r'C:\sdk\bin\dart.exe'));
+      expect(vmSpec.arguments.first, equals('run'));
+      expect(vmSpec.arguments[1], equals(p.normalize(devScript.path)));
+      expect(
+        vmSpec.arguments,
+        containsAllInOrder(<String>['--max-context-tokens', '16384']),
+      );
+      expect(
+        vmSpec.arguments,
+        containsAllInOrder(<String>['--mcp-server', 'demo=dart run srv.dart']),
+      );
+
+      // 2. Dart VM without devScript: falls back to buildExe.
+      devScript.deleteSync();
+      final vmFallback = AcpCliRunner.resolveDaemonLaunch(
+        resolvedExecutableOverride: r'C:\sdk\bin\dart.exe',
+        currentDirectoryOverride: fakeWs.path,
+      );
+      expect(vmFallback, isNotNull);
+      expect(vmFallback!.executable, equals(p.normalize(buildExe.path)));
+
+      // 3. Standalone AOT `.exe`: siblingExe wins over buildExe.
+      final aotSpec = AcpCliRunner.resolveDaemonLaunch(
+        resolvedExecutableOverride: fakeAotCli,
+        currentDirectoryOverride: fakeWs.path,
+      );
+      expect(aotSpec, isNotNull);
+      expect(aotSpec!.executable, equals(p.normalize(siblingExe.path)));
+
+      // 4. Explicit --daemon missing -> fail-closed null.
+      final missingExplicit = AcpCliRunner.resolveDaemonLaunch(
+        explicitDaemonPath: p.join(tempRoot.path, 'missing_daemon.exe'),
+        resolvedExecutableOverride: fakeAotCli,
+        currentDirectoryOverride: fakeWs.path,
+      );
+      expect(missingExplicit, isNull);
+    });
   });
 }
 

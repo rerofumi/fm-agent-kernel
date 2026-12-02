@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 
+import '../common/atomic_file_writer.dart';
+
 /// Kind of persistent background job stored under `<agentHomeDir>/.agent_os/jobs/` ([D-808]).
 enum BackgroundJobKind {
   retrospective('retrospective'),
@@ -291,16 +293,9 @@ class BackgroundJobStore {
   /// Atomically persists [record] to `job_<jobId>.json`.
   Future<void> save(BackgroundJobRecord record) async {
     _assertValidJobId(record.jobId);
-    final dir = Directory(jobsDirPath);
-    await dir.create(recursive: true);
-
     final targetPath = jobFilePath(record.jobId);
-    final tmpPath =
-        '$targetPath.tmp.$pid.${DateTime.now().microsecondsSinceEpoch}';
-    final tmpFile = File(tmpPath);
     final encoded = const JsonEncoder.withIndent('  ').convert(record.toJson());
-    await tmpFile.writeAsString('$encoded\n', flush: true);
-    await tmpFile.rename(targetPath);
+    await AtomicFileWriter.writeStringAtomic(targetPath, '$encoded\n');
   }
 
   /// Loads a single job record by [jobId].

@@ -1,8 +1,10 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
+
+import '../common/host_path_utils.dart';
+import '../common/utf8_text_guard.dart';
 
 /// Exception thrown by [JjRepositoryIdentityResolver.resolve] when `.jj/repo` resolution fails ([D-802]).
 class JjRepositoryIdentityException implements Exception {
@@ -242,7 +244,7 @@ class JjRepositoryIdentityResolver {
 
         if (bytes.isEmpty ||
             bytes.length > _maxPointerBytes ||
-            bytes.contains(0)) {
+            Utf8TextGuard.containsNulByte(bytes)) {
           return SyscallResult<JjRepositoryIdentity>.failure(
             SyscallError(
               code: SyscallErrorCode.einval,
@@ -256,7 +258,10 @@ class JjRepositoryIdentityResolver {
 
         final String rawText;
         try {
-          rawText = utf8.decode(bytes, allowMalformed: false);
+          rawText = Utf8TextGuard.decodeStrictUtf8OrThrow(
+            bytes,
+            rejectNulByte: false,
+          );
         } on FormatException {
           return SyscallResult<JjRepositoryIdentity>.failure(
             SyscallError(
@@ -315,16 +320,9 @@ class JjRepositoryIdentityResolver {
   }
 
   /// Strips Windows extended-length path prefixes (`\\?\UNC\`, `\\?\`, `\??\UNC\`, `\??\`).
-  static String stripExtendedLengthPrefix(String raw) {
-    if (raw.startsWith(r'\\?\UNC\') || raw.startsWith(r'\??\UNC\')) {
-      return '\\\\${raw.substring(8)}';
-    }
-    if (raw.startsWith(r'\\?\') || raw.startsWith(r'\??\')) {
-      return raw.substring(4);
-    }
-    return raw;
-  }
+  static String stripExtendedLengthPrefix(String raw) =>
+      HostPathUtils.stripExtendedLengthPrefix(raw);
 
   static String _platformKey(String normalizedPath) =>
-      Platform.isWindows ? normalizedPath.toLowerCase() : normalizedPath;
+      HostPathUtils.platformKey(normalizedPath);
 }

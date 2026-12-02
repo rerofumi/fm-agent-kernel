@@ -1,21 +1,13 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
-import 'dart:ffi';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:agent_kernel/agent_kernel.dart';
-import 'package:ffi/ffi.dart';
 
+import '../common/async_mutex.dart';
 import '../exec/win32_job_exec_driver.dart';
 import 'mcp_transport.dart';
-
-const int _jobObjectExtendedLimitInformation = 9;
-const int _processSetQuota = 0x0100;
-const int _processTerminate = 0x0001;
-const int _errorInvalidParameter = 87;
-const int _errorAccessDenied = 5;
 
 /// `stdio` implementation of [McpTransport] using NDJSON framing, sanitized env,
 /// `runInShell: false`, and Win32 Job Object (`KILL_ON_JOB_CLOSE`) containment ([D-318]).
@@ -25,18 +17,27 @@ class StdioMcpTransport implements McpTransport {
     required this.workspaceHostRoot,
     SecretRedactor? redactor,
     Win32Kernel32? kernel32,
+    Future<void> Function(
+      String encodedLine,
+      Future<void> Function(String) defaultWrite,
+    )? writeLineOverride,
   })  : redactor = redactor ?? SecretRedactor(),
-        _kernel32 = kernel32;
+        _kernel32 = kernel32,
+        _writeLineOverride = writeLineOverride;
 
   final McpServerSpec spec;
   final String workspaceHostRoot;
   final SecretRedactor redactor;
   Win32Kernel32? _kernel32;
+  final Future<void> Function(
+    String encodedLine,
+    Future<void> Function(String) defaultWrite,
+  )? _writeLineOverride;
 
   Win32Kernel32 get _k32 => _kernel32 ??= Win32Kernel32();
 
   Process? _process;
-  int _hJob = 0;
+  Win32JobObject? _job;
   StreamSubscription<String>? _stdoutSub;
   StreamSubscription<String>? _stderrSub;
   final StreamController<Map<String, dynamic>> _notificationController =
@@ -50,7 +51,7 @@ class StdioMcpTransport implements McpTransport {
   int _nextRequestId = 0;
   bool _started = false;
   bool _closed = false;
-  Future<void> _stdinWriteChain = Future<void>.value();
+  final AsyncMutex _stdinWriteMutex = AsyncMutex();
 
   int? get osPid => _process?.pid;
   List<String> get recentStderr => List<String>.unmodifiable(_stderrRing);
@@ -91,45 +92,15 @@ class StdioMcpTransport implements McpTransport {
             : workspaceHostRoot;
 
     if (Platform.isWindows) {
-      final k32 = _k32;
-      final extSize = Win32JobExecDriver.jobExtendedLimitInfoStructBytes;
-      final infoPtr = calloc<Uint8>(extSize);
       try {
-        final hJob = k32.createJobObjectW(nullptr, nullptr);
-        if (hJob == 0) {
-          throw McpTransportException(
-            code: SyscallErrorCode.eio,
-            reason: 'CREATE_JOB_OBJECT_FAILED',
-            message:
-                'CreateJobObjectW failed for MCP "${spec.name}" (err=${k32.getLastError()}).',
-            recoverable: false,
-          );
-        }
-        final byteView = infoPtr.asTypedList(extSize);
-        ByteData.sublistView(byteView).setUint32(
-          Win32JobExecDriver.jobLimitFlagsByteOffset,
-          Win32JobExecDriver.killOnJobCloseFlag,
-          Endian.little,
+        _job = Win32JobObject.create(kernel32: _k32);
+      } on Win32JobObjectException catch (e) {
+        throw McpTransportException(
+          code: SyscallErrorCode.eio,
+          reason: e.operation,
+          message: '${e.message} (MCP "${spec.name}")',
+          recoverable: false,
         );
-        final setOk = k32.setInformationJobObject(
-          hJob,
-          _jobObjectExtendedLimitInformation,
-          infoPtr.cast<Void>(),
-          extSize,
-        );
-        if (setOk == 0) {
-          k32.closeHandle(hJob);
-          throw McpTransportException(
-            code: SyscallErrorCode.eio,
-            reason: 'SET_JOB_INFO_FAILED',
-            message:
-                'SetInformationJobObject failed for MCP "${spec.name}" (err=${k32.getLastError()}).',
-            recoverable: false,
-          );
-        }
-        _hJob = hJob;
-      } finally {
-        calloc.free(infoPtr);
       }
     }
 
@@ -156,11 +127,25 @@ class StdioMcpTransport implements McpTransport {
     _process = proc;
     _started = true;
 
-    if (Platform.isWindows && _hJob != 0) {
-      final assignErr = await _assignProcessToJob(_k32, _hJob, proc);
-      if (assignErr != null) {
+    if (Platform.isWindows && _job != null) {
+      try {
+        final assigned = await _job!.assignProcess(proc);
+        if (!assigned) {
+          await close();
+          throw McpTransportException(
+            code: SyscallErrorCode.eio,
+            reason: 'MCP_SERVER_EXITED_EARLY',
+            message: 'MCP server "${spec.name}" exited immediately on startup.',
+          );
+        }
+      } on Win32JobObjectException catch (e) {
         await close();
-        throw assignErr;
+        throw McpTransportException(
+          code: SyscallErrorCode.eio,
+          reason: e.operation,
+          message: '${e.message} (MCP "${spec.name}")',
+          recoverable: false,
+        );
       }
     }
 
@@ -181,70 +166,6 @@ class StdioMcpTransport implements McpTransport {
           _handleStderrLine,
           onError: (_) {},
         );
-  }
-
-  Future<McpTransportException?> _assignProcessToJob(
-    Win32Kernel32 k32,
-    int hJob,
-    Process proc,
-  ) async {
-    final hProc = k32.openProcess(
-      _processSetQuota | _processTerminate,
-      0,
-      proc.pid,
-    );
-    if (hProc == 0) {
-      final err = k32.getLastError();
-      if (await _didProcessExitImmediately(proc, err)) {
-        return McpTransportException(
-          code: SyscallErrorCode.eio,
-          reason: 'MCP_SERVER_EXITED_EARLY',
-          message: 'MCP server "${spec.name}" exited immediately on startup.',
-        );
-      }
-      proc.kill(ProcessSignal.sigkill);
-      return McpTransportException(
-        code: SyscallErrorCode.eio,
-        reason: 'OPEN_PROCESS_FAILED',
-        message: 'OpenProcess failed for MCP "${spec.name}" (err=$err).',
-        recoverable: false,
-      );
-    }
-
-    final ok = k32.assignProcessToJobObject(hJob, hProc);
-    final assignErr = ok == 0 ? k32.getLastError() : 0;
-    k32.closeHandle(hProc);
-    if (ok == 0) {
-      if (await _didProcessExitImmediately(proc, assignErr)) {
-        return McpTransportException(
-          code: SyscallErrorCode.eio,
-          reason: 'MCP_SERVER_EXITED_EARLY',
-          message: 'MCP server "${spec.name}" exited immediately on startup.',
-        );
-      }
-      proc.kill(ProcessSignal.sigkill);
-      return McpTransportException(
-        code: SyscallErrorCode.eio,
-        reason: 'ASSIGN_JOB_OBJECT_FAILED',
-        message:
-            'AssignProcessToJobObject failed for MCP "${spec.name}" (err=$assignErr).',
-        recoverable: false,
-      );
-    }
-    return null;
-  }
-
-  Future<bool> _didProcessExitImmediately(Process proc, int win32Error) async {
-    if (win32Error != _errorInvalidParameter &&
-        win32Error != _errorAccessDenied) {
-      return false;
-    }
-    try {
-      await proc.exitCode.timeout(const Duration(milliseconds: 50));
-      return true;
-    } on TimeoutException {
-      return false;
-    }
   }
 
   void _handleStdoutLine(String rawLine) {
@@ -339,7 +260,7 @@ class StdioMcpTransport implements McpTransport {
       );
     }
     final encoded = '${jsonEncode(payload)}\n';
-    _stdinWriteChain = _stdinWriteChain.then((_) async {
+    return _stdinWriteMutex.synchronized(() async {
       if (!isConnected) {
         throw McpTransportException(
           code: SyscallErrorCode.eio,
@@ -347,10 +268,18 @@ class StdioMcpTransport implements McpTransport {
           message: 'MCP server "${spec.name}" disconnected before write.',
         );
       }
-      proc.stdin.write(encoded);
-      await proc.stdin.flush();
+      Future<void> defaultWrite(String line) async {
+        proc.stdin.write(line);
+        await proc.stdin.flush();
+      }
+
+      final override = _writeLineOverride;
+      if (override != null) {
+        await override(encoded, defaultWrite);
+        return;
+      }
+      await defaultWrite(encoded);
     });
-    return _stdinWriteChain;
   }
 
   @override
@@ -461,7 +390,7 @@ class StdioMcpTransport implements McpTransport {
 
   @override
   Future<void> close() async {
-    if (_closed && _process == null && _hJob == 0) {
+    if (_closed && _process == null && _job == null) {
       return;
     }
     _closed = true;
@@ -486,8 +415,8 @@ class StdioMcpTransport implements McpTransport {
       }
 
       if (!exited) {
-        if (Platform.isWindows && _hJob != 0) {
-          _k32.terminateJobObject(_hJob, 137);
+        if (Platform.isWindows && _job != null) {
+          _job!.terminate(exitCode: 137);
         } else {
           proc.kill(ProcessSignal.sigkill);
         }
@@ -508,9 +437,10 @@ class StdioMcpTransport implements McpTransport {
   }
 
   void _closeJobHandle() {
-    if (Platform.isWindows && _hJob != 0) {
-      _k32.closeHandle(_hJob);
-      _hJob = 0;
+    final job = _job;
+    if (job != null) {
+      _job = null;
+      job.close();
     }
   }
 }

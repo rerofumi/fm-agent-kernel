@@ -9,6 +9,7 @@ import 'package:agent_kernel/agent_kernel.dart';
 // ignore: depend_on_referenced_packages
 import 'package:meta/meta.dart';
 
+import '../common/utf8_text_guard.dart';
 import 'html_markdown_extractor.dart';
 import 'ollama_web_search_backend.dart';
 import 'ssrf_guard.dart';
@@ -653,7 +654,7 @@ class WebFetchDriver {
     }
 
     // Reject binary payloads containing NUL bytes even if disguised with a text MIME header.
-    if (_containsNulByte(raw.bodyBytes)) {
+    if (Utf8TextGuard.containsNulByte(raw.bodyBytes)) {
       return SyscallResult<Map<String, dynamic>>.failure(
         SyscallError(
           code: SyscallErrorCode.einval,
@@ -762,15 +763,6 @@ class WebFetchDriver {
     final semicolon = rawHeader.indexOf(';');
     final core = semicolon >= 0 ? rawHeader.substring(0, semicolon) : rawHeader;
     return core.trim().toLowerCase();
-  }
-
-  static bool _containsNulByte(Uint8List bytes) {
-    for (var i = 0; i < bytes.length; i++) {
-      if (bytes[i] == 0) {
-        return true;
-      }
-    }
-    return false;
   }
 }
 

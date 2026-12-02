@@ -8,6 +8,7 @@ import 'package:args/args.dart';
 import 'package:path/path.dart' as p;
 
 import '../json_rpc_peer.dart';
+import '../wire/shared_daemon_launcher.dart';
 import '../wire/wire_command_splitter.dart';
 import '../wire/wire_redactor.dart';
 import 'context_inspect_formatter.dart';
@@ -107,16 +108,8 @@ class CliPermissionPolicy {
   }
 }
 
-/// Launch specification for the child `agent_os_daemon` process ([D-021], [D-022]).
-class DaemonLaunchSpec {
-  const DaemonLaunchSpec({
-    required this.executable,
-    required this.arguments,
-  });
-
-  final String executable;
-  final List<String> arguments;
-}
+/// Launch specification for the child `agent_os_daemon` process ([D-021], [D-022], [D-1211]).
+typedef DaemonLaunchSpec = SharedDaemonLaunchSpec;
 
 /// Interactive REPL and deterministic batch runner for `acp_cli_client` ([D-021]).
 class AcpCliRunner {
@@ -158,7 +151,7 @@ class AcpCliRunner {
     }
   }
 
-  /// Resolves the daemon executable path (`--daemon`, sibling `.exe`, `build/`, or dev `dart run`).
+  /// Resolves the daemon executable following [D-915] §1.2 and [D-1211].
   static DaemonLaunchSpec? resolveDaemonLaunch({
     String? explicitDaemonPath,
     String? model,
@@ -171,81 +164,26 @@ class AcpCliRunner {
     List<String> skillsDirs = const <String>[],
     int? maxContextTokens,
     List<String> mcpServerArgs = const <String>[],
+    String? resolvedExecutableOverride,
+    String? currentDirectoryOverride,
+    Uri? scriptUriOverride,
   }) {
-    final extraArgs = <String>[
-      if (model != null && model.trim().isNotEmpty) ...<String>[
-        '--model',
-        model.trim(),
-      ],
-      if (defaultModel != null && defaultModel.trim().isNotEmpty) ...<String>[
-        '--default-model',
-        defaultModel.trim(),
-      ],
-      if (reasoningEffort != null && reasoningEffort.trim().isNotEmpty)
-        ...<String>[
-          '--reasoning-effort',
-          reasoningEffort.trim(),
-        ],
-      if (botHome != null && botHome.trim().isNotEmpty) ...<String>[
-        '--bot-home',
-        botHome.trim(),
-      ],
-      if (ollamaUrl != null && ollamaUrl.trim().isNotEmpty) ...<String>[
-        '--ollama-url',
-        ollamaUrl.trim(),
-      ],
-      if (maxSteps != null) ...<String>['--max-steps', '$maxSteps'],
-      if (maxSyscalls != null) ...<String>['--max-syscalls', '$maxSyscalls'],
-      for (final dir in skillsDirs)
-        if (dir.trim().isNotEmpty) ...<String>['--skills-dir', dir.trim()],
-      if (maxContextTokens != null) ...<String>[
-        '--max-context-tokens',
-        '$maxContextTokens',
-      ],
-      for (final spec in mcpServerArgs)
-        if (spec.trim().isNotEmpty) ...<String>['--mcp-server', spec.trim()],
-    ];
-
-    if (explicitDaemonPath != null && explicitDaemonPath.trim().isNotEmpty) {
-      final resolved = p.normalize(p.absolute(explicitDaemonPath.trim()));
-      if (!File(resolved).existsSync()) {
-        return null;
-      }
-      return DaemonLaunchSpec(executable: resolved, arguments: extraArgs);
-    }
-
-    final siblingExe = p.join(
-      p.dirname(Platform.resolvedExecutable),
-      'agent_os_daemon.exe',
+    return SharedDaemonLauncher.resolve(
+      explicitDaemonPath: explicitDaemonPath,
+      botHome: botHome,
+      defaultModel: defaultModel,
+      model: model,
+      reasoningEffort: reasoningEffort,
+      ollamaUrl: ollamaUrl,
+      maxSteps: maxSteps,
+      maxSyscalls: maxSyscalls,
+      skillsDirs: skillsDirs,
+      maxContextTokens: maxContextTokens,
+      mcpServerArgs: mcpServerArgs,
+      resolvedExecutableOverride: resolvedExecutableOverride,
+      currentDirectoryOverride: currentDirectoryOverride,
+      scriptUriOverride: scriptUriOverride,
     );
-    if (File(siblingExe).existsSync()) {
-      return DaemonLaunchSpec(executable: siblingExe, arguments: extraArgs);
-    }
-
-    final buildExe = p.join(
-      Directory.current.path,
-      'build',
-      'agent_os_daemon.exe',
-    );
-    if (File(buildExe).existsSync()) {
-      return DaemonLaunchSpec(executable: buildExe, arguments: extraArgs);
-    }
-
-    final devScript = p.join(
-      Directory.current.path,
-      'packages',
-      'agent_acp',
-      'bin',
-      'agent_os_daemon.dart',
-    );
-    if (File(devScript).existsSync()) {
-      return DaemonLaunchSpec(
-        executable: Platform.resolvedExecutable,
-        arguments: <String>['run', devScript, ...extraArgs],
-      );
-    }
-
-    return null;
   }
 
   /// Builds the CLI [ArgParser] for `acp_cli_client`.

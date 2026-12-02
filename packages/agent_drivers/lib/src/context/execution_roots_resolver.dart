@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 
+import '../common/host_path_utils.dart';
 import '../jj/jj_repository_identity.dart';
 
 /// Resolves Mode A / Mode B / Mode C [ExecutionRoots] with `.jj/repo` store identity checks ([D-802]).
@@ -130,16 +131,8 @@ class ExecutionRootsResolver {
       final String resolvedProfilesRoot;
       final String resolvedPersonaDir;
       try {
-        resolvedProfilesRoot = p.normalize(
-          JjRepositoryIdentityResolver.stripExtendedLengthPrefix(
-            Directory(profilesRoot).resolveSymbolicLinksSync(),
-          ),
-        );
-        resolvedPersonaDir = p.normalize(
-          JjRepositoryIdentityResolver.stripExtendedLengthPrefix(
-            candidateDir.resolveSymbolicLinksSync(),
-          ),
-        );
+        resolvedProfilesRoot = HostPathUtils.resolveRealPath(profilesRoot);
+        resolvedPersonaDir = HostPathUtils.resolveRealPath(candidateDir.path);
       } on FileSystemException catch (e) {
         return SyscallResult<ExecutionRoots>.failure(
           SyscallError(
@@ -152,7 +145,10 @@ class ExecutionRootsResolver {
         );
       }
 
-      if (!_isWithinDirectory(resolvedPersonaDir, resolvedProfilesRoot)) {
+      if (!HostPathUtils.isWithinDirectory(
+        resolvedPersonaDir,
+        resolvedProfilesRoot,
+      )) {
         return SyscallResult<ExecutionRoots>.failure(
           SyscallError(
             code: SyscallErrorCode.eacces,
@@ -169,10 +165,15 @@ class ExecutionRootsResolver {
     final wsRootUnderHome = p.normalize(
       p.join(homeIdentity.workspaceRoot, '.agent_os', 'ws'),
     );
-    final isDerived =
-        _pathsEqual(targetIdentity.workspaceRoot, homeIdentity.workspaceRoot) ||
-            _isWithinDirectory(targetIdentity.workspaceRoot, wsRootUnderHome) ||
-            targetIdentity.canonicalStoreKey == homeIdentity.canonicalStoreKey;
+    final isDerived = HostPathUtils.pathsEqual(
+          targetIdentity.workspaceRoot,
+          homeIdentity.workspaceRoot,
+        ) ||
+        HostPathUtils.isWithinDirectory(
+          targetIdentity.workspaceRoot,
+          wsRootUnderHome,
+        ) ||
+        targetIdentity.canonicalStoreKey == homeIdentity.canonicalStoreKey;
 
     return SyscallResult<ExecutionRoots>.success(
       ExecutionRoots(
@@ -183,29 +184,5 @@ class ExecutionRootsResolver {
         isTargetDerivedFromAgentHome: isDerived,
       ),
     );
-  }
-
-  static bool _pathsEqual(String a, String b) {
-    final normA = p.normalize(a);
-    final normB = p.normalize(b);
-    if (Platform.isWindows) {
-      return normA.toLowerCase() == normB.toLowerCase();
-    }
-    return normA == normB;
-  }
-
-  static bool _isWithinDirectory(String candidate, String parentDir) {
-    final normCandidate = p.normalize(candidate);
-    final normParent = p.normalize(parentDir);
-    if (_pathsEqual(normCandidate, normParent)) {
-      return true;
-    }
-    final prefix = normParent.endsWith(p.separator)
-        ? normParent
-        : '$normParent${p.separator}';
-    if (Platform.isWindows) {
-      return normCandidate.toLowerCase().startsWith(prefix.toLowerCase());
-    }
-    return normCandidate.startsWith(prefix);
   }
 }

@@ -7,6 +7,10 @@ import 'package:crypto/crypto.dart';
 import 'package:glob/glob.dart';
 import 'package:path/path.dart' as p;
 
+import '../common/atomic_file_writer.dart';
+import '../common/host_path_utils.dart';
+import '../common/utf8_text_guard.dart';
+
 /// Callback invoked prior to workspace file mutation to isolate a CoW change ([D-015]).
 typedef EnsureActiveTransactionCallback =
     Future<SyscallResult<Object?>> Function();
@@ -82,7 +86,6 @@ class HostFsDriver {
 
   static final RegExp _drivePrefixPattern = RegExp(r'^[a-zA-Z]:');
   static final RegExp _sha256Pattern = RegExp(r'^[0-9a-fA-F]{64}$');
-  static int _tempFileCounter = 0;
 
   /// Reads a 1-based closed line range from a UTF-8 text file in `/workspace` or read-only `/skills` ([D-012], [D-219]).
   Future<SyscallResult<Map<String, dynamic>>> readLines({
@@ -196,7 +199,7 @@ class HostFsDriver {
 
     final fileSha256 = sha256.convert(bytes).toString();
 
-    if (_containsNulByte(bytes)) {
+    if (Utf8TextGuard.containsNulByte(bytes)) {
       return SyscallResult<Map<String, dynamic>>.failure(
         SyscallError(
           code: SyscallErrorCode.einval,
@@ -210,7 +213,10 @@ class HostFsDriver {
 
     final String decoded;
     try {
-      decoded = utf8.decode(bytes, allowMalformed: false);
+      decoded = Utf8TextGuard.decodeStrictUtf8OrThrow(
+        bytes,
+        rejectNulByte: false,
+      );
     } on FormatException {
       return SyscallResult<Map<String, dynamic>>.failure(
         SyscallError(
@@ -533,14 +539,8 @@ class HostFsDriver {
       } on FileSystemException {
         continue;
       }
-      if (_containsNulByte(bytes)) {
-        continue;
-      }
-
-      final String decoded;
-      try {
-        decoded = utf8.decode(bytes, allowMalformed: false);
-      } on FormatException {
+      final decoded = Utf8TextGuard.tryDecodeStrictUtf8(bytes);
+      if (decoded == null) {
         continue;
       }
 
@@ -744,7 +744,7 @@ class HostFsDriver {
       );
     }
 
-    if (_containsNulByte(bytes)) {
+    if (Utf8TextGuard.containsNulByte(bytes)) {
       return SyscallResult<Map<String, dynamic>>.failure(
         SyscallError(
           code: SyscallErrorCode.einval,
@@ -757,7 +757,10 @@ class HostFsDriver {
 
     final String decoded;
     try {
-      decoded = utf8.decode(bytes, allowMalformed: false);
+      decoded = Utf8TextGuard.decodeStrictUtf8OrThrow(
+        bytes,
+        rejectNulByte: false,
+      );
     } on FormatException {
       return SyscallResult<Map<String, dynamic>>.failure(
         SyscallError(
@@ -1575,8 +1578,8 @@ class HostFsDriver {
     ];
 
     try {
-      final canonicalBase = Directory(baseRes.hostPath).resolveSymbolicLinksSync();
-      visitedCanonicalDirs.add(_canonicalKey(canonicalBase));
+      final canonicalBase = HostPathUtils.resolveRealPath(baseRes.hostPath);
+      visitedCanonicalDirs.add(HostPathUtils.platformKey(canonicalBase));
     } on FileSystemException {
       return results;
     }
@@ -1625,8 +1628,8 @@ class HostFsDriver {
 
         if (effectiveType == FileSystemEntityType.directory) {
           try {
-            final canonical = Directory(entity.path).resolveSymbolicLinksSync();
-            final key = _canonicalKey(canonical);
+            final canonical = HostPathUtils.resolveRealPath(entity.path);
+            final key = HostPathUtils.platformKey(canonical);
             if (visitedCanonicalDirs.add(key)) {
               queue.add((hostDir: entity.path, relFromBase: relFromBase));
             }
@@ -1648,20 +1651,6 @@ class HostFsDriver {
     }
 
     return results;
-  }
-
-  static String _canonicalKey(String pathStr) {
-    final normalized = p.normalize(pathStr);
-    return Platform.isWindows ? normalized.toLowerCase() : normalized;
-  }
-
-  static bool _containsNulByte(List<int> bytes) {
-    for (var i = 0; i < bytes.length; i++) {
-      if (bytes[i] == 0) {
-        return true;
-      }
-    }
-    return false;
   }
 
   static List<({int start, int end})> _computeLineSpans(String text) {
@@ -1895,26 +1884,10 @@ class HostFsDriver {
   }
 
   Future<SyscallError?> _atomicWriteBytes(String hostPath, List<int> bytes) async {
-    final parentDir = p.dirname(hostPath);
-    final baseName = p.basename(hostPath);
-    final seq = _tempFileCounter++;
-    final tempPath = p.join(
-      parentDir,
-      '.agent_os_tmp_${pid}_${DateTime.now().microsecondsSinceEpoch}_${seq}_$baseName',
-    );
-    final tempFile = File(tempPath);
     try {
-      await tempFile.writeAsBytes(bytes, flush: true);
-      await tempFile.rename(hostPath);
+      await AtomicFileWriter.writeBytesAtomic(hostPath, bytes);
       return null;
     } on FileSystemException catch (e) {
-      try {
-        if (tempFile.existsSync()) {
-          tempFile.deleteSync();
-        }
-      } catch (_) {
-        // Best-effort cleanup of temp file.
-      }
       return SyscallError(
         code: SyscallErrorCode.eio,
         reason: 'FILE_WRITE_FAILED',

@@ -7,6 +7,8 @@ export 'fs_jj_drivers.dart';
 export 'llm_drivers.dart';
 export 'mcp_drivers.dart';
 export 'skill_drivers.dart';
+export 'src/common/async_mutex.dart';
+export 'src/common/host_path_utils.dart';
 export 'src/exec/exec_policy_config.dart';
 export 'src/exec/sys_exec_classifier.dart';
 export 'src/exec/win32_job_exec_driver.dart';

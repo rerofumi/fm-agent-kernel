@@ -242,6 +242,36 @@ void main() {
       );
       expect(missingExplicit, isNull);
     });
+
+    test('resolveDaemonLaunch forwards --max-context-tokens and --mcp-server [D-1211]',
+        () {
+      final fakeDaemon = File(p.join(tempDir.path, 'fake_daemon.exe'))
+        ..writeAsStringSync('exe');
+      final spec = KanbanCliRunner.resolveDaemonLaunch(
+        explicitDaemonPath: fakeDaemon.path,
+        maxContextTokens: 32768,
+        mcpServerArgs: const <String>[
+          'demo=dart run srv.dart',
+          '{"name":"json_srv","command":"node","args":["s.js"]}',
+        ],
+      );
+      expect(spec, isNotNull);
+      expect(
+        spec!.arguments,
+        containsAllInOrder(<String>['--max-context-tokens', '32768']),
+      );
+      expect(
+        spec.arguments,
+        containsAllInOrder(<String>['--mcp-server', 'demo=dart run srv.dart']),
+      );
+      expect(
+        spec.arguments,
+        containsAllInOrder(<String>[
+          '--mcp-server',
+          '{"name":"json_srv","command":"node","args":["s.js"]}',
+        ]),
+      );
+    });
   });
 
   group('KanbanServer & KanbanAcpBridge Workbench APIs, CSRF, Redaction & Non-Blocking Chat [D-916], [D-917]',
@@ -1138,6 +1168,163 @@ void main() {
       // createBoardCard also falls back seamlessly to stack_create
       final created = await legacyHarness.bridge.createBoardCard(title: 'Second Legacy');
       expect((created['task'] as Map)['taskId'], equals('legacy_2'));
+    });
+
+    test(
+        'KanbanServer single-boundary redaction masks HTTP responses, FormatException, WireJsonRpcException, WS snapshot & WS events [D-1202]',
+        () async {
+      const secret = 'super-secret-kanban-token-9988';
+      final redactor = WireSecretRedactor(initialSecrets: const <String>[secret]);
+      final redactionHarness = _InMemoryWireHarness(
+        cwd: tempDir.path,
+        botHome: tempDir.path,
+        redactor: redactor,
+        onDaemonRequest: (method, params) async {
+          switch (method) {
+            case 'initialize':
+              return <String, dynamic>{'protocolVersion': 1};
+            case 'session/new':
+              return <String, dynamic>{'sessionId': 'sess_redact'};
+            case '_fm_agent_os/board_list':
+              return <String, dynamic>{
+                'cards': <Map<String, dynamic>>[
+                  <String, dynamic>{
+                    'cardId': 'c1',
+                    'title': 'Card with $secret',
+                    'state': 'todo',
+                  },
+                ],
+              };
+            case '_fm_agent_os/processes':
+              return <String, dynamic>{
+                'lead': <String, dynamic>{
+                  'jjChangeId': 'chg_r',
+                  'note': 'Lead saw $secret',
+                },
+                'processes': const <Map<String, dynamic>>[],
+              };
+            case '_fm_agent_os/persona_list':
+              return <String, dynamic>{'personas': const <Map<String, dynamic>>[]};
+            case '_fm_agent_os/board_transition':
+              throw const WireJsonRpcException(
+                -32000,
+                'Transition rejected for $secret',
+                data: <String, dynamic>{
+                  'reason': 'INVALID_BOARD_TRANSITION',
+                  'detail': 'token=$secret',
+                },
+              );
+            default:
+              return <String, dynamic>{'ok': true};
+          }
+        },
+      );
+      addTearDown(redactionHarness.dispose);
+      await redactionHarness.bridge.connect();
+
+      final server = await KanbanServer.start(
+        bridge: redactionHarness.bridge,
+        port: 0,
+        out: StringBuffer(),
+        err: StringBuffer(),
+      );
+      addTearDown(server.shutdown);
+
+      final headers = <String, String>{
+        'origin': 'http://127.0.0.1:${server.port}',
+        'x-csrf-token': server.csrfToken,
+      };
+
+      // 1. HTTP normal JSON response (/api/state)
+      final stateRes = await _httpCall(
+        server.port,
+        'GET',
+        '/api/state',
+        headers: headers,
+      );
+      expect(stateRes.status, equals(HttpStatus.ok));
+      expect(stateRes.body, isNot(contains(secret)));
+      expect(stateRes.body, contains('<REDACTED>'));
+
+      // 2. HTTP FormatException error response
+      final fmtRes = await _httpCall(
+        server.port,
+        'POST',
+        '/api/reasoning_effort',
+        headers: headers,
+        jsonBody: <String, dynamic>{
+          'reasoningEffort': 'high',
+          'taskId': 123, // triggers FormatException
+        },
+      );
+      expect(fmtRes.status, equals(HttpStatus.badRequest));
+
+      // Send raw malformed JSON containing secret to trigger FormatException with secret text
+      final rawClient = HttpClient();
+      try {
+        final req = await rawClient.openUrl(
+          'POST',
+          Uri.parse('http://127.0.0.1:${server.port}/api/cards'),
+        );
+        headers.forEach((k, v) => req.headers.set(k, v));
+        req.headers.contentType = ContentType.json;
+        req.write('{broken $secret');
+        final res = await req.close();
+        final body = await utf8.decoder.bind(res).join();
+        expect(res.statusCode, equals(HttpStatus.badRequest));
+        expect(body, isNot(contains(secret)));
+      } finally {
+        rawClient.close(force: true);
+      }
+
+      // 3. HTTP WireJsonRpcException error response (message + data)
+      final rpcErrRes = await _httpCall(
+        server.port,
+        'POST',
+        '/api/board/transition',
+        headers: headers,
+        jsonBody: <String, dynamic>{'cardId': 'c1', 'toState': 'done'},
+      );
+      expect(rpcErrRes.status, equals(HttpStatus.conflict));
+      expect(rpcErrRes.body, isNot(contains(secret)));
+      expect(rpcErrRes.body, contains('<REDACTED>'));
+
+      // 4. WebSocket initial snapshot & live event broadcast
+      final wsMessages = <String>[];
+      final ws = await WebSocket.connect(
+        'ws://127.0.0.1:${server.port}/ws?token=${server.csrfToken}',
+        headers: <String, dynamic>{'origin': 'http://127.0.0.1:${server.port}'},
+      );
+      addTearDown(ws.close);
+      final gotInitial = Completer<void>();
+      final gotUpdate = Completer<void>();
+      ws.listen((dynamic raw) {
+        final text = raw.toString();
+        wsMessages.add(text);
+        if (!gotInitial.isCompleted) {
+          gotInitial.complete();
+        } else if (!gotUpdate.isCompleted) {
+          gotUpdate.complete();
+        }
+      });
+
+      await gotInitial.future.timeout(const Duration(seconds: 5));
+      expect(wsMessages.first, isNot(contains(secret)));
+      expect(wsMessages.first, contains('<REDACTED>'));
+
+      redactionHarness.daemonPeer.sendNotification('session/update', <String, dynamic>{
+        'sessionId': 'sess_redact',
+        'update': <String, dynamic>{
+          'sessionUpdate': 'agent_message_chunk',
+          'content': <String, dynamic>{
+            'type': 'text',
+            'text': 'Streamed chunk with $secret',
+          },
+        },
+      });
+      await gotUpdate.future.timeout(const Duration(seconds: 5));
+      expect(wsMessages.last, isNot(contains(secret)));
+      expect(wsMessages.last, contains('<REDACTED>'));
     });
   });
 }

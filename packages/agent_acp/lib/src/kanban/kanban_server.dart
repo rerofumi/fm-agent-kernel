@@ -220,13 +220,13 @@ class KanbanServer {
       await _sendJson(
         request.response,
         HttpStatus.badRequest,
-        <String, dynamic>{'error': _bridge.redactor.redactString(e.message)},
+        <String, dynamic>{'error': e.message},
       );
     } catch (e) {
       await _sendJson(
         request.response,
         HttpStatus.internalServerError,
-        <String, dynamic>{'error': _bridge.redactor.redactString(e.toString())},
+        <String, dynamic>{'error': e.toString()},
       );
     }
   }
@@ -599,19 +599,23 @@ class KanbanServer {
       response,
       statusCode,
       <String, dynamic>{
-        'error': _bridge.redactor.redactString(e.message),
+        'error': e.message,
         'code': e.code,
         'reason': ?reason,
-        if (e.data != null) 'data': _bridge.redactor.redactJson(e.data),
+        if (e.data != null) 'data': e.data,
       },
     );
   }
 
+  /// Broadcasts an already-redacted event emitted by `KanbanAcpBridge._emitEvent`.
+  ///
+  /// Contract ([D-1202]): MUST ONLY be called from the `_bridge.events` listener
+  /// so events are redacted exactly once at `KanbanAcpBridge._emitEvent`.
   void _broadcastWs(Map<String, dynamic> event) {
     if (_wsClients.isEmpty) {
       return;
     }
-    final payload = jsonEncode(_bridge.redactor.redactJson(event));
+    final payload = jsonEncode(event);
     for (final ws in _wsClients.toList(growable: false)) {
       try {
         if (ws.readyState == WebSocket.open) {

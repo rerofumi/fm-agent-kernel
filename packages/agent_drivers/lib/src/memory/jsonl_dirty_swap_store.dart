@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 
+import '../common/async_mutex.dart';
+
 /// JSONL-backed [DirtySwapBackend] persisting evicted Dirty Page Turn Groups
 /// under `.agent_os/swap/<safeSessionId>/pid_<effectivePid>/pages.jsonl` ([D-317]).
 class JsonlDirtySwapStore implements DirtySwapBackend {
@@ -18,7 +20,7 @@ class JsonlDirtySwapStore implements DirtySwapBackend {
 
   static final RegExp _unsafeSessionChars = RegExp(r'[^a-zA-Z0-9_.-]');
 
-  Future<void> _writeChain = Future<void>.value();
+  final AsyncMutex _writeMutex = AsyncMutex();
 
   /// Resolves the sanitized session directory name.
   static String safeSessionId(String sessionId) {
@@ -65,8 +67,7 @@ class JsonlDirtySwapStore implements DirtySwapBackend {
     }
     final payload = linesBuffer.toString();
 
-    final completer = Completer<SyscallResult<void>>();
-    _writeChain = _writeChain.then((_) async {
+    return _writeMutex.synchronized(() async {
       try {
         ensureAgentOsGitignoreSync(workspaceHostRoot);
         final file = File(targetPath);
@@ -79,35 +80,29 @@ class JsonlDirtySwapStore implements DirtySwapBackend {
           encoding: utf8,
           flush: true,
         );
-        completer.complete(const SyscallResult<void>.success(null));
+        return const SyscallResult<void>.success(null);
       } on FileSystemException catch (e) {
-        completer.complete(
-          SyscallResult<void>.failure(
-            SyscallError(
-              code: SyscallErrorCode.eio,
-              reason: 'SWAP_WRITE_FAILED',
-              message:
-                  'Failed to persist Dirty Page Swap batch $swapBatchId: ${e.message}',
-              recoverable: true,
-            ),
+        return SyscallResult<void>.failure(
+          SyscallError(
+            code: SyscallErrorCode.eio,
+            reason: 'SWAP_WRITE_FAILED',
+            message:
+                'Failed to persist Dirty Page Swap batch $swapBatchId: ${e.message}',
+            recoverable: true,
           ),
         );
       } catch (e) {
-        completer.complete(
-          SyscallResult<void>.failure(
-            SyscallError(
-              code: SyscallErrorCode.eio,
-              reason: 'SWAP_WRITE_FAILED',
-              message:
-                  'Failed to persist Dirty Page Swap batch $swapBatchId: $e',
-              recoverable: true,
-            ),
+        return SyscallResult<void>.failure(
+          SyscallError(
+            code: SyscallErrorCode.eio,
+            reason: 'SWAP_WRITE_FAILED',
+            message:
+                'Failed to persist Dirty Page Swap batch $swapBatchId: $e',
+            recoverable: true,
           ),
         );
       }
     });
-
-    return completer.future;
   }
 
   @override
@@ -119,7 +114,7 @@ class JsonlDirtySwapStore implements DirtySwapBackend {
     String? swapBatchId,
   }) async {
     // Ensure any pending writes on this store have flushed before reading.
-    await _writeChain;
+    await _writeMutex.synchronized(() async {});
 
     final effectivePid = pcb?.pid ?? pid;
     final targetPath = swapFilePath(sessionId: sessionId, pid: effectivePid);

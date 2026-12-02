@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 
+import '../common/host_path_utils.dart';
 import 'llm_env_loader.dart';
 
 /// Per-provider configuration loaded from `.agent_os/models.json` ([D-406], [D-407], [D-816]).
@@ -317,7 +318,7 @@ class ModelsConfigLoader {
       final candidate = p.normalize(
         p.join(root.trim(), '.agent_os', 'models.json'),
       );
-      if (!candidates.any((existing) => _pathsEqual(existing, candidate))) {
+      if (!candidates.any((existing) => HostPathUtils.pathsEqual(existing, candidate))) {
         candidates.add(candidate);
       }
     }
@@ -349,13 +350,6 @@ class ModelsConfigLoader {
       config: ModelsConfig.defaults(),
       sourcePath: null,
     );
-  }
-
-  static bool _pathsEqual(String a, String b) {
-    if (Platform.isWindows) {
-      return a.toLowerCase() == b.toLowerCase();
-    }
-    return a == b;
   }
 }
 

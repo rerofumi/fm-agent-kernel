@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 
+import '../common/atomic_file_writer.dart';
+import '../common/utf8_text_guard.dart';
 import '../jj/jj_driver.dart';
 import '../jj/jj_repository_lock_registry.dart';
 import 'skill_frontmatter_codec.dart';
@@ -118,7 +120,7 @@ class SharedSkillPromoter {
       final String rawSkillContent;
       try {
         final bytes = await sourceSkillFile.readAsBytes();
-        if (bytes.contains(0)) {
+        if (Utf8TextGuard.containsNulByte(bytes)) {
           return const SyscallResult<SharedSkillPromoteResult>.failure(
             SyscallError(
               code: SyscallErrorCode.einval,
@@ -128,7 +130,8 @@ class SharedSkillPromoter {
             ),
           );
         }
-        rawSkillContent = utf8.decode(bytes, allowMalformed: false);
+        rawSkillContent =
+            Utf8TextGuard.decodeStrictUtf8OrThrow(bytes, rejectNulByte: false);
       } on Object catch (e) {
         return SyscallResult<SharedSkillPromoteResult>.failure(
           SyscallError(
@@ -478,7 +481,7 @@ class SharedSkillPromoter {
             ),
           );
         }
-        if (bytes.contains(0)) {
+        if (Utf8TextGuard.containsNulByte(bytes)) {
           return SyscallResult<Map<String, String>>.failure(
             SyscallError(
               code: SyscallErrorCode.einval,
@@ -492,7 +495,10 @@ class SharedSkillPromoter {
 
         final String decodedText;
         try {
-          decodedText = utf8.decode(bytes, allowMalformed: false);
+          decodedText = Utf8TextGuard.decodeStrictUtf8OrThrow(
+            bytes,
+            rejectNulByte: false,
+          );
         } on FormatException {
           return SyscallResult<Map<String, String>>.failure(
             SyscallError(
@@ -520,37 +526,6 @@ class SharedSkillPromoter {
         lower.startsWith('.env.');
   }
 
-  static Future<void> _writeFileAtomic(String targetPath, String content) async {
-    final targetFile = File(targetPath);
-    await targetFile.parent.create(recursive: true);
-    final tmpPath =
-        '$targetPath.tmp.$pid.${DateTime.now().microsecondsSinceEpoch}';
-    final tmpFile = File(tmpPath);
-    try {
-      await tmpFile.writeAsString(content, flush: true);
-      const retryDelaysMs = <int>[15, 40, 80, 150];
-      for (var attempt = 0; attempt <= retryDelaysMs.length; attempt++) {
-        try {
-          await tmpFile.rename(targetPath);
-          return;
-        } on FileSystemException {
-          if (attempt == retryDelaysMs.length) {
-            rethrow;
-          }
-          await Future<void>.delayed(
-            Duration(milliseconds: retryDelaysMs[attempt]),
-          );
-        }
-      }
-    } catch (_) {
-      if (tmpFile.existsSync()) {
-        try {
-          await tmpFile.delete();
-        } on Object {
-          // Best-effort cleanup.
-        }
-      }
-      rethrow;
-    }
-  }
+  static Future<void> _writeFileAtomic(String targetPath, String content) =>
+      AtomicFileWriter.writeStringAtomic(targetPath, content);
 }

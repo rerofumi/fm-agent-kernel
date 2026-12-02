@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 
+import '../common/host_path_utils.dart';
+
 /// Loads environment configuration and API keys in precedence order ([D-004], [D-008], [D-009], [D-803]):
 /// 1. Process environment variables
 /// 2. `<sessionCwd>/.agent_os/.env`
@@ -114,7 +116,7 @@ class LlmEnvLoader {
         return;
       }
       final candidate = p.normalize(p.join(root.trim(), '.agent_os', '.env'));
-      if (!candidatePaths.any((existing) => _pathsEqual(existing, candidate))) {
+      if (!candidatePaths.any((existing) => HostPathUtils.pathsEqual(existing, candidate))) {
         candidatePaths.add(candidate);
       }
     }
@@ -165,13 +167,6 @@ class LlmEnvLoader {
         redactor.registerSecret(value);
       }
     }
-  }
-
-  static bool _pathsEqual(String a, String b) {
-    if (Platform.isWindows) {
-      return a.toLowerCase() == b.toLowerCase();
-    }
-    return a == b;
   }
 
   @override

@@ -318,6 +318,16 @@ void main() {
         ]),
       );
       expect(
+        splitWireCommandArgs(
+          r'"C:\dir\\file.txt" "a \"b\" c" "\\server\share\tool.exe"',
+        ),
+        equals(<String>[
+          r'C:\dir\\file.txt',
+          'a "b" c',
+          r'\\server\share\tool.exe',
+        ]),
+      );
+      expect(
         splitWireCommandArgs("python -c 'print(1)'"),
         equals(<String>['python', '-c', 'print(1)']),
       );
@@ -325,6 +335,70 @@ void main() {
         () => splitWireCommandArgs('unclosed "quote'),
         throwsFormatException,
       );
+    });
+
+    test(
+        'WireSecretRedactor preserves [D-817] §5.3 cryptographic reasoning blobs and invalidates sorted cache [D-1201]',
+        () {
+      final redactor = WireSecretRedactor(
+        initialSecrets: const <String>['secret1234'],
+      );
+      // Warm sorted cache, then register a longer secret that contains the shorter one.
+      expect(redactor.redactString('k=secret1234'), equals('k=<REDACTED>'));
+      redactor.registerSecret('secret1234_longer_token');
+      expect(
+        redactor.redactString('k=secret1234_longer_token'),
+        equals('k=<REDACTED>'),
+      );
+
+      const encContent =
+          'gAAAAABnXYZ_sk-1234567890abcdefghij_secret1234_longer_token==';
+      const sigVal = 'sig_sk-or-v1-abcdefgh12345678_secret1234_longer_token';
+      const thoughtCamel = 'tsig_sk-9876543210zyxwvutsrq_camel';
+      const thoughtSnake = 'tsig_sk-1122334455aabbccdd_snake';
+      const encryptedReasoningData =
+          'encdata_sk-or-v1-12345678abcd_secret1234_longer_token';
+
+      final redacted = redactor.redactJson(<String, dynamic>{
+        'items': <Map<String, dynamic>>[
+          <String, dynamic>{
+            'type': 'reasoning',
+            'encrypted_content': encContent,
+            'signature': sigVal,
+            'thoughtSignature': thoughtCamel,
+            'thought_signature': thoughtSnake,
+            'authorization': 'Bearer raw-jwt-token',
+            'api_key': 'raw-api-key',
+            'summary': 'Leaked secret1234_longer_token and sk-or-v1-abcdefgh12345678',
+          },
+          <String, dynamic>{
+            'type': 'reasoning.encrypted',
+            'data': encryptedReasoningData,
+            'note': 'Bearer another-secret-token',
+          },
+          <String, dynamic>{
+            'type': 'plain',
+            'data': 'Plain data with secret1234_longer_token',
+          },
+        ],
+      }) as Map<String, dynamic>;
+
+      final items = redacted['items'] as List<dynamic>;
+      final item0 = items[0] as Map<String, dynamic>;
+      expect(item0['encrypted_content'], equals(encContent));
+      expect(item0['signature'], equals(sigVal));
+      expect(item0['thoughtSignature'], equals(thoughtCamel));
+      expect(item0['thought_signature'], equals(thoughtSnake));
+      expect(item0['authorization'], equals('Bearer <REDACTED>'));
+      expect(item0['api_key'], equals('<REDACTED>'));
+      expect(item0['summary'], equals('Leaked <REDACTED> and <REDACTED>'));
+
+      final item1 = items[1] as Map<String, dynamic>;
+      expect(item1['data'], equals(encryptedReasoningData));
+      expect(item1['note'], equals('Bearer <REDACTED>'));
+
+      final item2 = items[2] as Map<String, dynamic>;
+      expect(item2['data'], equals('Plain data with <REDACTED>'));
     });
 
     test('parseWireMcpServerSpec parses JSON and name=cmd notations & redacts env',

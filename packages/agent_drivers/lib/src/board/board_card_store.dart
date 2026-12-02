@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 
+import '../common/atomic_file_writer.dart';
+import '../common/utf8_text_guard.dart';
 import 'board_card_markdown_codec.dart';
 
 /// Atomic file-backed persistent Kanban card store ([D-903]).
@@ -44,7 +46,6 @@ class BoardCardStore {
   final SecretRedactor redactor;
 
   final DateTime Function() _clock;
-  static int _tmpCounter = 0;
 
   /// `true` when persisting Markdown cards under `<agentHomeDir>/board/cards/`.
   bool get isBotMode => agentHomeDir != null && agentHomeDir!.trim().isNotEmpty;
@@ -109,7 +110,7 @@ class BoardCardStore {
         encoded = '${const JsonEncoder.withIndent('  ').convert(redacted.toJson())}\n';
       }
 
-      await _writeFileAtomic(targetPath, encoded);
+      await AtomicFileWriter.writeStringAtomic(targetPath, encoded);
       return SyscallResult<BoardCard>.success(redacted);
     } on FileSystemException catch (e) {
       return SyscallResult<BoardCard>.failure(
@@ -281,7 +282,7 @@ class BoardCardStore {
   }) async {
     try {
       final bytes = await file.readAsBytes();
-      final rawText = utf8.decode(bytes, allowMalformed: false);
+      final rawText = Utf8TextGuard.decodeStrictUtf8OrThrow(bytes);
       final BoardCard parsed;
       if (isBotMode) {
         parsed = BoardCardMarkdownCodec.decode(rawText);
@@ -366,40 +367,5 @@ class BoardCardStore {
       createdAtUtc: nowUtc,
       updatedAtUtc: nowUtc,
     );
-  }
-
-  static Future<void> _writeFileAtomic(String targetPath, String content) async {
-    final targetFile = File(targetPath);
-    await targetFile.parent.create(recursive: true);
-    final seq = ++_tmpCounter;
-    final tmpPath =
-        '$targetPath.tmp.$pid.${DateTime.now().microsecondsSinceEpoch}.$seq';
-    final tmpFile = File(tmpPath);
-    try {
-      await tmpFile.writeAsString(content, flush: true);
-      const retryDelaysMs = <int>[15, 40, 80, 150];
-      for (var attempt = 0; attempt <= retryDelaysMs.length; attempt++) {
-        try {
-          await tmpFile.rename(targetPath);
-          return;
-        } on FileSystemException {
-          if (attempt == retryDelaysMs.length) {
-            rethrow;
-          }
-          await Future<void>.delayed(
-            Duration(milliseconds: retryDelaysMs[attempt]),
-          );
-        }
-      }
-    } catch (_) {
-      if (tmpFile.existsSync()) {
-        try {
-          await tmpFile.delete();
-        } on Object {
-          // Best-effort cleanup of temp file.
-        }
-      }
-      rethrow;
-    }
   }
 }

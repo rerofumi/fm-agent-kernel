@@ -1,226 +1,15 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:ffi';
 import 'dart:io';
 
 import 'package:agent_kernel/agent_kernel.dart';
-import 'package:ffi/ffi.dart';
 
+import '../common/win32_job_object.dart';
 import '../fs/host_fs_driver.dart';
 import 'exec_policy_config.dart';
 import 'sys_exec_classifier.dart';
 
-const int _jobObjectExtendedLimitInformationClass = 9;
-const int _jobObjectLimitKillOnJobClose = 0x00002000;
-const int _processSetQuota = 0x0100;
-const int _processTerminate = 0x0001;
-const int _processQueryLimitedInformation = 0x1000;
-const int _stillActive = 259;
-const int _errorAccessDenied = 5;
-const int _errorInvalidParameter = 87;
-
-/// Win32 `JOBOBJECT_BASIC_LIMIT_INFORMATION` (64 bytes on 64-bit Windows, natural 8-byte alignment; NO `@Packed`) ([D-016]).
-final class JobObjectBasicLimitInformation extends Struct {
-  @Int64()
-  external int perProcessUserTimeLimit;
-
-  @Int64()
-  external int perJobUserTimeLimit;
-
-  /// Byte offset 16: `LimitFlags` (`0x00002000` = `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`).
-  @Uint32()
-  external int limitFlags;
-
-  @UintPtr()
-  external int minimumWorkingSetSize;
-
-  @UintPtr()
-  external int maximumWorkingSetSize;
-
-  @Uint32()
-  external int activeProcessLimit;
-
-  @UintPtr()
-  external int affinity;
-
-  @Uint32()
-  external int priorityClass;
-
-  @Uint32()
-  external int schedulingClass;
-}
-
-/// Win32 `IO_COUNTERS` (48 bytes on 64-bit Windows) ([D-016]).
-final class IoCounters extends Struct {
-  @Uint64()
-  external int readOperationCount;
-
-  @Uint64()
-  external int writeOperationCount;
-
-  @Uint64()
-  external int otherOperationCount;
-
-  @Uint64()
-  external int readTransferCount;
-
-  @Uint64()
-  external int writeTransferCount;
-
-  @Uint64()
-  external int otherTransferCount;
-}
-
-/// Win32 `JOBOBJECT_EXTENDED_LIMIT_INFORMATION` (exact 144 bytes on 64-bit Windows; NO `@Packed`) ([D-016]).
-final class JobObjectExtendedLimitInformation extends Struct {
-  external JobObjectBasicLimitInformation basicLimitInformation;
-  external IoCounters ioInfo;
-
-  @UintPtr()
-  external int processMemoryLimit;
-
-  @UintPtr()
-  external int jobMemoryLimit;
-
-  @UintPtr()
-  external int peakProcessMemoryUsed;
-
-  @UintPtr()
-  external int peakJobMemoryUsed;
-}
-
-typedef CreateJobObjectNative = IntPtr Function(
-  Pointer<Void> lpJobAttributes,
-  Pointer<Void> lpName,
-);
-typedef CreateJobObjectDart = int Function(
-  Pointer<Void> lpJobAttributes,
-  Pointer<Void> lpName,
-);
-
-typedef SetInformationJobObjectNative = Int32 Function(
-  IntPtr hJob,
-  Int32 jobObjectInfoClass,
-  Pointer<Void> lpJobObjectInfo,
-  Uint32 cbJobObjectInfoLength,
-);
-typedef SetInformationJobObjectDart = int Function(
-  int hJob,
-  int jobObjectInfoClass,
-  Pointer<Void> lpJobObjectInfo,
-  int cbJobObjectInfoLength,
-);
-
-typedef OpenProcessNative = IntPtr Function(
-  Uint32 dwDesiredAccess,
-  Int32 bInheritHandle,
-  Uint32 dwProcessId,
-);
-typedef OpenProcessDart = int Function(
-  int dwDesiredAccess,
-  int bInheritHandle,
-  int dwProcessId,
-);
-
-typedef AssignProcessToJobObjectNative = Int32 Function(
-  IntPtr hJob,
-  IntPtr hProcess,
-);
-typedef AssignProcessToJobObjectDart = int Function(
-  int hJob,
-  int hProcess,
-);
-
-typedef TerminateJobObjectNative = Int32 Function(
-  IntPtr hJob,
-  Uint32 uExitCode,
-);
-typedef TerminateJobObjectDart = int Function(
-  int hJob,
-  int uExitCode,
-);
-
-typedef GetExitCodeProcessNative = Int32 Function(
-  IntPtr hProcess,
-  Pointer<Uint32> lpExitCode,
-);
-typedef GetExitCodeProcessDart = int Function(
-  int hProcess,
-  Pointer<Uint32> lpExitCode,
-);
-
-typedef CloseHandleNative = Int32 Function(IntPtr hObject);
-typedef CloseHandleDart = int Function(int hObject);
-
-typedef GetLastErrorNative = Uint32 Function();
-typedef GetLastErrorDart = int Function();
-
-/// Minimal `kernel32.dll` FFI bindings for Job Object lifecycle and OS PID liveness checks ([D-016]).
-final class Win32Kernel32 {
-  Win32Kernel32() : _lib = DynamicLibrary.open('kernel32.dll') {
-    createJobObjectW =
-        _lib.lookupFunction<CreateJobObjectNative, CreateJobObjectDart>(
-      'CreateJobObjectW',
-    );
-    setInformationJobObject = _lib.lookupFunction<
-        SetInformationJobObjectNative, SetInformationJobObjectDart>(
-      'SetInformationJobObject',
-    );
-    openProcess = _lib.lookupFunction<OpenProcessNative, OpenProcessDart>(
-      'OpenProcess',
-    );
-    assignProcessToJobObject = _lib.lookupFunction<
-        AssignProcessToJobObjectNative, AssignProcessToJobObjectDart>(
-      'AssignProcessToJobObject',
-    );
-    terminateJobObject = _lib
-        .lookupFunction<TerminateJobObjectNative, TerminateJobObjectDart>(
-      'TerminateJobObject',
-    );
-    getExitCodeProcess = _lib
-        .lookupFunction<GetExitCodeProcessNative, GetExitCodeProcessDart>(
-      'GetExitCodeProcess',
-    );
-    closeHandle = _lib.lookupFunction<CloseHandleNative, CloseHandleDart>(
-      'CloseHandle',
-    );
-    getLastError = _lib.lookupFunction<GetLastErrorNative, GetLastErrorDart>(
-      'GetLastError',
-    );
-  }
-
-  final DynamicLibrary _lib;
-  late final CreateJobObjectDart createJobObjectW;
-  late final SetInformationJobObjectDart setInformationJobObject;
-  late final OpenProcessDart openProcess;
-  late final AssignProcessToJobObjectDart assignProcessToJobObject;
-  late final TerminateJobObjectDart terminateJobObject;
-  late final GetExitCodeProcessDart getExitCodeProcess;
-  late final CloseHandleDart closeHandle;
-  late final GetLastErrorDart getLastError;
-
-  /// Returns true if OS process [pid] is currently alive (`STILL_ACTIVE`).
-  bool isProcessAlive(int pid) {
-    if (pid <= 0) {
-      return false;
-    }
-    final hProc = openProcess(_processQueryLimitedInformation, 0, pid);
-    if (hProc == 0) {
-      return false;
-    }
-    final exitCodePtr = calloc<Uint32>();
-    try {
-      final ok = getExitCodeProcess(hProc, exitCodePtr);
-      if (ok == 0) {
-        return false;
-      }
-      return exitCodePtr.value == _stillActive;
-    } finally {
-      calloc.free(exitCodePtr);
-      closeHandle(hProc);
-    }
-  }
-}
+export '../common/win32_job_object.dart';
 
 /// Executes external commands inside a Windows Job Object (`KILL_ON_JOB_CLOSE`, no breakaway) ([D-016]).
 class Win32JobExecDriver {
@@ -266,9 +55,11 @@ class Win32JobExecDriver {
   static const int defaultTimeoutMs = 60000;
   static const int minTimeoutMs = 100;
   static const int maxTimeoutMs = 600000;
-  static const int jobExtendedLimitInfoStructBytes = 144;
-  static const int jobLimitFlagsByteOffset = 16;
-  static const int killOnJobCloseFlag = _jobObjectLimitKillOnJobClose;
+  static const int jobExtendedLimitInfoStructBytes =
+      Win32JobObject.jobExtendedLimitInfoStructBytes;
+  static const int jobLimitFlagsByteOffset =
+      Win32JobObject.jobLimitFlagsByteOffset;
+  static const int killOnJobCloseFlag = Win32JobObject.killOnJobCloseFlag;
 
   static final RegExp _sensitiveEnvPattern = RegExp(
     r'^(OPENROUTER_API_KEY|OLLAMA_API_KEY|.*_(API_KEY|SECRET|TOKEN|PASSWORD))$',
@@ -389,19 +180,6 @@ class Win32JobExecDriver {
       );
     }
 
-    final extSize = sizeOf<JobObjectExtendedLimitInformation>();
-    if (extSize != jobExtendedLimitInfoStructBytes) {
-      return SyscallResult<Map<String, dynamic>>.failure(
-        SyscallError(
-          code: SyscallErrorCode.eio,
-          reason: 'JOB_STRUCT_SIZE_MISMATCH',
-          message:
-              'Expected 144-byte JOBOBJECT_EXTENDED_LIMIT_INFORMATION, got $extSize.',
-          recoverable: false,
-        ),
-      );
-    }
-
     // 1. Ensure isolated CoW working change before running external process ([D-015], [D-016]).
     if (callerPcb != null && _ensureActiveTransactionForPcb != null) {
       final txRes = await _ensureActiveTransactionForPcb(callerPcb);
@@ -415,54 +193,19 @@ class Win32JobExecDriver {
       }
     }
 
-    final k32 = _k32;
-    final infoPtr = calloc<JobObjectExtendedLimitInformation>();
-    var hJob = 0;
+    Win32JobObject? job;
     var txIsolated = true;
 
     try {
-      // Configure ONLY JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE (0x2000) at byte offset 16; NEVER set BREAKAWAY_OK.
-      infoPtr.ref.basicLimitInformation.limitFlags = killOnJobCloseFlag;
-      final flagsAtOffset16 =
-          infoPtr.cast<Uint32>()[jobLimitFlagsByteOffset ~/ 4];
-      if (flagsAtOffset16 != killOnJobCloseFlag) {
-        return const SyscallResult<Map<String, dynamic>>.failure(
-          SyscallError(
-            code: SyscallErrorCode.eio,
-            reason: 'JOB_LIMIT_OFFSET_MISMATCH',
-            message: 'LimitFlags alignment check failed at offset 16.',
-            recoverable: false,
-          ),
-        );
-      }
-
       // 2. Create and configure Win32 Job Object.
-      hJob = k32.createJobObjectW(nullptr, nullptr);
-      if (hJob == 0) {
+      try {
+        job = Win32JobObject.create(kernel32: _k32);
+      } on Win32JobObjectException catch (e) {
         return SyscallResult<Map<String, dynamic>>.failure(
           SyscallError(
             code: SyscallErrorCode.eio,
-            reason: 'CREATE_JOB_OBJECT_FAILED',
-            message:
-                'CreateJobObjectW failed with Win32 error ${k32.getLastError()}.',
-            recoverable: false,
-          ),
-        );
-      }
-
-      final setOk = k32.setInformationJobObject(
-        hJob,
-        _jobObjectExtendedLimitInformationClass,
-        infoPtr.cast<Void>(),
-        extSize,
-      );
-      if (setOk == 0) {
-        return SyscallResult<Map<String, dynamic>>.failure(
-          SyscallError(
-            code: SyscallErrorCode.eio,
-            reason: 'SET_JOB_INFO_FAILED',
-            message:
-                'SetInformationJobObject failed with Win32 error ${k32.getLastError()}.',
+            reason: e.operation,
+            message: e.message,
             recoverable: false,
           ),
         );
@@ -500,13 +243,17 @@ class Win32JobExecDriver {
       }
 
       // 4. Immediately assign process to Job Object synchronously before stream consumption.
-      final assignError = await _assignProcessWithRaceHandling(
-        k32: k32,
-        hJob: hJob,
-        process: process,
-      );
-      if (assignError != null) {
-        return SyscallResult<Map<String, dynamic>>.failure(assignError);
+      try {
+        await job.assignProcess(process);
+      } on Win32JobObjectException catch (e) {
+        return SyscallResult<Map<String, dynamic>>.failure(
+          SyscallError(
+            code: SyscallErrorCode.eio,
+            reason: e.operation,
+            message: e.message,
+            recoverable: false,
+          ),
+        );
       }
 
       // 5. Collect stdout/stderr and manage timeout / cooperative cancellation.
@@ -528,7 +275,7 @@ class Win32JobExecDriver {
           return;
         }
         terminatedByKernel = true;
-        k32.terminateJobObject(hJob, 137);
+        job?.terminate(exitCode: 137);
       }
 
       final timer = Timer(Duration(milliseconds: effectiveTimeoutMs), () {
@@ -636,10 +383,7 @@ class Win32JobExecDriver {
         'truncatedStderr': false,
       });
     } finally {
-      if (hJob != 0) {
-        k32.closeHandle(hJob);
-      }
-      calloc.free(infoPtr);
+      job?.close();
       if (txIsolated) {
         if (callerPcb != null && _syncWorkingCopySnapshotForPcb != null) {
           await _syncWorkingCopySnapshotForPcb(callerPcb);
@@ -647,65 +391,6 @@ class Win32JobExecDriver {
           await _syncWorkingCopySnapshot();
         }
       }
-    }
-  }
-
-  /// Assigns [process] synchronously to [hJob], safely handling ultra-fast exits.
-  Future<SyscallError?> _assignProcessWithRaceHandling({
-    required Win32Kernel32 k32,
-    required int hJob,
-    required Process process,
-  }) async {
-    final hProc = k32.openProcess(
-      _processSetQuota | _processTerminate,
-      0,
-      process.pid,
-    );
-    if (hProc == 0) {
-      final err = k32.getLastError();
-      if (await _didProcessExitImmediately(process, err)) {
-        return null;
-      }
-      process.kill(ProcessSignal.sigkill);
-      return SyscallError(
-        code: SyscallErrorCode.eio,
-        reason: 'OPEN_PROCESS_FAILED',
-        message: 'OpenProcess(pid=${process.pid}) failed with Win32 error $err.',
-        recoverable: false,
-      );
-    }
-
-    final assignOk = k32.assignProcessToJobObject(hJob, hProc);
-    final assignErr = assignOk == 0 ? k32.getLastError() : 0;
-    k32.closeHandle(hProc);
-
-    if (assignOk == 0) {
-      if (await _didProcessExitImmediately(process, assignErr)) {
-        return null;
-      }
-      process.kill(ProcessSignal.sigkill);
-      return SyscallError(
-        code: SyscallErrorCode.eio,
-        reason: 'ASSIGN_JOB_OBJECT_FAILED',
-        message:
-            'AssignProcessToJobObject(pid=${process.pid}) failed with Win32 error $assignErr.',
-        recoverable: false,
-      );
-    }
-
-    return null;
-  }
-
-  Future<bool> _didProcessExitImmediately(Process process, int win32Error) async {
-    if (win32Error != _errorInvalidParameter &&
-        win32Error != _errorAccessDenied) {
-      return false;
-    }
-    try {
-      await process.exitCode.timeout(const Duration(milliseconds: 50));
-      return true;
-    } on TimeoutException {
-      return false;
     }
   }
 

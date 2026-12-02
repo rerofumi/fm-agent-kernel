@@ -37,8 +37,19 @@ class WireSecretRedactor implements WireRedactor {
     'auth_token',
     'bearer_token',
   };
+  static const Set<String> _preservedOpaqueBlobFieldNames = <String>{
+    'signature',
+    'thoughtSignature',
+    'thought_signature',
+    'encrypted_content',
+  };
 
   final Set<String> _registeredSecrets = <String>{};
+  List<String>? _sortedSecretsCache;
+
+  List<String> get _sortedSecrets => _sortedSecretsCache ??=
+      (_registeredSecrets.toList(growable: false)
+        ..sort((a, b) => b.length.compareTo(a.length)));
 
   /// Registers an explicit secret value to be masked across all outputs.
   void registerSecret(String? secret) {
@@ -46,8 +57,8 @@ class WireSecretRedactor implements WireRedactor {
       return;
     }
     final trimmed = secret.trim();
-    if (trimmed.length >= 4) {
-      _registeredSecrets.add(trimmed);
+    if (trimmed.length >= 4 && _registeredSecrets.add(trimmed)) {
+      _sortedSecretsCache = null;
     }
   }
 
@@ -67,9 +78,7 @@ class WireSecretRedactor implements WireRedactor {
     }
     var result = input;
     if (_registeredSecrets.isNotEmpty) {
-      final sorted = _registeredSecrets.toList(growable: false)
-        ..sort((a, b) => b.length.compareTo(a.length));
-      for (final secret in sorted) {
+      for (final secret in _sortedSecrets) {
         if (result.contains(secret)) {
           result = result.replaceAll(secret, redactedToken);
         }
@@ -81,8 +90,24 @@ class WireSecretRedactor implements WireRedactor {
     return result;
   }
 
+  /// Recursively redacts strings and known secret keys inside JSON-like structures.
+  ///
+  /// Preserves opaque cryptographic reasoning signatures and encrypted reasoning
+  /// blobs (`signature`, `thoughtSignature`, `thought_signature`,
+  /// `encrypted_content`, and `data` inside `type == 'reasoning.encrypted'`
+  /// objects) byte-for-byte ([D-817] §5.3, [D-1201]).
   @override
-  dynamic redactJson(dynamic value, {String? keyName}) {
+  dynamic redactJson(
+    dynamic value, {
+    String? keyName,
+    bool inEncryptedReasoningObject = false,
+  }) {
+    if (keyName != null &&
+        (_preservedOpaqueBlobFieldNames.contains(keyName) ||
+            (inEncryptedReasoningObject && keyName == 'data'))) {
+      return value;
+    }
+
     if (keyName != null &&
         _secretJsonFieldNames.contains(keyName.toLowerCase()) &&
         value is String &&
@@ -98,10 +123,15 @@ class WireSecretRedactor implements WireRedactor {
       return redactString(value);
     }
     if (value is Map) {
+      final isEncryptedReasoning = value['type'] == 'reasoning.encrypted';
       final out = <String, dynamic>{};
       for (final entry in value.entries) {
         final k = entry.key.toString();
-        out[k] = redactJson(entry.value, keyName: k);
+        out[k] = redactJson(
+          entry.value,
+          keyName: k,
+          inEncryptedReasoningObject: isEncryptedReasoning,
+        );
       }
       return out;
     }

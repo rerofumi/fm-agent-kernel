@@ -48,6 +48,11 @@ class SecretRedactor {
   };
 
   final Set<String> _registeredSecrets = <String>{};
+  List<String>? _sortedSecretsCache;
+
+  List<String> get _sortedSecrets => _sortedSecretsCache ??=
+      (_registeredSecrets.toList(growable: false)
+        ..sort((a, b) => b.length.compareTo(a.length)));
 
   /// Registers an explicit secret value to be masked across all outputs.
   void registerSecret(String? secret) {
@@ -55,8 +60,8 @@ class SecretRedactor {
       return;
     }
     final trimmed = secret.trim();
-    if (trimmed.length >= 4) {
-      _registeredSecrets.add(trimmed);
+    if (trimmed.length >= 4 && _registeredSecrets.add(trimmed)) {
+      _sortedSecretsCache = null;
     }
   }
 
@@ -76,9 +81,7 @@ class SecretRedactor {
     }
     var result = input;
     if (_registeredSecrets.isNotEmpty) {
-      final sorted = _registeredSecrets.toList(growable: false)
-        ..sort((a, b) => b.length.compareTo(a.length));
-      for (final secret in sorted) {
+      for (final secret in _sortedSecrets) {
         if (result.contains(secret)) {
           result = result.replaceAll(secret, redactedToken);
         }
@@ -372,8 +375,10 @@ class AuditLogger {
     SecretRedactor? redactor,
     this.personaId,
     this.targetWorkspaceDir,
-  }) : redactor = redactor ?? SecretRedactor() {
-    ensureAgentOsGitignoreSync(workspaceHostRoot);
+    Future<void> Function(String filePath, String line)? writeLineOverride,
+  })  : redactor = redactor ?? SecretRedactor(),
+        _writeLineOverride = writeLineOverride {
+    _ensureGitignoreOnce();
   }
 
   final String workspaceHostRoot;
@@ -381,12 +386,21 @@ class AuditLogger {
   final SecretRedactor redactor;
   final String? personaId;
   final String? targetWorkspaceDir;
+  final Future<void> Function(String filePath, String line)? _writeLineOverride;
 
-  static final RegExp _unsafeSessionChars = RegExp(r'[^a-zA-Z0-9_.-]');
-
+  bool _gitignoreEnsured = false;
   Future<void> _writeChain = Future<void>.value();
 
-  String get _safeSessionId => sessionId.replaceAll(_unsafeSessionChars, '_');
+  String get _safeSessionId =>
+      sanitizeAgentOsPathSegment(sessionId, fallback: '_');
+
+  void _ensureGitignoreOnce() {
+    if (_gitignoreEnsured) {
+      return;
+    }
+    ensureAgentOsGitignoreSync(workspaceHostRoot);
+    _gitignoreEnsured = true;
+  }
 
   /// Directory containing `syscalls.jsonl` and `llm_io.jsonl` for this session.
   String get sessionLogDirPath =>
@@ -428,11 +442,16 @@ class AuditLogger {
   Future<void> flush() => _writeChain;
 
   Future<void> _enqueueAppend(String filePath, String jsonLine) {
-    _writeChain = _writeChain.then((_) async {
-      ensureAgentOsGitignoreSync(workspaceHostRoot);
+    final result = _writeChain.then((_) async {
+      _ensureGitignoreOnce();
       final dir = Directory(sessionLogDirPath);
       if (!dir.existsSync()) {
         await dir.create(recursive: true);
+      }
+      final override = _writeLineOverride;
+      if (override != null) {
+        await override(filePath, jsonLine);
+        return;
       }
       final file = File(filePath);
       await file.writeAsString(
@@ -442,6 +461,9 @@ class AuditLogger {
         flush: true,
       );
     });
-    return _writeChain;
+    // Keep internal chain alive after an I/O error while propagating the original
+    // error to the caller of logSyscall/logLlmIo ([D-1203]).
+    _writeChain = result.catchError((Object _, StackTrace _) {});
+    return result;
   }
 }

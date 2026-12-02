@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:agent_kernel/agent_kernel.dart';
 
+import '../common/shell_tokenizer.dart';
+
 /// Stage 3 `beforeSyscall` Hook blocking raw `git` / `jj` CLI execution via `sys_exec` ([D-017]).
 ///
 /// Executes BEFORE Stage 4 Ring 2 approval gating ([D-002]) so habits like
@@ -158,23 +160,16 @@ class AntiGitHabitGuardHook extends BaseSyscallHook {
       }
       final base = _normalizeExeBase(tok);
       if (base == 'env') {
-        idx++;
-        while (idx < tokens.length) {
-          final next = tokens[idx];
-          if (next == '-i' || next == '--ignore-environment') {
-            idx++;
-            continue;
+        for (final splitStr in ShellTokenizer.extractEnvSplitStrings(
+          tokens,
+          idx,
+        )) {
+          final hit = _inspectShellString(splitStr, depth: depth + 1);
+          if (hit != null) {
+            return hit;
           }
-          if (next == '-u' || next == '--unset') {
-            idx += 2;
-            continue;
-          }
-          if (next.startsWith('-') || _envAssignPattern.hasMatch(next)) {
-            idx++;
-            continue;
-          }
-          break;
         }
+        idx = ShellTokenizer.skipEnvWrapper(tokens, idx);
         continue;
       }
       break;
@@ -508,68 +503,14 @@ class AntiGitHabitGuardHook extends BaseSyscallHook {
     return -1;
   }
 
-  static List<String> _tokenizeCommand(String subCommand) {
-    final tokens = <String>[];
-    final current = StringBuffer();
-    var inToken = false;
-    String? activeQuote;
+  static List<String> _tokenizeCommand(String subCommand) =>
+      ShellTokenizer.splitQuotedCommand(
+        subCommand,
+        allowUnterminatedQuote: true,
+      );
 
-    for (var i = 0; i < subCommand.length; i++) {
-      final ch = subCommand[i];
-      if (activeQuote != null) {
-        if (activeQuote == '"' && ch == r'\' && i + 1 < subCommand.length) {
-          final next = subCommand[i + 1];
-          if (next == '"' || next == r'$' || next == '`') {
-            current.write(next);
-            i++;
-            continue;
-          }
-        }
-        if (ch == activeQuote) {
-          activeQuote = null;
-          continue;
-        }
-        current.write(ch);
-        continue;
-      }
-
-      if (ch == '"' || ch == "'") {
-        activeQuote = ch;
-        inToken = true;
-        continue;
-      }
-
-      if (ch == ' ' || ch == '\t') {
-        if (inToken) {
-          tokens.add(current.toString());
-          current.clear();
-          inToken = false;
-        }
-        continue;
-      }
-
-      current.write(ch);
-      inToken = true;
-    }
-
-    if (inToken) {
-      tokens.add(current.toString());
-    }
-    return tokens;
-  }
-
-  static String _normalizeExeBase(String rawToken) {
-    final normalized = rawToken.trim().replaceAll('/', r'\');
-    final slashIdx = normalized.lastIndexOf(r'\');
-    final base = slashIdx >= 0 ? normalized.substring(slashIdx + 1) : normalized;
-    final lower = base.toLowerCase();
-    for (final ext in const <String>['.exe', '.cmd', '.bat', '.ps1']) {
-      if (lower.endsWith(ext)) {
-        return lower.substring(0, lower.length - ext.length);
-      }
-    }
-    return lower;
-  }
+  static String _normalizeExeBase(String rawToken) =>
+      ShellTokenizer.normalizeExecutableBasename(rawToken);
 
   static String? _tryDecodePowerShellBase64(String encoded) {
     try {

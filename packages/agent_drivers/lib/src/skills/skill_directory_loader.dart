@@ -5,6 +5,8 @@ import 'package:agent_kernel/agent_kernel.dart';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
+import '../common/host_path_utils.dart';
+import '../common/utf8_text_guard.dart';
 import 'skill_frontmatter_codec.dart';
 
 /// Warning callback invoked when a malformed or shadowed skill entry is skipped.
@@ -275,7 +277,7 @@ class SkillDirectoryLoader {
 
       final String canonicalRoot;
       try {
-        canonicalRoot = p.normalize(rootDir.resolveSymbolicLinksSync());
+        canonicalRoot = HostPathUtils.resolveRealPath(rootDir.path);
       } on FileSystemException catch (e) {
         _recordSkip(
           skipped,
@@ -354,8 +356,7 @@ class SkillDirectoryLoader {
         }
         return;
       }
-      canonicalSkillDir =
-          p.normalize(Directory(entity.path).resolveSymbolicLinksSync());
+      canonicalSkillDir = HostPathUtils.resolveRealPath(entity.path);
     } on FileSystemException catch (e) {
       _recordSkip(
         skipped,
@@ -400,8 +401,7 @@ class SkillDirectoryLoader {
         );
         return;
       }
-      canonicalSkillFile =
-          p.normalize(File(skillMdPath).resolveSymbolicLinksSync());
+      canonicalSkillFile = HostPathUtils.resolveRealPath(skillMdPath);
     } on FileSystemException catch (e) {
       _recordSkip(
         skipped,
@@ -441,7 +441,7 @@ class SkillDirectoryLoader {
       return;
     }
 
-    if (_containsNulByte(bytes)) {
+    if (Utf8TextGuard.containsNulByte(bytes)) {
       _recordSkip(
         skipped,
         sourcePath: canonicalSkillFile,
@@ -453,7 +453,10 @@ class SkillDirectoryLoader {
 
     final String content;
     try {
-      content = utf8.decode(bytes, allowMalformed: false);
+      content = Utf8TextGuard.decodeStrictUtf8OrThrow(
+        bytes,
+        rejectNulByte: false,
+      );
     } on FormatException {
       _recordSkip(
         skipped,
@@ -642,15 +645,6 @@ class SkillDirectoryLoader {
         normRoot.endsWith(p.separator) ? normRoot : '$normRoot${p.separator}';
     return normCandidate.startsWith(prefix);
   }
-
-  static bool _containsNulByte(List<int> bytes) {
-    for (var i = 0; i < bytes.length; i++) {
-      if (bytes[i] == 0) {
-        return true;
-      }
-    }
-    return false;
-  }
 }
 
 /// Kernel syscall driver for `sys_skill_list` (#23) and `sys_skill_read` (#24) ([D-202], [D-204], [D-219]).
@@ -808,7 +802,7 @@ class SkillSyscallDriver {
       );
     }
 
-    if (SkillDirectoryLoader._containsNulByte(bytes)) {
+    if (Utf8TextGuard.containsNulByte(bytes)) {
       return SyscallResult<Map<String, dynamic>>.failure(
         SyscallError(
           code: SyscallErrorCode.einval,
@@ -821,7 +815,10 @@ class SkillSyscallDriver {
 
     final String decoded;
     try {
-      decoded = utf8.decode(bytes, allowMalformed: false);
+      decoded = Utf8TextGuard.decodeStrictUtf8OrThrow(
+        bytes,
+        rejectNulByte: false,
+      );
     } on FormatException {
       return SyscallResult<Map<String, dynamic>>.failure(
         SyscallError(

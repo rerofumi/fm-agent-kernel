@@ -1,8 +1,8 @@
-import 'dart:io';
-
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 
+import '../common/ip_address_guard.dart';
+import '../common/shell_tokenizer.dart';
 import 'exec_policy_config.dart';
 
 /// Normalized representation of a `sys_exec` command invocation ([D-016], `40_specification.md` §2.3).
@@ -79,61 +79,8 @@ class SysExecCommandNormalizer {
   ///
   /// Preserves Windows backslashes outside escaped quote sequences (`\"`).
   /// Throws [FormatException] if a quote remains unterminated.
-  static List<String> splitQuotedCommand(String input) {
-    final tokens = <String>[];
-    final current = StringBuffer();
-    var inToken = false;
-    String? activeQuote;
-
-    for (var i = 0; i < input.length; i++) {
-      final ch = input[i];
-
-      if (activeQuote != null) {
-        if (activeQuote == '"' && ch == r'\' && i + 1 < input.length) {
-          final next = input[i + 1];
-          if (next == '"') {
-            current.write('"');
-            i++;
-            continue;
-          }
-        }
-        if (ch == activeQuote) {
-          activeQuote = null;
-          continue;
-        }
-        current.write(ch);
-        continue;
-      }
-
-      if (ch == '"' || ch == "'") {
-        activeQuote = ch;
-        inToken = true;
-        continue;
-      }
-
-      if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') {
-        if (inToken) {
-          tokens.add(current.toString());
-          current.clear();
-          inToken = false;
-        }
-        continue;
-      }
-
-      current.write(ch);
-      inToken = true;
-    }
-
-    if (activeQuote != null) {
-      throw FormatException('Unterminated $activeQuote quote in command.');
-    }
-
-    if (inToken) {
-      tokens.add(current.toString());
-    }
-
-    return tokens;
-  }
+  static List<String> splitQuotedCommand(String input) =>
+      ShellTokenizer.splitQuotedCommand(input);
 }
 
 /// Classification outcome produced by [SysExecClassifier] (`40_specification.md` §2.3).
@@ -1279,69 +1226,6 @@ class SysExecApprovalScope {
     return false;
   }
 
-  static bool _isDisallowedOriginHost(String rawHost) {
-    final host = rawHost.trim().toLowerCase();
-    var noTrailingDot = host;
-    while (noTrailingDot.endsWith('.')) {
-      noTrailingDot = noTrailingDot.substring(0, noTrailingDot.length - 1);
-    }
-    if (noTrailingDot.isEmpty) {
-      return true;
-    }
-    if (noTrailingDot == 'localhost' || noTrailingDot.endsWith('.localhost')) {
-      return true;
-    }
-    if (host.contains('%')) {
-      return true;
-    }
-
-    final ip = InternetAddress.tryParse(host);
-    if (ip == null) {
-      return false;
-    }
-    if (ip.isLoopback || ip.isLinkLocal) {
-      return true;
-    }
-
-    final bytes = ip.rawAddress;
-    if (ip.type == InternetAddressType.IPv4 && bytes.length == 4) {
-      return _isDisallowedIpv4Bytes(bytes[0], bytes[1], bytes[2], bytes[3]);
-    }
-    if (ip.type == InternetAddressType.IPv6 && bytes.length == 16) {
-      final isAllZeroPrefix12 = bytes.take(12).every((b) => b == 0);
-      if (isAllZeroPrefix12) {
-        // Covers :: (all zeros), ::1 (loopback), and IPv4-compatible ::w.x.y.z
-        if (bytes[12] == 0 && bytes[13] == 0 && bytes[14] == 0 && bytes[15] <= 1) {
-          return true;
-        }
-        return _isDisallowedIpv4Bytes(bytes[12], bytes[13], bytes[14], bytes[15]);
-      }
-      // fc00::/7 (Unique Local Addresses)
-      if ((bytes[0] & 0xfe) == 0xfc) {
-        return true;
-      }
-      // fe80::/10 (Link-local)
-      if (bytes[0] == 0xfe && (bytes[1] & 0xc0) == 0x80) {
-        return true;
-      }
-      // ::ffff:0:0/96 (IPv4-mapped IPv6)
-      final isIpv4Mapped = bytes.take(10).every((b) => b == 0) &&
-          bytes[10] == 0xff &&
-          bytes[11] == 0xff;
-      if (isIpv4Mapped) {
-        return _isDisallowedIpv4Bytes(bytes[12], bytes[13], bytes[14], bytes[15]);
-      }
-    }
-    return false;
-  }
-
-  static bool _isDisallowedIpv4Bytes(int b0, int b1, int b2, int b3) {
-    if (b0 == 0) return true; // 0.0.0.0/8
-    if (b0 == 127) return true; // 127.0.0.0/8
-    if (b0 == 10) return true; // 10.0.0.0/8
-    if (b0 == 172 && b1 >= 16 && b1 <= 31) return true; // 172.16.0.0/12
-    if (b0 == 192 && b1 == 168) return true; // 192.168.0.0/16
-    if (b0 == 169 && b1 == 254) return true; // 169.254.0.0/16
-    return false;
-  }
+  static bool _isDisallowedOriginHost(String rawHost) =>
+      IpAddressGuard.isDisallowedOriginHost(rawHost);
 }

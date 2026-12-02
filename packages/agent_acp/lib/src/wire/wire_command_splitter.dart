@@ -76,7 +76,7 @@ List<String> splitWireCommandArgs(String commandLine) {
     if (inDoubleQuote) {
       if (ch == '\\' && i + 1 < trimmed.length) {
         final next = trimmed[i + 1];
-        if (next == '"' || next == '\\') {
+        if (next == '"') {
           current.write(next);
           i++;
           hasToken = true;

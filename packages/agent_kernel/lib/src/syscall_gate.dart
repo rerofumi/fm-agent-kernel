@@ -168,6 +168,7 @@ class SyscallGate {
     List<TxHook> txHooks = const <TxHook>[],
     this.jjAuditInfoProvider,
     this.jjProcessAuditInfoProvider,
+    this.onAuditError,
     bool enableRequestApprovalSyscall = true,
   })  : redactor = redactor ?? auditLogger.redactor,
         _hooks = List<SyscallHook>.from(hooks),
@@ -191,6 +192,7 @@ class SyscallGate {
   final SecretRedactor redactor;
   final JjAuditInfoProvider? jjAuditInfoProvider;
   final JjProcessAuditInfoProvider? jjProcessAuditInfoProvider;
+  final void Function(Object error, StackTrace stackTrace)? onAuditError;
 
   final List<SyscallHook> _hooks;
   final List<TxHook> _txHooks;
@@ -864,31 +866,42 @@ class SyscallGate {
         result,
       );
 
-      await auditLogger.logSyscall(
-        SyscallAuditRecord(
-          seq: seq,
-          timestamp: DateTime.now().toUtc(),
-          sessionId: context.sessionId,
-          pid: context.pid,
-          parentPid: pcb?.parentPid,
-          processName: pcb?.name,
-          ring: pcb?.ring ?? ProtectionRing.ring2,
-          syscallName: request.name,
-          argsSummary: _buildArgsSummary(currentArgs),
-          approvalRequired: approvalRequired,
-          decision: decision,
-          ok: result.ok,
-          errorCode: result.error?.code.codeName,
-          errorReason: result.error?.reason,
-          truncated: truncated,
-          durationMs: stopwatch.elapsedMilliseconds,
-          jjChangeId: jjChangeId,
-          jjOpId: jjOpId,
-          resultSummary: rawSummary == null
-              ? null
-              : redactor.redactJson(rawSummary) as Map<String, dynamic>,
-        ),
-      );
+      try {
+        await auditLogger.logSyscall(
+          SyscallAuditRecord(
+            seq: seq,
+            timestamp: DateTime.now().toUtc(),
+            sessionId: context.sessionId,
+            pid: context.pid,
+            parentPid: pcb?.parentPid,
+            processName: pcb?.name,
+            ring: pcb?.ring ?? ProtectionRing.ring2,
+            syscallName: request.name,
+            argsSummary: _buildArgsSummary(currentArgs),
+            approvalRequired: approvalRequired,
+            decision: decision,
+            ok: result.ok,
+            errorCode: result.error?.code.codeName,
+            errorReason: result.error?.reason,
+            truncated: truncated,
+            durationMs: stopwatch.elapsedMilliseconds,
+            jjChangeId: jjChangeId,
+            jjOpId: jjOpId,
+            resultSummary: rawSummary == null
+                ? null
+                : redactor.redactJson(rawSummary) as Map<String, dynamic>,
+          ),
+        );
+      } catch (e, st) {
+        final callback = onAuditError;
+        if (callback != null) {
+          try {
+            callback(e, st);
+          } catch (_) {
+            // Never let audit error observers break syscall return ([D-1203]).
+          }
+        }
+      }
     }
   }
 

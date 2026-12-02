@@ -4,6 +4,9 @@ import 'dart:io';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 
+import '../common/host_path_utils.dart';
+import '../common/shell_tokenizer.dart';
+
 /// Single allowlist rule parsed from `.agent_os/exec_policy.json` ([D-506]).
 class ExecAllowRule {
   ExecAllowRule({
@@ -29,33 +32,12 @@ class ExecAllowRule {
 
   /// Iteratively strips trailing dots (`.`) and Windows executable extensions
   /// (`.exe` / `.cmd` / `.bat` / `.ps1` / `.com`) after lowercasing [rawCommand] ([D-703], [D-705]).
-  static String normalizeCommandName(String rawCommand) {
-    var current = rawCommand.trim().toLowerCase();
-    var changed = true;
-    while (changed && current.isNotEmpty) {
-      changed = false;
-      while (current.endsWith('.')) {
-        current = current.substring(0, current.length - 1);
-        changed = true;
-      }
-      for (final ext in const <String>['.exe', '.cmd', '.bat', '.ps1', '.com']) {
-        if (current.endsWith(ext)) {
-          current = current.substring(0, current.length - ext.length);
-          changed = true;
-          break;
-        }
-      }
-    }
-    return current;
-  }
+  static String normalizeCommandName(String rawCommand) =>
+      ShellTokenizer.normalizeExecutableName(rawCommand);
 
   /// Strips any leading directory path (`/` or `\`) and then normalizes extension/case.
-  static String normalizeCommandBasename(String rawToken) {
-    final normalized = rawToken.trim().replaceAll('/', r'\');
-    final slashIdx = normalized.lastIndexOf(r'\');
-    final base = slashIdx >= 0 ? normalized.substring(slashIdx + 1) : normalized;
-    return normalizeCommandName(base);
-  }
+  static String normalizeCommandBasename(String rawToken) =>
+      ShellTokenizer.normalizeExecutableBasename(rawToken);
 
   /// Returns whether [args] matches this rule's prefix constraint (`true` if `argPrefixes == null`).
   bool matchesArgs(List<String> args) {
@@ -594,7 +576,7 @@ class ExecPolicyConfigLoader {
       final candidate = p.normalize(
         p.join(root.trim(), '.agent_os', 'exec_policy.json'),
       );
-      if (!candidates.any((existing) => _pathsEqual(existing, candidate))) {
+      if (!candidates.any((existing) => HostPathUtils.pathsEqual(existing, candidate))) {
         candidates.add(candidate);
       }
     }
@@ -632,12 +614,5 @@ class ExecPolicyConfigLoader {
       config: ExecPolicyConfig.defaults(),
       sourcePath: null,
     );
-  }
-
-  static bool _pathsEqual(String a, String b) {
-    if (Platform.isWindows) {
-      return a.toLowerCase() == b.toLowerCase();
-    }
-    return a == b;
   }
 }
