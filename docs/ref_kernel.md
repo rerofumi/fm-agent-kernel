@@ -1,0 +1,110 @@
+# `agent_os_daemon` 詳細リファレンス
+
+`agent_os_daemon`（ビルド成果物: `build/agent_os_daemon.exe`）は、FM Agent OS の本体となる **ACP v1（JSON-RPC 2.0 over `stdio`）サーバー** です。
+`acp_cli_client` や `acp_kanban_app` のバックエンドとして自動起動されるほか、Zed 等の外部 ACP v1 クライアントから直接起動して利用することもできます。
+
+---
+
+## 1. 起動例
+
+```powershell
+# 単体起動（stdin/stdout で JSON-RPC 2.0 NDJSON を送受信、診断ログは stderr へ出力）
+build\agent_os_daemon.exe --model local-ollama/gemma4:12b
+
+# Bot ホーム（モード B/C）と推論強度・外部スキル・MCP サーバーを指定して起動
+build\agent_os_daemon.exe `
+  --bot-home C:\path\to\bot_home `
+  --default-model local-ollama/gemma4:12b `
+  --reasoning-effort medium `
+  --skills-dir C:\path\to\skills `
+  --mcp-server "mytools=npx -y @example/mcp-server"
+```
+
+- `stdout` は JSON-RPC 2.0 NDJSON フレーム専用として厳密に保護されており、すべての警告・エラー・`print()` 出力は `stderr` へリダイレクトされます。
+- 引数不正・モデルポリシー違反・`--system-file` 不在などの起動エラー時は **Fail-Closed** で終了コード `64` を返します。
+
+---
+
+## 2. CLI オプション一覧
+
+| オプション | 短縮 | 既定値 | 説明 |
+| :--- | :---: | :--- | :--- |
+| `--model <provider>/<model>` | `-m` | なし | 起動時の最優先モデル指定 |
+| `--default-model <provider>/<model>` | | なし | ペルソナ・CLI 指定がない場合のフォールバック既定モデル |
+| `--reasoning-effort <level>` | | なし | 起動時の推論強度（`default` \| `off` \| `minimal` \| `low` \| `medium` \| `high` \| `xhigh` \| `max`） |
+| `--bot-home <path>` | | なし | マルチペルソナ用 Bot ホーム（`.jj` リポジトリ）の既定パス |
+| `--ollama-url <url>` | | 環境変数 / `http://localhost:11434` | Local Ollama のベース URL 上書き |
+| `--openrouter-url <url>` | | 公式 URL | OpenRouter ベース URL 上書き |
+| `--ollama-cloud-url <url>` | | 公式 URL | Ollama Cloud ベース URL 上書き |
+| `--openai-url <url>` | | 公式 URL | OpenAI ベース URL 上書き |
+| `--gemini-url <url>` | | 公式 URL | Gemini ベース URL 上書き |
+| `--nous-url <url>` | | 公式 URL | Nous Portal ベース URL 上書き |
+| `--openai-compat-url <url>` | | 環境変数 | OpenAI 互換ローカル LLM のベース URL 上書き |
+| `--system-file <path>` | | なし | Segment 0 システムプロンプト末尾へ追記する UTF-8 ファイル |
+| `--max-steps <n>` | | `64` | 1 ターンあたりの最大 ReAct ステップ数（正の整数） |
+| `--max-syscalls <n>` | | `max(256, maxSteps * 8)` | 1 ターンあたりの最大総システムコール数（正の整数） |
+| `--skills-dir <path>` | | なし | 外部 `<skill>/SKILL.md` ディレクトリ（複数指定可、先指定優先） |
+| `--max-context-tokens <n>` | | 自動解決 | セッション共通の実効コンテキスト窓上限（正の整数） |
+| `--mcp-server <spec>` | | なし | `stdio` MCP サーバー登録（複数指定可。JSON オブジェクトまたは `"name=command [args...]"` 形式） |
+| `--help` | `-h` | | 使い方を `stderr` に表示して終了 |
+
+---
+
+## 3. 対応 ACP v1 RPC メソッド一覧
+
+### 標準 ACP v1 メソッド
+
+| メソッド | 種別 | 説明 |
+| :--- | :--- | :--- |
+| `initialize` | Request | プロトコルバージョン（`1`）・サーバー機能ネゴシエーション |
+| `session/new` | Request | 新規セッション作成（初回呼出時にモデルカタログ解決を実施） |
+| `session/set_config_option` | Request | モデル切替および `category: "thought_level"` による推論強度切替 |
+| `session/set_mode` | Request | セッションモード切替 |
+| `session/prompt` | Request | ユーザープロンプト実行（`_meta["fm_agent_os/reasoningEffortOverride"]` によるターン限定推論強度上書き対応） |
+| `session/cancel` | Notification | 実行中ターンの協調キャンセル |
+
+### FM Agent OS 拡張 RPC メソッド（`_fm_agent_os/*`）
+
+| ドメイン | メソッド | 説明 |
+| :--- | :--- | :--- |
+| **セッション・プロセス制御** | `_fm_agent_os/session_resume` | 構造化停止・サスペンド済みセッションへの回答投入・再開 |
+| | `_fm_agent_os/status` | セッション ID・モデル・推論強度・`jjChange`/`jjOp`・トークン統計取得 |
+| | `_fm_agent_os/signal` | ワーカーへの `SIGSTOP` / `SIGCONT`（制約注入可） / `SIGKILL` 送信 |
+| | `_fm_agent_os/processes` | 稼働プロセスツリーと Heartbeat 進捗（`step`/`idle`）取得 |
+| **VCS・Stacked Changes** | `_fm_agent_os/tx_rollback` | 開始前または指定 `opId` へのトランザクション巻き戻し |
+| | `_fm_agent_os/tx_squash` | トランザクションの `squash` 確定 |
+| | `_fm_agent_os/jj_diff` | 指定リビジョンまたはタスクの `jj diff` 取得 |
+| | `_fm_agent_os/stack_list` / `stack_create` / `stack_update` / `stack_edit` / `stack_sync` | Stacked Changes タスクの一覧・作成・更新・編集・自動リベース同期 |
+| **コンテキスト・ペルソナ・成長** | `_fm_agent_os/context_inspect` | 6 スロット・スキル・モデル・推論強度の診断情報取得 |
+| | `_fm_agent_os/context_reload` | ペルソナ定義・5 階層スキルの再読込とコンテキスト世代更新 |
+| | `_fm_agent_os/skills_list` | 利用可能スキル一覧・成熟度・権限状態取得 |
+| | `_fm_agent_os/reflect` | バックグラウンド事後内省の手動起動（同期待機オプション対応） |
+| | `_fm_agent_os/growth_timeline` | 成長履歴（`[growth:*]` / `[genesis:*]`）と内省ジョブ状態取得 |
+| | `_fm_agent_os/growth_revert` | `jj revert --onto` 2 段階ステージングによる `[growth:*]` 安全打ち消し |
+| | `_fm_agent_os/skill_promote_shared` | `verified` 個人スキルの `shared/skills/` 共有昇格 |
+| | `_fm_agent_os/persona_list` / `persona_inspect` | ペルソナ一覧および個別ペルソナ詳細の取得 |
+| **カンバンボード** | `_fm_agent_os/board_list` | カンバンカード一覧・状態取得 |
+| | `_fm_agent_os/board_create` | 新規カンバンカード作成（予算・推論強度・担当ペルソナ指定可） |
+| | `_fm_agent_os/board_transition` | 職務分掌ガード付きカード状態遷移 |
+| | `_fm_agent_os/board_answer_input` | `needs_input` 停止中カードへの回答投入・予算更新・再開 |
+
+---
+
+## 4. サーバーからの通知・承認リクエスト
+
+- **`session/update`**: テキスト出力・ツール実行・使用量（`usage_update`、`cacheMissWarning` 含む）をストリーム配信。`_meta["fm_agent_os/actor"]` にアクター情報（`personaId`, `contextId`, `runPhase`）を付与。
+- **`session/request_permission`**（Server → Client Request）: `sys_tx_squash`・`sys_mcp_call`・未許可 `sys_exec`・オプトイン子プロセス承認時にクライアントへ承認を要求（`_meta` に `pid`, `processName`, `profile`, `requestId` を付与）。
+- **`_fm_agent_os/permission_cancelled`**: 待機中承認がキャンセル・タイムアウトされた際の保留表示クリア通知。
+- **`_fm_agent_os/board_event` / `team_event` / `growth_event`**: カンバン状態変化・ペルソナ間連携・バックグラウンド内省の進行イベント通知。
+
+---
+
+## 5. デーモン全体の共有リソースと終了動作
+
+デーモンプロセス全体で以下のシングルトンを共有し、複数セッション・子ワーカー・内省ジョブ間の安全性を保証します。
+
+- **`ProviderExecutionQueue`**: プロバイダ別の並列度セマフォ（既定: ローカル/互換 `1`、クラウド `4`）とステップ境界優先割り込み。
+- **`JjRepositoryLockRegistry`**: `.jj/repo` 実体単位の共有ロックで `jj op log` の競合を防止。
+- **`BackgroundJobScheduler` / `ActorSessionManager` / `BoardCoordinatorRegistry`**: 永続ジョブ・並列アクター・永続カンバンボードを統括。
+
+`stdin` が閉じられる（EOF）と、実行中ターンのキャンセル・バックグラウンドジョブの安全な停止・アクターセッションのスナップショット永続化・監査ログのフラッシュを行ったうえで終了コード `0` でクリーン終了します（未完了カードのワークスペースは保持されます）。

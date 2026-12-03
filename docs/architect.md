@@ -1,0 +1,173 @@
+# アーキテクチャ設計 (Architecture)
+
+FM Agent OS は、従来の OS カーネル設計（マイクロカーネル・保護リング・Capability・仮想記憶・VFS）を LLM コーディングエージェントへ適用し、**「LLM が暴走・誤操作してもホストやリポジトリを破壊できない防波堤構造」** を実現しています。
+
+---
+
+## 1. 全体構成とパッケージ依存グラフ
+
+Pub Workspaces（ルート [pubspec.yaml](../pubspec.yaml)）により、厳密な有向非巡回依存グラフ（DAG）を持つ **7 パッケージ** に分離されています。
+
+```mermaid
+graph TD
+    wire["agent_wire<br/>(通信・共通 Wire 基盤)"]
+    kernel["agent_kernel<br/>(Ring 0 TCB カーネルコア)"]
+    domain["agent_domain<br/>(純粋上位ドメインモデル)"]
+    drivers["agent_drivers<br/>(OS / VCS / LLM / Web / MCP ドライバ)"]
+    runtime["agent_runtime<br/>(ユーザー空間ランタイム・DAG 台帳)"]
+    acp["agent_acp<br/>(ACP v1 サーバー & CLI)"]
+    workbench["agent_workbench<br/>(Pure-Wire Web ワークベンチ)"]
+
+    kernel --> wire
+    domain --> kernel
+    drivers --> domain
+    drivers --> kernel
+    drivers --> wire
+    runtime --> drivers
+    runtime --> domain
+    runtime --> kernel
+    acp --> runtime
+    acp --> drivers
+    acp --> kernel
+    acp --> wire
+    workbench --> wire
+```
+
+### 各パッケージの責務
+
+| パッケージ | 責務・境界制約 | 主なコンポーネント |
+| :--- | :--- | :--- |
+| [`packages/agent_wire`](../packages/agent_wire/pubspec.yaml) | エンジン非依存の通信・共通 Wire 基盤（`path` 依存のみ、外部通信・FFI ゼロ） | `JsonRpcPeer`（NDJSON フレーミング・`stdout` 単一境界）、`WireAsyncMutex`、`SecretRedactor`（暗号署名非破壊マスク）、`CommandSplitter`、`McpServerSpec`、`ReasoningEffort` 定数、`SharedDaemonLauncher` |
+| [`packages/agent_kernel`](../packages/agent_kernel/pubspec.yaml) | **Ring 0 TCB カーネルコア**（ホスト書込・外部通信・FFI・`agent_domain` 依存ゼロ） | `SyscallGate`、`ApprovalGate`、`ProcessControlBlock` / `ProtectionRing`（Ring 0/2/3）、`Capability` / `QuotaLedger`、`VfsNamespace`（多層 Path ACL）、`ExecutionPriority`、`ReasoningEffort`、`ContextPager` / `DirtyPageSwapper`、`BoundedMailbox`、`SkillRegistry`、`SyscallHook` / `LlmHook` / `TxHook`、`IoPayloadCapper`、`AuditLogger` |
+| [`packages/agent_domain`](../packages/agent_domain/pubspec.yaml) | 純粋上位ドメインモデル層（`dart:io`・ドライバ・ランタイム依存ゼロ） | イミュータブル `BoardCard`、`BoardStateMachine`（職務分掌・差し戻し上限）、`CardBudget`、`StackedTaskNode`、`PersonaManifest`、`ContextAssembler`（6 スロット合成）、`StopReason`、`ExecutionRoots`、`SessionKey`、`SkillMaturityEvaluator` |
+| [`packages/agent_drivers`](../packages/agent_drivers/pubspec.yaml) | OS・VCS・LLM・Web・MCP・Skill・Board・永続ストアの具体ドライバ | `HostFsDriver`（`CasFileEditor` 共有）、`JjDriver`（`JjCliRunner` 唯一 `jj` 実行層・単一 `_mutex`・`JjRepositoryLockRegistry`）、7 LLM プロバイダドライバ・`LlmRouter`・`ReasoningEffortMapper`・`ProviderExecutionQueue`・`ModelCatalogService`・`ModelsConfigLoader`、`ExecPolicyConfigLoader`・`Win32JobExecDriver`、`OllamaWebSearchBackend`・`WebFetchDriver`（`SsrfGuard`）、`McpStdioClient`、`SkillDirectoryLoader`・`SkillMutationDriver`・`GrowthRevertDriver`、`BoardCardStore`、`BackgroundJobStore`・`SessionSnapshotStore`、`FileAuditLogSink`、`AntiGitHabitGuardHook` |
+| [`packages/agent_runtime`](../packages/agent_runtime/pubspec.yaml) | ユーザー空間ランタイム・単一 DAG 台帳・コンパイル時配線 | `LeadAgent`、`ModelResolver`、`ReasoningEffortResolver`、`KernelBootstrap`、`ActorSessionManager`、`PersonaInspectionService`、`TaskBoundTurnRunner`、`ProcessSignalDispatcher`、`WorkspaceTaskLedger`（単一 SSOT DAG 台帳）、`BoardCoordinator`、`BoardEventBus`、`StackedTaskManager`、`TrajectoryDistiller`、`RetrospectiveRunner`、`BackgroundJobScheduler`、`IsolateWorkerHost`、`SubAgentWorker`、`ProcessSupervisor`、`AgentPrompts` |
+| [`packages/agent_acp`](../packages/agent_acp/pubspec.yaml) | ACP v1（JSON-RPC 2.0 over `stdio`）サーバー・対話 CLI クライアント | `AcpServer`（4 ドメイン RPC ハンドラ分割）、`AcpApprovalHandler`、`AcpEventMapper`、`bin/agent_os_daemon.dart`、`bin/acp_cli_client.dart`（`AcpCliRunner`） |
+| [`packages/agent_workbench`](../packages/agent_workbench/pubspec.yaml) | Pure-Wire ローカル Web ワークベンチ（エンジン層非依存、`agent_wire` のみ依存） | `bin/acp_kanban_app.dart`、`KanbanServer`、`KanbanAcpBridge`、`KanbanCliRunner`、Web UI アセット（`web/`）＋埋め込み生成ツール（`tool/embed_web_assets.dart`） |
+
+---
+
+## 2. システムコール体系（全 45 種）
+
+エージェントのすべての外界操作は Ring 0 の `SyscallGate` を通過し、Capability・Path ACL・Quota・Pre/Post Hook・承認ゲートの検証を受けます。
+
+| カテゴリ | 数 | システムコール | 主な権限・対象 |
+| :--- | :---: | :--- | :--- |
+| **Read-Only 探索** | 6 | `sys_glob`, `sys_grep`, `sys_read_lines`, `sys_jj_status`, `sys_jj_log`, `sys_jj_diff` | `/workspace` 読取権限保持プロセス |
+| **CAS 編集・`jj` Tx・マージ／積層** | 10 | `sys_edit_block`, `sys_write_file`, `sys_tx_begin`, `sys_tx_describe`, `sys_tx_squash`, `sys_tx_rollback`, `sys_jj_merge`, `sys_jj_conflicts`, `sys_jj_integrate`, `sys_task_stack` | 書込権限保持プロセス（`squash` は承認必須） |
+| **隔離コマンド実行** | 1 | `sys_exec` | Win32 Job Object 実行（許可ポリシー外は承認必須） |
+| **LLM 推論** | 1 | `sys_llm_chat` | 優先度実行キュー・ページング・Hook 統合 |
+| **仮想コンテキストメモリ** | 1 | `sys_mem_pagein` | 退避済み Clean Page / Dirty Swap / スキル再展開 |
+| **マルチプロセス・IPC・シグナル** | 6 | `sys_spawn`, `sys_wait`, `sys_exit`, `sys_send`, `sys_recv`, `sys_kill` | Ring 2 による Ring 3 制御・有界 IPC |
+| **ユーザー承認要求** | 1 | `sys_request_approval` | `CapRight.requestApproval` 保持プロセス専用 |
+| **構造化停止** | 2 | `sys_request_input`, `sys_report_blocked` | 永続 Suspend / Resume 対応 |
+| **ペルソナ間連携・カンバン制御** | 3 | `sys_ask_persona`, `sys_dispatch_card`, `sys_board_transition` | Read-Only 相談・非同期起票・職務分掌遷移 |
+| **外部 Web 読取** | 2 | `sys_web_search`, `sys_web_fetch` | 無菌室 `WebResearcher` 専用（Workspace ⊕ Net 隔離） |
+| **外部スキル参照** | 2 | `sys_skill_list`, `sys_skill_read` | Read-Only `/skills` マウント |
+| **スキル・記憶成長** | 7 | `sys_skill_noop`, `sys_skill_create`, `sys_skill_patch`, `sys_skill_consolidate`, `sys_skill_propose_shared`, `sys_memory_journal_append`, `sys_memory_consolidate` | `CapRight.skillGrow` 保持の内省フェーズ専用 |
+| **ペルソナ誕生** | 1 | `sys_persona_bootstrap_commit` | 未初期化 Bot ホームの Bootstrap モード専用 |
+| **`stdio` MCP 連携** | 2 | `sys_mcp_list_tools`, `sys_mcp_call` | Ring 2 専用（`call` は承認必須） |
+
+---
+
+## 3. コンテキスト・キャッシュ・推論強度の設計
+
+### 3 セグメント構造とプロンプトキャッシュ保護
+
+LLM へ送信するプロンプトは以下の 3 セグメントで構成し、Prefix の単調伸長を維持することでキャッシュヒット率を最大化します。
+
+1. **Segment 0（不変 Prefix）**: システムプロンプト、ペルソナ人格・ルール、固定ツールスキーマ（MCP ツール含む）。Gemini では `v1beta/cachedContents` の自動キャッシュ対象。
+2. **Segment 1（準安定コンテキスト）**: ワークスペース要約・`SIGCONT` 追加制約・会話履歴・Clean Page / Dirty Page Swap サマリ。`[Context Page Directory]` は差分ワンショットで安定コミット。
+3. **Segment 2（動的テール）**: 直近のターン・ツール結果・劣化通知。
+
+### コンテキストページング & Dirty Page Swap
+
+- 実効コンテキスト窓（Ollama `/api/ps` → `/api/show` 等から自動解決、`--max-context-tokens` で上限キャップ可能）に近づくと、`ContextPager` が古い Clean Page を退避し、さらに逼迫時は `DirtyPageSwapper` が Turn Group 原子単位で `.agent_os/swap/<sessionId>/` へ秘密マスク済み全文を退避して構造化 `SummaryPage` へ圧縮します。
+- 必要になった情報はエージェントが `sys_mem_pagein` で再展開できます。
+
+### 統一推論強度（Reasoning Effort）の解決とシフト
+
+- 解決優先順（6 段階）: `turnOverride > sessionSelected > cliExplicit > personaPreferred > daemonDefault > none`
+- 共通 7 段階（`off < minimal < low < medium < high < xhigh < max`）＋未指定 `default` を抽象値として保持し、送信直前に `ReasoningEffortMapper` が対象プロバイダ／モデルの対応段階へ最近傍自動シフト（同距離時は低側へ丸め）します。未指定時は全プロバイダで reasoning/thinking キーを一切出力しません。
+
+---
+
+## 4. 永続化・ディレクトリ構造
+
+セッションや Bot ホームのデータは、原則として `.agent_os/` 配下（自動生成される `.agent_os/.gitignore` により VCS 非追跡）と Bot ホームの `jj` 管理領域に分離保存されます。
+
+```text
+<target_repo>/
+└── .agent_os/
+    ├── .gitignore                 # 自動生成 ("*")
+    ├── .env                       # 任意の API キー設定
+    ├── models.json                # 任意のモデル・並列度制御
+    ├── exec_policy.json           # 任意の直接実行・子承認ポリシー
+    ├── logs/<sessionId>/
+    │   ├── syscalls.jsonl         # 全システムコール監査ログ
+    │   └── llm_io.jsonl           # LLM 推論・キャッシュ・推論強度テレメトリ
+    ├── io_spill/<sessionId>/      # 出力上限超過時の全文退避
+    ├── swap/<sessionId>/          # Dirty Page Swap 退避（秘密マスク済み）
+    ├── ws/                        # 一時 jj workspace
+    ├── kanban/cards/<cardId>.json # モード A 永続カンバンカード
+    └── sessions/                  # 再起動またぎ永続 Suspend / Resume スナップショット
+
+<bot_home>/                        # モード B / C の Bot ホーム（.jj リポジトリ）
+├── SOUL.md / AGENTS.md / MEMORY.md / WORKSPACE.md
+├── skills/                        # 代表 Bot 固有スキル
+├── shared/skills/                 # 共有昇格済みスキル（[growth:shared]）
+├── profiles/<personaId>/          # サブペルソナ定義・固有スキル・記憶・日誌
+├── board/cards/<cardId>/
+│   ├── card.md                    # 永続カンバンカード（VFS Read-Only 保護）
+│   └── artifacts/                 # エージェント書込例外許可ディレクトリ
+└── .agent_os/
+    ├── jobs/                      # 永続バックグラウンド内省ジョブキュー
+    └── sessions/                  # 永続セッションスナップショット
+```
+
+---
+
+## 5. 既知の制約・仕様境界
+
+- **OS 依存性**: `sys_exec` のプロセス隔離およびタイムアウト時の子孫プロセス一括強制終了は Windows（Win32 Job Object FFI / `kernel32.dll`）専用です。単発コマンドのタイムアウト上限は `600,000`ms（10 分）。
+- **プロセス階層と権限分離**:
+  - プロセス階層深さは `1`（Ring 2 `LeadAgent` → Ring 3 子プロセス）に固定。
+  - `Explorer` / `WebResearcher` は Read-Only（または `/workspace` 権限ゼロ）かつ `CapRight.requestApproval` 無条件禁止。
+  - `WorkspaceWorker` / `ConflictResolver` は独立 `jj workspace` 内のみ編集可能で、`CapRight.requestApproval` は既定オフ（明示オプトイン時のみ付与）。`allow_always` は当該 PID 内限定。
+- **Workspace ⊕ Net 隔離と `sys_web_fetch` 制約**:
+  - `/workspace` 権限を持つプロセスから `sys_web_search` / `sys_web_fetch` は直接実行不可（`WebResearcher` への委譲が必須）。
+  - `sys_web_fetch` に SSRF バイパスオプションはなく、公開 IP のテキスト系 MIME（上限 `2 MiB`）のみ取得（JS 描画専用 SPA は対象外）。
+- **マルチペルソナ・内省・Bootstrap・カンバン境界**:
+  - 通常タスク実行中のプロセスには `CapRight.skillGrow` は付与されない（隔離 `ws-retro-<jobId>` 上の `RetrospectiveRunner` のみ）。
+  - Bot ホーム内では他ペルソナの記憶・日誌が `deniedSubpaths`、人格・記憶・スキル資産・`/workspace/board`（`artifacts/` 除く）が `readOnlySubpaths` として強制される。
+  - Bootstrap モード（`sys_persona_bootstrap_commit`）は未初期化 Bot ホーム初回限定。
+  - 同一ペルソナの事後内省は直列化され、ユーザー手編集と競合時は `conflict_pending` で安全保留。
+  - `review -> done` での実装者自己承認は `EPERM: SEGREGATION_OF_DUTIES_VIOLATION` で拒否。
+  - デーモン再起動時、`in_progress` カードは自動再開暴走を防ぐため `paused` へ安全降格。
+  - `_fm_agent_os/growth_revert` は `[growth:*]` コミットのみ対象とし、競合時は `jj revert --onto` 2 段階ステージングにより本線を汚染せず `ECONFLICT` で安全中止。
+- **MCP トランスポート範囲**: 本番バイナリは `stdio` トランスポートのみ対応（リモート `Streamable HTTP` / `SSE` は対象外）。`sys_mcp_call` は Ring 2 承認必須・Ring 3 非公開。
+- **Web ワークベンチ公開範囲**: `acp_kanban_app` はローカルループバック（`127.0.0.1`）専用。外部公開やマルチテナント運用は対象外。
+- **サブプロセス実行制限と Heartbeat**:
+  - `maxWallTimeMs` 既定 10 分 / 最大 60 分、`maxSteps` 既定 32 / 最大 128、`heartbeatTimeoutMs` 既定 5 分 / 最大 10 分（超過時 `HEARTBEAT_TIMEOUT` / `exitCode: 124`）。
+  - `sys_wait` タイムアウト（既定 2 分 / 最大 10 分）時は非破壊で `running` スナップショットを返却。親ターン終了時の未完了子は `PARENT_TURN_ENDED` で自動回収。
+- **プロンプトキャッシュ・推論強度の適用条件**:
+  - 最小トークン閾値未満のプロンプトはプロバイダ仕様上キャッシュ対象外。Gemini 明示キャッシュはストレージ課金が発生するため終了時に自動 `DELETE`（`GEMINI_EXPLICIT_CACHE=false` で無効化可）。
+  - Gemini 2.5 系（`thinkingBudget` 整数指定）は統一推論強度の対象外（Gemini 3+ の `thinkingLevel` のみ対象）。
+- **外部スキルマウントのタイミング**: `--skills-dir` ルート構成はデーモン起動時に確定。Bot ホーム内スキル・ペルソナ更新は `/reload` または次セッションで反映（実行中 Run の `SKILL.md` スナップショットは不変）。
+
+---
+
+## 6. 技術調査・計画ドキュメント
+
+より詳細な実測知見や設計履歴は以下を参照してください。
+
+- 技術調査・実測リファレンス索引: [docs/cheatsheet/index.md](./cheatsheet/index.md)
+  - [LLM プロバイダ・キャッシュ実測知見](./cheatsheet/llm_providers_and_cache.md) / [拡張プロバイダ](./cheatsheet/llm_providers_extended.md) / [推論強度・ACP `thought_level`](./cheatsheet/llm_reasoning_effort.md)
+  - [ACP プロトコル仕様・拡張境界](./cheatsheet/acp_protocol.md)
+  - [Dart AOT `Isolate`・コンテキストページング](./cheatsheet/dart_isolate_and_context_paging.md)
+  - [Web 調査・SSRF 完全遮断・`SKILL.md`](./cheatsheet/web_research_ssrf_and_skills.md)
+  - [Jujutsu 並列ワークスペース・多親マージ・Stacked Changes](./cheatsheet/jj_workspace_merge_and_stacked.md)
+  - [MCP・シグナル・Supervisor・Dirty Swap](./cheatsheet/mcp_and_supervisor_signals.md)
+  - [`.jj/repo` 同一性・セッション永続 Resume](./cheatsheet/personas_skills_and_session_resume.md)
+  - [Bot＆カンバン統合ワークベンチ境界](./cheatsheet/bot_kanban_workbench_boundaries.md)
+- 開発プラン一覧: [docs/plan_index.md](./plan_index.md)
