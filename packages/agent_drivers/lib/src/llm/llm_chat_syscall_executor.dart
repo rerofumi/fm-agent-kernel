@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:agent_kernel/agent_kernel.dart';
 
 import 'context_window_resolver.dart';
+import 'llm_retry_policy.dart';
 import 'llm_router.dart';
 import 'provider_execution_queue.dart';
 import 'reasoning_effort_mapper.dart';
@@ -158,12 +159,14 @@ final class _DriverInvokeOutcome {
     this.response,
     this.error,
     this.includeRequestDebug = true,
+    this.retryAttempts = 0,
   });
 
   final int durationMs;
   final LlmChatResponse? response;
   final SyscallError? error;
   final bool includeRequestDebug;
+  final int retryAttempts;
 
   bool get ok => error == null && response != null;
 }
@@ -209,6 +212,9 @@ class LlmChatSyscallExecutor {
     List<LlmHook> llmHooks = const <LlmHook>[],
     ProviderExecutionQueue? executionQueue,
     PromptCacheMissMonitor? cacheMissMonitor,
+    this.retryPolicy = const LlmRetryPolicy(),
+    this.onRetry,
+    this.retrySleep,
   })  : effectiveExecutionQueue = executionQueue ?? router.executionQueue,
         effectiveLlmHooks = List<LlmHook>.unmodifiable(llmHooks),
         effectiveCacheMissMonitor =
@@ -235,6 +241,9 @@ class LlmChatSyscallExecutor {
   final List<LlmHook> effectiveLlmHooks;
   final ProviderExecutionQueue? effectiveExecutionQueue;
   final PromptCacheMissMonitor effectiveCacheMissMonitor;
+  final LlmRetryPolicy retryPolicy;
+  final LlmRetryObserver? onRetry;
+  final Future<void> Function(Duration delay)? retrySleep;
 
   int _llmSeqCounter = 0;
   final Map<Pid, ModelIdentifier> _lastModelByPid = <Pid, ModelIdentifier>{};
@@ -413,6 +422,11 @@ class LlmChatSyscallExecutor {
                 'toolsCount': projected.tools.length,
               }
             : null,
+        responseDebug: invokeOutcome.retryAttempts > 0
+            ? <String, dynamic>{
+                'retryAttempts': invokeOutcome.retryAttempts,
+              }
+            : null,
       );
       return SyscallResult<Map<String, dynamic>>.failure(err);
     }
@@ -497,6 +511,8 @@ class LlmChatSyscallExecutor {
         'finishReason': effectiveResponse.finishReason,
         'thoughtChars': effectiveResponse.thoughtText?.length ?? 0,
         'textChars': effectiveResponse.content.length,
+        if (invokeOutcome.retryAttempts > 0)
+          'retryAttempts': invokeOutcome.retryAttempts,
       },
     );
 
@@ -719,8 +735,153 @@ class LlmChatSyscallExecutor {
     return router.resolveReasoningEffortStatic(model, reasoningEffort);
   }
 
-  /// Step 6: Dispatches the LLM stream under [ProviderExecutionQueue] arbitration.
+  /// Step 6: Dispatches the LLM stream under [ProviderExecutionQueue] arbitration
+  /// with bounded retries for transient recoverable failures.
   Future<_DriverInvokeOutcome> _invokeDriverWithQueue({
+    required SyscallExecutionContext execContext,
+    required _ParsedLlmChatArgs parsed,
+    required LlmChatRequest chatRequest,
+  }) async {
+    final totalStopwatch = Stopwatch()..start();
+    final cancelToken = execContext.context.cancelToken;
+    final maxAttempts = retryPolicy.maxAttempts;
+    var retryAttempts = 0;
+
+    for (var attempt = 1; attempt <= maxAttempts; attempt++) {
+      if (cancelToken?.isCancelled ?? false) {
+        totalStopwatch.stop();
+        return _DriverInvokeOutcome(
+          durationMs: totalStopwatch.elapsedMilliseconds,
+          error: const SyscallError(
+            code: SyscallErrorCode.ecancelled,
+            reason: 'CANCELLED',
+            message: 'LLM request cancelled before dispatch.',
+            recoverable: true,
+          ),
+          includeRequestDebug: true,
+          retryAttempts: retryAttempts,
+        );
+      }
+
+      final outcome = await _invokeDriverOnce(
+        execContext: execContext,
+        parsed: parsed,
+        chatRequest: chatRequest,
+      );
+      if (outcome.ok) {
+        totalStopwatch.stop();
+        return _DriverInvokeOutcome(
+          durationMs: totalStopwatch.elapsedMilliseconds,
+          response: outcome.response,
+          includeRequestDebug: outcome.includeRequestDebug,
+          retryAttempts: retryAttempts,
+        );
+      }
+
+      final err = outcome.error!;
+      final canRetry = attempt < maxAttempts &&
+          retryPolicy.shouldRetry(err) &&
+          !(cancelToken?.isCancelled ?? false);
+      if (!canRetry) {
+        totalStopwatch.stop();
+        return _DriverInvokeOutcome(
+          durationMs: totalStopwatch.elapsedMilliseconds,
+          error: err,
+          includeRequestDebug: outcome.includeRequestDebug,
+          retryAttempts: retryAttempts,
+        );
+      }
+
+      final delay = retryPolicy.delayForRetry(attempt - 1);
+      onRetry?.call(
+        LlmRetryEvent(
+          sessionId: execContext.context.sessionId,
+          pid: execContext.pcb.pid,
+          turnIndex: parsed.turnIndex,
+          model: parsed.model,
+          attempt: attempt,
+          maxAttempts: maxAttempts,
+          delay: delay,
+          error: err,
+        ),
+      );
+
+      final cancelledDuringBackoff = await _sleepWithCancellation(
+        delay,
+        cancelToken: cancelToken,
+      );
+      if (cancelledDuringBackoff) {
+        totalStopwatch.stop();
+        return _DriverInvokeOutcome(
+          durationMs: totalStopwatch.elapsedMilliseconds,
+          error: const SyscallError(
+            code: SyscallErrorCode.ecancelled,
+            reason: 'CANCELLED',
+            message: 'LLM request cancelled during retry backoff.',
+            recoverable: true,
+          ),
+          includeRequestDebug: true,
+          retryAttempts: retryAttempts,
+        );
+      }
+
+      retryAttempts += 1;
+    }
+
+    totalStopwatch.stop();
+    return _DriverInvokeOutcome(
+      durationMs: totalStopwatch.elapsedMilliseconds,
+      error: const SyscallError(
+        code: SyscallErrorCode.eprovider,
+        reason: 'LLM_DRIVER_ERROR',
+        message: 'LLM retry loop terminated without a result.',
+        recoverable: true,
+      ),
+      includeRequestDebug: true,
+      retryAttempts: retryAttempts,
+    );
+  }
+
+  Future<bool> _sleepWithCancellation(
+    Duration delay, {
+    CancellationToken? cancelToken,
+  }) async {
+    if (cancelToken?.isCancelled ?? false) {
+      return true;
+    }
+    if (delay <= Duration.zero) {
+      return false;
+    }
+    final sleepFuture =
+        retrySleep != null ? retrySleep!(delay) : Future<void>.delayed(delay);
+    if (cancelToken == null) {
+      await sleepFuture;
+      return false;
+    }
+    final completer = Completer<bool>();
+    unawaited(
+      sleepFuture.then((_) {
+        if (!completer.isCompleted) {
+          completer.complete(cancelToken.isCancelled);
+        }
+      }).catchError((Object _) {
+        if (!completer.isCompleted) {
+          completer.complete(cancelToken.isCancelled);
+        }
+      }),
+    );
+    unawaited(
+      cancelToken.onCancel.then((_) {
+        if (!completer.isCompleted) {
+          completer.complete(true);
+        }
+      }),
+    );
+    return completer.future;
+  }
+
+  /// Executes a single priority-queued LLM streaming attempt.
+  Future<_DriverInvokeOutcome> _invokeDriverOnce({
     required SyscallExecutionContext execContext,
     required _ParsedLlmChatArgs parsed,
     required LlmChatRequest chatRequest,
@@ -1117,6 +1278,9 @@ SyscallDefinition buildLlmChatSyscallDefinition({
   List<LlmHook> llmHooks = const <LlmHook>[],
   ProviderExecutionQueue? executionQueue,
   PromptCacheMissMonitor? cacheMissMonitor,
+  LlmRetryPolicy retryPolicy = const LlmRetryPolicy(),
+  LlmRetryObserver? onRetry,
+  Future<void> Function(Duration delay)? retrySleep,
 }) {
   return LlmChatSyscallExecutor(
     router: router,
@@ -1132,5 +1296,8 @@ SyscallDefinition buildLlmChatSyscallDefinition({
     llmHooks: llmHooks,
     executionQueue: executionQueue,
     cacheMissMonitor: cacheMissMonitor,
+    retryPolicy: retryPolicy,
+    onRetry: onRetry,
+    retrySleep: retrySleep,
   ).buildDefinition();
 }

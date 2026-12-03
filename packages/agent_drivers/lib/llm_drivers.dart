@@ -7,6 +7,7 @@ export 'src/llm/gemini_driver.dart';
 export 'src/llm/llm_chat_syscall_executor.dart';
 export 'src/llm/llm_env_loader.dart';
 export 'src/llm/llm_http_transport.dart';
+export 'src/llm/llm_retry_policy.dart';
 export 'src/llm/llm_router.dart';
 export 'src/llm/llm_sse_decoder.dart';
 export 'src/llm/local_openai_compat_driver.dart';

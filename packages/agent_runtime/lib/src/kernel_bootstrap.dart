@@ -764,6 +764,8 @@ class KernelBootstrap {
         contextPager: effectiveContextPager,
         llmHooks: config.llmHooks,
         executionQueue: config.providerExecutionQueue,
+        retryPolicy: config.llmRetryPolicy,
+        onRetry: config.onLlmRetry,
         onPagingReport: (report, {Pid pid = 1}) {
           if (pid == 1) {
             bootstrap._lastPagingReport = report;

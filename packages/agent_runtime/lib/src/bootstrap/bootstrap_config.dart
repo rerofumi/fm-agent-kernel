@@ -110,6 +110,7 @@ class ModelRuntimeConfig {
     this.pageFreshnessChecker,
     this.dirtySwapBackend,
     this.ollamaMetadataClient,
+    this.llmRetryPolicy = const LlmRetryPolicy(),
   });
 
   /// Explicit CLI `--model` override (Priority 3 in 6-stage [ModelResolver]).
@@ -143,6 +144,7 @@ class ModelRuntimeConfig {
   final PageFreshnessChecker? pageFreshnessChecker;
   final DirtySwapBackend? dirtySwapBackend;
   final OllamaMetadataClient? ollamaMetadataClient;
+  final LlmRetryPolicy llmRetryPolicy;
 
   /// Convenience aliases matching `[D-1303]` naming.
   String? get ollamaBaseUrl => localOllamaBaseUrl;
@@ -175,6 +177,7 @@ class ModelRuntimeConfig {
     PageFreshnessChecker? pageFreshnessChecker,
     DirtySwapBackend? dirtySwapBackend,
     OllamaMetadataClient? ollamaMetadataClient,
+    LlmRetryPolicy? llmRetryPolicy,
   }) {
     return ModelRuntimeConfig(
       startupModel: startupModel ?? this.startupModel,
@@ -203,6 +206,7 @@ class ModelRuntimeConfig {
       pageFreshnessChecker: pageFreshnessChecker ?? this.pageFreshnessChecker,
       dirtySwapBackend: dirtySwapBackend ?? this.dirtySwapBackend,
       ollamaMetadataClient: ollamaMetadataClient ?? this.ollamaMetadataClient,
+      llmRetryPolicy: llmRetryPolicy ?? this.llmRetryPolicy,
     );
   }
 }
@@ -367,6 +371,7 @@ class RuntimeCollaboratorsConfig {
     this.isConsultSession = false,
     this.onLlmStreamEvent,
     this.onProcessLlmStreamEvent,
+    this.onLlmRetry,
     this.onPagingReport,
     this.onTeamEvent,
     this.clock,
@@ -408,6 +413,7 @@ class RuntimeCollaboratorsConfig {
 
   final LlmStreamObserver? onLlmStreamEvent;
   final LlmPidStreamObserver? onProcessLlmStreamEvent;
+  final LlmRetryObserver? onLlmRetry;
   final PagingReportObserver? onPagingReport;
 
   /// Optional callback notified on `sys_ask_persona` / `sys_dispatch_card` team collaboration events ([D-914]).
@@ -432,6 +438,7 @@ class RuntimeCollaboratorsConfig {
     bool? isConsultSession,
     LlmStreamObserver? onLlmStreamEvent,
     LlmPidStreamObserver? onProcessLlmStreamEvent,
+    LlmRetryObserver? onLlmRetry,
     PagingReportObserver? onPagingReport,
     void Function(TeamEvent event)? onTeamEvent,
     bool clearOnTeamEvent = false,
@@ -457,6 +464,7 @@ class RuntimeCollaboratorsConfig {
       onLlmStreamEvent: onLlmStreamEvent ?? this.onLlmStreamEvent,
       onProcessLlmStreamEvent:
           onProcessLlmStreamEvent ?? this.onProcessLlmStreamEvent,
+      onLlmRetry: onLlmRetry ?? this.onLlmRetry,
       onPagingReport: onPagingReport ?? this.onPagingReport,
       onTeamEvent: clearOnTeamEvent ? null : (onTeamEvent ?? this.onTeamEvent),
       clock: clock ?? this.clock,
@@ -508,6 +516,7 @@ class KernelBootstrapConfig {
     List<SyscallToolSchema> extraToolSchemas = const <SyscallToolSchema>[],
     LlmStreamObserver? onLlmStreamEvent,
     LlmPidStreamObserver? onProcessLlmStreamEvent,
+    LlmRetryObserver? onLlmRetry,
     ContextWindowSource? contextWindowSource,
     ContextWindowConfig contextWindowConfig = const ContextWindowConfig(),
     PagerWatermarkConfig pagerWatermarkConfig = const PagerWatermarkConfig(),
@@ -518,6 +527,7 @@ class KernelBootstrapConfig {
     int? maxContextTokens,
     DirtySwapBackend? dirtySwapBackend,
     OllamaMetadataClient? ollamaMetadataClient,
+    LlmRetryPolicy llmRetryPolicy = const LlmRetryPolicy(),
     List<McpServerSpec> mcpServers = const <McpServerSpec>[],
     McpServerManager? mcpServerManager,
     StackedTaskManager? stackedTaskManager,
@@ -583,6 +593,7 @@ class KernelBootstrapConfig {
           pageFreshnessChecker: pageFreshnessChecker,
           dirtySwapBackend: dirtySwapBackend,
           ollamaMetadataClient: ollamaMetadataClient,
+          llmRetryPolicy: llmRetryPolicy,
         ),
         quotaAndSteps = QuotaAndStepConfig(
           enableStage2Multiprocess: enableStage2Multiprocess,
@@ -626,6 +637,7 @@ class KernelBootstrapConfig {
           isConsultSession: isConsultSession,
           onLlmStreamEvent: onLlmStreamEvent,
           onProcessLlmStreamEvent: onProcessLlmStreamEvent,
+          onLlmRetry: onLlmRetry,
           onPagingReport: onPagingReport,
           onTeamEvent: onTeamEvent,
           clock: clock,
@@ -690,6 +702,7 @@ class KernelBootstrapConfig {
   DirtySwapBackend? get dirtySwapBackend => modelRuntime.dirtySwapBackend;
   OllamaMetadataClient? get ollamaMetadataClient =>
       modelRuntime.ollamaMetadataClient;
+  LlmRetryPolicy get llmRetryPolicy => modelRuntime.llmRetryPolicy;
 
   // --- QuotaAndStepConfig compatibility getters ---
   bool get enableStage2Multiprocess => quotaAndSteps.enableStage2Multiprocess;
@@ -741,6 +754,7 @@ class KernelBootstrapConfig {
   LlmStreamObserver? get onLlmStreamEvent => collaborators.onLlmStreamEvent;
   LlmPidStreamObserver? get onProcessLlmStreamEvent =>
       collaborators.onProcessLlmStreamEvent;
+  LlmRetryObserver? get onLlmRetry => collaborators.onLlmRetry;
   PagingReportObserver? get onPagingReport => collaborators.onPagingReport;
   void Function(TeamEvent event)? get onTeamEvent => collaborators.onTeamEvent;
   DateTime Function()? get clock => collaborators.clock;
@@ -791,6 +805,7 @@ class KernelBootstrapConfig {
     PageFreshnessChecker? pageFreshnessChecker,
     DirtySwapBackend? dirtySwapBackend,
     OllamaMetadataClient? ollamaMetadataClient,
+    LlmRetryPolicy? llmRetryPolicy,
     // QuotaAndStepConfig fields
     bool? enableStage2Multiprocess,
     bool? enableStage3Team,
@@ -830,6 +845,7 @@ class KernelBootstrapConfig {
     bool? isConsultSession,
     LlmStreamObserver? onLlmStreamEvent,
     LlmPidStreamObserver? onProcessLlmStreamEvent,
+    LlmRetryObserver? onLlmRetry,
     PagingReportObserver? onPagingReport,
     void Function(TeamEvent event)? onTeamEvent,
     bool clearOnTeamEvent = false,
@@ -881,6 +897,7 @@ class KernelBootstrapConfig {
         pageFreshnessChecker: pageFreshnessChecker,
         dirtySwapBackend: dirtySwapBackend,
         ollamaMetadataClient: ollamaMetadataClient,
+        llmRetryPolicy: llmRetryPolicy,
       ),
       quotaAndSteps: baseQuota.copyWith(
         enableStage2Multiprocess: enableStage2Multiprocess,
@@ -923,6 +940,7 @@ class KernelBootstrapConfig {
         isConsultSession: isConsultSession,
         onLlmStreamEvent: onLlmStreamEvent,
         onProcessLlmStreamEvent: onProcessLlmStreamEvent,
+        onLlmRetry: onLlmRetry,
         onPagingReport: onPagingReport,
         onTeamEvent: onTeamEvent,
         clearOnTeamEvent: clearOnTeamEvent,

@@ -1310,6 +1310,7 @@ export OPENROUTER_API_KEY='sk-or-v1-from-session-env'
         buildLlmChatSyscallDefinition(
           router: router,
           auditLogger: auditLogger,
+          retryPolicy: const LlmRetryPolicy.disabled(),
         ),
       );
 
