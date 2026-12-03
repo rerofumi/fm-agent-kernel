@@ -4,6 +4,30 @@ dart = "3.14.1"
 [env]
 OLLAMA_HOST = "http://192.168.0.5:11434/v1"
 
+[tasks."pub:get"]
+description = "Resolve dependencies across the 7-package Dart workspace"
+sources = ["pubspec.yaml", "packages/*/pubspec.yaml"]
+outputs = [".dart_tool/package_config.json", "pubspec.lock"]
+run = "dart pub get"
+
+[tasks.analyze]
+description = "Run dart analyze across all 7 workspace packages"
+depends = ["pub:get"]
+run = "dart analyze"
+
+[tasks."web:embed"]
+description = "Generate packages/agent_workbench/lib/src/kanban_ui_assets.dart from web/ sources"
+sources = [
+  "packages/agent_workbench/web/**/*",
+  "packages/agent_workbench/tool/embed_web_assets.dart",
+]
+outputs = ["packages/agent_workbench/lib/src/kanban_ui_assets.dart"]
+run = "dart run packages/agent_workbench/tool/embed_web_assets.dart"
+
+[tasks."web:check"]
+description = "Verify kanban_ui_assets.dart matches packages/agent_workbench/web/ sources"
+run = "dart run packages/agent_workbench/tool/embed_web_assets.dart --check"
+
 [tasks."build:prep"]
 description = "Ensure build output directory exists"
 hide = true
@@ -12,22 +36,46 @@ run_windows = "if not exist build mkdir build"
 
 [tasks."build:daemon"]
 description = "Build AOT executable: build/agent_os_daemon.exe"
-depends = ["build:prep"]
-sources = ["packages/**/*.dart", "pubspec.yaml", "pubspec.lock"]
+depends = ["build:prep", "pub:get"]
+sources = [
+  "packages/agent_wire/**/*.dart",
+  "packages/agent_kernel/**/*.dart",
+  "packages/agent_domain/**/*.dart",
+  "packages/agent_drivers/**/*.dart",
+  "packages/agent_runtime/**/*.dart",
+  "packages/agent_acp/**/*.dart",
+  "pubspec.yaml",
+  "pubspec.lock",
+]
 outputs = ["build/agent_os_daemon.exe"]
 run = "dart compile exe packages/agent_acp/bin/agent_os_daemon.dart -o build/agent_os_daemon.exe"
 
 [tasks."build:cli"]
 description = "Build AOT executable: build/acp_cli_client.exe"
-depends = ["build:prep"]
-sources = ["packages/**/*.dart", "pubspec.yaml", "pubspec.lock"]
+depends = ["build:prep", "pub:get"]
+sources = [
+  "packages/agent_wire/**/*.dart",
+  "packages/agent_kernel/**/*.dart",
+  "packages/agent_domain/**/*.dart",
+  "packages/agent_drivers/**/*.dart",
+  "packages/agent_runtime/**/*.dart",
+  "packages/agent_acp/**/*.dart",
+  "pubspec.yaml",
+  "pubspec.lock",
+]
 outputs = ["build/acp_cli_client.exe"]
 run = "dart compile exe packages/agent_acp/bin/acp_cli_client.dart -o build/acp_cli_client.exe"
 
 [tasks."build:kanban"]
 description = "Build AOT executable: build/acp_kanban_app.exe"
-depends = ["build:prep"]
-sources = ["packages/**/*.dart", "pubspec.yaml", "pubspec.lock"]
+depends = ["build:prep", "pub:get", "web:embed"]
+sources = [
+  "packages/agent_wire/**/*.dart",
+  "packages/agent_workbench/**/*.dart",
+  "packages/agent_workbench/web/**/*",
+  "pubspec.yaml",
+  "pubspec.lock",
+]
 outputs = ["build/acp_kanban_app.exe"]
 run = "dart compile exe packages/agent_workbench/bin/acp_kanban_app.dart -o build/acp_kanban_app.exe"
 
@@ -38,4 +86,9 @@ depends = ["build:daemon", "build:cli", "build:kanban"]
 
 [tasks.test]
 description = "Run automated tests across all 7 workspace packages"
+depends = ["pub:get"]
 run = "dart test packages/agent_wire/test packages/agent_kernel/test packages/agent_domain/test packages/agent_drivers/test packages/agent_runtime/test packages/agent_acp/test packages/agent_workbench/test"
+
+[tasks.check]
+description = "Run analyze, web asset sync check, and all workspace tests"
+depends = ["analyze", "web:check", "test"]

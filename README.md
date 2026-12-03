@@ -163,18 +163,21 @@ Pub Workspaces（ルート [pubspec.yaml](./pubspec.yaml)）により、厳密�
 
 ```powershell
 # 1. 依存解決（初回または変更時）
-mise exec -- dart pub get
+mise run pub:get
 
 # 2. 静的解析
-mise exec -- dart analyze
+mise run analyze
 
 # 3. Web UI 実アセット（packages/agent_workbench/web/**）の埋め込み同期確認
-mise exec -- dart run packages/agent_workbench/tool/embed_web_assets.dart --check
-# Web UI アセット編集後の再生成:
-# mise exec -- dart run packages/agent_workbench/tool/embed_web_assets.dart
+mise run web:check
+# Web UI アセット編集後の再生成（mise run build / build:kanban でも自動実行されます）:
+# mise run web:embed
 
-# 4. 全 7 パッケージ自動テスト（mise run test でも実行可）
-mise exec -- dart test packages/agent_wire/test packages/agent_kernel/test packages/agent_domain/test packages/agent_drivers/test packages/agent_runtime/test packages/agent_acp/test packages/agent_workbench/test
+# 4. 全 7 パッケージ自動テスト
+mise run test
+
+# 一括検証（analyze + web:check + test）:
+# mise run check
 
 # 5. ネイティブ実行ファイル（AOT .exe 全 3 本）ビルド
 mise run build
