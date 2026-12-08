@@ -18,6 +18,7 @@ export 'src/exec/win32_job_exec_driver.dart';
 export 'src/hooks/anti_git_habit_guard_hook.dart';
 export 'src/jobs/background_job_store.dart';
 export 'src/memory/workspace_page_freshness_checker.dart';
+export 'src/session/chat_timeline_store.dart';
 export 'src/session/session_snapshot_store.dart';
 export 'web_drivers.dart';
 

@@ -8,12 +8,14 @@ import 'package:path/path.dart' as p;
 
 import '../actor_session_manager.dart';
 import '../stacked_task_manager.dart';
+import 'persona_board_syscalls.dart' show resolveExistingPersonaIdInBotHome;
 
 /// Event kind emitted by [WorkspaceTaskLedger] / `BoardCoordinator` for UI/ACP
 /// and `BoardEventBus` observers ([D-905], [D-910], [D-1323]).
 enum BoardEventKind {
   cardCreated('card_created'),
   cardUpdated('card_updated'),
+  cardsReordered('cards_reordered'),
   cardTransitioned('card_transitioned'),
   cardDeleted('card_deleted'),
   cardRunStarted('card_run_started'),
@@ -121,6 +123,45 @@ class PreparedCardAnswer {
   final CardResumeTarget resumeTarget;
 }
 
+/// Single confirmed subtask item submitted to [WorkspaceTaskLedger.batchCreateCards] ([D-1408]).
+class BatchCreateCardItem {
+  const BatchCreateCardItem({
+    this.tempId,
+    required this.title,
+    this.description = '',
+    this.acceptanceCriteria = '',
+    this.assigneePersonaId,
+    this.reviewerPersonaId,
+    this.targetWorkspaceDir,
+    this.parentTaskId,
+    this.stackOnTempId,
+    this.assignedModel,
+    this.assignedReasoningEffort,
+    this.maxReworks = BoardCard.defaultMaxReworks,
+    this.maxReplans = BoardCard.defaultMaxReplans,
+    this.budget = const CardBudget(),
+    this.sortOrder,
+    this.initialState,
+  });
+
+  final String? tempId;
+  final String title;
+  final String description;
+  final String acceptanceCriteria;
+  final String? assigneePersonaId;
+  final String? reviewerPersonaId;
+  final String? targetWorkspaceDir;
+  final String? parentTaskId;
+  final String? stackOnTempId;
+  final String? assignedModel;
+  final String? assignedReasoningEffort;
+  final int maxReworks;
+  final int maxReplans;
+  final CardBudget budget;
+  final int? sortOrder;
+  final BoardCardState? initialState;
+}
+
 /// Workspace allocation style for [WorkspaceTaskLedger.createTaskOrCard] ([D-1323]).
 enum WorkspaceAllocationMode {
   /// Kanban card workspace (`ws-card-<id>`, non-destructive base without advancing main `@`).
@@ -220,10 +261,7 @@ class InMemoryBoardCardStore implements BoardCardStore {
     void Function(String filePath, String error)? onCorruptedFile,
   }) async {
     final list = _cards.values.toList(growable: false)
-      ..sort((a, b) {
-        final cmp = a.createdAtUtc.compareTo(b.createdAtUtc);
-        return cmp != 0 ? cmp : a.cardId.compareTo(b.cardId);
-      });
+      ..sort(BoardCard.comparePriority);
     return list;
   }
 
@@ -248,7 +286,7 @@ class InMemoryBoardCardStore implements BoardCardStore {
 class WorkspaceTaskLedger {
   WorkspaceTaskLedger({
     required this.agentHomeDir,
-    required this.defaultTargetWorkspaceDir,
+    required String defaultTargetWorkspaceDir,
     required this.store,
     required this.repoLockRegistry,
     required this.jjExecutable,
@@ -257,10 +295,13 @@ class WorkspaceTaskLedger {
     required this.onEmitEvent,
     JjDriver? primaryJjDriver,
     this.persistWorkspacesOnDispose = true,
-  }) {
+    this.isCardActiveProbe,
+    this.onCardStateChanged,
+  }) : _defaultTargetWorkspaceDir =
+            p.normalize(p.absolute(defaultTargetWorkspaceDir)) {
     final JjDriver resolvedPrimary = primaryJjDriver ??
         _buildJjDriverForDirectory(
-          defaultTargetWorkspaceDir,
+          _defaultTargetWorkspaceDir,
           allowMissingJj: true,
         );
     _primaryJjDriver = resolvedPrimary;
@@ -275,8 +316,11 @@ class WorkspaceTaskLedger {
     }
   }
 
+  /// Sentinel distinguishing omitted optional nullable parameters from explicit `null` clearing.
+  static const Object unset = Object();
+
   final String? agentHomeDir;
-  final String defaultTargetWorkspaceDir;
+  String _defaultTargetWorkspaceDir;
   final BoardCardStore store;
   final JjRepositoryLockRegistry repoLockRegistry;
   final String jjExecutable;
@@ -285,13 +329,65 @@ class WorkspaceTaskLedger {
   final void Function(BoardEvent event) onEmitEvent;
   final bool persistWorkspacesOnDispose;
 
+  /// Optional runtime probe returning `true` when [cardId] has an active run on `BoardEventBusRunner` ([D-1402]).
+  bool Function(String cardId)? isCardActiveProbe;
+
+  /// Single unified callback invoked AFTER `store.save` succeeds and Level 1 `_cardMutex`
+  /// is released whenever a card's `state` changes (excluding startup `in_progress -> paused` demotion) ([D-1406]).
+  void Function(BoardCard previous, BoardCard updated)? onCardStateChanged;
+
   /// Thin `sys_task_stack` / `stack_*` facade backed directly by this single ledger ([D-1323]).
   late final StackedTaskManager stackedTaskManager = StackedTaskManager(
     jjDriver: _primaryJjDriver,
     ledger: this,
     persistWorkspacesOnDispose: persistWorkspacesOnDispose,
   );
-  late final JjDriver _primaryJjDriver;
+  late JjDriver _primaryJjDriver;
+
+  /// Current default target repository directory for newly created cards ([D-1409]).
+  String get defaultTargetWorkspaceDir => _defaultTargetWorkspaceDir;
+
+  /// Dynamically updates [defaultTargetWorkspaceDir] and [primaryJjDriver] to a validated
+  /// `.jj` repository without interrupting or mutating existing cards ([D-1409]).
+  Future<SyscallResult<String>> updateDefaultTargetWorkspaceDir(
+    String newDir,
+  ) {
+    final trimmed = newDir.trim();
+    if (trimmed.isEmpty) {
+      return Future<SyscallResult<String>>.value(
+        const SyscallResult<String>.failure(
+          SyscallError(
+            code: SyscallErrorCode.einval,
+            reason: 'NOT_A_JJ_REPO',
+            message: 'Target workspace directory must not be empty.',
+            recoverable: true,
+          ),
+        ),
+      );
+    }
+    final normalized = p.normalize(p.absolute(trimmed));
+    final identityRes = JjRepositoryIdentity.tryResolve(normalized);
+    if (!identityRes.ok) {
+      return Future<SyscallResult<String>>.value(
+        SyscallResult<String>.failure(
+          SyscallError(
+            code: SyscallErrorCode.einval,
+            reason: 'NOT_A_JJ_REPO',
+            message:
+                'Target workspace "$normalized" is not a valid Jujutsu repository: ${identityRes.error!.message}',
+            recoverable: true,
+          ),
+        ),
+      );
+    }
+    final identity = identityRes.value!;
+    return _cardMutex.synchronized(() async {
+      final nextDriver = jjDriverForRepo(identity);
+      _defaultTargetWorkspaceDir = identity.workspaceRoot;
+      _primaryJjDriver = nextDriver;
+      return SyscallResult<String>.success(_defaultTargetWorkspaceDir);
+    });
+  }
 
   /// Level 1 ledger mutex ([D-901] §4.2, [D-1323]). Never held across LLM runs.
   final AsyncMutex _cardMutex = AsyncMutex();
@@ -473,7 +569,7 @@ class WorkspaceTaskLedger {
   }
 
   /// Creates a new persistent [BoardCard] and its isolated `ws-card-<cardId>` workspace
-  /// without advancing the main repository's `@` ([D-905] §4.2, [D-1323]).
+  /// without advancing the main repository's `@` ([D-905] §4.2, [D-1323], [D-1402]).
   Future<SyscallResult<BoardCard>> createCard({
     String? cardId,
     required String title,
@@ -491,6 +587,11 @@ class WorkspaceTaskLedger {
     int maxReworks = BoardCard.defaultMaxReworks,
     int maxReplans = BoardCard.defaultMaxReplans,
     CardBudget budget = const CardBudget(),
+    int? sortOrder,
+    String? position,
+    String? originChatContextId,
+    String? originPersonaId,
+    String? decomposedFromCardId,
     BoardActorType actorType = BoardActorType.human,
     String? actorId,
     String dartExecutable = 'dart',
@@ -514,6 +615,11 @@ class WorkspaceTaskLedger {
       maxReworks: maxReworks,
       maxReplans: maxReplans,
       budget: budget,
+      sortOrder: sortOrder,
+      position: position,
+      originChatContextId: originChatContextId,
+      originPersonaId: originPersonaId,
+      decomposedFromCardId: decomposedFromCardId,
       actorType: actorType,
       actorId: actorId,
       allocationMode: WorkspaceAllocationMode.card,
@@ -527,7 +633,7 @@ class WorkspaceTaskLedger {
   }
 
   /// Unified card / stacked-task creation writing to the single [store] and [_cards] DAG,
-  /// with compensation workspace cleanup on persistence failure ([D-905], [D-1323]).
+  /// with compensation workspace cleanup on persistence failure ([D-905], [D-1323], [D-1402]).
   Future<SyscallResult<({BoardCard card, String jjOpId})>> createTaskOrCard({
     String? cardId,
     required String title,
@@ -546,6 +652,11 @@ class WorkspaceTaskLedger {
     int maxReworks = BoardCard.defaultMaxReworks,
     int maxReplans = BoardCard.defaultMaxReplans,
     CardBudget budget = const CardBudget(),
+    int? sortOrder,
+    String? position,
+    String? originChatContextId,
+    String? originPersonaId,
+    String? decomposedFromCardId,
     BoardActorType actorType = BoardActorType.human,
     String? actorId,
     WorkspaceAllocationMode allocationMode = WorkspaceAllocationMode.card,
@@ -824,6 +935,8 @@ class WorkspaceTaskLedger {
           (autoStart ? BoardCardState.ready : BoardCardState.backlog);
       final effectiveActorId =
           normalizeOptional(actorId) ?? actorType.wireValue;
+      final effectiveSortOrder = sortOrder ??
+          _computeInitialSortOrderLocked(position: position);
       final card = BoardCard(
         cardId: effectiveCardId,
         title: trimmedTitle,
@@ -845,6 +958,10 @@ class WorkspaceTaskLedger {
         budget: budget,
         description: description,
         acceptanceCriteria: acceptanceCriteria,
+        sortOrder: effectiveSortOrder,
+        originChatContextId: normalizeOptional(originChatContextId),
+        originPersonaId: normalizeOptional(originPersonaId),
+        decomposedFromCardId: normalizeOptional(decomposedFromCardId),
         discussionLog: isLegacyTask
             ? const <BoardDiscussionEntry>[]
             : <BoardDiscussionEntry>[
@@ -896,6 +1013,1131 @@ class WorkspaceTaskLedger {
       onEmitEvent(pendingEvent!);
     }
     return result;
+  }
+
+  /// Continuously updates card fields across all 10 states while preserving
+  /// Segregation of Duties (`implementedByPersonaIds` immutability), cumulative
+  /// `CardBudget` counters, and active-workspace isolation ([D-1402]).
+  Future<SyscallResult<BoardCard>> updateCard({
+    required String cardId,
+    String? title,
+    String? description,
+    String? acceptanceCriteria,
+    Object? assigneePersonaId = unset,
+    Object? reviewerPersonaId = unset,
+    String? targetWorkspaceDir,
+    Object? parentTaskId = unset,
+    Object? assignedModel = unset,
+    Object? assignedReasoningEffort = unset,
+    int? maxReworks,
+    int? maxReplans,
+    CardBudget? budgetLimits,
+    int? sortOrder,
+    Object? originChatContextId = unset,
+    Object? originPersonaId = unset,
+    Map<String, dynamic>? rawPatchForGuardCheck,
+    BoardActorType actorType = BoardActorType.human,
+    String? actorId,
+    String dartExecutable = 'dart',
+    Map<String, String>? pubGetEnvironment,
+  }) async {
+    final pendingEvents = <BoardEvent>[];
+    final result = await _cardMutex.synchronized(() async {
+      final existing = _cards[cardId];
+      if (existing == null) {
+        return SyscallResult<BoardCard>.failure(_cardNotFound(cardId));
+      }
+
+      // 1. Governance immutability guard: reject any attempt to alter implementedByPersonaIds.
+      if (rawPatchForGuardCheck != null &&
+          rawPatchForGuardCheck.containsKey('implementedByPersonaIds')) {
+        final rawImpl = rawPatchForGuardCheck['implementedByPersonaIds'];
+        var matchesExisting = false;
+        if (rawImpl is List &&
+            rawImpl.length == existing.implementedByPersonaIds.length) {
+          matchesExisting = true;
+          for (var i = 0; i < rawImpl.length; i++) {
+            if (rawImpl[i] is! String ||
+                (rawImpl[i] as String) !=
+                    existing.implementedByPersonaIds[i]) {
+              matchesExisting = false;
+              break;
+            }
+          }
+        }
+        if (!matchesExisting) {
+          return const SyscallResult<BoardCard>.failure(
+            SyscallError(
+              code: SyscallErrorCode.einval,
+              reason: 'IMMUTABLE_GOVERNANCE_FIELD',
+              message:
+                  'Field "implementedByPersonaIds" is kernel-managed and cannot be modified.',
+              recoverable: true,
+            ),
+          );
+        }
+      }
+
+      // 2. Pure field validations (Zero-Side-Effect Rejection).
+      String? nextTitle;
+      if (title != null) {
+        final trimmed = title.trim();
+        if (trimmed.isEmpty) {
+          return const SyscallResult<BoardCard>.failure(
+            SyscallError(
+              code: SyscallErrorCode.einval,
+              reason: 'INVALID_CARD_TITLE',
+              message: 'Card title must not be empty.',
+              recoverable: true,
+            ),
+          );
+        }
+        nextTitle = trimmed;
+      }
+
+      if ((maxReworks != null && maxReworks < 0) ||
+          (maxReplans != null && maxReplans < 0)) {
+        return SyscallResult<BoardCard>.failure(
+          SyscallError(
+            code: SyscallErrorCode.einval,
+            reason: 'INVALID_CARD_LIMITS',
+            message:
+                'maxReworks (${maxReworks ?? existing.maxReworks}) and maxReplans (${maxReplans ?? existing.maxReplans}) must be >= 0.',
+            recoverable: true,
+          ),
+        );
+      }
+
+      final hasModelUpdate = !identical(assignedModel, unset);
+      String? nextModel = existing.assignedModel;
+      if (hasModelUpdate) {
+        final rawModel = assignedModel as String?;
+        final clean = normalizeOptional(rawModel);
+        if (clean == null) {
+          nextModel = null;
+        } else {
+          final parsed = ModelIdentifier.parse(clean);
+          if (!parsed.ok) {
+            return SyscallResult<BoardCard>.failure(parsed.error!);
+          }
+          nextModel = parsed.value!.canonicalId;
+        }
+      }
+
+      final hasEffortUpdate = !identical(assignedReasoningEffort, unset);
+      ReasoningEffort? nextEffort = existing.assignedReasoningEffort;
+      if (hasEffortUpdate) {
+        if (assignedReasoningEffort == null) {
+          nextEffort = null;
+        } else if (assignedReasoningEffort is ReasoningEffort) {
+          nextEffort = assignedReasoningEffort;
+        } else {
+          final parsed = ReasoningEffort.parseOptional(
+            assignedReasoningEffort,
+            fieldName: 'assignedReasoningEffort',
+          );
+          if (!parsed.ok) {
+            return SyscallResult<BoardCard>.failure(parsed.error!);
+          }
+          nextEffort = parsed.value!.effort;
+        }
+      }
+
+      final String? nextAssignee = identical(assigneePersonaId, unset)
+          ? existing.assigneePersonaId
+          : normalizeOptional(assigneePersonaId as String?);
+      final String? nextReviewer = identical(reviewerPersonaId, unset)
+          ? existing.reviewerPersonaId
+          : normalizeOptional(reviewerPersonaId as String?);
+
+      if (nextAssignee != null &&
+          nextReviewer != null &&
+          nextAssignee.toLowerCase() == nextReviewer.toLowerCase()) {
+        return const SyscallResult<BoardCard>.failure(
+          SyscallError(
+            code: SyscallErrorCode.einval,
+            reason: 'REVIEWER_SAME_AS_ASSIGNEE',
+            message:
+                'reviewerPersonaId must differ from assigneePersonaId to satisfy Segregation of Duties.',
+            recoverable: true,
+          ),
+        );
+      }
+
+      if (nextReviewer != null && existing.hasImplementer(nextReviewer)) {
+        return SyscallResult<BoardCard>.failure(
+          SyscallError(
+            code: SyscallErrorCode.einval,
+            reason: 'REVIEWER_ALREADY_IMPLEMENTER',
+            message:
+                'Persona "$nextReviewer" already implemented card "$cardId" and cannot be assigned as reviewer.',
+            recoverable: true,
+          ),
+        );
+      }
+
+      // Preserve cumulative consumption counters when updating budget limits.
+      CardBudget nextBudget = existing.budget;
+      if (budgetLimits != null) {
+        nextBudget = CardBudget(
+          maxTotalTokens: budgetLimits.maxTotalTokens,
+          maxUncachedPromptTokens: budgetLimits.maxUncachedPromptTokens,
+          maxCostMicroUsd: budgetLimits.maxCostMicroUsd,
+          consumedTotalTokens: existing.budget.consumedTotalTokens,
+          consumedUncachedPromptTokens:
+              existing.budget.consumedUncachedPromptTokens,
+          consumedCostMicroUsd: existing.budget.consumedCostMicroUsd,
+        );
+        final budgetErr = nextBudget.validate();
+        if (budgetErr != null) {
+          return SyscallResult<BoardCard>.failure(budgetErr);
+        }
+      }
+
+      final String? nextParentId = identical(parentTaskId, unset)
+          ? existing.parentTaskId
+          : normalizeOptional(parentTaskId as String?);
+      final parentChanged = nextParentId != existing.parentTaskId;
+
+      final cleanTargetDir = normalizeOptional(targetWorkspaceDir);
+      final normalizedTargetInput = cleanTargetDir == null
+          ? null
+          : p.normalize(p.absolute(cleanTargetDir));
+      final targetChanged = normalizedTargetInput != null &&
+          !HostPathUtils.pathsEqual(
+            normalizedTargetInput,
+            existing.targetWorkspaceDir,
+            makeAbsolute: true,
+          );
+
+      // 3. Active / done card structural retarget protection.
+      final isActiveOrDone = existing.state == BoardCardState.inProgress ||
+          existing.state == BoardCardState.done ||
+          (isCardActiveProbe?.call(cardId) == true);
+      if (isActiveOrDone && (parentChanged || targetChanged)) {
+        return SyscallResult<BoardCard>.failure(
+          SyscallError(
+            code: SyscallErrorCode.econflict,
+            reason: 'CANNOT_RETARGET_ACTIVE_CARD',
+            message:
+                'Cannot change targetWorkspaceDir or parentTaskId while card "$cardId" is active or done (state=${existing.state.wireValue}).',
+            recoverable: true,
+          ),
+        );
+      }
+
+      // 4. Validate parentTaskId / targetWorkspaceDir changes on inactive cards.
+      JjRepositoryIdentity? newTargetIdentity;
+      if (targetChanged) {
+        final idRes = JjRepositoryIdentity.tryResolve(normalizedTargetInput);
+        if (!idRes.ok) {
+          return SyscallResult<BoardCard>.failure(
+            SyscallError(
+              code: SyscallErrorCode.einval,
+              reason: 'NOT_A_JJ_REPO',
+              message:
+                  'Target workspace "$normalizedTargetInput" is not a valid Jujutsu repository: ${idRes.error!.message}',
+              recoverable: true,
+            ),
+          );
+        }
+        newTargetIdentity = idRes.value!;
+        if (hasDescendants(cardId)) {
+          return SyscallResult<BoardCard>.failure(
+            SyscallError(
+              code: SyscallErrorCode.econflict,
+              reason: 'WORKSPACE_HAS_CHANGES',
+              message:
+                  'Cannot retarget card "$cardId" to another repository while descendant cards exist.',
+              recoverable: true,
+            ),
+          );
+        }
+      }
+
+      BoardCard? newParentCard;
+      if (nextParentId != null && (parentChanged || targetChanged)) {
+        if (nextParentId == cardId || _wouldCreateCycle(cardId, nextParentId)) {
+          return SyscallResult<BoardCard>.failure(
+            SyscallError(
+              code: SyscallErrorCode.einval,
+              reason: 'STACK_CYCLE_DETECTED',
+              message:
+                  'Setting parentTaskId="$nextParentId" on "$cardId" would create a dependency cycle.',
+              recoverable: true,
+            ),
+          );
+        }
+        newParentCard = _cards[nextParentId];
+        if (newParentCard == null) {
+          return SyscallResult<BoardCard>.failure(_cardNotFound(nextParentId));
+        }
+        final effectiveRepoPath =
+            newTargetIdentity?.workspaceRoot ?? existing.targetWorkspaceDir;
+        final cardRepoRes = JjRepositoryIdentity.tryResolve(effectiveRepoPath);
+        final parentRepoRes =
+            JjRepositoryIdentity.tryResolve(newParentCard.targetWorkspaceDir);
+        if (!cardRepoRes.ok ||
+            !parentRepoRes.ok ||
+            cardRepoRes.value!.canonicalStoreKey !=
+                parentRepoRes.value!.canonicalStoreKey) {
+          return SyscallResult<BoardCard>.failure(
+            SyscallError(
+              code: SyscallErrorCode.einval,
+              reason: 'CROSS_REPO_STACK_NOT_ALLOWED',
+              message:
+                  'Card "$cardId" must target the same Jujutsu repository as parent "$nextParentId".',
+              recoverable: true,
+            ),
+          );
+        }
+      }
+
+      // 5. Execute VCS adjustments for targetWorkspaceDir or parentTaskId changes.
+      var nextTargetDir = existing.targetWorkspaceDir;
+      var nextWorkspaceName = existing.workspaceName;
+      var nextWorkspaceRoot = existing.workspaceRoot;
+      var nextBaseChangeId = existing.baseChangeId;
+      var nextWorkingChangeId = existing.workingChangeId;
+      var nextCommitId = existing.commitId;
+      var nextLastSyncedOpId = existing.lastSyncedOpId;
+      var shouldCascadeAfterSave = false;
+
+      if (targetChanged && newTargetIdentity != null) {
+        final oldDriver = jjDriverForCard(existing);
+        if (oldDriver != null &&
+            existing.workspaceRoot.trim().isNotEmpty &&
+            Directory(existing.workspaceRoot).existsSync()) {
+          final isClean = await _isCardWorkspaceEmptyForRetarget(
+            oldDriver,
+            existing,
+          );
+          if (!isClean) {
+            return SyscallResult<BoardCard>.failure(
+              SyscallError(
+                code: SyscallErrorCode.econflict,
+                reason: 'WORKSPACE_HAS_CHANGES',
+                message:
+                    'Cannot retarget card "$cardId" because its existing workspace has uncommitted or recorded changes.',
+                recoverable: true,
+              ),
+            );
+          }
+        }
+
+        final newDriver = jjDriverForRepo(newTargetIdentity);
+        final allocRes = await newDriver.allocateCardWorkspace(
+          cardId: cardId,
+          baseChangeId: newParentCard?.workingChangeId,
+          description: 'card($cardId): ${nextTitle ?? existing.title}',
+          resolvePubOffline: resolvePubOffline,
+          dartExecutable: dartExecutable,
+          pubGetEnvironment: pubGetEnvironment,
+        );
+        if (!allocRes.ok) {
+          return SyscallResult<BoardCard>.failure(allocRes.error!);
+        }
+        final ws = allocRes.value!;
+
+        if (oldDriver != null && existing.workspaceRoot.trim().isNotEmpty) {
+          await oldDriver.removeTaskWorkspace(
+            workspaceName: existing.workspaceName,
+            workspaceRoot: existing.workspaceRoot,
+            workingChangeId: existing.workingChangeId,
+            abandonChange: true,
+          );
+        }
+
+        nextTargetDir = newTargetIdentity.workspaceRoot;
+        nextWorkspaceName = ws.workspaceName;
+        nextWorkspaceRoot = ws.workspaceRoot;
+        nextBaseChangeId = ws.baseChangeId;
+        nextWorkingChangeId = ws.workingChangeId;
+        nextCommitId = ws.commitId;
+        nextLastSyncedOpId = ws.currentOpId.isEmpty ? null : ws.currentOpId;
+      } else if (parentChanged) {
+        final driver = jjDriverForCard(existing);
+        if (driver != null && existing.workingChangeId.isNotEmpty) {
+          String? destRev;
+          if (newParentCard != null &&
+              newParentCard.workingChangeId.isNotEmpty) {
+            destRev = newParentCard.workingChangeId;
+          } else {
+            destRev = await _resolveMainlineBaseChangeId(driver);
+          }
+          if (destRev != null &&
+              destRev.isNotEmpty &&
+              destRev != existing.baseChangeId) {
+            final rebaseRes = await driver.rebaseRevision(
+              sourceRev: existing.workingChangeId,
+              destinationRev: destRev,
+              workspaceRoot: existing.workspaceRoot,
+            );
+            if (!rebaseRes.ok) {
+              return SyscallResult<BoardCard>.failure(rebaseRes.error!);
+            }
+            nextBaseChangeId = destRev;
+            if (rebaseRes.value != null && rebaseRes.value!.isNotEmpty) {
+              nextLastSyncedOpId = rebaseRes.value!;
+            }
+            shouldCascadeAfterSave = hasDescendants(cardId);
+          }
+        }
+      }
+
+      final String? nextOriginChat = identical(originChatContextId, unset)
+          ? existing.originChatContextId
+          : normalizeOptional(originChatContextId as String?);
+      final String? nextOriginPersona = identical(originPersonaId, unset)
+          ? existing.originPersonaId
+          : normalizeOptional(originPersonaId as String?);
+
+      final nowUtc = clock().toUtc().toIso8601String();
+      final effectiveActorId =
+          normalizeOptional(actorId) ?? actorType.wireValue;
+      final updated = existing
+          .copyWith(
+            title: nextTitle ?? existing.title,
+            description: description ?? existing.description,
+            acceptanceCriteria:
+                acceptanceCriteria ?? existing.acceptanceCriteria,
+            assigneePersonaId: nextAssignee,
+            reviewerPersonaId: nextReviewer,
+            targetWorkspaceDir: nextTargetDir,
+            parentTaskId: nextParentId,
+            workspaceName: nextWorkspaceName,
+            workspaceRoot: nextWorkspaceRoot,
+            baseChangeId: nextBaseChangeId,
+            workingChangeId: nextWorkingChangeId,
+            commitId: nextCommitId,
+            lastSyncedOpId: nextLastSyncedOpId,
+            assignedModel: nextModel,
+            assignedReasoningEffort: nextEffort,
+            maxReworks: maxReworks ?? existing.maxReworks,
+            maxReplans: maxReplans ?? existing.maxReplans,
+            budget: nextBudget,
+            sortOrder: sortOrder ?? existing.sortOrder,
+            originChatContextId: nextOriginChat,
+            originPersonaId: nextOriginPersona,
+            updatedAtUtc: nowUtc,
+          )
+          .withAppendedDiscussion(
+            BoardDiscussionEntry(
+              timestampUtc: nowUtc,
+              actorType: actorType.wireValue,
+              actorId: effectiveActorId,
+              eventKind: 'updated',
+              fromState: existing.state.wireValue,
+              toState: existing.state.wireValue,
+              message: 'Updated card "$cardId" metadata.',
+            ),
+            updatedAtUtc: nowUtc,
+          );
+
+      final saveRes = await store.save(updated);
+      if (!saveRes.ok) {
+        return SyscallResult<BoardCard>.failure(saveRes.error!);
+      }
+      final saved = saveRes.value!;
+
+      // Update adjacency index atomically after persistence succeeds.
+      if (parentChanged) {
+        if (existing.parentTaskId != null) {
+          _childrenByParent[existing.parentTaskId!]?.remove(cardId);
+        }
+        if (saved.parentTaskId != null) {
+          final children =
+              _childrenByParent[saved.parentTaskId!] ??= <String>[];
+          if (!children.contains(cardId)) {
+            children.add(cardId);
+          }
+        }
+      }
+      _cards[cardId] = saved;
+      pendingEvents.add(
+        BoardEvent(
+          kind: BoardEventKind.cardUpdated,
+          cardId: cardId,
+          card: saved,
+          toState: saved.state,
+          personaId: saved.assigneePersonaId,
+          contextId: 'card:$cardId',
+          runPhase: 'task',
+          timestampUtc: nowUtc,
+        ),
+      );
+
+      if (shouldCascadeAfterSave) {
+        await _syncCardAndCascadeLocked(
+          cardId,
+          requireCardRepo: false,
+          pendingEvents: pendingEvents,
+        );
+      }
+
+      return SyscallResult<BoardCard>.success(_cards[cardId]!);
+    });
+
+    _emitAll(pendingEvents);
+    return result;
+  }
+
+  /// Reorders cards either by explicit [orderedCardIds] or by moving a single
+  /// [cardId] (`top` / `bottom` / `up` / `down` / [targetIndex]) within its lane,
+  /// persisting normalized `sortOrder` (`10, 20, 30, ...`) and emitting one
+  /// [BoardEventKind.cardsReordered] event after unlocking ([D-1402]).
+  Future<SyscallResult<List<BoardCard>>> reorderCards({
+    List<String>? orderedCardIds,
+    String? cardId,
+    String? position,
+    int? targetIndex,
+    BoardColumnKind? scopeColumn,
+    String? targetWorkspaceDirFilter,
+  }) async {
+    BoardEvent? pendingEvent;
+    final result = await _cardMutex.synchronized(() async {
+      final allSorted = _cards.values.toList(growable: true)
+        ..sort(BoardCard.comparePriority);
+
+      late final List<BoardCard> nextOrder;
+      String? primaryEventCardId;
+
+      if (orderedCardIds != null) {
+        final seen = <String>{};
+        final explicitList = <BoardCard>[];
+        for (final rawId in orderedCardIds) {
+          final id = rawId.trim();
+          if (!seen.add(id)) {
+            return SyscallResult<List<BoardCard>>.failure(
+              SyscallError(
+                code: SyscallErrorCode.einval,
+                reason: 'DUPLICATE_CARD_ID_IN_ORDER',
+                message: 'Duplicate cardId "$id" in orderedCardIds.',
+                recoverable: true,
+              ),
+            );
+          }
+          final card = _cards[id];
+          if (card == null) {
+            return SyscallResult<List<BoardCard>>.failure(_cardNotFound(id));
+          }
+          explicitList.add(card);
+        }
+        final remaining =
+            allSorted.where((c) => !seen.contains(c.cardId)).toList();
+        nextOrder = <BoardCard>[...explicitList, ...remaining];
+        primaryEventCardId =
+            explicitList.isNotEmpty ? explicitList.first.cardId : '';
+      } else if (cardId != null && cardId.trim().isNotEmpty) {
+        final id = cardId.trim();
+        final target = _cards[id];
+        if (target == null) {
+          return SyscallResult<List<BoardCard>>.failure(_cardNotFound(id));
+        }
+
+        final normPos = position?.trim().toLowerCase();
+        const validPositions = <String>{'top', 'bottom', 'up', 'down'};
+        if (normPos != null &&
+            normPos.isNotEmpty &&
+            !validPositions.contains(normPos)) {
+          return SyscallResult<List<BoardCard>>.failure(
+            SyscallError(
+              code: SyscallErrorCode.einval,
+              reason: 'INVALID_REORDER_POSITION',
+              message:
+                  'Invalid reorder position "$position". Expected one of: top, bottom, up, down.',
+              recoverable: true,
+            ),
+          );
+        }
+        if ((normPos == null || normPos.isEmpty) && targetIndex == null) {
+          return const SyscallResult<List<BoardCard>>.failure(
+            SyscallError(
+              code: SyscallErrorCode.einval,
+              reason: 'INVALID_REORDER_ARGS',
+              message:
+                  'reorderCards with cardId requires either "position" or "targetIndex".',
+              recoverable: true,
+            ),
+          );
+        }
+
+        final effectiveCol = scopeColumn ?? target.resolveColumn();
+        final cleanWsFilter = normalizeOptional(targetWorkspaceDirFilter);
+        final scopedIndices = <int>[];
+        final scopedCards = <BoardCard>[];
+        for (var i = 0; i < allSorted.length; i++) {
+          final c = allSorted[i];
+          if (c.resolveColumn() != effectiveCol) {
+            continue;
+          }
+          if (cleanWsFilter != null &&
+              !HostPathUtils.pathsEqual(
+                c.targetWorkspaceDir,
+                cleanWsFilter,
+                makeAbsolute: true,
+              )) {
+            continue;
+          }
+          scopedIndices.add(i);
+          scopedCards.add(c);
+        }
+
+        final currentIdx = scopedCards.indexWhere((c) => c.cardId == id);
+        if (currentIdx < 0) {
+          nextOrder = allSorted;
+        } else {
+          final len = scopedCards.length;
+          int desiredIdx;
+          if (targetIndex != null) {
+            desiredIdx = targetIndex.clamp(0, len - 1);
+          } else {
+            desiredIdx = switch (normPos) {
+              'top' => 0,
+              'bottom' => len - 1,
+              'up' => currentIdx > 0 ? currentIdx - 1 : 0,
+              'down' => currentIdx < len - 1 ? currentIdx + 1 : len - 1,
+              _ => currentIdx,
+            };
+          }
+          final moved = scopedCards.removeAt(currentIdx);
+          scopedCards.insert(desiredIdx, moved);
+
+          nextOrder = List<BoardCard>.from(allSorted);
+          for (var j = 0; j < scopedIndices.length; j++) {
+            nextOrder[scopedIndices[j]] = scopedCards[j];
+          }
+        }
+        primaryEventCardId = id;
+      } else {
+        return const SyscallResult<List<BoardCard>>.failure(
+          SyscallError(
+            code: SyscallErrorCode.einval,
+            reason: 'INVALID_REORDER_ARGS',
+            message:
+                'reorderCards requires either "orderedCardIds" or "cardId".',
+            recoverable: true,
+          ),
+        );
+      }
+
+      // Assign normalized sortOrder (10, 20, 30, ...) and persist changed cards.
+      final nowUtc = clock().toUtc().toIso8601String();
+      final savedById = <String, BoardCard>{};
+      for (var i = 0; i < nextOrder.length; i++) {
+        final desiredOrder = (i + 1) * 10;
+        final c = nextOrder[i];
+        if (c.sortOrder != desiredOrder) {
+          final updated = c.copyWith(
+            sortOrder: desiredOrder,
+            updatedAtUtc: nowUtc,
+          );
+          final saveRes = await store.save(updated);
+          if (!saveRes.ok) {
+            return SyscallResult<List<BoardCard>>.failure(saveRes.error!);
+          }
+          savedById[c.cardId] = saveRes.value!;
+        }
+      }
+
+      for (final entry in savedById.entries) {
+        _cards[entry.key] = entry.value;
+      }
+
+      final sortedResult = _cards.values.toList(growable: false)
+        ..sort(BoardCard.comparePriority);
+      pendingEvent = BoardEvent(
+        kind: BoardEventKind.cardsReordered,
+        cardId: primaryEventCardId,
+        timestampUtc: nowUtc,
+        details: <String, dynamic>{
+          'orderedCardIds':
+              sortedResult.map((c) => c.cardId).toList(growable: false),
+        },
+      );
+      return SyscallResult<List<BoardCard>>.success(
+        List<BoardCard>.unmodifiable(sortedResult),
+      );
+    });
+
+    if (pendingEvent != null) {
+      onEmitEvent(pendingEvent!);
+    }
+    return result;
+  }
+
+  /// Atomically validates an entire batch of subtask cards (Zero-Side-Effect Rejection)
+  /// before creating them in topological order with compensation rollback on failure ([D-1408]).
+  Future<SyscallResult<List<BoardCard>>> batchCreateCards({
+    required List<BatchCreateCardItem> items,
+    String? sourceCardId,
+    bool linkSourceAsParent = false,
+    String? originChatContextId,
+    String? originPersonaId,
+    bool autoStartFirst = false,
+    String? defaultTargetWorkspaceDirOverride,
+    ModelPolicy? modelPolicy,
+    bool Function(String personaId)? personaExistsCheck,
+    BoardActorType actorType = BoardActorType.human,
+    String? actorId,
+    String dartExecutable = 'dart',
+    Map<String, String>? pubGetEnvironment,
+  }) async {
+    if (items.isEmpty) {
+      return const SyscallResult<List<BoardCard>>.failure(
+        SyscallError(
+          code: SyscallErrorCode.einval,
+          reason: 'EMPTY_DECOMPOSITION_COMMIT',
+          message:
+              'batchCreateCards requires at least one subtask item to create.',
+          recoverable: true,
+        ),
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // Phase 1: Complete upfront validation (ZERO side effects before first jj ws).
+    // -------------------------------------------------------------------------
+    final cleanSourceId = normalizeOptional(sourceCardId);
+    BoardCard? sourceCard;
+    if (cleanSourceId != null) {
+      sourceCard = _cards[cleanSourceId];
+      if (sourceCard == null) {
+        return SyscallResult<List<BoardCard>>.failure(
+          _cardNotFound(cleanSourceId),
+        );
+      }
+    }
+
+    final effectiveDefaultTarget =
+        normalizeOptional(defaultTargetWorkspaceDirOverride) ??
+            sourceCard?.targetWorkspaceDir ??
+            _defaultTargetWorkspaceDir;
+
+    final tempIdToIndex = <String, int>{};
+    for (var i = 0; i < items.length; i++) {
+      final item = items[i];
+      if (item.title.trim().isEmpty) {
+        return SyscallResult<List<BoardCard>>.failure(
+          SyscallError(
+            code: SyscallErrorCode.einval,
+            reason: 'INVALID_CARD_TITLE',
+            message: 'Subtask item #$i has an empty title.',
+            recoverable: true,
+          ),
+        );
+      }
+      if (item.maxReworks < 0 || item.maxReplans < 0) {
+        return SyscallResult<List<BoardCard>>.failure(
+          SyscallError(
+            code: SyscallErrorCode.einval,
+            reason: 'INVALID_CARD_LIMITS',
+            message: 'Subtask item #$i has negative rework/replan limits.',
+            recoverable: true,
+          ),
+        );
+      }
+      final budgetErr = item.budget.validate();
+      if (budgetErr != null) {
+        return SyscallResult<List<BoardCard>>.failure(budgetErr);
+      }
+
+      final cleanAssignee = normalizeOptional(item.assigneePersonaId);
+      final cleanReviewer = normalizeOptional(item.reviewerPersonaId);
+      if (cleanAssignee != null &&
+          cleanReviewer != null &&
+          cleanAssignee.toLowerCase() == cleanReviewer.toLowerCase()) {
+        return const SyscallResult<List<BoardCard>>.failure(
+          SyscallError(
+            code: SyscallErrorCode.einval,
+            reason: 'REVIEWER_SAME_AS_ASSIGNEE',
+            message:
+                'reviewerPersonaId must differ from assigneePersonaId to satisfy Segregation of Duties.',
+            recoverable: true,
+          ),
+        );
+      }
+
+      bool checkPersona(String id) {
+        if (personaExistsCheck != null) {
+          return personaExistsCheck(id);
+        }
+        if (agentHomeDir != null && agentHomeDir!.trim().isNotEmpty) {
+          return resolveExistingPersonaIdInBotHome(agentHomeDir!, id) != null;
+        }
+        return true;
+      }
+
+      if (cleanAssignee != null && !checkPersona(cleanAssignee)) {
+        return SyscallResult<List<BoardCard>>.failure(
+          SyscallError(
+            code: SyscallErrorCode.enoent,
+            reason: 'PERSONA_NOT_FOUND',
+            message: 'Assignee persona "$cleanAssignee" does not exist.',
+            recoverable: true,
+          ),
+        );
+      }
+      if (cleanReviewer != null && !checkPersona(cleanReviewer)) {
+        return SyscallResult<List<BoardCard>>.failure(
+          SyscallError(
+            code: SyscallErrorCode.enoent,
+            reason: 'PERSONA_NOT_FOUND',
+            message: 'Reviewer persona "$cleanReviewer" does not exist.',
+            recoverable: true,
+          ),
+        );
+      }
+
+      final cleanModel = normalizeOptional(item.assignedModel);
+      if (cleanModel != null) {
+        final parsed = ModelIdentifier.parse(cleanModel);
+        if (!parsed.ok) {
+          return SyscallResult<List<BoardCard>>.failure(parsed.error!);
+        }
+        final policyErr = modelPolicy?.validateModel(parsed.value!);
+        if (policyErr != null) {
+          return SyscallResult<List<BoardCard>>.failure(policyErr);
+        }
+      }
+
+      final parsedEffort = ReasoningEffort.parseOptional(
+        item.assignedReasoningEffort,
+        fieldName: 'assignedReasoningEffort',
+      );
+      if (!parsedEffort.ok) {
+        return SyscallResult<List<BoardCard>>.failure(parsedEffort.error!);
+      }
+
+      final cleanTempId = normalizeOptional(item.tempId);
+      if (cleanTempId != null) {
+        if (tempIdToIndex.containsKey(cleanTempId)) {
+          return SyscallResult<List<BoardCard>>.failure(
+            SyscallError(
+              code: SyscallErrorCode.einval,
+              reason: 'DUPLICATE_TEMP_ID',
+              message: 'Duplicate tempId "$cleanTempId" in batchCreateCards.',
+              recoverable: true,
+            ),
+          );
+        }
+        tempIdToIndex[cleanTempId] = i;
+      }
+    }
+
+    // Validate parentTaskId / stackOnTempId references, repos, and topological acyclicity.
+    final inDegree = List<int>.filled(items.length, 0);
+    final dependents = List<List<int>>.generate(items.length, (_) => <int>[]);
+    final resolvedRepoKeyByIndex = List<String>.filled(items.length, '');
+
+    for (var i = 0; i < items.length; i++) {
+      final item = items[i];
+      final cleanStackTemp = normalizeOptional(item.stackOnTempId);
+      final cleanParentId = normalizeOptional(item.parentTaskId) ??
+          (linkSourceAsParent && cleanStackTemp == null ? cleanSourceId : null);
+
+      BoardCard? existingParent;
+      if (cleanStackTemp != null) {
+        final parentIdx = tempIdToIndex[cleanStackTemp];
+        if (parentIdx == null) {
+          return SyscallResult<List<BoardCard>>.failure(
+            SyscallError(
+              code: SyscallErrorCode.enoent,
+              reason: 'CARD_NOT_FOUND',
+              message:
+                  'stackOnTempId "$cleanStackTemp" does not match any item in batch.',
+              recoverable: true,
+            ),
+          );
+        }
+        if (parentIdx == i) {
+          return const SyscallResult<List<BoardCard>>.failure(
+            SyscallError(
+              code: SyscallErrorCode.einval,
+              reason: 'STACK_CYCLE_DETECTED',
+              message: 'A batch card cannot stack on itself.',
+              recoverable: true,
+            ),
+          );
+        }
+        dependents[parentIdx].add(i);
+        inDegree[i] += 1;
+      } else if (cleanParentId != null) {
+        existingParent = _cards[cleanParentId];
+        if (existingParent == null) {
+          return SyscallResult<List<BoardCard>>.failure(
+            _cardNotFound(cleanParentId),
+          );
+        }
+      }
+
+      final rawTarget = normalizeOptional(item.targetWorkspaceDir) ??
+          existingParent?.targetWorkspaceDir ??
+          effectiveDefaultTarget;
+      final normTarget = p.normalize(p.absolute(rawTarget));
+      final repoRes = JjRepositoryIdentity.tryResolve(normTarget);
+      if (!repoRes.ok) {
+        return SyscallResult<List<BoardCard>>.failure(
+          SyscallError(
+            code: SyscallErrorCode.einval,
+            reason: 'NOT_A_JJ_REPO',
+            message:
+                'Target workspace "$normTarget" is not a valid Jujutsu repository: ${repoRes.error!.message}',
+            recoverable: true,
+          ),
+        );
+      }
+      resolvedRepoKeyByIndex[i] = repoRes.value!.canonicalStoreKey;
+
+      if (existingParent != null) {
+        final parentRepoRes =
+            JjRepositoryIdentity.tryResolve(existingParent.targetWorkspaceDir);
+        if (!parentRepoRes.ok ||
+            parentRepoRes.value!.canonicalStoreKey !=
+                resolvedRepoKeyByIndex[i]) {
+          return SyscallResult<List<BoardCard>>.failure(
+            SyscallError(
+              code: SyscallErrorCode.einval,
+              reason: 'CROSS_REPO_STACK_NOT_ALLOWED',
+              message:
+                  'Batch item #$i must target the same Jujutsu repository as parent "${existingParent.cardId}".',
+              recoverable: true,
+            ),
+          );
+        }
+      }
+    }
+
+    // Verify cross-repo compatibility for stackOnTempId edges and Kahn topological sort.
+    for (var i = 0; i < items.length; i++) {
+      final cleanStackTemp = normalizeOptional(items[i].stackOnTempId);
+      if (cleanStackTemp != null) {
+        final parentIdx = tempIdToIndex[cleanStackTemp]!;
+        if (resolvedRepoKeyByIndex[i] != resolvedRepoKeyByIndex[parentIdx]) {
+          return SyscallResult<List<BoardCard>>.failure(
+            SyscallError(
+              code: SyscallErrorCode.einval,
+              reason: 'CROSS_REPO_STACK_NOT_ALLOWED',
+              message:
+                  'Batch item #$i must target the same Jujutsu repository as stackOnTempId "$cleanStackTemp".',
+              recoverable: true,
+            ),
+          );
+        }
+      }
+    }
+
+    final topoQueue = Queue<int>();
+    for (var i = 0; i < items.length; i++) {
+      if (inDegree[i] == 0) {
+        topoQueue.add(i);
+      }
+    }
+    final topoOrder = <int>[];
+    while (topoQueue.isNotEmpty) {
+      final idx = topoQueue.removeFirst();
+      topoOrder.add(idx);
+      for (final dep in dependents[idx]) {
+        inDegree[dep] -= 1;
+        if (inDegree[dep] == 0) {
+          topoQueue.add(dep);
+        }
+      }
+    }
+    if (topoOrder.length != items.length) {
+      return const SyscallResult<List<BoardCard>>.failure(
+        SyscallError(
+          code: SyscallErrorCode.einval,
+          reason: 'STACK_CYCLE_DETECTED',
+          message:
+              'Batch card stackOnTempId references contain a dependency cycle.',
+          recoverable: true,
+        ),
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // Phase 2: Sequential topological creation with full compensation rollback.
+    // -------------------------------------------------------------------------
+    final createdCards = <BoardCard>[];
+    final tempIdToCardId = <String, String>{};
+    final createdByOriginalIndex = <int, BoardCard>{};
+
+    for (var step = 0; step < topoOrder.length; step++) {
+      final idx = topoOrder[step];
+      final item = items[idx];
+      final cleanStackTemp = normalizeOptional(item.stackOnTempId);
+      final resolvedParentId = cleanStackTemp != null
+          ? tempIdToCardId[cleanStackTemp]
+          : (normalizeOptional(item.parentTaskId) ??
+              (linkSourceAsParent ? cleanSourceId : null));
+      final isFirst = step == 0;
+      final effectiveState = item.initialState ??
+          (autoStartFirst && isFirst
+              ? BoardCardState.ready
+              : BoardCardState.backlog);
+
+      final createRes = await createCard(
+        title: item.title,
+        description: item.description,
+        acceptanceCriteria: item.acceptanceCriteria,
+        parentTaskId: resolvedParentId,
+        targetWorkspaceDir:
+            normalizeOptional(item.targetWorkspaceDir) ?? effectiveDefaultTarget,
+        assigneePersonaId: item.assigneePersonaId,
+        reviewerPersonaId: item.reviewerPersonaId,
+        assignedModel: item.assignedModel,
+        assignedReasoningEffort: item.assignedReasoningEffort,
+        initialState: effectiveState,
+        autoStart: autoStartFirst && isFirst,
+        maxReworks: item.maxReworks,
+        maxReplans: item.maxReplans,
+        budget: item.budget,
+        sortOrder: item.sortOrder,
+        originChatContextId: originChatContextId,
+        originPersonaId: originPersonaId,
+        decomposedFromCardId: cleanSourceId,
+        actorType: actorType,
+        actorId: actorId,
+        dartExecutable: dartExecutable,
+        pubGetEnvironment: pubGetEnvironment,
+      );
+
+      if (!createRes.ok) {
+        // Compensate in reverse creation order (children before parents).
+        for (var j = createdCards.length - 1; j >= 0; j--) {
+          await deleteCard(createdCards[j].cardId, abandonChange: true);
+        }
+        return SyscallResult<List<BoardCard>>.failure(createRes.error!);
+      }
+
+      final created = createRes.value!;
+      createdCards.add(created);
+      createdByOriginalIndex[idx] = created;
+      final cleanTempId = normalizeOptional(item.tempId);
+      if (cleanTempId != null) {
+        tempIdToCardId[cleanTempId] = created.cardId;
+      }
+    }
+
+    // Phase 3: Append decomposition log entry onto sourceCard if provided.
+    if (cleanSourceId != null) {
+      BoardEvent? sourceEvent;
+      await _cardMutex.synchronized(() async {
+        final latestSource = _cards[cleanSourceId];
+        if (latestSource == null) {
+          return;
+        }
+        final nowUtc = clock().toUtc().toIso8601String();
+        final childIds = createdCards.map((c) => c.cardId).join(', ');
+        final updatedSource = latestSource.withAppendedDiscussion(
+          BoardDiscussionEntry(
+            timestampUtc: nowUtc,
+            actorType: actorType.wireValue,
+            actorId: normalizeOptional(actorId) ?? actorType.wireValue,
+            eventKind: 'decomposed',
+            fromState: latestSource.state.wireValue,
+            toState: latestSource.state.wireValue,
+            message: 'Decomposed into subtasks: $childIds',
+          ),
+          updatedAtUtc: nowUtc,
+        );
+        final saveRes = await store.save(updatedSource);
+        if (saveRes.ok && saveRes.value != null) {
+          _cards[cleanSourceId] = saveRes.value!;
+          sourceEvent = BoardEvent(
+            kind: BoardEventKind.cardUpdated,
+            cardId: cleanSourceId,
+            card: saveRes.value!,
+            toState: saveRes.value!.state,
+            personaId: saveRes.value!.assigneePersonaId,
+            contextId: 'card:$cleanSourceId',
+            runPhase: 'task',
+            timestampUtc: nowUtc,
+          );
+        }
+      });
+      if (sourceEvent != null) {
+        onEmitEvent(sourceEvent!);
+      }
+    }
+
+    final orderedOutput = <BoardCard>[
+      for (var i = 0; i < items.length; i++) createdByOriginalIndex[i]!,
+    ];
+    return SyscallResult<List<BoardCard>>.success(
+      List<BoardCard>.unmodifiable(orderedOutput),
+    );
+  }
+
+  int _computeInitialSortOrderLocked({String? position}) {
+    if (_cards.isEmpty) {
+      return 10;
+    }
+    final normPos = position?.trim().toLowerCase();
+    if (normPos == 'top') {
+      var minOrder = _cards.values.first.sortOrder;
+      for (final c in _cards.values) {
+        if (c.sortOrder < minOrder) {
+          minOrder = c.sortOrder;
+        }
+      }
+      return minOrder - 10;
+    }
+    var maxOrder = _cards.values.first.sortOrder;
+    for (final c in _cards.values) {
+      if (c.sortOrder > maxOrder) {
+        maxOrder = c.sortOrder;
+      }
+    }
+    return maxOrder + 10;
+  }
+
+  Future<bool> _isCardWorkspaceEmptyForRetarget(
+    JjDriver driver,
+    BoardCard card,
+  ) async {
+    final snapRes = await driver.syncWorkingCopySnapshot(
+      repositoryPath: card.workspaceRoot,
+    );
+    if (!snapRes.ok) {
+      return false;
+    }
+    final diffRes = await driver.diffSummarySnapshot(
+      workspaceRoot: card.workspaceRoot,
+      rev: card.workingChangeId.isNotEmpty ? card.workingChangeId : '@',
+      ignoreWorkingCopy: true,
+    );
+    if (!diffRes.ok) {
+      return false;
+    }
+    return (diffRes.value ?? '').trim().isEmpty;
+  }
+
+  Future<String?> _resolveMainlineBaseChangeId(JjDriver driver) async {
+    return driver.runSerialized(() async {
+      final wcRes = await driver.cliRunner.logJson(
+        revset: '@',
+        ignoreWorkingCopy: true,
+      );
+      if (!wcRes.ok || wcRes.value == null || wcRes.value!.isEmpty) {
+        return null;
+      }
+      final wc = wcRes.value!.first;
+      final wcChangeId = (wc['change_id'] as String?)?.trim() ?? '';
+      if (wc['empty'] == true) {
+        final parentRes = await driver.cliRunner.logLines(
+          revset: '@- & ~root()',
+          template: r'change_id.short(12) ++ "\n"',
+        );
+        if (parentRes.ok &&
+            parentRes.value != null &&
+            parentRes.value!.isNotEmpty) {
+          return parentRes.value!.first;
+        }
+      }
+      return wcChangeId.isEmpty ? null : wcChangeId;
+    });
   }
 
   /// Restores persisted cards from disk and non-destructively reconciles them
@@ -1263,6 +2505,8 @@ class WorkspaceTaskLedger {
     bool hasReasoningEffort = false,
   }) async {
     BoardEvent? pendingEvent;
+    BoardCard? prevCardForHook;
+    BoardCard? nextCardForHook;
     final result = await _cardMutex.synchronized(() async {
       final existing = _cards[taskId];
       if (existing == null) {
@@ -1363,6 +2607,8 @@ class WorkspaceTaskLedger {
           );
         }
         _cards[taskId] = saveRes.value!;
+        prevCardForHook = existing;
+        nextCardForHook = saveRes.value!;
         pendingEvent = BoardEvent(
           kind: BoardEventKind.cardUpdated,
           cardId: taskId,
@@ -1391,6 +2637,7 @@ class WorkspaceTaskLedger {
     if (pendingEvent != null) {
       onEmitEvent(pendingEvent!);
     }
+    _notifyStateChangeIfChanged(prevCardForHook, nextCardForHook);
     return result;
   }
 
@@ -1413,6 +2660,8 @@ class WorkspaceTaskLedger {
     bool isMutatingEdit = false,
   }) async {
     BoardEvent? pendingEvent;
+    BoardCard? prevCardForHook;
+    BoardCard? nextCardForHook;
     final result = await _cardMutex.synchronized(() async {
       final existing = _cards[taskId];
       if (existing == null) {
@@ -1477,6 +2726,8 @@ class WorkspaceTaskLedger {
       }
       final saved = saveRes.value!;
       _cards[taskId] = saved;
+      prevCardForHook = existing;
+      nextCardForHook = saved;
       if (clearActivePid) {
         _activePidByTaskId.remove(taskId);
       } else if (activePid != null) {
@@ -1498,6 +2749,7 @@ class WorkspaceTaskLedger {
     if (pendingEvent != null) {
       onEmitEvent(pendingEvent!);
     }
+    _notifyStateChangeIfChanged(prevCardForHook, nextCardForHook);
     return result;
   }
 
@@ -2151,6 +3403,8 @@ class WorkspaceTaskLedger {
     bool refreshConflictsBeforeDone = true,
   }) async {
     BoardEvent? pendingEvent;
+    BoardCard? prevCardForHook;
+    BoardCard? nextCardForHook;
     final result = await _cardMutex.synchronized(() async {
       final card = _cards[cardId];
       if (card == null) {
@@ -2221,6 +3475,8 @@ class WorkspaceTaskLedger {
       );
 
       _cards[cardId] = persistedCard;
+      prevCardForHook = card;
+      nextCardForHook = persistedCard;
       pendingEvent = BoardEvent(
         kind: BoardEventKind.cardTransitioned,
         cardId: cardId,
@@ -2248,6 +3504,7 @@ class WorkspaceTaskLedger {
     if (pendingEvent != null) {
       onEmitEvent(pendingEvent!);
     }
+    _notifyStateChangeIfChanged(prevCardForHook, nextCardForHook);
     return result;
   }
 
@@ -2260,6 +3517,8 @@ class WorkspaceTaskLedger {
     CardBudget? updatedBudget,
   }) async {
     BoardEvent? pendingEvent;
+    BoardCard? prevCardForHook;
+    BoardCard? nextCardForHook;
     final result = await _cardMutex.synchronized(() async {
       final card = _cards[cardId];
       if (card == null) {
@@ -2319,6 +3578,8 @@ class WorkspaceTaskLedger {
       }
       final savedCard = saveRes.value!;
       _cards[cardId] = savedCard;
+      prevCardForHook = card;
+      nextCardForHook = savedCard;
       pendingEvent = BoardEvent(
         kind: BoardEventKind.cardTransitioned,
         cardId: cardId,
@@ -2339,6 +3600,7 @@ class WorkspaceTaskLedger {
     if (pendingEvent != null) {
       onEmitEvent(pendingEvent!);
     }
+    _notifyStateChangeIfChanged(prevCardForHook, nextCardForHook);
     return result;
   }
 
@@ -2523,6 +3785,8 @@ class WorkspaceTaskLedger {
     String? sessionKey,
   }) async {
     BoardEvent? pendingEvent;
+    BoardCard? prevCardForHook;
+    BoardCard? nextCardForHook;
     final result = await _cardMutex.synchronized(() async {
       final current = _cards[cardId];
       if (current == null) {
@@ -2587,6 +3851,8 @@ class WorkspaceTaskLedger {
       }
       final saved = saveRes.value!;
       _cards[cardId] = saved;
+      prevCardForHook = current;
+      nextCardForHook = saved;
 
       if (quotaExceededError != null) {
         pendingEvent = BoardEvent(
@@ -2612,6 +3878,7 @@ class WorkspaceTaskLedger {
     if (pendingEvent != null) {
       onEmitEvent(pendingEvent!);
     }
+    _notifyStateChangeIfChanged(prevCardForHook, nextCardForHook);
     return result;
   }
 
@@ -2619,6 +3886,8 @@ class WorkspaceTaskLedger {
   /// the latest card if it is runnable (`in_progress`).
   Future<BoardCard?> markCardInProgressForDispatch(String cardId) async {
     BoardEvent? pendingEvent;
+    BoardCard? prevCardForHook;
+    BoardCard? nextCardForHook;
     final result = await _cardMutex.synchronized(() async {
       final card = _cards[cardId];
       if (card == null) {
@@ -2645,6 +3914,8 @@ class WorkspaceTaskLedger {
         final saveRes = await store.save(updatedCard);
         if (saveRes.ok && saveRes.value != null) {
           _cards[cardId] = saveRes.value!;
+          prevCardForHook = card;
+          nextCardForHook = saveRes.value!;
           pendingEvent = BoardEvent(
             kind: BoardEventKind.cardTransitioned,
             cardId: cardId,
@@ -2668,6 +3939,7 @@ class WorkspaceTaskLedger {
     if (pendingEvent != null) {
       onEmitEvent(pendingEvent!);
     }
+    _notifyStateChangeIfChanged(prevCardForHook, nextCardForHook);
     return result;
   }
 
@@ -2680,6 +3952,8 @@ class WorkspaceTaskLedger {
     required String contextId,
   }) async {
     BoardEvent? pendingEvent;
+    BoardCard? prevCardForHook;
+    BoardCard? nextCardForHook;
     await _cardMutex.synchronized(() async {
       final card = _cards[cardId];
       if (card == null) {
@@ -2710,6 +3984,8 @@ class WorkspaceTaskLedger {
       final saveRes = await store.save(updatedCard);
       if (saveRes.ok && saveRes.value != null) {
         _cards[cardId] = saveRes.value!;
+        prevCardForHook = card;
+        nextCardForHook = saveRes.value!;
         pendingEvent = BoardEvent(
           kind: BoardEventKind.cardTransitioned,
           cardId: cardId,
@@ -2727,6 +4003,7 @@ class WorkspaceTaskLedger {
     if (pendingEvent != null) {
       onEmitEvent(pendingEvent!);
     }
+    _notifyStateChangeIfChanged(prevCardForHook, nextCardForHook);
   }
 
   /// Brief Level 1 lock updating [cardId]'s clean commit ID after implementation completion.
@@ -2760,6 +4037,8 @@ class WorkspaceTaskLedger {
     required SyscallError error,
   }) async {
     BoardCard? finalCard;
+    BoardCard? prevCardForHook;
+    BoardCard? nextCardForHook;
     await _cardMutex.synchronized(() async {
       final card = _cards[cardId];
       if (card == null) {
@@ -2787,6 +4066,8 @@ class WorkspaceTaskLedger {
       final saveRes = await store.save(updatedCard);
       if (saveRes.ok && saveRes.value != null) {
         _cards[cardId] = saveRes.value!;
+        prevCardForHook = card;
+        nextCardForHook = saveRes.value!;
       }
       finalCard = _cards[cardId];
     });
@@ -2806,6 +4087,7 @@ class WorkspaceTaskLedger {
         },
       ),
     );
+    _notifyStateChangeIfChanged(prevCardForHook, nextCardForHook);
   }
 
   /// Cleans up all registered workspaces in reverse insertion order (used by ephemeral
@@ -2838,6 +4120,14 @@ class WorkspaceTaskLedger {
   void _emitAll(List<BoardEvent> events) {
     for (final event in events) {
       onEmitEvent(event);
+    }
+  }
+
+  void _notifyStateChangeIfChanged(BoardCard? previous, BoardCard? updated) {
+    if (previous != null &&
+        updated != null &&
+        previous.state != updated.state) {
+      onCardStateChanged?.call(previous, updated);
     }
   }
 

@@ -12,9 +12,12 @@ import 'acp_event_mapper.dart';
 import 'json_rpc_peer.dart';
 import 'server/acp_rpc_params.dart';
 import 'server/board_rpc_handlers.dart';
+import 'server/chat_rpc_handlers.dart';
 import 'server/context_growth_rpc_handlers.dart';
 import 'server/session_rpc_handlers.dart';
+import 'server/shared_board_rpc_handlers.dart';
 import 'server/vcs_stack_rpc_handlers.dart';
+import 'server/workspace_rpc_handlers.dart';
 
 export 'server/acp_rpc_params.dart'
     show
@@ -109,7 +112,35 @@ class AcpServer implements AcpServerHost {
           clock: config.clock,
         );
 
+    sharedBoardRegistry = SharedBoardCoordinatorRegistry(
+      clock: config.clock,
+    );
+
     personaInspectionService = const PersonaInspectionService();
+    personaManagementService = PersonaManagementService(
+      repoLockRegistry: repoLockRegistry,
+      actorSessionManager: actorManager,
+      boardCoordinatorProvider: (homeDir) => boardRegistry.getExisting(
+        agentHomeDir: homeDir,
+        targetWorkspaceDir: _activeWorkspaceCwd ?? homeDir,
+      ),
+      clock: config.clock,
+      onEvent: emitPersonaEventNotification,
+    );
+    groupChatOrchestrator = GroupChatOrchestrator(
+      sessionManager: actorManager,
+      clock: config.clock,
+      onEvent: _emitGroupChatEventNotification,
+    );
+    taskDecompositionService = TaskDecompositionService(
+      bootstrapFactory: config.bootstrapFactory,
+      customizeConfig: _customizeDecompositionBootstrapConfig,
+      personaInspectionService: personaInspectionService,
+      providerExecutionQueue: providerQueue,
+      repoLockRegistry: repoLockRegistry,
+      jjExecutable: config.jjExecutable,
+      clock: config.clock,
+    );
     taskBoundTurnRunner = TaskBoundTurnRunner(
       actorManager: actorManager,
       clock: config.clock,
@@ -122,12 +153,16 @@ class AcpServer implements AcpServerHost {
     _vcsStackHandlers = VcsStackRpcHandlers(this);
     _contextGrowthHandlers = ContextGrowthRpcHandlers(this);
     _boardHandlers = BoardRpcHandlers(this);
+    _workspaceHandlers = WorkspaceRpcHandlers(this);
+    _sharedBoardHandlers = SharedBoardRpcHandlers(this);
+    _chatHandlers = ChatRpcHandlers(this);
 
     if (config.defaultAgentHomeDir != null &&
         config.defaultAgentHomeDir!.trim().isNotEmpty) {
-      knownAgentHomeDirs.add(
-        p.normalize(p.absolute(config.defaultAgentHomeDir!.trim())),
-      );
+      final normHome =
+          p.normalize(p.absolute(config.defaultAgentHomeDir!.trim()));
+      knownAgentHomeDirs.add(normHome);
+      _activeAgentHomeDir = normHome;
     }
 
     _peer.onRequest = _handleRequest;
@@ -198,8 +233,21 @@ class AcpServer implements AcpServerHost {
   @override
   late final BoardCoordinatorRegistry boardRegistry;
 
+  /// Daemon-wide [SharedBoardCoordinatorRegistry] sharing collaborative Markdown boards ([D-1404]).
+  @override
+  late final SharedBoardCoordinatorRegistry sharedBoardRegistry;
+
   @override
   late final PersonaInspectionService personaInspectionService;
+
+  @override
+  late final PersonaManagementService personaManagementService;
+
+  @override
+  late final GroupChatOrchestrator groupChatOrchestrator;
+
+  @override
+  late final TaskDecompositionService taskDecompositionService;
 
   @override
   late final TaskBoundTurnRunner taskBoundTurnRunner;
@@ -211,6 +259,13 @@ class AcpServer implements AcpServerHost {
   late final VcsStackRpcHandlers _vcsStackHandlers;
   late final ContextGrowthRpcHandlers _contextGrowthHandlers;
   late final BoardRpcHandlers _boardHandlers;
+  late final WorkspaceRpcHandlers _workspaceHandlers;
+  late final SharedBoardRpcHandlers _sharedBoardHandlers;
+  late final ChatRpcHandlers _chatHandlers;
+
+  String? _activeWorkspaceCwd;
+  String? _activeAgentHomeDir;
+  bool _hasDetachedBotHome = false;
 
   final Map<String, AcpSessionEntry> _sessions = <String, AcpSessionEntry>{};
   final Map<String, AcpEventBinding> _pendingBindingsBySessionId =
@@ -231,6 +286,55 @@ class AcpServer implements AcpServerHost {
   @override
   bool get isDisposed => _disposed;
 
+  @override
+  String? get activeWorkspaceCwd => _activeWorkspaceCwd;
+
+  @override
+  String? get activeAgentHomeDir => _activeAgentHomeDir;
+
+  @override
+  void recordActiveWorkspaceFromSession({
+    required String cwd,
+    String? agentHomeDir,
+  }) {
+    final normCwd = p.normalize(p.absolute(cwd.trim()));
+    _activeWorkspaceCwd ??= normCwd;
+    if (!_hasDetachedBotHome &&
+        _activeAgentHomeDir == null &&
+        agentHomeDir != null &&
+        agentHomeDir.trim().isNotEmpty) {
+      final normHome = p.normalize(p.absolute(agentHomeDir.trim()));
+      _activeAgentHomeDir = normHome;
+      knownAgentHomeDirs.add(normHome);
+    }
+  }
+
+  @override
+  void setActiveWorkspaceScope({
+    required String cwd,
+    String? agentHomeDir,
+    bool detachBotHome = false,
+  }) {
+    _activeWorkspaceCwd = p.normalize(p.absolute(cwd.trim()));
+    if (detachBotHome || agentHomeDir == null || agentHomeDir.trim().isEmpty) {
+      _activeAgentHomeDir = null;
+      _hasDetachedBotHome = detachBotHome;
+    } else {
+      final normHome = p.normalize(p.absolute(agentHomeDir.trim()));
+      _activeAgentHomeDir = normHome;
+      _hasDetachedBotHome = false;
+      knownAgentHomeDirs.add(normHome);
+    }
+  }
+
+  @override
+  Future<void> removeSessionEntry(String sessionId) async {
+    final removed = _sessions.remove(sessionId);
+    if (removed != null) {
+      await removed.eventSubscription.cancel();
+    }
+  }
+
   /// Active session IDs currently registered in this server.
   Iterable<String> get sessionIds => _sessions.keys;
 
@@ -250,6 +354,9 @@ class AcpServer implements AcpServerHost {
     }
     _disposed = true;
     cancelActiveTurns('AcpServer.dispose');
+    await groupChatOrchestrator.dispose();
+    await personaManagementService.dispose();
+    await sharedBoardRegistry.disposeAll();
     await jobScheduler.dispose();
     final boardSubs = _boardEventSubs.values.toList(growable: false);
     _boardEventSubs.clear();
@@ -291,6 +398,101 @@ class AcpServer implements AcpServerHost {
     _peer.sendNotification('_fm_agent_os/growth_event', event.toJson());
   }
 
+  @override
+  void emitWorkspaceEventNotification(Map<String, dynamic> payload) {
+    if (_disposed) {
+      return;
+    }
+    _peer.sendNotification('_fm_agent_os/workspace_event', payload);
+  }
+
+  @override
+  void emitSharedBoardEventNotification(SharedBoardEvent event) {
+    if (_disposed) {
+      return;
+    }
+    _peer.sendNotification('_fm_agent_os/shared_board_event', event.toJson());
+  }
+
+  @override
+  void emitPersonaEventNotification(PersonaEvent event) {
+    if (_disposed) {
+      return;
+    }
+    _peer.sendNotification('_fm_agent_os/persona_event', event.toJson());
+  }
+
+  @override
+  void emitChatEventNotification(Map<String, dynamic> payload) {
+    if (_disposed) {
+      return;
+    }
+    _peer.sendNotification('_fm_agent_os/chat_event', payload);
+  }
+
+  void _emitGroupChatEventNotification(GroupChatEvent event) {
+    emitChatEventNotification(event.toJson());
+  }
+
+  void _emitChatTaskNotification(ChatTimelineEntry entry) {
+    emitChatEventNotification(<String, dynamic>{
+      'eventKind': 'task_notification',
+      'streamContextId': entry.streamContextId,
+      'personaId': entry.personaId,
+      'entry': entry.toJson(),
+      'timestampUtc': entry.timestampUtc,
+    });
+  }
+
+  @override
+  SharedBoardCoordinator getOrCreateSharedBoardCoordinator(
+    String agentHomeDir,
+  ) {
+    final normHome = p.normalize(p.absolute(agentHomeDir.trim()));
+    knownAgentHomeDirs.add(normHome);
+    return sharedBoardRegistry.getOrCreate(
+      agentHomeDir: normHome,
+      onEvent: emitSharedBoardEventNotification,
+    );
+  }
+
+  @override
+  BoardCoordinator getOrCreateBoardCoordinatorForScope({
+    String? agentHomeDir,
+    required String targetWorkspaceDir,
+  }) =>
+      _getOrCreateBoardCoordinator(
+        agentHomeDir: agentHomeDir,
+        targetWorkspaceDir: targetWorkspaceDir,
+      );
+
+  KernelBootstrapConfig _customizeDecompositionBootstrapConfig(
+    KernelBootstrapConfig base,
+  ) {
+    final effectivePolicy = base.modelPolicy ?? resolvePolicyForConfig(base);
+    return base.copyWith(
+      startupModel: config.startupModel ?? base.startupModel,
+      startupFallbackModel:
+          config.startupFallbackModel ?? base.startupFallbackModel,
+      startupReasoningEffort:
+          config.startupReasoningEffort ?? base.startupReasoningEffort,
+      localOllamaBaseUrl: config.localOllamaBaseUrl,
+      ollamaCloudBaseUrl: config.ollamaCloudBaseUrl,
+      openRouterBaseUrl: config.openRouterBaseUrl,
+      openAiBaseUrl: config.openAiBaseUrl,
+      geminiBaseUrl: config.geminiBaseUrl,
+      nousPortalBaseUrl: config.nousPortalBaseUrl,
+      openAiCompatBaseUrl: config.openAiCompatBaseUrl,
+      modelPolicy: effectivePolicy,
+      jjExecutable: config.jjExecutable,
+      skillsDirs: config.skillsDirs,
+      skillsDirEnv: config.skillsDirEnv,
+      repoLockRegistry: base.repoLockRegistry ?? repoLockRegistry,
+      providerExecutionQueue: base.providerExecutionQueue ?? providerQueue,
+      clock: base.clock ?? config.clock,
+    );
+  }
+
   BoardCoordinator _getOrCreateBoardCoordinator({
     String? agentHomeDir,
     required String targetWorkspaceDir,
@@ -311,6 +513,7 @@ class AcpServer implements AcpServerHost {
       actorSessionManager: actorManager,
       jobScheduler: jobScheduler,
       onTeamEvent: emitTeamEventNotification,
+      onChatNotification: _emitChatTaskNotification,
     );
     _boardEventSubs.putIfAbsent(
       coordinator,
@@ -359,7 +562,7 @@ class AcpServer implements AcpServerHost {
     ensureAcpSession(
       managed,
       binding: binding,
-      modelPolicy: managed.bootstrap.modelPolicy,
+      modelPolicy: config.modelPolicy ?? managed.bootstrap.modelPolicy,
     );
   }
 
@@ -437,12 +640,44 @@ class AcpServer implements AcpServerHost {
         _contextGrowthHandlers.onPersonaList(params),
       '_fm_agent_os/persona_inspect' =>
         _contextGrowthHandlers.onPersonaInspect(params),
+      '_fm_agent_os/persona_create' =>
+        _contextGrowthHandlers.onPersonaCreate(params),
+      '_fm_agent_os/persona_update' =>
+        _contextGrowthHandlers.onPersonaUpdate(params),
+      '_fm_agent_os/persona_delete' =>
+        _contextGrowthHandlers.onPersonaDelete(params),
+      '_fm_agent_os/growth_status' =>
+        _contextGrowthHandlers.onGrowthStatus(params),
       '_fm_agent_os/board_list' => _boardHandlers.onBoardList(params),
       '_fm_agent_os/board_create' => _boardHandlers.onBoardCreate(params),
+      '_fm_agent_os/board_update' => _boardHandlers.onBoardUpdate(params),
+      '_fm_agent_os/board_reorder' => _boardHandlers.onBoardReorder(params),
+      '_fm_agent_os/board_decompose_preview' =>
+        _boardHandlers.onBoardDecomposePreview(params),
+      '_fm_agent_os/board_batch_create' =>
+        _boardHandlers.onBoardBatchCreate(params),
       '_fm_agent_os/board_transition' =>
         _boardHandlers.onBoardTransition(params),
       '_fm_agent_os/board_answer_input' =>
         _boardHandlers.onBoardAnswerInput(params),
+      '_fm_agent_os/workspace_browse' =>
+        _workspaceHandlers.onWorkspaceBrowse(params),
+      '_fm_agent_os/workspace_switch' =>
+        _workspaceHandlers.onWorkspaceSwitch(params),
+      '_fm_agent_os/shared_board_list' =>
+        _sharedBoardHandlers.onSharedBoardList(params),
+      '_fm_agent_os/shared_board_get' =>
+        _sharedBoardHandlers.onSharedBoardGet(params),
+      '_fm_agent_os/shared_board_save' =>
+        _sharedBoardHandlers.onSharedBoardSave(params),
+      '_fm_agent_os/shared_board_set_active' =>
+        _sharedBoardHandlers.onSharedBoardSetActive(params),
+      '_fm_agent_os/shared_board_delete' =>
+        _sharedBoardHandlers.onSharedBoardDelete(params),
+      '_fm_agent_os/chat_history' => _chatHandlers.onChatHistory(params),
+      '_fm_agent_os/group_chat_send' => _chatHandlers.onGroupChatSend(params),
+      '_fm_agent_os/group_chat_cancel' =>
+        _chatHandlers.onGroupChatCancel(params),
       _ => throw JsonRpcException(
           JsonRpcErrorCodes.methodNotFound,
           'Method not found: $method',
@@ -550,6 +785,10 @@ class AcpServer implements AcpServerHost {
       maxSyscallCountPerTurn: effectiveMaxSyscalls,
     );
     final resolvedBoard = boardCoordinator ?? base.boardCoordinator;
+    final resolvedSharedBoard = base.sharedBoardCoordinator ??
+        ((base.agentHomeDir != null && base.agentHomeDir!.trim().isNotEmpty)
+            ? getOrCreateSharedBoardCoordinator(base.agentHomeDir!)
+            : null);
     final resolvedStackMgr = stackedTaskManager ??
         base.stackedTaskManager ??
         resolvedBoard?.stackedTaskManager;
@@ -579,6 +818,7 @@ class AcpServer implements AcpServerHost {
       mcpServers: mergedMcpServers,
       stackedTaskManager: resolvedStackMgr,
       boardCoordinator: resolvedBoard,
+      sharedBoardCoordinator: resolvedSharedBoard,
       onTeamEvent: resolvedBoard == null
           ? (base.onTeamEvent ?? emitTeamEventNotification)
           : null,
@@ -622,6 +862,12 @@ class AcpServer implements AcpServerHost {
         existing.mergeModelOptions(initialCatalog);
       }
       return existing;
+    }
+
+    // Cancel stale eventSubscription when replacing a re-bootstrapped session entry
+    // under the same sessionId (e.g. dynamic workspace_switch rebind; [D-1411]).
+    if (existing != null) {
+      unawaited(existing.eventSubscription.cancel());
     }
 
     final bootstrap = managed.bootstrap;
@@ -706,7 +952,13 @@ class AcpServer implements AcpServerHost {
       }
     }
 
-    if (config.defaultAgentHomeDir != null &&
+    if (_activeAgentHomeDir != null && _activeAgentHomeDir!.trim().isNotEmpty) {
+      knownAgentHomeDirs.add(_activeAgentHomeDir!);
+      return _activeAgentHomeDir;
+    }
+
+    if (!_hasDetachedBotHome &&
+        config.defaultAgentHomeDir != null &&
         config.defaultAgentHomeDir!.trim().isNotEmpty) {
       final norm = p.normalize(p.absolute(config.defaultAgentHomeDir!.trim()));
       knownAgentHomeDirs.add(norm);
@@ -752,7 +1004,7 @@ class AcpServer implements AcpServerHost {
       }
     }
 
-    final effectiveTarget = cwd ?? homeDir;
+    final effectiveTarget = cwd ?? _activeWorkspaceCwd ?? homeDir;
     if (effectiveTarget == null || effectiveTarget.trim().isEmpty) {
       throw const JsonRpcException(
         JsonRpcErrorCodes.invalidParams,

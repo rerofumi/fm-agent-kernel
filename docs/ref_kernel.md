@@ -80,13 +80,22 @@ build\agent_os_daemon.exe `
 | | `_fm_agent_os/skills_list` | 利用可能スキル一覧・成熟度・権限状態取得 |
 | | `_fm_agent_os/reflect` | バックグラウンド事後内省の手動起動（同期待機オプション対応） |
 | | `_fm_agent_os/growth_timeline` | 成長履歴（`[growth:*]` / `[genesis:*]`）と内省ジョブ状態取得 |
+| | `_fm_agent_os/growth_status` | 内省パイプラインのリアルタイム進行状態（未蒸留バッファ・タイマー・稼働ジョブ・`noopReason`）取得 |
 | | `_fm_agent_os/growth_revert` | `jj revert --onto` 2 段階ステージングによる `[growth:*]` 安全打ち消し |
 | | `_fm_agent_os/skill_promote_shared` | `verified` 個人スキルの `shared/skills/` 共有昇格 |
 | | `_fm_agent_os/persona_list` / `persona_inspect` | ペルソナ一覧および個別ペルソナ詳細の取得 |
-| **カンバンボード** | `_fm_agent_os/board_list` | カンバンカード一覧・状態取得 |
+| | `_fm_agent_os/persona_create` / `persona_update` / `persona_delete` | プロファイルの作成・更新（自動 `context_reload` 込み）・削除 |
+| **カンバンボード** | `_fm_agent_os/board_list` | カンバンカード一覧・6 カラム分類・順列状態取得 |
 | | `_fm_agent_os/board_create` | 新規カンバンカード作成（予算・推論強度・担当ペルソナ指定可） |
+| | `_fm_agent_os/board_update` | 登録済みカンバンカードの常時編集（職務分掌履歴・不変フィールド保護付き） |
+| | `_fm_agent_os/board_reorder` | カード順列（`sortOrder`）の更新・永続化 |
+| | `_fm_agent_os/board_decompose_preview` / `board_batch_create` | 要件分析によるサブタスク分解プレビュー生成および確定後の一括起票 |
 | | `_fm_agent_os/board_transition` | 職務分掌ガード付きカード状態遷移 |
 | | `_fm_agent_os/board_answer_input` | `needs_input` 停止中カードへの回答投入・予算更新・再開 |
+| **ワークスペース・共有テキスト・チャット** | `_fm_agent_os/workspace_browse` / `workspace_switch` | ホストディレクトリ参照および無再起動での `cwd` / `botHome` 動的切替・再バインド |
+| | `_fm_agent_os/shared_board_list` / `shared_board_get` / `shared_board_save` / `shared_board_set_active` / `shared_board_delete` | Bot ホーム共有テキストボード（Markdown）の一覧・取得・保存・アクティブ切替・削除 |
+| | `_fm_agent_os/chat_history` | シングル／グループチャットの永続履歴取得 |
+| | `_fm_agent_os/group_chat_send` / `group_chat_cancel` | ハイブリッド進行（`@mention` 連鎖＋ラウンドロビン口挟み／`PASS` 収束＋上限強制）グループチャット送信・中断 |
 
 ---
 
@@ -95,7 +104,7 @@ build\agent_os_daemon.exe `
 - **`session/update`**: テキスト出力・ツール実行・使用量（`usage_update`、`cacheMissWarning` 含む）をストリーム配信。`_meta["fm_agent_os/actor"]` にアクター情報（`personaId`, `contextId`, `runPhase`）を付与。
 - **`session/request_permission`**（Server → Client Request）: `sys_tx_squash`・`sys_mcp_call`・未許可 `sys_exec`・オプトイン子プロセス承認時にクライアントへ承認を要求（`_meta` に `pid`, `processName`, `profile`, `requestId` を付与）。
 - **`_fm_agent_os/permission_cancelled`**: 待機中承認がキャンセル・タイムアウトされた際の保留表示クリア通知。
-- **`_fm_agent_os/board_event` / `team_event` / `growth_event`**: カンバン状態変化・ペルソナ間連携・バックグラウンド内省の進行イベント通知。
+- **`_fm_agent_os/board_event` / `team_event` / `growth_event` / `workspace_event` / `shared_board_event` / `persona_event` / `chat_event`**: カンバン状態変化・ペルソナ間連携・バックグラウンド内省進行・ワークスペース切替・共有テキストボード更新・プロファイル更新・チャットタイムライン／タスク完了通知イベント。
 
 ---
 

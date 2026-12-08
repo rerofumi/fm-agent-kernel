@@ -7,6 +7,7 @@ import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 
+import 'board/persona_board_syscalls.dart' show listPersonaIdsInBotHome;
 import 'retrospective_runner.dart';
 import 'skill_usage_tracker_hook.dart';
 import 'trajectory_distiller.dart';
@@ -23,6 +24,9 @@ class GrowthEvent {
     List<String> conflictedFiles = const <String>[],
     String? contextId,
     this.runPhase = 'retrospective',
+    this.triggerReason,
+    this.noopReason,
+    this.errorMessage,
   })  : skills = List<String>.unmodifiable(skills),
         conflictedFiles = List<String>.unmodifiable(conflictedFiles),
         contextId = (contextId != null && contextId.trim().isNotEmpty)
@@ -33,9 +37,10 @@ class GrowthEvent {
   final String personaId;
   final String jobId;
 
-  /// One of `'skill_created'`, `'skill_patched'`, `'skill_consolidated'`,
-  /// `'skill_promoted'`, `'skill_promoted_shared'`, `'growth_reverted'`,
-  /// `'journal_appended'`, `'noop'`, `'conflict_pending'`.
+  /// One of `'job_started'`, `'skill_created'`, `'skill_patched'`,
+  /// `'skill_consolidated'`, `'skill_promoted'`, `'skill_promoted_shared'`,
+  /// `'growth_reverted'`, `'journal_appended'`, `'noop'`, `'conflict_pending'`,
+  /// `'job_failed'`.
   final String kind;
   final List<String> skills;
   final String? jjChangeId;
@@ -46,6 +51,15 @@ class GrowthEvent {
 
   /// Execution phase identifier (defaults to `'retrospective'`; [D-914]).
   final String runPhase;
+
+  /// Trigger reason for the job (e.g. `'idle_after_task'`, `'manual_reflect'`, `'card_done'`) ([D-1410]).
+  final String? triggerReason;
+
+  /// Diagnostic explanation when `kind == 'noop'` ([D-1410]).
+  final String? noopReason;
+
+  /// Failure explanation when `kind == 'job_failed'` ([D-1410]).
+  final String? errorMessage;
 
   Map<String, dynamic> toJson() => <String, dynamic>{
         'agentHomeDir': agentHomeDir,
@@ -62,6 +76,9 @@ class GrowthEvent {
         'skills': skills,
         'jjChangeId': jjChangeId,
         if (conflictedFiles.isNotEmpty) 'conflictedFiles': conflictedFiles,
+        if (triggerReason != null) 'triggerReason': triggerReason,
+        if (noopReason != null) 'noopReason': noopReason,
+        if (errorMessage != null) 'errorMessage': errorMessage,
       };
 }
 
@@ -185,6 +202,8 @@ class BackgroundJobScheduler {
   final Map<String, _PendingSessionTrajectory> _pendingBuffers =
       <String, _PendingSessionTrajectory>{};
   final Map<String, Timer> _idleTimers = <String, Timer>{};
+  final Map<String, _IdleTimerMeta> _idleTimerMetas = <String, _IdleTimerMeta>{};
+  final Map<String, String> _runningJobIdsByHomePersona = <String, String>{};
   final Map<String, List<ActivatedSkillRecord>> _lastTurnSkillsBySession =
       <String, List<ActivatedSkillRecord>>{};
   final Set<String> _recoveredHomes = <String>{};
@@ -224,6 +243,7 @@ class BackgroundJobScheduler {
   /// turns in the same task coalesce into a single retrospective job ([D-808] §1.3).
   void onPromptStarted(String sessionId) {
     _idleTimers.remove(sessionId)?.cancel();
+    _idleTimerMetas.remove(sessionId);
   }
 
   /// Handles completion of a session turn: updates non-LLM skill telemetry/promotions and
@@ -292,6 +312,7 @@ class BackgroundJobScheduler {
         initialUserPrompt: userInput,
       ),
     );
+    buffer.bufferedTurnCount += 1;
     buffer.accumulator.addTurn(
       turnIndex: turnIndex,
       finalResponse: finalResponse,
@@ -304,8 +325,18 @@ class BackgroundJobScheduler {
     );
 
     _idleTimers.remove(sessionId)?.cancel();
+    final startedAt = _clock().toUtc();
+    final dueAt = startedAt.add(retrospectiveIdleDelay);
+    _idleTimerMetas[sessionId] = _IdleTimerMeta(
+      sessionId: sessionId,
+      agentHomeDir: normalizedHome,
+      personaId: personaId,
+      startedAtUtc: startedAt,
+      dueAtUtc: dueAt,
+    );
     _idleTimers[sessionId] = Timer(retrospectiveIdleDelay, () {
       _idleTimers.remove(sessionId);
+      _idleTimerMetas.remove(sessionId);
       if (!_disposed) {
         unawaited(_flushPendingBuffer(sessionId, triggerReason: 'idle_after_task'));
       }
@@ -317,6 +348,7 @@ class BackgroundJobScheduler {
   /// Flushes any buffered un-distilled trajectory immediately when a session ends or is evicted ([D-808] §1.3).
   Future<BackgroundJobRecord?> onSessionEndedOrEvicted(String sessionId) async {
     _idleTimers.remove(sessionId)?.cancel();
+    _idleTimerMetas.remove(sessionId);
     if (_disposed || !_pendingBuffers.containsKey(sessionId)) {
       return null;
     }
@@ -339,6 +371,7 @@ class BackgroundJobScheduler {
     }
     final normalizedHome = p.normalize(p.absolute(agentHomeDir));
     _idleTimers.remove(sessionId)?.cancel();
+    _idleTimerMetas.remove(sessionId);
 
     final buffer = _pendingBuffers.remove(sessionId);
     final acc = buffer?.accumulator;
@@ -423,6 +456,7 @@ class BackgroundJobScheduler {
   }) async {
     final normalizedHome = p.normalize(p.absolute(agentHomeDir));
     _idleTimers.remove(originSessionId)?.cancel();
+    _idleTimerMetas.remove(originSessionId);
 
     final buffer = _pendingBuffers.remove(originSessionId);
     final DistilledTrajectory distilled;
@@ -470,6 +504,46 @@ class BackgroundJobScheduler {
       return future;
     }
     return record;
+  }
+
+  /// Triggers manual retrospective reflection for [personaId] even when no live
+  /// chat session is open yet, preferring any pending trajectory buffer for
+  /// `(agentHomeDir, personaId)` and otherwise falling back to `manual:<personaId>` ([D-1410]).
+  Future<BackgroundJobRecord> triggerReflectForPersona({
+    required String agentHomeDir,
+    required String personaId,
+    String? originSessionId,
+    bool wait = true,
+    BackgroundJobKind kind = BackgroundJobKind.retrospective,
+    TrajectoryDistillInput? fallbackInput,
+  }) {
+    final normalizedHome = p.normalize(p.absolute(agentHomeDir));
+    final normHomeKey = _canonicalKeyForHome(normalizedHome);
+    final targetPersonaLower = personaId.trim().toLowerCase();
+
+    var resolvedSessionId = originSessionId?.trim() ?? '';
+    if (resolvedSessionId.isEmpty) {
+      for (final entry in _pendingBuffers.entries) {
+        final buf = entry.value;
+        if (_canonicalKeyForHome(buf.agentHomeDir) == normHomeKey &&
+            buf.personaId.trim().toLowerCase() == targetPersonaLower) {
+          resolvedSessionId = entry.key;
+          break;
+        }
+      }
+    }
+    if (resolvedSessionId.isEmpty) {
+      resolvedSessionId = 'manual:${personaId.trim()}';
+    }
+
+    return triggerReflectNow(
+      agentHomeDir: normalizedHome,
+      personaId: personaId.trim(),
+      originSessionId: resolvedSessionId,
+      wait: wait,
+      kind: kind,
+      fallbackInput: fallbackInput,
+    );
   }
 
   /// Records final skill telemetry outcome for a completed or reworked Kanban card (`[D-911]` §3.2).
@@ -915,6 +989,211 @@ class BackgroundJobScheduler {
     };
   }
 
+  /// Non-destructive, lock-free real-time snapshot of retrospective buffers, idle timers,
+  /// active reflecting jobs, and recent job history for [agentHomeDir] ([D-1410]).
+  ///
+  /// Strictly NEVER acquires `_personaJobLocks` or `repoLockRegistry`, guaranteeing
+  /// zero blocking even while a retrospective LLM turn is actively running.
+  Future<Map<String, dynamic>> inspectGrowthStatus(
+    String agentHomeDir, {
+    int recentJobLimit = 30,
+  }) async {
+    final normalizedHome = p.normalize(p.absolute(agentHomeDir));
+    final normHomeKey = _canonicalKeyForHome(normalizedHome);
+    final nowUtc = _clock().toUtc();
+
+    final store = BackgroundJobStore(agentHomeDir: normalizedHome);
+    final allJobs = List<BackgroundJobRecord>.from(await store.listAll())
+      ..sort((a, b) {
+        final updatedCmp = b.updatedAtUtc.compareTo(a.updatedAtUtc);
+        if (updatedCmp != 0) {
+          return updatedCmp;
+        }
+        final createdCmp = b.createdAtUtc.compareTo(a.createdAtUtc);
+        if (createdCmp != 0) {
+          return createdCmp;
+        }
+        return b.jobId.compareTo(a.jobId);
+      });
+
+    final personaOrder = <String>[];
+    final seenPersonas = <String>{};
+    void addPersona(String id) {
+      final trimmed = id.trim();
+      if (trimmed.isNotEmpty && seenPersonas.add(trimmed.toLowerCase())) {
+        personaOrder.add(trimmed);
+      }
+    }
+
+    for (final id in listPersonaIdsInBotHome(normalizedHome)) {
+      addPersona(id);
+    }
+    for (final buf in _pendingBuffers.values) {
+      if (_canonicalKeyForHome(buf.agentHomeDir) == normHomeKey) {
+        addPersona(buf.personaId);
+      }
+    }
+    for (final meta in _idleTimerMetas.values) {
+      if (_canonicalKeyForHome(meta.agentHomeDir) == normHomeKey) {
+        addPersona(meta.personaId);
+      }
+    }
+    for (final job in allJobs) {
+      addPersona(job.personaId);
+    }
+
+    final personaSnapshots = <Map<String, dynamic>>[];
+    for (final personaId in personaOrder) {
+      final personaLower = personaId.toLowerCase();
+      final lockKey = '$normHomeKey::$personaId';
+      String? activeRunningJobId = _runningJobIdsByHomePersona[lockKey];
+      if (activeRunningJobId == null) {
+        for (final entry in _runningJobIdsByHomePersona.entries) {
+          if (entry.key.toLowerCase() == lockKey.toLowerCase()) {
+            activeRunningJobId = entry.value;
+            break;
+          }
+        }
+      }
+
+      var pendingCount = 0;
+      var conflictCount = 0;
+      BackgroundJobRecord? lastTerminal;
+      for (final job in allJobs) {
+        if (job.personaId.trim().toLowerCase() != personaLower) {
+          continue;
+        }
+        if (job.status == BackgroundJobStatus.pending) {
+          pendingCount += 1;
+        } else if (job.status == BackgroundJobStatus.conflictPending) {
+          conflictCount += 1;
+        }
+        if (lastTerminal == null &&
+            (job.status == BackgroundJobStatus.completed ||
+                job.status == BackgroundJobStatus.noop ||
+                job.status == BackgroundJobStatus.failed ||
+                job.status == BackgroundJobStatus.conflictPending ||
+                job.status == BackgroundJobStatus.cancelled)) {
+          lastTerminal = job;
+        }
+      }
+
+      _PendingSessionTrajectory? matchingBuffer;
+      for (final buf in _pendingBuffers.values) {
+        if (_canonicalKeyForHome(buf.agentHomeDir) == normHomeKey &&
+            buf.personaId.trim().toLowerCase() == personaLower) {
+          matchingBuffer = buf;
+          break;
+        }
+      }
+
+      _IdleTimerMeta? matchingTimer;
+      for (final meta in _idleTimerMetas.values) {
+        if (_canonicalKeyForHome(meta.agentHomeDir) == normHomeKey &&
+            meta.personaId.trim().toLowerCase() == personaLower) {
+          matchingTimer = meta;
+          break;
+        }
+      }
+
+      final remainingMs = matchingTimer == null
+          ? 0
+          : max(0, matchingTimer.dueAtUtc.difference(nowUtc).inMilliseconds);
+
+      personaSnapshots.add(<String, dynamic>{
+        'personaId': personaId,
+        'isReflecting': activeRunningJobId != null,
+        'activeRunningJobId': activeRunningJobId,
+        'pendingJobCount': pendingCount,
+        'conflictPendingCount': conflictCount,
+        'pendingBuffer': matchingBuffer == null
+            ? <String, dynamic>{
+                'hasBuffer': false,
+                'sessionId': null,
+                'bufferedTurnCount': 0,
+                'bufferedFrictionCount': 0,
+                'activatedSkills': const <String>[],
+                'editedFileCount': 0,
+              }
+            : <String, dynamic>{
+                'hasBuffer': true,
+                'sessionId': matchingBuffer.originSessionId,
+                'bufferedTurnCount': matchingBuffer.bufferedTurnCount,
+                'bufferedFrictionCount':
+                    matchingBuffer.accumulator.frictionEvents.length,
+                'activatedSkills': matchingBuffer.accumulator.activatedSkills
+                    .map((s) => s.name)
+                    .toList(growable: false),
+                'editedFileCount':
+                    matchingBuffer.accumulator.editedFiles.length,
+              },
+        'idleTimer': matchingTimer == null
+            ? <String, dynamic>{
+                'active': false,
+                'sessionId': null,
+                'dueAtUtc': null,
+                'remainingMs': 0,
+              }
+            : <String, dynamic>{
+                'active': true,
+                'sessionId': matchingTimer.sessionId,
+                'dueAtUtc': matchingTimer.dueAtUtc.toIso8601String(),
+                'remainingMs': remainingMs,
+              },
+        'lastCompletedOrTerminalJob': lastTerminal == null
+            ? null
+            : <String, dynamic>{
+                'jobId': lastTerminal.jobId,
+                'status': lastTerminal.status.wireValue,
+                'triggerReason': lastTerminal.triggerReason,
+                'updatedAtUtc': lastTerminal.updatedAtUtc,
+                'action': lastTerminal.result.action,
+                'mutatedSkills':
+                    List<String>.from(lastTerminal.result.mutatedSkills),
+                'noopReason': lastTerminal.result.noopReason,
+                'errorMessage': lastTerminal.result.errorMessage,
+                'conflictedFiles':
+                    List<String>.from(lastTerminal.result.conflictedFiles),
+              },
+      });
+    }
+
+    final limitedJobs = recentJobLimit <= 0
+        ? const <BackgroundJobRecord>[]
+        : (allJobs.length <= recentJobLimit
+            ? allJobs
+            : allJobs.sublist(0, recentJobLimit));
+    final recentJobMaps = limitedJobs.map((job) {
+      final wsName = JjWorkspaceOps.retroWorkspaceName(job.jobId);
+      final wsRoot = JjWorkspaceOps.retroWorkspaceRoot(
+        normalizedHome,
+        job.jobId,
+      );
+      return <String, dynamic>{
+        'jobId': job.jobId,
+        'personaId': job.personaId,
+        'kind': job.kind.wireValue,
+        'status': job.status.wireValue,
+        'triggerReason': job.triggerReason,
+        'originSessionId': job.originSessionId,
+        'createdAtUtc': job.createdAtUtc,
+        'updatedAtUtc': job.updatedAtUtc,
+        'retroWorkspaceName': wsName,
+        'retroWorkspaceExists': Directory(wsRoot).existsSync(),
+        'result': job.result.toJson(),
+      };
+    }).toList(growable: false);
+
+    return <String, dynamic>{
+      'agentHomeDir': normalizedHome,
+      'timestampUtc': nowUtc.toIso8601String(),
+      'inFlightJobCount': inFlightJobCount,
+      'retrospectiveIdleDelaySeconds': retrospectiveIdleDelay.inSeconds,
+      'personas': personaSnapshots,
+      'recentJobs': recentJobMaps,
+    };
+  }
+
   /// Cleanly stops the scheduler on daemon shutdown: cancels idle timers, cancels running jobs,
   /// awaits `ws-retro-*` cleanup, and atomically reverts interrupted jobs to `status: "pending"` (`TA-03`).
   Future<void> dispose() async {
@@ -927,6 +1206,7 @@ class BackgroundJobScheduler {
       timer.cancel();
     }
     _idleTimers.clear();
+    _idleTimerMetas.clear();
 
     for (final source in _activeCancelSources.values) {
       source.cancel('BackgroundJobScheduler.dispose');
@@ -1005,11 +1285,28 @@ class BackgroundJobScheduler {
         updatedAtUtc: _clock().toUtc().toIso8601String(),
       );
       await store.save(runningRec);
-
-      final runResult = await _executor.runJob(
-        runningRec,
-        cancelToken: cancelToken,
+      _runningJobIdsByHomePersona[personaLockKey] = runningRec.jobId;
+      onGrowthEvent?.call(
+        GrowthEvent(
+          agentHomeDir: runningRec.agentHomeDir,
+          personaId: runningRec.personaId,
+          jobId: runningRec.jobId,
+          kind: 'job_started',
+          triggerReason: runningRec.triggerReason,
+        ),
       );
+
+      final RetrospectiveRunResult runResult;
+      try {
+        runResult = await _executor.runJob(
+          runningRec,
+          cancelToken: cancelToken,
+        );
+      } finally {
+        if (_runningJobIdsByHomePersona[personaLockKey] == runningRec.jobId) {
+          _runningJobIdsByHomePersona.remove(personaLockKey);
+        }
+      }
 
       // If interrupted by dispose(), atomically revert status back to pending (`TA-03`).
       if ((_disposed || cancelToken.isCancelled) &&
@@ -1053,6 +1350,7 @@ class BackgroundJobScheduler {
             kind: _mapActionToEventKind(runResult.action),
             skills: runResult.mutatedSkills,
             jjChangeId: runResult.integratedChangeId,
+            triggerReason: finalRec.triggerReason,
           ),
         );
       } else if (runResult.status == BackgroundJobStatus.conflictPending) {
@@ -1065,6 +1363,7 @@ class BackgroundJobScheduler {
             skills: runResult.mutatedSkills,
             jjChangeId: runResult.conflictedChangeId,
             conflictedFiles: runResult.conflictedFiles,
+            triggerReason: finalRec.triggerReason,
           ),
         );
       } else if (runResult.status == BackgroundJobStatus.noop) {
@@ -1074,6 +1373,19 @@ class BackgroundJobScheduler {
             personaId: finalRec.personaId,
             jobId: finalRec.jobId,
             kind: 'noop',
+            triggerReason: finalRec.triggerReason,
+            noopReason: runResult.noopReason,
+          ),
+        );
+      } else if (runResult.status == BackgroundJobStatus.failed) {
+        onGrowthEvent?.call(
+          GrowthEvent(
+            agentHomeDir: finalRec.agentHomeDir,
+            personaId: finalRec.personaId,
+            jobId: finalRec.jobId,
+            kind: 'job_failed',
+            triggerReason: finalRec.triggerReason,
+            errorMessage: runResult.errorMessage,
           ),
         );
       }
@@ -1293,4 +1605,21 @@ class _PendingSessionTrajectory {
   final String personaId;
   final String originSessionId;
   final TrajectoryAccumulator accumulator;
+  int bufferedTurnCount = 0;
+}
+
+class _IdleTimerMeta {
+  const _IdleTimerMeta({
+    required this.sessionId,
+    required this.agentHomeDir,
+    required this.personaId,
+    required this.startedAtUtc,
+    required this.dueAtUtc,
+  });
+
+  final String sessionId;
+  final String agentHomeDir;
+  final String personaId;
+  final DateTime startedAtUtc;
+  final DateTime dueAtUtc;
 }

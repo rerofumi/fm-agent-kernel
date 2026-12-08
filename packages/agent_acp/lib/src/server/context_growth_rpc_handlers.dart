@@ -86,8 +86,8 @@ class ContextGrowthRpcHandlers {
     }
 
     return ContextInspectionRequest(
-      cwd: cwd,
-      agentHomeDir: agentHomeDir ?? host.config.defaultAgentHomeDir,
+      cwd: cwd ?? host.activeWorkspaceCwd,
+      agentHomeDir: agentHomeDir ?? host.activeAgentHomeDir,
       personaId: personaId,
       modelOverride: modelOverride,
       cliExplicitModel: host.config.startupModel,
@@ -139,11 +139,58 @@ class ContextGrowthRpcHandlers {
     };
   }
 
-  /// Manually triggers a retrospective job; defaults to `wait: true` (`TA-03`, [D-808], [D-811]).
+  /// Manually triggers a retrospective job; supports both live `sessionId` and
+  /// offline `personaId` targeting (`TA-03`, [D-808], [D-811], [D-1410], [D-1415]).
   Future<Map<String, dynamic>> onReflect(Map<String, dynamic> params) async {
-    final session = await host.requireOrReloadSession(params);
     final reader = AcpRpcParams(params);
     final wait = reader.optionalBool('wait', defaultValue: true);
+    final rawSessionId = reader.optionalNonEmptyString('sessionId');
+    final rawPersonaId = reader.optionalNonEmptyString('personaId');
+
+    if (rawSessionId == null && rawPersonaId != null) {
+      final homeDir = await host.resolveRequiredAgentHomeDir(
+        params,
+        missingReason: 'REFLECT_REQUIRES_BOT_MODE',
+      );
+      final canonicalPersona = resolveExistingPersonaIdInBotHome(
+        homeDir,
+        rawPersonaId,
+      );
+      if (canonicalPersona == null) {
+        throw JsonRpcException(
+          JsonRpcErrorCodes.invalidParams,
+          'ENOENT: PERSONA_NOT_FOUND: Persona "$rawPersonaId" does not exist in "$homeDir".',
+          data: const <String, dynamic>{
+            'code': 'ENOENT',
+            'reason': 'PERSONA_NOT_FOUND',
+          },
+        );
+      }
+
+      String? activeSessionId;
+      for (final active in host.actorManager.activeSessions) {
+        final activeHome = active.bootstrap.executionRoots.agentHomeDir;
+        if (activeHome != null &&
+            acpPathsEqual(activeHome, homeDir) &&
+            !active.isCardBoundSession &&
+            active.sessionKey.personaId.toLowerCase() ==
+                canonicalPersona.toLowerCase()) {
+          activeSessionId = active.sessionId;
+          break;
+        }
+      }
+
+      final job = await host.jobScheduler.triggerReflectForPersona(
+        agentHomeDir: homeDir,
+        personaId: canonicalPersona,
+        originSessionId: activeSessionId,
+        wait: wait,
+      );
+      final wsRoot = JjWorkspaceOps.retroWorkspaceRoot(homeDir, job.jobId);
+      return _buildReflectResponse(job, wsRoot);
+    }
+
+    final session = await host.requireOrReloadSession(params);
     final roots = session.bootstrap.executionRoots;
     if (!roots.isBotMode || roots.agentHomeDir == null) {
       throw const JsonRpcException(
@@ -166,8 +213,16 @@ class ContextGrowthRpcHandlers {
       roots.agentHomeDir!,
       job.jobId,
     );
+    return _buildReflectResponse(job, wsRoot);
+  }
+
+  Map<String, dynamic> _buildReflectResponse(
+    BackgroundJobRecord job,
+    String wsRoot,
+  ) {
     return <String, dynamic>{
       'jobId': job.jobId,
+      'personaId': job.personaId,
       'status': job.status.wireValue,
       'action': job.result.action,
       'mutatedSkills': job.result.mutatedSkills,
@@ -179,6 +234,28 @@ class ContextGrowthRpcHandlers {
       'errorMessage': job.result.errorMessage,
       'workspaceCleanedUp': !Directory(wsRoot).existsSync(),
     };
+  }
+
+  /// Returns a non-destructive, lock-free real-time growth progress snapshot ([D-1410], [D-1415]).
+  Future<Map<String, dynamic>> onGrowthStatus(
+    Map<String, dynamic> params,
+  ) async {
+    final homeDir = await host.resolveRequiredAgentHomeDir(
+      params,
+      missingReason: 'GROWTH_STATUS_REQUIRES_BOT_HOME',
+    );
+    final reader = AcpRpcParams(params);
+    final recentJobLimit = reader.optionalInt(
+          'recentJobLimit',
+          min: 1,
+          max: 200,
+        ) ??
+        reader.optionalInt('limit', min: 1, max: 200) ??
+        30;
+    return host.jobScheduler.inspectGrowthStatus(
+      homeDir,
+      recentJobLimit: recentJobLimit,
+    );
   }
 
   /// Returns accessible skills, maturity/telemetry stats, hidden & skipped diagnostics ([D-806], [D-811]).
@@ -230,7 +307,7 @@ class ContextGrowthRpcHandlers {
       trim: true,
       rejectEmpty: true,
     );
-    agentHomeDir ??= host.config.defaultAgentHomeDir;
+    agentHomeDir ??= host.activeAgentHomeDir;
 
     if (agentHomeDir == null || agentHomeDir.trim().isEmpty) {
       throw const JsonRpcException(
@@ -402,5 +479,271 @@ class ContextGrowthRpcHandlers {
       );
     }
     return res.value!;
+  }
+
+  static const Set<String> _manifestParamKeys = <String>{
+    'displayName',
+    'icon',
+    'preferredModel',
+    'fallbackModel',
+    'preferredReasoningEffort',
+    'temperature',
+    'allowedTools',
+    'writableSubpaths',
+  };
+
+  /// Creates a new sub-profile under `<agentHomeDir>/profiles/<personaId>/` ([D-1405], [D-1414]).
+  Future<Map<String, dynamic>> onPersonaCreate(
+    Map<String, dynamic> params,
+  ) async {
+    final homeDir = await host.resolveRequiredAgentHomeDir(
+      params,
+      missingReason: 'PERSONA_MANAGE_REQUIRES_BOT_HOME',
+    );
+    final reader = AcpRpcParams(params);
+    final personaId = reader.requireString('personaId');
+    final cwd =
+        reader.optionalNonEmptyString('cwd') ?? host.activeWorkspaceCwd ?? homeDir;
+
+    final displayName = reader.optionalString('displayName', trim: true);
+    final icon = reader.optionalString('icon', trim: true);
+    final preferredModel = reader.optionalNonEmptyString('preferredModel');
+    final fallbackModel = reader.optionalNonEmptyString('fallbackModel');
+    final rawEffort = reader.optionalString('preferredReasoningEffort', trim: true);
+    final temperature = reader.optionalDouble('temperature');
+    final allowedTools = reader.optionalStringList(
+      'allowedTools',
+      trimItems: true,
+      allowEmptyItems: false,
+    );
+    final writableSubpaths = reader.optionalStringList(
+      'writableSubpaths',
+      trimItems: true,
+      allowEmptyItems: false,
+    );
+    final soulMd = reader.optionalString('soulMd');
+    final agentsMd = reader.optionalString('agentsMd');
+    final memoryMd = reader.optionalString('memoryMd');
+    final workspaceMd = reader.optionalString('workspaceMd');
+
+    final manifest = PersonaManifest(
+      personaId: personaId,
+      displayName: displayName,
+      icon: icon,
+      preferredModel: preferredModel,
+      fallbackModel: fallbackModel,
+      temperature: temperature,
+      allowedTools: allowedTools,
+      writableSubpaths: writableSubpaths,
+    );
+
+    final policy = host.resolvePolicyForBoardScope(
+      agentHomeDir: homeDir,
+      cwd: cwd,
+    );
+
+    final res = await host.personaManagementService.createPersona(
+      agentHomeDir: homeDir,
+      personaId: personaId,
+      manifest: manifest,
+      rawPreferredReasoningEffort: rawEffort,
+      soulMd: soulMd,
+      agentsMd: agentsMd,
+      memoryMd: memoryMd,
+      workspaceMd: workspaceMd,
+      modelPolicy: policy,
+    );
+    if (!res.ok) {
+      throwSyscallRpcError(res.error!, mapEnoentToInvalidParams: true);
+    }
+
+    final mutation = res.value!;
+    final inspectRes = await host.personaInspectionService.inspectPersona(
+      agentHomeDir: homeDir,
+      personaId: mutation.personaId,
+      cwd: cwd,
+      startupModel: host.config.startupModel,
+      startupFallbackModel: host.config.startupFallbackModel,
+      startupReasoningEffort: host.config.startupReasoningEffort,
+      skillsDirs: host.config.skillsDirs,
+      skillsDirEnv: host.config.skillsDirEnv,
+      openAiCompatBaseUrl: host.config.openAiCompatBaseUrl,
+    );
+
+    return <String, dynamic>{
+      'created': true,
+      'reloadedSessionCount': mutation.reloadedSessionCount,
+      'persona': inspectRes.ok ? inspectRes.value! : <String, dynamic>{
+        'personaId': mutation.personaId,
+      },
+    };
+  }
+
+  /// Updates an existing persona (`default` or `profiles/<personaId>/`) and triggers
+  /// automatic `context_reload` ([D-1405], [D-1414]).
+  Future<Map<String, dynamic>> onPersonaUpdate(
+    Map<String, dynamic> params,
+  ) async {
+    final homeDir = await host.resolveRequiredAgentHomeDir(
+      params,
+      missingReason: 'PERSONA_MANAGE_REQUIRES_BOT_HOME',
+    );
+    final reader = AcpRpcParams(params);
+    final personaId = reader.requireString('personaId');
+    final cwd =
+        reader.optionalNonEmptyString('cwd') ?? host.activeWorkspaceCwd ?? homeDir;
+
+    final hasManifestField = _manifestParamKeys.any(params.containsKey);
+    PersonaManifest? mergedManifest;
+    String? rawEffort;
+
+    if (hasManifestField) {
+      // Load existing manifest so unspecified fields remain intact on partial update.
+      PersonaManifest? existingManifest;
+      final canonical =
+          resolveExistingPersonaIdInBotHome(homeDir, personaId);
+      if (canonical != null) {
+        final rootsRes = ExecutionRootsResolver.resolve(
+          cwd: cwd,
+          agentHomeDir: homeDir,
+          personaId: canonical,
+        );
+        if (rootsRes.ok) {
+          final loaded = const PersonaContextLoader().load(rootsRes.value!);
+          if (loaded.ok) {
+            existingManifest = loaded.value!.manifest;
+          }
+        }
+      }
+
+      final displayName = params.containsKey('displayName')
+          ? reader.optionalString('displayName', trim: true)
+          : existingManifest?.displayName;
+      final icon = params.containsKey('icon')
+          ? reader.optionalString('icon', trim: true)
+          : existingManifest?.icon;
+      final preferredModel = params.containsKey('preferredModel')
+          ? reader.optionalNonEmptyString('preferredModel')
+          : existingManifest?.preferredModel;
+      final fallbackModel = params.containsKey('fallbackModel')
+          ? reader.optionalNonEmptyString('fallbackModel')
+          : existingManifest?.fallbackModel;
+      final temperature = params.containsKey('temperature')
+          ? reader.optionalDouble('temperature')
+          : existingManifest?.temperature;
+      final allowedTools = params.containsKey('allowedTools')
+          ? reader.optionalStringList(
+              'allowedTools',
+              trimItems: true,
+              allowEmptyItems: false,
+            )
+          : existingManifest?.allowedTools;
+      final writableSubpaths = params.containsKey('writableSubpaths')
+          ? reader.optionalStringList(
+              'writableSubpaths',
+              trimItems: true,
+              allowEmptyItems: false,
+            )
+          : existingManifest?.writableSubpaths;
+
+      ReasoningEffort? existingEffort =
+          existingManifest?.preferredReasoningEffort;
+      if (params.containsKey('preferredReasoningEffort')) {
+        rawEffort = reader.optionalString(
+          'preferredReasoningEffort',
+          trim: true,
+        );
+        if (rawEffort == null || rawEffort.isEmpty) {
+          existingEffort = null;
+          rawEffort = null;
+        }
+      }
+
+      mergedManifest = PersonaManifest(
+        personaId: canonical ?? personaId,
+        displayName: displayName,
+        icon: icon,
+        preferredModel: preferredModel,
+        fallbackModel: fallbackModel,
+        preferredReasoningEffort: existingEffort,
+        temperature: temperature,
+        allowedTools: allowedTools,
+        writableSubpaths: writableSubpaths,
+      );
+    }
+
+    final soulMd = reader.optionalString('soulMd');
+    final agentsMd = reader.optionalString('agentsMd');
+    final memoryMd = reader.optionalString('memoryMd');
+    final workspaceMd = reader.optionalString('workspaceMd');
+
+    final policy = host.resolvePolicyForBoardScope(
+      agentHomeDir: homeDir,
+      cwd: cwd,
+    );
+
+    final res = await host.personaManagementService.updatePersona(
+      agentHomeDir: homeDir,
+      personaId: personaId,
+      manifest: mergedManifest,
+      rawPreferredReasoningEffort: rawEffort,
+      soulMd: soulMd,
+      agentsMd: agentsMd,
+      memoryMd: memoryMd,
+      workspaceMd: workspaceMd,
+      modelPolicy: policy,
+    );
+    if (!res.ok) {
+      throwSyscallRpcError(res.error!, mapEnoentToInvalidParams: true);
+    }
+
+    final mutation = res.value!;
+    final inspectRes = await host.personaInspectionService.inspectPersona(
+      agentHomeDir: homeDir,
+      personaId: mutation.personaId,
+      cwd: cwd,
+      startupModel: host.config.startupModel,
+      startupFallbackModel: host.config.startupFallbackModel,
+      startupReasoningEffort: host.config.startupReasoningEffort,
+      skillsDirs: host.config.skillsDirs,
+      skillsDirEnv: host.config.skillsDirEnv,
+      openAiCompatBaseUrl: host.config.openAiCompatBaseUrl,
+    );
+
+    return <String, dynamic>{
+      'updated': true,
+      'reloadedSessionCount': mutation.reloadedSessionCount,
+      'persona': inspectRes.ok ? inspectRes.value! : <String, dynamic>{
+        'personaId': mutation.personaId,
+      },
+    };
+  }
+
+  /// Archives `<agentHomeDir>/profiles/<personaId>` into `.agent_os/archived_profiles/` ([D-1405], [D-1414]).
+  Future<Map<String, dynamic>> onPersonaDelete(
+    Map<String, dynamic> params,
+  ) async {
+    final homeDir = await host.resolveRequiredAgentHomeDir(
+      params,
+      missingReason: 'PERSONA_MANAGE_REQUIRES_BOT_HOME',
+    );
+    final reader = AcpRpcParams(params);
+    final personaId = reader.requireString('personaId');
+
+    final res = await host.personaManagementService.deletePersona(
+      agentHomeDir: homeDir,
+      personaId: personaId,
+    );
+    if (!res.ok) {
+      throwSyscallRpcError(res.error!, mapEnoentToInvalidParams: true);
+    }
+
+    final mutation = res.value!;
+    return <String, dynamic>{
+      'deleted': true,
+      'personaId': mutation.personaId,
+      'reloadedSessionCount': mutation.reloadedSessionCount,
+      if (mutation.archivedPath != null) 'archivedPath': mutation.archivedPath,
+    };
   }
 }

@@ -104,6 +104,31 @@ enum BoardActorType {
   }
 }
 
+/// 6-column horizontal Kanban board lane classification ([D-1401], U-03).
+enum BoardColumnKind {
+  backlog('backlog'),
+  ready('ready'),
+  inProgress('in_progress'),
+  blocked('blocked'),
+  review('review'),
+  done('done');
+
+  const BoardColumnKind(this.wireValue);
+
+  /// Canonical wire value for UI/API serialization.
+  final String wireValue;
+
+  static BoardColumnKind? tryParse(String raw) {
+    final normalized = raw.trim().toLowerCase();
+    for (final value in BoardColumnKind.values) {
+      if (value.wireValue == normalized) {
+        return value;
+      }
+    }
+    return null;
+  }
+}
+
 /// Card-scoped execution budget limits and cumulative consumption ([D-902], [D-908]).
 @immutable
 class CardBudget {
@@ -596,6 +621,10 @@ class BoardCard {
     this.description = '',
     this.acceptanceCriteria = '',
     List<BoardDiscussionEntry> discussionLog = const <BoardDiscussionEntry>[],
+    this.sortOrder = 0,
+    this.originChatContextId,
+    this.originPersonaId,
+    this.decomposedFromCardId,
     required this.createdAtUtc,
     String? updatedAtUtc,
   })  : workspaceName = (workspaceName == null || workspaceName.isEmpty)
@@ -648,8 +677,60 @@ class BoardCard {
   final String acceptanceCriteria;
   final List<BoardDiscussionEntry> discussionLog;
 
+  /// Column-internal priority order (smaller value = higher priority / top of column) ([D-1401]).
+  final int sortOrder;
+
+  /// Originating chat stream context ID when created/started from chat (e.g. `chat:direct:architect`, `chat:group`) ([D-1401]).
+  final String? originChatContextId;
+
+  /// Originating persona ID when created/started from chat (`group` or persona ID) ([D-1401]).
+  final String? originPersonaId;
+
+  /// Source card ID when decomposed via task decomposition preview (U-02) ([D-1401]).
+  final String? decomposedFromCardId;
+
   final String createdAtUtc;
   final String updatedAtUtc;
+
+  /// Deterministic 6-column classification for horizontal Kanban board (U-03, [D-1401]).
+  BoardColumnKind resolveColumn() {
+    if (state == BoardCardState.done) {
+      return BoardColumnKind.done;
+    }
+    if (state == BoardCardState.needsInput ||
+        state == BoardCardState.blocked ||
+        state == BoardCardState.conflict ||
+        state == BoardCardState.failed ||
+        hasConflicts) {
+      return BoardColumnKind.blocked;
+    }
+    if (state == BoardCardState.review) {
+      return BoardColumnKind.review;
+    }
+    if (state == BoardCardState.inProgress) {
+      return BoardColumnKind.inProgress;
+    }
+    if (state == BoardCardState.ready) {
+      return BoardColumnKind.ready;
+    }
+    return BoardColumnKind.backlog;
+  }
+
+  /// Pure deterministic priority comparator:
+  /// 1. `sortOrder` ascending
+  /// 2. `createdAtUtc` ascending
+  /// 3. `cardId` ascending ([D-1401]).
+  static int comparePriority(BoardCard a, BoardCard b) {
+    final orderCmp = a.sortOrder.compareTo(b.sortOrder);
+    if (orderCmp != 0) {
+      return orderCmp;
+    }
+    final createdCmp = a.createdAtUtc.compareTo(b.createdAtUtc);
+    if (createdCmp != 0) {
+      return createdCmp;
+    }
+    return a.cardId.compareTo(b.cardId);
+  }
 
   /// Validates [cardId] against `StackedTaskRegistry.validTaskIdPattern`.
   static SyscallError? validateCardId(String cardId) {
@@ -792,6 +873,8 @@ class BoardCard {
   BoardCard copyWith({
     String? title,
     BoardCardState? state,
+    Object? parentTaskId = _boardCardUnset,
+    bool clearParentTaskId = false,
     String? targetWorkspaceDir,
     String? workspaceName,
     String? workspaceRoot,
@@ -823,8 +906,20 @@ class BoardCard {
     String? description,
     String? acceptanceCriteria,
     List<BoardDiscussionEntry>? discussionLog,
+    int? sortOrder,
+    Object? originChatContextId = _boardCardUnset,
+    bool clearOriginChatContextId = false,
+    Object? originPersonaId = _boardCardUnset,
+    bool clearOriginPersonaId = false,
+    Object? decomposedFromCardId = _boardCardUnset,
+    bool clearDecomposedFromCardId = false,
     String? updatedAtUtc,
   }) {
+    final String? resolvedParentTaskId = clearParentTaskId
+        ? null
+        : (identical(parentTaskId, _boardCardUnset)
+            ? this.parentTaskId
+            : parentTaskId as String?);
     final String? resolvedLastSyncedOpId = clearLastSyncedOpId
         ? null
         : (identical(lastSyncedOpId, _boardCardUnset)
@@ -861,12 +956,27 @@ class BoardCard {
         : (identical(diagnosticReason, _boardCardUnset)
             ? this.diagnosticReason
             : diagnosticReason as String?);
+    final String? resolvedOriginChatContextId = clearOriginChatContextId
+        ? null
+        : (identical(originChatContextId, _boardCardUnset)
+            ? this.originChatContextId
+            : originChatContextId as String?);
+    final String? resolvedOriginPersonaId = clearOriginPersonaId
+        ? null
+        : (identical(originPersonaId, _boardCardUnset)
+            ? this.originPersonaId
+            : originPersonaId as String?);
+    final String? resolvedDecomposedFromCardId = clearDecomposedFromCardId
+        ? null
+        : (identical(decomposedFromCardId, _boardCardUnset)
+            ? this.decomposedFromCardId
+            : decomposedFromCardId as String?);
 
     return BoardCard(
       cardId: cardId,
       title: title ?? this.title,
       state: state ?? this.state,
-      parentTaskId: parentTaskId,
+      parentTaskId: resolvedParentTaskId,
       targetWorkspaceDir: targetWorkspaceDir ?? this.targetWorkspaceDir,
       workspaceName: workspaceName ?? this.workspaceName,
       workspaceRoot: workspaceRoot ?? this.workspaceRoot,
@@ -892,19 +1002,28 @@ class BoardCard {
       description: description ?? this.description,
       acceptanceCriteria: acceptanceCriteria ?? this.acceptanceCriteria,
       discussionLog: discussionLog ?? this.discussionLog,
+      sortOrder: sortOrder ?? this.sortOrder,
+      originChatContextId: resolvedOriginChatContextId,
+      originPersonaId: resolvedOriginPersonaId,
+      decomposedFromCardId: resolvedDecomposedFromCardId,
       createdAtUtc: createdAtUtc,
       updatedAtUtc: updatedAtUtc ?? this.updatedAtUtc,
     );
   }
 
-  /// Serializes this card with backward-compatible `taskId` and `legacyState` keys ([D-902] §1.2).
+  /// Serializes this card with backward-compatible `taskId` and `legacyState` keys ([D-902] §1.2, [D-1401]).
   Map<String, dynamic> toJson() {
     return <String, dynamic>{
       'cardId': cardId,
       'taskId': cardId,
       'title': title,
       'state': state.wireValue,
+      'column': resolveColumn().wireValue,
       'legacyState': state.toStackedTaskState().wireValue,
+      'sortOrder': sortOrder,
+      'originChatContextId': originChatContextId,
+      'originPersonaId': originPersonaId,
+      'decomposedFromCardId': decomposedFromCardId,
       'parentTaskId': parentTaskId,
       'targetWorkspaceDir': targetWorkspaceDir,
       'workspaceName': workspaceName,
@@ -1147,6 +1266,10 @@ class BoardCard {
       description: readString('description'),
       acceptanceCriteria: readString('acceptanceCriteria'),
       discussionLog: parsedLog,
+      sortOrder: readInt('sortOrder', 0),
+      originChatContextId: readNullableString('originChatContextId'),
+      originPersonaId: readNullableString('originPersonaId'),
+      decomposedFromCardId: readNullableString('decomposedFromCardId'),
       createdAtUtc: createdAtUtc,
       updatedAtUtc: updatedAtUtc,
     );

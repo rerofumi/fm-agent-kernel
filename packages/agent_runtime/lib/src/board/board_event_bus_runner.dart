@@ -71,6 +71,13 @@ class BoardEventBusRunner {
   int get activeCardRunCount => _activeCardRunCount;
   int get queuedCardEventCount => _queuedCardEvents.length;
 
+  /// Returns `true` when [cardId] currently has an active implementation, review,
+  /// or resume execution running on this event bus ([D-1402]).
+  bool isCardActive(String cardId) => _activeCardIds.contains(cardId);
+
+  /// Returns `true` when at least one card execution is currently active ([D-1402], [D-1409]).
+  bool get hasActiveRuns => _activeCardRunCount > 0;
+
   bool get isIdle =>
       _activeCardRunCount == 0 &&
       _queuedCardEvents.isEmpty &&

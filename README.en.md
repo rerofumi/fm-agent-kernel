@@ -147,7 +147,7 @@ Running `mise run build` produces **3 executables** in `build/`:
 | :--- | :--- |
 | **`build/agent_os_daemon.exe`** | The FM Agent OS kernel daemon (ACP v1 `stdio` server). Automatically launched by the CLI and Web Workbench, or usable directly from external ACP v1 clients such as Zed. |
 | **`build/acp_cli_client.exe`** | Interactive terminal REPL, deterministic batch runner, and offline `context inspect` diagnostic CLI client. |
-| **`build/acp_kanban_app.exe`** | Loopback-only (`127.0.0.1`) **3-pane local Web Workbench** providing Bot Chat & Team Room, Persistent Kanban Task Board, and Persona & Growth Timeline in your browser. |
+| **`build/acp_kanban_app.exe`** | Loopback-only (`127.0.0.1`) **3-pane local Web Workbench** providing Single/Group Bot Chat, 6-column Kanban (with dedicated `Blocked`), Shared Text Boards, Profile CRUD, Growth Monitor, Logs/Processes, and dynamic project/Bot-Home switching in your browser. |
 
 ---
 
@@ -173,11 +173,11 @@ build\acp_cli_client.exe context inspect --bot-home <bot_home_jj_repo> --cwd <ta
 *(Currently written in Japanese)*
 
 - [Features (`docs/feature.md`)](./docs/feature.md) — Protection rings, `jj` parallel workspaces, multi-persona modes, autonomous growth, and Kanban features
-- [Architecture (`docs/architect.md`)](./docs/architect.md) — 7-package dependency graph, all 45 syscalls, context/cache/reasoning design, and system boundaries
+- [Architecture (`docs/architect.md`)](./docs/architect.md) — 7-package dependency graph, all 51 syscalls, context/cache/reasoning design, and system boundaries
 - [Reference & Configuration (`docs/reference.md`)](./docs/reference.md) — Tool comparison, `.env` / `models.json` / `exec_policy.json` / skill setup, and audit logs
 - [`agent_os_daemon` Details (`docs/ref_kernel.md`)](./docs/ref_kernel.md) — Daemon CLI flags, ACP v1 & `_fm_agent_os/*` RPC methods, and event notifications
 - [`acp_cli_client` Details (`docs/ref_cli.md`)](./docs/ref_cli.md) — CLI flags, REPL slash commands, approval policies, and `context inspect`
-- [`acp_kanban_app` Details (`docs/ref_app.md`)](./docs/ref_app.md) — Web Workbench launch options, 3-pane UI features, local HTTP/WS API, and asset embedding
+- [`acp_kanban_app` Details (`docs/ref_app.md`)](./docs/ref_app.md) — Web Workbench launch options, 3-pane UI & 5-tab workspace, dynamic workspace switching, local HTTP/WS API, and asset embedding
 - [Sample Profiles (`misc/profile/README.md`)](./misc/profile/README.md) — Sample Bot persona profiles for Nel & Sol
 
 ---

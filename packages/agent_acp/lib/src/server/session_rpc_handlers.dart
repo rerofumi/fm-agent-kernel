@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math';
 
 import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kernel/agent_kernel.dart';
@@ -98,11 +99,7 @@ class SessionRpcHandlers {
 
     final effectiveMaxContextTokens =
         sessionMaxContextTokens ?? host.config.maxContextTokens;
-    final effectiveAgentHomeDir = metaAgentHomeDir ??
-        (host.config.defaultAgentHomeDir != null &&
-                host.config.defaultAgentHomeDir!.trim().isNotEmpty
-            ? host.config.defaultAgentHomeDir!.trim()
-            : null);
+    final effectiveAgentHomeDir = metaAgentHomeDir ?? host.activeAgentHomeDir;
 
     final trimmedCwd = rawCwd?.trim() ?? '';
     if (trimmedCwd.isEmpty && effectiveAgentHomeDir == null) {
@@ -128,6 +125,10 @@ class SessionRpcHandlers {
     if (roots.agentHomeDir != null) {
       host.knownAgentHomeDirs.add(roots.agentHomeDir!);
     }
+    host.recordActiveWorkspaceFromSession(
+      cwd: normalizedCwd,
+      agentHomeDir: roots.agentHomeDir,
+    );
 
     final ModelPolicy effectivePolicy;
     if (host.config.modelPolicy != null) {
@@ -473,43 +474,49 @@ class SessionRpcHandlers {
       );
     }
 
-    // Apply `@<personaId>` mention / explicit targetPersonaId routing for Bot Mode chat prompts ([D-910] §2.2).
+    // Apply `@<personaId>` mention / explicit targetPersonaId routing for Bot Mode chat prompts ([D-910] §2.2, [D-1415]).
+    // Direct fixed-profile chats (`chat:direct:*`) and explicit `targetPersonaId` calls MUST NOT be
+    // hijacked by a leading `@other` mention in the message body ([D-1415], REQ-03).
     var effectiveSession = session;
     var effectiveUserInput = userInput;
+    final requestedContextId =
+        metaContextId ?? session.managed.sessionKey.contextId;
+    final isDirectFixedChat = requestedContextId.startsWith('chat:direct:') ||
+        explicitTargetPersonaId != null;
+
     if (taskId == null &&
         !session.managed.isCardBoundSession &&
         session.bootstrap.executionRoots.isBotMode &&
         session.bootstrap.executionRoots.agentHomeDir != null &&
         (explicitTargetPersonaId != null ||
             session.bootstrap.runPhase != SessionRunPhase.bootstrap)) {
-      final routeRes = resolveChatTargetPersona(
-        userInput: userInput,
-        agentHomeDir: session.bootstrap.executionRoots.agentHomeDir,
-        targetPersonaId: explicitTargetPersonaId,
-        contextId: metaContextId ?? session.managed.sessionKey.contextId,
-      );
-      if (!routeRes.ok) {
-        throwSyscallRpcError(
-          routeRes.error!,
-          redactor: session.bootstrap.redactor,
-          mapEnoentToInvalidParams: true,
+      if (explicitTargetPersonaId != null) {
+        final canonicalTarget = resolveExistingPersonaIdInBotHome(
+          session.bootstrap.executionRoots.agentHomeDir!,
+          explicitTargetPersonaId,
         );
-      }
-      final route = routeRes.value!;
-      final hasExplicitRouting =
-          route.routedByMention || explicitTargetPersonaId != null;
-      if (hasExplicitRouting &&
-          (route.routedByMention ||
-              route.personaId.toLowerCase() !=
-                  session.managed.sessionKey.personaId.toLowerCase())) {
-        if (route.personaId.toLowerCase() !=
+        if (canonicalTarget == null) {
+          throwSyscallRpcError(
+            SyscallError(
+              code: SyscallErrorCode.enoent,
+              reason: 'PERSONA_NOT_FOUND',
+              message:
+                  'Target persona "$explicitTargetPersonaId" does not exist in Bot Home.',
+              recoverable: true,
+            ),
+            redactor: session.bootstrap.redactor,
+            mapEnoentToInvalidParams: true,
+          );
+        }
+        final targetContext = metaContextId ?? 'chat:direct:$canonicalTarget';
+        if (canonicalTarget.toLowerCase() !=
                 session.managed.sessionKey.personaId.toLowerCase() ||
-            route.contextId != session.managed.sessionKey.contextId) {
+            targetContext != session.managed.sessionKey.contextId) {
           final openRes = await host.actorManager.openOrRestoreSession(
             cwd: session.bootstrap.executionRoots.targetWorkspaceDir,
             agentHomeDir: session.bootstrap.executionRoots.agentHomeDir,
-            personaId: route.personaId,
-            contextId: route.contextId,
+            personaId: canonicalTarget,
+            contextId: targetContext,
             resume: true,
           );
           if (!openRes.ok) {
@@ -535,23 +542,136 @@ class SessionRpcHandlers {
             );
           }
         }
-        effectiveUserInput = route.effectiveUserInput;
-        explicitPriority ??= route.priority;
-        host.emitTeamEventNotification(
-          TeamEvent(
-            kind: TeamEventKind.mentionRouted,
-            personaId: session.managed.sessionKey.personaId,
-            targetPersonaId: route.personaId,
-            contextId: route.contextId,
-            runPhase: effectiveSession.bootstrap.runPhase.wireValue,
-            summary:
-                'Routed chat message to @${route.personaId} (${route.contextId}).',
-            timestampUtc: (host.config.clock ?? DateTime.now)()
-                .toUtc()
-                .toIso8601String(),
-          ),
+        // Preserve full userInput verbatim without stripping leading @mentions.
+        effectiveUserInput = userInput;
+        explicitPriority ??= ExecutionPriority.high;
+        if (canonicalTarget.toLowerCase() !=
+            session.managed.sessionKey.personaId.toLowerCase()) {
+          host.emitTeamEventNotification(
+            TeamEvent(
+              kind: TeamEventKind.mentionRouted,
+              personaId: session.managed.sessionKey.personaId,
+              targetPersonaId: canonicalTarget,
+              contextId: targetContext,
+              runPhase: effectiveSession.bootstrap.runPhase.wireValue,
+              summary:
+                  'Routed chat message to @$canonicalTarget ($targetContext).',
+              timestampUtc: (host.config.clock ?? DateTime.now)()
+                  .toUtc()
+                  .toIso8601String(),
+            ),
+          );
+        }
+      } else if (!isDirectFixedChat) {
+        // Legacy `chat:main` / `session:*` compatibility fallback: allow leading `@<personaId>` mention routing.
+        final routeRes = resolveChatTargetPersona(
+          userInput: userInput,
+          agentHomeDir: session.bootstrap.executionRoots.agentHomeDir,
+          targetPersonaId: null,
+          contextId: requestedContextId,
         );
+        if (!routeRes.ok) {
+          throwSyscallRpcError(
+            routeRes.error!,
+            redactor: session.bootstrap.redactor,
+            mapEnoentToInvalidParams: true,
+          );
+        }
+        final route = routeRes.value!;
+        if (route.routedByMention) {
+          if (route.personaId.toLowerCase() !=
+                  session.managed.sessionKey.personaId.toLowerCase() ||
+              route.contextId != session.managed.sessionKey.contextId) {
+            final openRes = await host.actorManager.openOrRestoreSession(
+              cwd: session.bootstrap.executionRoots.targetWorkspaceDir,
+              agentHomeDir: session.bootstrap.executionRoots.agentHomeDir,
+              personaId: route.personaId,
+              contextId: route.contextId,
+              resume: true,
+            );
+            if (!openRes.ok) {
+              throwSyscallRpcError(
+                openRes.error!,
+                redactor: session.bootstrap.redactor,
+                mapEnoentToInvalidParams: true,
+              );
+            }
+            effectiveSession = host.ensureAcpSession(
+              openRes.value!.session,
+              binding: AcpEventBinding(),
+              modelPolicy: openRes.value!.session.bootstrap.modelPolicy,
+            );
+            if (effectiveSession.isPromptActive) {
+              throw JsonRpcException(
+                JsonRpcErrorCodes.serverError,
+                'A prompt turn is already active for session "${effectiveSession.sessionId}".',
+                data: const <String, dynamic>{
+                  'code': 'ECONFLICT',
+                  'reason': 'PROMPT_ALREADY_ACTIVE',
+                },
+              );
+            }
+          }
+          effectiveUserInput = route.effectiveUserInput;
+          explicitPriority ??= route.priority;
+          host.emitTeamEventNotification(
+            TeamEvent(
+              kind: TeamEventKind.mentionRouted,
+              personaId: session.managed.sessionKey.personaId,
+              targetPersonaId: route.personaId,
+              contextId: route.contextId,
+              runPhase: effectiveSession.bootstrap.runPhase.wireValue,
+              summary:
+                  'Routed chat message to @${route.personaId} (${route.contextId}).',
+              timestampUtc: (host.config.clock ?? DateTime.now)()
+                  .toUtc()
+                  .toIso8601String(),
+            ),
+          );
+        }
       }
+    }
+
+    // Automatic persistent chat timeline recording across Mode A (`chat:direct:mode_a`)
+    // and Mode B/C (`chat:direct:<personaId>`) ([D-1406], [D-1415]).
+    final effectiveRoots = effectiveSession.bootstrap.executionRoots;
+    final effectivePersonaId = effectiveRoots.isBotMode
+        ? effectiveSession.managed.sessionKey.personaId
+        : 'mode_a';
+    final effectiveContextId =
+        metaContextId ?? effectiveSession.managed.sessionKey.contextId;
+    final timelineStreamId = ChatTimelineStore.resolveStreamContextId(
+      isBotMode: effectiveRoots.isBotMode,
+      personaId: effectivePersonaId,
+      contextId: effectiveContextId,
+      hasTaskId: taskId != null,
+    );
+    final ChatTimelineStore? timelineStore;
+    if (timelineStreamId != null &&
+        timelineStreamId != GroupChatOrchestrator.groupStreamContextId) {
+      final stateRootDir = effectiveRoots.isBotMode
+          ? effectiveRoots.agentHomeDir!
+          : effectiveRoots.targetWorkspaceDir;
+      timelineStore = ChatTimelineStore(
+        stateRootDir: stateRootDir,
+        redactor: effectiveSession.bootstrap.redactor,
+      );
+      await timelineStore.append(
+        ChatTimelineEntry(
+          entryId: _nextChatEntryId('chat_user'),
+          streamContextId: timelineStreamId,
+          kind: ChatTimelineEntryKind.userMessage,
+          timestampUtc: (host.config.clock ?? DateTime.now)()
+              .toUtc()
+              .toIso8601String(),
+          personaId: 'human',
+          displayName: 'User',
+          text: userInput,
+          cwd: effectiveRoots.targetWorkspaceDir,
+        ),
+      );
+    } else {
+      timelineStore = null;
     }
 
     final runRes = await host.taskBoundTurnRunner.runTurn(
@@ -588,6 +708,26 @@ class SessionRpcHandlers {
 
     final outcome = runRes.value!;
     final result = outcome.execution.turnResult;
+
+    if (timelineStore != null &&
+        timelineStreamId != null &&
+        result.finalText.trim().isNotEmpty) {
+      await timelineStore.append(
+        ChatTimelineEntry(
+          entryId: _nextChatEntryId('chat_bot'),
+          streamContextId: timelineStreamId,
+          kind: ChatTimelineEntryKind.botMessage,
+          timestampUtc: (host.config.clock ?? DateTime.now)()
+              .toUtc()
+              .toIso8601String(),
+          personaId: effectivePersonaId,
+          displayName: effectiveSession.bootstrap.personaManifest?.displayName ??
+              effectivePersonaId,
+          text: result.finalText.trim(),
+          cwd: effectiveRoots.targetWorkspaceDir,
+        ),
+      );
+    }
 
     // Notify clients immediately when a Bootstrap session completes genesis commit (`bootstrap -> task`).
     if (outcome.phaseBefore == SessionRunPhase.bootstrap &&
@@ -662,7 +802,7 @@ class SessionRpcHandlers {
     final effectiveAgentHomeDir =
         (rawAgentHomeDir != null && rawAgentHomeDir.isNotEmpty)
             ? rawAgentHomeDir
-            : host.config.defaultAgentHomeDir;
+            : host.activeAgentHomeDir;
     if (effectiveAgentHomeDir != null && effectiveAgentHomeDir.isNotEmpty) {
       host.knownAgentHomeDirs
           .add(p.normalize(p.absolute(effectiveAgentHomeDir)));
@@ -1082,5 +1222,18 @@ class SessionRpcHandlers {
       }
     }
     return parts.join('\n').trim();
+  }
+
+  static int _chatEntrySeq = 0;
+
+  String _nextChatEntryId(String prefix) {
+    _chatEntrySeq += 1;
+    final ms =
+        (host.config.clock ?? DateTime.now)().toUtc().millisecondsSinceEpoch;
+    final rand = Random.secure()
+        .nextInt(0xFFFF)
+        .toRadixString(16)
+        .padLeft(4, '0');
+    return '${prefix}_${ms}_${_chatEntrySeq}_$rand';
   }
 }

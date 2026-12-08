@@ -342,7 +342,10 @@ class AcpEventMapper {
       'sys_mem_pagein' ||
       'sys_mcp_list_tools' ||
       'sys_skill_list' ||
-      'sys_skill_read' =>
+      'sys_skill_read' ||
+      'sys_board_list' ||
+      'sys_shared_board_list' ||
+      'sys_shared_board_read' =>
         'read',
       'sys_glob' || 'sys_grep' || 'sys_web_search' => 'search',
       'sys_web_fetch' => 'fetch',
@@ -363,7 +366,10 @@ class AcpEventMapper {
       'sys_memory_consolidate' ||
       'sys_persona_bootstrap_commit' ||
       'sys_dispatch_card' ||
-      'sys_board_transition' =>
+      'sys_board_transition' ||
+      'sys_board_update' ||
+      'sys_board_reorder' ||
+      'sys_shared_board_write' =>
         'edit',
       'sys_request_input' ||
       'sys_report_blocked' ||
@@ -483,6 +489,27 @@ class AcpEventMapper {
         return 'Dispatch card: ${args['title'] ?? ''}';
       case 'sys_board_transition':
         return 'Board ${args['cardId'] ?? ''} -> ${args['toState'] ?? ''}';
+      case 'sys_board_list':
+        return 'List board cards';
+      case 'sys_board_update':
+        return 'Update card ${args['cardId'] ?? ''}'.trim();
+      case 'sys_board_reorder':
+        return 'Reorder board cards';
+      case 'sys_shared_board_list':
+        return 'List shared boards';
+      case 'sys_shared_board_read':
+        final boardId = args['boardId'];
+        return boardId is String && boardId.trim().isNotEmpty
+            ? 'Read shared board ${boardId.trim()}'
+            : 'Read active shared board';
+      case 'sys_shared_board_write':
+        final mode = (args['mode'] as String?)?.trim();
+        final boardId = (args['boardId'] as String?)?.trim();
+        final modeLabel = (mode != null && mode.isNotEmpty) ? mode : 'update';
+        if (boardId != null && boardId.isNotEmpty) {
+          return 'Write shared board $boardId ($modeLabel)';
+        }
+        return 'Write shared board ($modeLabel)';
       default:
         return toolName;
     }

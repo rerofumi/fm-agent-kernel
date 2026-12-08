@@ -46,60 +46,114 @@ void main() {
   final kanbanDir = Directory(p.join(pkgRoot, 'lib', 'src'));
   final webDir = Directory(p.join(pkgRoot, 'web'));
 
-  group('UI Asset Purity, Real Asset Bundling & Zero External URL Checks [D-918], [D-919], [D-1325], [TA-P4-06]',
+  group(
+      'UI Asset Purity, 10-File Bundling & Zero External URL Checks [D-1418]..[D-1424], [A-01]',
       () {
-    test('all real web/ assets and single generated kanban_ui_assets.dart contain ZERO https?:// matches',
+    test(
+        'all 10 real web/ assets and single generated kanban_ui_assets.dart contain ZERO https?://, xmlns=, innerHTML, or inline on*= handlers',
         () {
       final urlPattern = RegExp(r'https?://', caseSensitive: false);
       final uiFiles = kanbanDir
           .listSync()
           .whereType<File>()
-          .where((f) => p.basename(f.path).startsWith('kanban_ui_') && f.path.endsWith('.dart'))
+          .where((f) =>
+              p.basename(f.path).startsWith('kanban_ui_') &&
+              f.path.endsWith('.dart'))
           .toList(growable: false);
 
       expect(
         uiFiles.map((f) => p.basename(f.path)).toList(),
         equals(<String>['kanban_ui_assets.dart']),
-        reason: 'Old kanban_ui_script.dart and kanban_ui_styles.dart must be consolidated into kanban_ui_assets.dart.',
+        reason:
+            'Legacy kanban_ui_script.dart and kanban_ui_styles.dart must remain consolidated into kanban_ui_assets.dart.',
       );
-      expect(File(p.join(kanbanDir.path, 'kanban_ui_script.dart')).existsSync(), isFalse);
-      expect(File(p.join(kanbanDir.path, 'kanban_ui_styles.dart')).existsSync(), isFalse);
+      expect(
+        File(p.join(kanbanDir.path, 'kanban_ui_script.dart')).existsSync(),
+        isFalse,
+      );
+      expect(
+        File(p.join(kanbanDir.path, 'kanban_ui_styles.dart')).existsSync(),
+        isFalse,
+      );
 
       expect(webDir.existsSync(), isTrue);
-      final webFiles = webDir.listSync(recursive: true).whereType<File>().toList(growable: false);
-      expect(webFiles.length, equals(7));
+      final webFiles = webDir
+          .listSync(recursive: true)
+          .whereType<File>()
+          .toList(growable: false);
+      expect(
+        webFiles.length,
+        equals(10),
+        reason:
+            'Expected index.html, styles.css, and 8 js/*.js modules (total 10 files) ([D-1424]).',
+      );
 
       for (final file in <File>[...uiFiles, ...webFiles]) {
         final content = file.readAsStringSync();
-        final matches = urlPattern.allMatches(content).map((m) => m.group(0)).toList();
+        final matches =
+            urlPattern.allMatches(content).map((m) => m.group(0)).toList();
         expect(
           matches,
           isEmpty,
-          reason: 'Forbidden external URL pattern found in ${p.relative(file.path, from: pkgRoot)}: $matches',
+          reason:
+              'Forbidden external URL pattern found in ${p.relative(file.path, from: pkgRoot)}: $matches',
         );
       }
 
       expect(
         urlPattern.allMatches(kanbanIndexHtml),
         isEmpty,
-        reason: 'Combined kanbanIndexHtml must contain zero http(s):// references.',
+        reason:
+            'Combined kanbanIndexHtml must contain zero http(s):// references.',
       );
       expect(
         kanbanIndexHtml,
         isNot(contains('xmlns=')),
-        reason: 'Inline SVG must omit xmlns attribute to satisfy E3-4 / TA-P4-06.',
+        reason:
+            'Inline SVG must omit xmlns attribute to satisfy E3-4 / A-01.',
+      );
+      expect(
+        RegExp(r'\.(?:innerHTML|outerHTML)\b|\binsertAdjacentHTML\b|\bDOMParser\b')
+            .allMatches(kanbanUiScript),
+        isEmpty,
+        reason:
+            'Embedded UI JS must use createElement/textContent instead of innerHTML/outerHTML/insertAdjacentHTML/DOMParser.',
+      );
+      expect(
+        RegExp(
+          r'\bon(?:click|error|load|submit|change|input|keydown|keyup|mouseover)\s*=',
+          caseSensitive: false,
+        ).allMatches(kanbanIndexHtml),
+        isEmpty,
+        reason: 'HTML template must not use inline event handlers.',
       );
     });
 
-    test('embed_web_assets.dart has zero external package deps, matches kanban_ui_assets.dart byte-for-byte, and normalizes CRLF to LF [D-1325]',
+    test(
+        'embed_web_assets.dart has zero external package deps, expects 8 JS files, matches kanban_ui_assets.dart byte-for-byte, and normalizes CRLF to LF [D-1424]',
         () {
       final toolFile = File(p.join(pkgRoot, 'tool', 'embed_web_assets.dart'));
       expect(toolFile.existsSync(), isTrue);
       final toolSource = toolFile.readAsStringSync();
       expect(
-        RegExp(r'''^\s*import\s+['"]package:''', multiLine: true).allMatches(toolSource),
+        RegExp(r'''^\s*import\s+['"]package:''', multiLine: true)
+            .allMatches(toolSource),
         isEmpty,
-        reason: 'tool/embed_web_assets.dart must depend only on dart:io and dart:convert.',
+        reason:
+            'tool/embed_web_assets.dart must depend only on dart:io and dart:convert.',
+      );
+      expect(
+        embedder.expectedWebJsFiles,
+        equals(const <String>[
+          '01_state_and_api.js',
+          '02_markdown_renderer.js',
+          '03_pane_left_and_header.js',
+          '04_pane_center_chat.js',
+          '05_pane_right_kanban.js',
+          '06_pane_right_boards_profiles.js',
+          '07_pane_right_growth_logs.js',
+          '08_ws_and_init.js',
+        ]),
       );
 
       final bundle = embedder.buildEmbeddedWebAssets(webDir);
@@ -107,22 +161,27 @@ void main() {
       expect(bundle.script, equals(kanbanUiScript));
       expect(bundle.indexHtml, equals(kanbanIndexHtml));
 
-      final generatedFile = File(p.join(kanbanDir.path, 'kanban_ui_assets.dart'));
+      final generatedFile =
+          File(p.join(kanbanDir.path, 'kanban_ui_assets.dart'));
       final diskBytes = generatedFile.readAsBytesSync();
       expect(
         diskBytes.contains(13),
         isFalse,
-        reason: 'Generated kanban_ui_assets.dart must use strictly LF line endings.',
+        reason:
+            'Generated kanban_ui_assets.dart must use strictly LF line endings.',
       );
-      final diskContent = embedder.normalizeLineEndingsToLf(utf8.decode(diskBytes));
+      final diskContent =
+          embedder.normalizeLineEndingsToLf(utf8.decode(diskBytes));
       expect(
         diskContent,
         equals(bundle.dartSource),
-        reason: 'lib/src/kanban_ui_assets.dart is out of sync with packages/agent_workbench/web/. Run embed_web_assets.dart.',
+        reason:
+            'lib/src/kanban_ui_assets.dart is out of sync with packages/agent_workbench/web/. Run embed_web_assets.dart.',
       );
 
       // Verify CRLF and standalone CR inputs produce identical byte-for-byte output as LF inputs.
-      final lfHtml = File(p.join(webDir.path, 'index.html')).readAsStringSync();
+      final lfHtml =
+          File(p.join(webDir.path, 'index.html')).readAsStringSync();
       final lfCss = File(p.join(webDir.path, 'styles.css')).readAsStringSync();
       final lfJs = <String, String>{};
       final crlfJs = <String, String>{};
@@ -140,8 +199,11 @@ void main() {
         jsSourcesByFileName: lfJs,
       );
       final fromCrlf = embedder.buildEmbeddedWebAssetsFromSources(
-        htmlTemplate: embedder.normalizeLineEndingsToLf(lfHtml).replaceAll('\n', '\r\n'),
-        cssSource: embedder.normalizeLineEndingsToLf(lfCss).replaceAll('\n', '\r'),
+        htmlTemplate: embedder
+            .normalizeLineEndingsToLf(lfHtml)
+            .replaceAll('\n', '\r\n'),
+        cssSource:
+            embedder.normalizeLineEndingsToLf(lfCss).replaceAll('\n', '\r'),
         jsSourcesByFileName: crlfJs,
       );
 
@@ -151,22 +213,25 @@ void main() {
       expect(fromCrlf.dartSource, equals(fromLf.dartSource));
     });
 
-    test('UI script uses safe textContent rendering, defines 5-char escapeHtml, and avoids innerHTML/inline handlers',
+    test(
+        'safe built-in Markdown renderer uses createElement/textContent, protocol-based sanitizeLinkHref without ://, and defines 5-char escapeHtml [D-1421]',
         () {
-      // Zero innerHTML assignments anywhere in embedded JS
-      expect(
-        RegExp(r'\.innerHTML\b').allMatches(kanbanUiScript),
-        isEmpty,
-        reason: 'Embedded UI JS must use textContent / DOM nodes instead of innerHTML.',
+      final mdJs = embedder.normalizeLineEndingsToLf(
+        File(p.join(webDir.path, 'js', '02_markdown_renderer.js'))
+            .readAsStringSync(),
       );
 
-      // Zero inline event handler attributes in HTML template
-      expect(
-        RegExp(r'\bon(?:click|error|load|submit|change)\s*=', caseSensitive: false)
-            .allMatches(kanbanIndexHtml),
-        isEmpty,
-        reason: 'HTML template must not use inline event handlers.',
-      );
+      expect(mdJs, contains('function sanitizeLinkHref(rawHref)'));
+      expect(mdJs, contains('function renderSafeMarkdown(containerEl, markdownSource)'));
+      expect(mdJs, contains('new URL(trimmed)'));
+      expect(mdJs, contains("proto === 'http:' || proto === 'https:' || proto === 'mailto:'"));
+      expect(mdJs, isNot(contains('://')));
+      expect(mdJs, contains("document.createElement('a')"));
+      expect(mdJs, contains("setAttribute('rel', 'noopener noreferrer')"));
+      expect(mdJs, contains("document.createElement('table')"));
+      expect(mdJs, contains("document.createElement('blockquote')"));
+      expect(mdJs, contains("document.createElement('pre')"));
+      expect(mdJs, contains('.textContent ='));
 
       // escapeHtml helper must escape all 5 critical HTML characters
       expect(kanbanUiScript, contains('function escapeHtml(raw)'));
@@ -176,28 +241,40 @@ void main() {
       expect(kanbanUiScript, contains('&quot;'));
       expect(kanbanUiScript, contains('&#39;'));
 
-      // CSS styles are non-empty and properly embedded
+      // Horizontal 6-column non-wrapping Kanban CSS (matrix grid-template-columns: repeat(3 abolished)
+      expect(kanbanUiStyles, contains('flex-wrap: nowrap'));
+      expect(kanbanUiStyles, isNot(contains('grid-template-columns: repeat(3')));
       expect(kanbanUiStyles, contains('.workbench'));
       expect(kanbanIndexHtml, contains(kanbanUiStyles));
       expect(kanbanIndexHtml, contains(kanbanUiScript));
     });
 
-    test('WebSocket event-scoped refresh & cache invalidation avoids redundant Pane 3 APIs [D-1326]',
+    test(
+        'WebSocket event-scoped refresh, cache invalidation & window.__fmWorkbenchHelpers [D-1424]',
         () {
       final stateApiJs = embedder.normalizeLineEndingsToLf(
-        File(p.join(webDir.path, 'js', '01_state_and_api.js')).readAsStringSync(),
+        File(p.join(webDir.path, 'js', '01_state_and_api.js'))
+            .readAsStringSync(),
       );
-      final personaJs = embedder.normalizeLineEndingsToLf(
-        File(p.join(webDir.path, 'js', '04_pane_persona_growth.js')).readAsStringSync(),
+      final boardsProfilesJs = embedder.normalizeLineEndingsToLf(
+        File(p.join(webDir.path, 'js', '06_pane_right_boards_profiles.js'))
+            .readAsStringSync(),
+      );
+      final growthLogsJs = embedder.normalizeLineEndingsToLf(
+        File(p.join(webDir.path, 'js', '07_pane_right_growth_logs.js'))
+            .readAsStringSync(),
       );
       final wsInitJs = embedder.normalizeLineEndingsToLf(
-        File(p.join(webDir.path, 'js', '05_ws_and_init.js')).readAsStringSync(),
+        File(p.join(webDir.path, 'js', '08_ws_and_init.js'))
+            .readAsStringSync(),
       );
 
       // 1. Client cache state & debounced state-only refresh exist
       expect(stateApiJs, contains('let loadedPersonaInspectorId = null;'));
       expect(stateApiJs, contains('let personaInspectorStale = true;'));
       expect(stateApiJs, contains('let growthTimelineStale = true;'));
+      expect(stateApiJs, contains('let growthStatusStale = true;'));
+      expect(stateApiJs, contains('let sharedBoardsStale = true;'));
       expect(stateApiJs, contains('async function refreshStateOnly()'));
       expect(stateApiJs, contains('function scheduleStateOnlyRefresh()'));
 
@@ -210,7 +287,19 @@ void main() {
       expect(refreshStateOnlyBody, isNot(contains('inspectSelectedPersona')));
       expect(refreshStateOnlyBody, isNot(contains('refreshGrowthTimeline')));
 
-      // 2. Partition handleWsMessage into its 6 branches
+      // 6-column canonicalLaneForCard maps needs_input/blocked/conflict/failed/hasConflicts -> 'blocked'
+      final laneFnBody = _extractJsBlock(
+        stateApiJs,
+        'function canonicalLaneForCard(card, pendingPerms)',
+        'function compareCardsByPriority',
+      );
+      expect(laneFnBody, contains("rawState === 'needs_input'"));
+      expect(laneFnBody, contains("rawState === 'blocked'"));
+      expect(laneFnBody, contains("rawState === 'conflict'"));
+      expect(laneFnBody, contains("rawState === 'failed'"));
+      expect(laneFnBody, contains("return 'blocked';"));
+
+      // 2. Partition handleWsMessage into its 9+ event branches
       final wsHandler = _extractJsBlock(
         wsInitJs,
         'function handleWsMessage(msg)',
@@ -222,114 +311,107 @@ void main() {
         "if (msg.type === 'snapshot')",
         "if (msg.type === 'session_update')",
       );
+      expect(snapshotBranch, contains('refreshActiveChatHistory()'));
       expect(snapshotBranch, contains('personaInspectorStale = true;'));
       expect(snapshotBranch, contains('growthTimelineStale = true;'));
-      expect(snapshotBranch, contains('inspectSelectedPersona({ force: true })'));
-      expect(snapshotBranch, contains('refreshGrowthTimeline({ force: true })'));
+      expect(snapshotBranch, contains('growthStatusStale = true;'));
+      expect(snapshotBranch, contains('sharedBoardsStale = true;'));
 
       final sessionUpdateBranch = _extractJsBlock(
         wsHandler,
         "if (msg.type === 'session_update')",
-        "if (msg.type === 'team_event')",
+        "if (msg.type === 'chat_event')",
       );
-      expect(sessionUpdateBranch, contains('renderPane1Chat()'));
+      expect(sessionUpdateBranch, contains('appendSessionChatChunk(msg)'));
       expect(sessionUpdateBranch, isNot(contains('api(')));
       expect(sessionUpdateBranch, isNot(contains('refresh(')));
       expect(sessionUpdateBranch, isNot(contains('refreshStateOnly')));
-      expect(sessionUpdateBranch, isNot(contains('inspectSelectedPersona')));
-      expect(sessionUpdateBranch, isNot(contains('refreshGrowthTimeline')));
+
+      final chatEventBranch = _extractJsBlock(
+        wsHandler,
+        "if (msg.type === 'chat_event')",
+        "if (msg.type === 'team_event')",
+      );
+      expect(chatEventBranch, contains('handleChatEvent(msg)'));
+      expect(chatEventBranch, isNot(contains('api(')));
+      expect(chatEventBranch, isNot(contains('refreshStateOnly')));
 
       final teamEventBranch = _extractJsBlock(
         wsHandler,
         "if (msg.type === 'team_event')",
         "if (msg.type === 'board_event')",
       );
-      expect(teamEventBranch, contains('renderPane1Chat()'));
+      expect(teamEventBranch, contains('pushUnifiedLog('));
       expect(teamEventBranch, isNot(contains('api(')));
-      expect(teamEventBranch, isNot(contains('refresh(')));
       expect(teamEventBranch, isNot(contains('refreshStateOnly')));
-      expect(teamEventBranch, isNot(contains('inspectSelectedPersona')));
-      expect(teamEventBranch, isNot(contains('refreshGrowthTimeline')));
 
       final boardEventBranch = _extractJsBlock(
         wsHandler,
         "if (msg.type === 'board_event')",
-        "if (msg.type === 'growth_event')",
+        "if (msg.type === 'shared_board_event')",
       );
       expect(boardEventBranch, contains('isCompleteCardPayload(card)'));
       expect(boardEventBranch, contains('upsertCardInState(card)'));
-      expect(boardEventBranch, contains('renderPane2Board()'));
+      expect(boardEventBranch, contains('renderKanbanBoard()'));
       expect(boardEventBranch, contains('scheduleStateOnlyRefresh()'));
       expect(boardEventBranch, isNot(contains('refresh()')));
       expect(boardEventBranch, isNot(contains('inspectSelectedPersona')));
       expect(boardEventBranch, isNot(contains('refreshGrowthTimeline')));
 
+      final sharedBoardEventBranch = _extractJsBlock(
+        wsHandler,
+        "if (msg.type === 'shared_board_event')",
+        "if (msg.type === 'persona_event')",
+      );
+      expect(sharedBoardEventBranch, contains('handleSharedBoardEvent(msg)'));
+      expect(sharedBoardEventBranch, isNot(contains('api(')));
+
+      final personaEventBranch = _extractJsBlock(
+        wsHandler,
+        "if (msg.type === 'persona_event')",
+        "if (msg.type === 'growth_event')",
+      );
+      expect(personaEventBranch, contains('personaInspectorStale = true;'));
+      expect(personaEventBranch, contains('scheduleStateOnlyRefresh()'));
+
       final growthEventBranch = _extractJsBlock(
         wsHandler,
         "if (msg.type === 'growth_event')",
-        '// permission_requested',
+        "if (msg.type === 'workspace_event'",
       );
+      expect(growthEventBranch, contains("kind === 'job_started'"));
+      expect(growthEventBranch, contains('growthStatusStale = true;'));
       expect(growthEventBranch, contains('growthTimelineStale = true;'));
+      expect(growthEventBranch, contains('refreshGrowthStatus({ force: true })'));
       expect(growthEventBranch, contains('refreshGrowthTimeline({ force: true })'));
-      expect(growthEventBranch, contains("msg.kind === 'persona_bootstrapped'"));
-      expect(growthEventBranch, contains("msg.personaId === 'shared'"));
-      expect(growthEventBranch, contains('msg.personaId === selectedPersonaId'));
-      expect(growthEventBranch, contains('personaInspectorStale = true;'));
-      expect(growthEventBranch, contains('inspectSelectedPersona({ force: true })'));
-      expect(growthEventBranch, contains('scheduleStateOnlyRefresh()'));
 
-      final controlFallback = wsHandler.substring(
-        wsHandler.indexOf('// permission_requested'),
-      );
-      expect(controlFallback, contains('scheduleStateOnlyRefresh()'));
-      expect(controlFallback, isNot(contains('refresh()')));
-      expect(controlFallback, isNot(contains('inspectSelectedPersona')));
-      expect(controlFallback, isNot(contains('refreshGrowthTimeline')));
-
-      // 3. Verify all 4 explicit cache invalidation triggers ([D-1326]):
-      // (a) Persona pill switch
-      expect(personaJs, contains('selectedPersonaId !== loadedPersonaInspectorId'));
-      // (b) Reload Context button
-      final reloadBlock = _extractJsBlock(
-        wsInitJs,
-        "document.getElementById('btn-persona-reload')",
-        "document.getElementById('session-model')",
-      );
-      expect(reloadBlock, contains('personaInspectorStale = true;'));
-      expect(reloadBlock, contains('inspectSelectedPersona({ force: true })'));
-      // (c) Promote to Shared & Revert Growth
-      final promoteBlock = _extractJsBlock(
-        personaJs,
-        'async function promoteSkill(',
-        'async function revertGrowthItem(',
-      );
-      expect(promoteBlock, contains('personaInspectorStale = true;'));
-      expect(promoteBlock, contains('growthTimelineStale = true;'));
-      expect(promoteBlock, contains('inspectSelectedPersona({ force: true })'));
-      expect(promoteBlock, contains('refreshGrowthTimeline({ force: true })'));
-
-      final revertBlock = _extractJsBlock(
-        personaJs,
-        'async function revertGrowthItem(',
-        'async function inspectSelectedPersona(',
-      );
-      expect(revertBlock, contains('personaInspectorStale = true;'));
-      expect(revertBlock, contains('growthTimelineStale = true;'));
-      expect(revertBlock, contains('inspectSelectedPersona({ force: true })'));
-      expect(revertBlock, contains('refreshGrowthTimeline({ force: true })'));
-
-      // (d) Cache hit short-circuit in inspectSelectedPersona & refreshGrowthTimeline
+      // 3. Cache hit short-circuits
       expect(
-        personaJs,
+        boardsProfilesJs,
         contains(
           'if (!force && !personaInspectorStale && loadedPersonaInspectorId === selectedPersonaId && inspectedPersona !== null)',
         ),
       );
-      expect(personaJs, contains('if (!force && !growthTimelineStale)'));
+      expect(growthLogsJs, contains('if (!force && !growthTimelineStale)'));
+      expect(growthLogsJs, contains('if (!force && !growthStatusStale)'));
+
+      // 4. Test helper export ([D-1424])
+      expect(wsInitJs, contains('window.__fmWorkbenchHelpers = {'));
+      for (final helper in const <String>[
+        'escapeHtml',
+        'renderSafeMarkdown',
+        'sanitizeLinkHref',
+        'canonicalLaneForCard',
+        'handleWsMessage',
+        'selectPersona',
+        'getCacheState',
+      ]) {
+        expect(wsInitJs, contains(helper));
+      }
     });
   });
 
-  group('3-Pane Workbench HTML Delivery & XSS Payload Safety [REQ-07], [D-918]',
+  group('Integrated 3-Pane Workbench HTML Delivery & XSS Payload Safety [REQ-01]..[REQ-10]',
       () {
     late Directory tempDir;
     late StreamController<List<int>> c2d;
@@ -344,7 +426,7 @@ void main() {
     const xssSvg = '<svg onload=alert(1)>';
 
     setUp(() async {
-      tempDir = Directory.systemTemp.createTempSync('fm_wp5_ui_');
+      tempDir = Directory.systemTemp.createTempSync('fm_wp6_ui_');
       c2d = StreamController<List<int>>();
       d2c = StreamController<List<int>>();
 
@@ -368,7 +450,10 @@ void main() {
                         'value': 'default',
                         'name': 'Default (Persona: high)',
                       },
-                      <String, dynamic>{'value': 'off', 'name': 'Off (Disable Thinking)'},
+                      <String, dynamic>{
+                        'value': 'off',
+                        'name': 'Off (Disable Thinking)',
+                      },
                       <String, dynamic>{'value': 'high', 'name': 'High'},
                     ],
                   },
@@ -388,6 +473,7 @@ void main() {
                   <String, dynamic>{
                     'personaId': 'default',
                     'displayName': 'Partner $xssImg',
+                    'icon': 'preset:lead',
                     'personalSkillCount': 1,
                   },
                 ],
@@ -460,25 +546,6 @@ void main() {
                 'conflictPendingJobs': const <Map<String, dynamic>>[],
                 'sharedSkillProposals': const <Map<String, dynamic>>[],
               };
-            case 'session/prompt':
-              daemonPeer.sendNotification('session/update', <String, dynamic>{
-                'sessionId': params['sessionId'],
-                'update': <String, dynamic>{
-                  'sessionUpdate': 'agent_message_chunk',
-                  'content': <String, dynamic>{
-                    'type': 'text',
-                    'text': 'LLM reply $xssScript $xssImg',
-                  },
-                  '_meta': <String, dynamic>{
-                    'fm_agent_os/actor': <String, dynamic>{
-                      'personaId': 'default',
-                      'contextId': 'chat:main',
-                      'runPhase': 'bootstrap',
-                    },
-                  },
-                },
-              });
-              return <String, dynamic>{'stopReason': 'end_turn'};
             default:
               throw WireJsonRpcException(
                 WireJsonRpcErrorCodes.methodNotFound,
@@ -513,12 +580,14 @@ void main() {
       await safeDeleteDir(tempDir);
     });
 
-    test('GET / delivers complete 3-pane HTML, strict CSP, CSRF meta, and zero https?://',
+    test(
+        'GET / delivers complete new 3-pane HTML, strict CSP, CSRF meta, all DOM anchors, and zero https?://',
         () async {
       final client = HttpClient();
       addTearDown(() => client.close(force: true));
 
-      final req = await client.getUrl(Uri.parse('http://127.0.0.1:${server.port}/'));
+      final req =
+          await client.getUrl(Uri.parse('http://127.0.0.1:${server.port}/'));
       final res = await req.close();
       final html = await utf8.decoder.bind(res).join();
 
@@ -539,74 +608,99 @@ void main() {
         contains('<meta name="csrf-token" content="${server.csrfToken}"'),
       );
 
-      // TA-P4-06: Live delivered GET / HTML must have ZERO https?:// matches!
+      // A-01 / E3-4: Live delivered GET / HTML must have ZERO https?:// matches!
       expect(
         RegExp(r'https?://', caseSensitive: false).allMatches(html),
         isEmpty,
       );
 
-      // Pane 1: Bot Chat & Team Room
+      // Topbar & Left Pane ([D-1418])
       for (final anchor in const <String>[
-        'id="pane-chat-team"',
+        'id="mode-badge"',
+        'id="cwd-display-pill"',
+        'id="btn-copy-cwd"',
+        'id="change-pill"',
+        'id="bothome-pill"',
+        'id="btn-open-workspace-dialog"',
+        'id="session-model"',
+        'id="session-reasoning-effort"',
+        'id="pane-tabs"',
+        'id="permission-banner"',
+        'id="pane-left-bots"',
+        'id="bot-list"',
+        'id="btn-connect-bothome"',
+        '.is-selected',
+        '.activity-speaking',
+        '.activity-checking',
+        '.activity-working',
+        '.activity-reflecting',
+      ]) {
+        expect(html, contains(anchor), reason: 'Header/Left missing $anchor');
+      }
+
+      // Center Pane: Single / Group Chat ([D-1419])
+      for (final anchor in const <String>[
+        'id="pane-center-chat"',
+        'data-chat-mode="single"',
+        'id="tab-chat-single"',
+        'id="tab-chat-group"',
+        'id="group-participants-bar"',
+        'id="group-controls-bar"',
+        'id="group-max-turns"',
+        'id="group-turn-counter"',
+        'id="btn-group-stop"',
         'id="bootstrap-banner"',
         'id="chat-stream"',
-        'id="team-room-stream"',
         'id="chat-form"',
-        'id="chat-target-persona"',
         'id="chat-input"',
         'id="chat-send-btn"',
         'id="chat-cancel-btn"',
+        'id="btn-chat-decompose"',
       ]) {
-        expect(html, contains(anchor), reason: 'Pane 1 missing $anchor');
+        expect(html, contains(anchor), reason: 'Center Pane missing $anchor');
       }
 
-      // Pane 2: Kanban Task Board & Governance
+      // Right Pane: 5 Tabs + 6-Column Horizontal Kanban + Dialogs ([D-1420]..[D-1423])
       for (final anchor in const <String>[
-        'id="session-reasoning-effort"',
-        'id="nc-reasoning-effort"',
-        'id="pane-kanban-board"',
+        'id="pane-right-workspace"',
+        'id="rtab-kanban"',
+        'id="rtab-shared-board"',
+        'id="rtab-profiles"',
+        'id="rtab-growth"',
+        'id="rtab-logs"',
         'id="kanban-lanes"',
         'data-lane="backlog"',
         'data-lane="ready"',
         'data-lane="in_progress"',
-        'data-lane="needs_input"',
+        'data-lane="blocked"',
         'data-lane="review"',
         'data-lane="done"',
-        'id="board-create-form"',
-        'id="nc-budget-total"',
-        'id="nc-budget-uncached"',
-        'id="nc-budget-cost"',
-        'id="card-detail-panel"',
-        'id="needs-input-box"',
-        'id="needs-input-answer"',
-        'id="btn-answer-resume"',
+        'id="board-workspace-filter"',
+        'id="board-exception-filter"',
+        'id="shared-board-selector"',
+        'id="btn-shared-board-new"',
+        'id="shared-board-title"',
+        'id="shared-board-meta"',
+        'id="rtab-panel-profiles"',
+        'id="btn-persona-reload"',
+        'id="rtab-panel-growth"',
+        'id="btn-reflect-now"',
+        'id="persona-skills-list"',
+        'id="growth-timeline-list"',
+        'id="rtab-panel-logs"',
+        'id="workspace-switch-dialog"',
+        'id="card-editor-dialog"',
+        'id="decompose-preview-dialog"',
+        'id="diff-viewer-dialog"',
+        'id="edit-dialog"',
         'Approve -> Done',
-        'id="rework-comment-input"',
-        'id="btn-request-rework"',
-        'id="card-diff-viewer"',
-        'id="permission-banner"',
+        'Promote to Shared',
+        'Revert Growth',
         'implementedByPersonaIds',
         'reworkCount',
         'consumedUncachedPromptTokens',
       ]) {
-        expect(html, contains(anchor), reason: 'Pane 2 missing $anchor');
-      }
-
-      // Pane 3: Persona & Growth Timeline
-      for (final anchor in const <String>[
-        'id="pane-persona-growth"',
-        'id="persona-inspector"',
-        'data-file="WORKSPACE.md"',
-        'data-file="SOUL.md"',
-        'data-file="AGENTS.md"',
-        'data-file="MEMORY.md"',
-        'id="btn-persona-reload"',
-        'id="persona-skills-list"',
-        'Promote to Shared',
-        'id="growth-timeline-list"',
-        'Revert Growth',
-      ]) {
-        expect(html, contains(anchor), reason: 'Pane 3 missing $anchor');
+        expect(html, contains(anchor), reason: 'Right Pane/Dialog missing $anchor');
       }
 
       // Dynamic XSS payloads from daemon data must NEVER be injected into GET / HTML
@@ -617,9 +711,7 @@ void main() {
       // Reasoning effort UI bindings ([D-1012])
       expect(kanbanUiScript, contains("api('/api/reasoning_effort', 'POST'"));
       expect(kanbanUiScript, contains("s.currentReasoningEffort || 'default'"));
-      expect(kanbanUiScript, contains("document.getElementById('nc-reasoning-effort')"));
       expect(kanbanUiScript, contains("'effort: ' + card.assignedReasoningEffort"));
-      // Both [Start Card]/[Resume Card] and [Run] Mode A buttons propagate card.assignedReasoningEffort
       expect(
         RegExp(r'reasoningEffort:\s*card\.assignedReasoningEffort\s*\|\|\s*undefined')
             .allMatches(kanbanUiScript)
@@ -628,12 +720,14 @@ void main() {
       );
     });
 
-    test('API JSON responses carry malicious strings as safe application/json with nosniff',
+    test(
+        'API JSON responses carry malicious strings as safe application/json with nosniff',
         () async {
       final client = HttpClient();
       addTearDown(() => client.close(force: true));
 
-      Future<HttpClientResponse> call(String method, String path, {Object? body}) async {
+      Future<HttpClientResponse> call(String method, String path,
+          {Object? body}) async {
         final req = await client.openUrl(
           method,
           Uri.parse('http://127.0.0.1:${server.port}$path'),
@@ -648,36 +742,35 @@ void main() {
 
       final stateResp = await call('GET', '/api/state');
       expect(stateResp.statusCode, equals(200));
-      expect(stateResp.headers.contentType?.mimeType, equals('application/json'));
+      expect(
+        stateResp.headers.contentType?.mimeType,
+        equals('application/json'),
+      );
       final stateJson =
-          jsonDecode(await utf8.decoder.bind(stateResp).join()) as Map<String, dynamic>;
+          jsonDecode(await utf8.decoder.bind(stateResp).join())
+              as Map<String, dynamic>;
       expect(stateJson['needsBootstrap'], isTrue);
-      final sessionJson = stateJson['session'] as Map<String, dynamic>;
-      expect(sessionJson['currentReasoningEffort'], equals('default'));
-      final availEfforts = (sessionJson['availableReasoningEfforts'] as List)
-          .cast<Map<String, dynamic>>();
-      expect(availEfforts.first['value'], equals('default'));
-      expect(availEfforts.first['name'], equals('Default (Persona: high)'));
       final card = (stateJson['cards'] as List).first as Map<String, dynamic>;
       expect(card['title'], equals('Card $xssScript'));
       expect(card['assignedReasoningEffort'], equals('high'));
-      expect((card['pendingInput'] as Map)['question'], equals('Choose safely $xssScript'));
 
-      final inspectResp = await call('GET', '/api/personas/inspect?personaId=default');
+      final inspectResp =
+          await call('GET', '/api/personas/inspect?personaId=default');
       expect(inspectResp.statusCode, equals(200));
-      expect(inspectResp.headers.contentType?.mimeType, equals('application/json'));
       final inspectJson =
-          jsonDecode(await utf8.decoder.bind(inspectResp).join()) as Map<String, dynamic>;
+          jsonDecode(await utf8.decoder.bind(inspectResp).join())
+              as Map<String, dynamic>;
       expect(
         ((inspectJson['files'] as Map)['SOUL.md'] as Map)['content'],
         contains(xssScript),
       );
 
-      final diffResp = await call('POST', '/api/diff', body: <String, dynamic>{'taskId': 'card_xss'});
+      final diffResp = await call('POST', '/api/diff',
+          body: <String, dynamic>{'taskId': 'card_xss'});
       expect(diffResp.statusCode, equals(200));
-      expect(diffResp.headers.contentType?.mimeType, equals('application/json'));
       final diffJson =
-          jsonDecode(await utf8.decoder.bind(diffResp).join()) as Map<String, dynamic>;
+          jsonDecode(await utf8.decoder.bind(diffResp).join())
+              as Map<String, dynamic>;
       expect(diffJson['diff'], contains(xssScript));
     });
   });

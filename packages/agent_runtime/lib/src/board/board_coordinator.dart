@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 
 import '../actor_session_manager.dart';
 import '../background_job_scheduler.dart';
+import '../chat/chat_notification_bridge.dart';
 import '../stacked_task_manager.dart';
 import 'board_event_bus_runner.dart';
 import 'board_learning_hooks.dart';
@@ -57,6 +58,7 @@ class BoardCoordinatorRegistry {
     ActorSessionManager? actorSessionManager,
     BackgroundJobScheduler? jobScheduler,
     void Function(TeamEvent event)? onTeamEvent,
+    void Function(ChatTimelineEntry entry)? onChatNotification,
     bool resolvePubOffline = true,
   }) {
     final key = scopeKey(
@@ -75,6 +77,7 @@ class BoardCoordinatorRegistry {
         actorSessionManager: actorSessionManager,
         jobScheduler: jobScheduler,
         onTeamEvent: onTeamEvent,
+        onChatNotification: onChatNotification,
         jjExecutable: jjExecutable,
         redactor: redactor,
         clock: _clock,
@@ -85,6 +88,7 @@ class BoardCoordinatorRegistry {
       actorSessionManager: actorSessionManager,
       jobScheduler: jobScheduler,
       onTeamEvent: onTeamEvent,
+      onChatNotification: onChatNotification,
     );
     return coordinator;
   }
@@ -130,14 +134,13 @@ class BoardCoordinator {
     ActorSessionManager? actorSessionManager,
     BackgroundJobScheduler? jobScheduler,
     this.onTeamEvent,
+    void Function(ChatTimelineEntry entry)? onChatNotification,
     this.jjExecutable = 'jj',
     SecretRedactor? redactor,
     DateTime Function()? clock,
     this.resolvePubOffline = true,
     this.onTransitionCommitted,
-  })  : defaultTargetWorkspaceDir =
-            p.normalize(p.absolute(defaultTargetWorkspaceDir)),
-        repoLockRegistry = repoLockRegistry ?? JjRepositoryLockRegistry(),
+  })  : repoLockRegistry = repoLockRegistry ?? JjRepositoryLockRegistry(),
         _actorSessionManager = actorSessionManager,
         _jobScheduler = jobScheduler,
         clock = clock ?? DateTime.now,
@@ -152,9 +155,10 @@ class BoardCoordinator {
               redactor: redactor,
               clock: clock,
             ) {
+    final initialTarget = p.normalize(p.absolute(defaultTargetWorkspaceDir));
     ledger = WorkspaceTaskLedger(
       agentHomeDir: agentHomeDir,
-      defaultTargetWorkspaceDir: this.defaultTargetWorkspaceDir,
+      defaultTargetWorkspaceDir: initialTarget,
       store: this.store,
       repoLockRegistry: this.repoLockRegistry,
       jjExecutable: jjExecutable,
@@ -170,6 +174,20 @@ class BoardCoordinator {
       isDisposed: () => _disposed,
       onEmitEvent: _emitEvent,
     );
+    ledger.isCardActiveProbe = eventBus.isCardActive;
+    chatNotificationBridge = ChatNotificationBridge(
+      isBotMode: this.store.isBotMode,
+      stateRootDirProvider: (card) =>
+          (agentHomeDir != null && agentHomeDir!.trim().isNotEmpty)
+              ? agentHomeDir!
+              : (card.targetWorkspaceDir.trim().isNotEmpty
+                  ? card.targetWorkspaceDir
+                  : ledger.defaultTargetWorkspaceDir),
+      redactor: redactor ?? this.store.redactor,
+      clock: this.clock,
+      onNotificationAppended: onChatNotification,
+    );
+    ledger.onCardStateChanged = chatNotificationBridge.onCardStateChanged;
     learningHooks = BoardLearningHooks(
       isBotMode: this.store.isBotMode,
       agentHomeDir: agentHomeDir,
@@ -181,8 +199,15 @@ class BoardCoordinator {
   /// Bot Home root when operating in Mode B/C, or `null` in Mode A.
   final String? agentHomeDir;
 
-  /// Default target repository directory for new cards when `targetWorkspaceDir` is omitted.
-  final String defaultTargetWorkspaceDir;
+  /// Current default target repository directory for new cards when `targetWorkspaceDir` is omitted ([D-1409]).
+  String get defaultTargetWorkspaceDir => ledger.defaultTargetWorkspaceDir;
+
+  /// Dynamically updates [defaultTargetWorkspaceDir] to a validated `.jj` repository
+  /// without interrupting existing or active cards ([D-1409]).
+  Future<SyscallResult<String>> updateDefaultTargetWorkspaceDir(
+    String newDir,
+  ) =>
+      ledger.updateDefaultTargetWorkspaceDir(newDir);
 
   /// Persistent atomic store (`card.md` in Mode B/C, `.agent_os/kanban/cards/<id>.json` in Mode A).
   final BoardCardStore store;
@@ -210,6 +235,9 @@ class BoardCoordinator {
 
   /// Asynchronous `BoardEventBus` dispatch queue & autonomous execution runner ([D-1312]).
   late final BoardEventBusRunner eventBus;
+
+  /// Bridge persisting `task_notification` chat timeline entries on card state changes ([D-1406]).
+  late final ChatNotificationBridge chatNotificationBridge;
 
   /// Deferred trajectory accumulator & confirmed-transition learning hooks ([D-1312]).
   late final BoardLearningHooks learningHooks;
@@ -239,6 +267,7 @@ class BoardCoordinator {
     ActorSessionManager? actorSessionManager,
     BackgroundJobScheduler? jobScheduler,
     void Function(TeamEvent event)? onTeamEvent,
+    void Function(ChatTimelineEntry entry)? onChatNotification,
   }) {
     if (actorSessionManager != null) {
       _actorSessionManager = actorSessionManager;
@@ -248,6 +277,9 @@ class BoardCoordinator {
     }
     if (onTeamEvent != null) {
       this.onTeamEvent = onTeamEvent;
+    }
+    if (onChatNotification != null) {
+      chatNotificationBridge.onNotificationAppended = onChatNotification;
     }
   }
 
@@ -262,6 +294,10 @@ class BoardCoordinator {
 
   /// Broadcast stream of inter-persona team collaboration events.
   Stream<TeamEvent> get teamEvents => _teamEventController.stream;
+
+  /// Broadcast stream of persisted chat task notification entries ([D-1406]).
+  Stream<ChatTimelineEntry> get chatNotifications =>
+      chatNotificationBridge.notifications;
 
   /// Number of card implementation or review runs currently executing (`TA-P4-05`).
   int get activeCardRunCount => eventBus.activeCardRunCount;
@@ -325,6 +361,11 @@ class BoardCoordinator {
     int maxReworks = BoardCard.defaultMaxReworks,
     int maxReplans = BoardCard.defaultMaxReplans,
     CardBudget budget = const CardBudget(),
+    int? sortOrder,
+    String? position,
+    String? originChatContextId,
+    String? originPersonaId,
+    String? decomposedFromCardId,
     BoardActorType actorType = BoardActorType.human,
     String? actorId,
     String dartExecutable = 'dart',
@@ -347,6 +388,11 @@ class BoardCoordinator {
       maxReworks: maxReworks,
       maxReplans: maxReplans,
       budget: budget,
+      sortOrder: sortOrder,
+      position: position,
+      originChatContextId: originChatContextId,
+      originPersonaId: originPersonaId,
+      decomposedFromCardId: decomposedFromCardId,
       actorType: actorType,
       actorId: actorId,
       dartExecutable: dartExecutable,
@@ -361,6 +407,170 @@ class BoardCoordinator {
       enqueueAutoDispatch(res.value!.cardId);
     }
     return res;
+  }
+
+  /// Continuously updates card metadata across all 10 states ([D-1402]).
+  Future<SyscallResult<BoardCard>> updateCard({
+    required String cardId,
+    String? title,
+    String? description,
+    String? acceptanceCriteria,
+    Object? assigneePersonaId = WorkspaceTaskLedger.unset,
+    Object? reviewerPersonaId = WorkspaceTaskLedger.unset,
+    String? targetWorkspaceDir,
+    Object? parentTaskId = WorkspaceTaskLedger.unset,
+    Object? assignedModel = WorkspaceTaskLedger.unset,
+    Object? assignedReasoningEffort = WorkspaceTaskLedger.unset,
+    int? maxReworks,
+    int? maxReplans,
+    CardBudget? budgetLimits,
+    int? sortOrder,
+    Object? originChatContextId = WorkspaceTaskLedger.unset,
+    Object? originPersonaId = WorkspaceTaskLedger.unset,
+    Map<String, dynamic>? rawPatchForGuardCheck,
+    BoardActorType actorType = BoardActorType.human,
+    String? actorId,
+    String dartExecutable = 'dart',
+    Map<String, String>? pubGetEnvironment,
+  }) =>
+      ledger.updateCard(
+        cardId: cardId,
+        title: title,
+        description: description,
+        acceptanceCriteria: acceptanceCriteria,
+        assigneePersonaId: assigneePersonaId,
+        reviewerPersonaId: reviewerPersonaId,
+        targetWorkspaceDir: targetWorkspaceDir,
+        parentTaskId: parentTaskId,
+        assignedModel: assignedModel,
+        assignedReasoningEffort: assignedReasoningEffort,
+        maxReworks: maxReworks,
+        maxReplans: maxReplans,
+        budgetLimits: budgetLimits,
+        sortOrder: sortOrder,
+        originChatContextId: originChatContextId,
+        originPersonaId: originPersonaId,
+        rawPatchForGuardCheck: rawPatchForGuardCheck,
+        actorType: actorType,
+        actorId: actorId,
+        dartExecutable: dartExecutable,
+        pubGetEnvironment: pubGetEnvironment,
+      );
+
+  /// Reorders cards by explicit [orderedCardIds] or single-card move ([D-1402]).
+  Future<SyscallResult<List<BoardCard>>> reorderCards({
+    List<String>? orderedCardIds,
+    String? cardId,
+    String? position,
+    int? targetIndex,
+    BoardColumnKind? scopeColumn,
+    String? targetWorkspaceDirFilter,
+  }) =>
+      ledger.reorderCards(
+        orderedCardIds: orderedCardIds,
+        cardId: cardId,
+        position: position,
+        targetIndex: targetIndex,
+        scopeColumn: scopeColumn,
+        targetWorkspaceDirFilter: targetWorkspaceDirFilter,
+      );
+
+  /// Atomically validates and creates a batch of subtask cards ([D-1408]).
+  Future<SyscallResult<List<BoardCard>>> batchCreateCards({
+    required List<BatchCreateCardItem> items,
+    String? sourceCardId,
+    bool linkSourceAsParent = false,
+    String? originChatContextId,
+    String? originPersonaId,
+    bool autoStartFirst = false,
+    String? defaultTargetWorkspaceDirOverride,
+    ModelPolicy? modelPolicy,
+    bool Function(String personaId)? personaExistsCheck,
+    BoardActorType actorType = BoardActorType.human,
+    String? actorId,
+    String dartExecutable = 'dart',
+    Map<String, String>? pubGetEnvironment,
+  }) async {
+    final res = await ledger.batchCreateCards(
+      items: items,
+      sourceCardId: sourceCardId,
+      linkSourceAsParent: linkSourceAsParent,
+      originChatContextId: originChatContextId,
+      originPersonaId: originPersonaId,
+      autoStartFirst: autoStartFirst,
+      defaultTargetWorkspaceDirOverride: defaultTargetWorkspaceDirOverride,
+      modelPolicy: modelPolicy,
+      personaExistsCheck: personaExistsCheck,
+      actorType: actorType,
+      actorId: actorId,
+      dartExecutable: dartExecutable,
+      pubGetEnvironment: pubGetEnvironment,
+    );
+    if (res.ok && autoStartFirst && res.value!.isNotEmpty) {
+      final first = res.value!.first;
+      if (first.state == BoardCardState.ready &&
+          first.assigneePersonaId != null &&
+          _actorSessionManager != null) {
+        enqueueAutoDispatch(first.cardId);
+      }
+    }
+    return res;
+  }
+
+  /// Selects the highest-priority `ready` card (by [BoardCard.comparePriority]),
+  /// optionally binds [originChatContextId] if unset, and dispatches it ([D-1402]).
+  Future<SyscallResult<BoardCard>> dispatchNextReadyCard({
+    String? targetWorkspaceDirFilter,
+    String? originChatContextId,
+    String? originPersonaId,
+  }) async {
+    final cleanFilter = WorkspaceTaskLedger.normalizeOptional(
+      targetWorkspaceDirFilter,
+    );
+    final readyCards = ledger.cards
+        .where(
+          (c) =>
+              c.state == BoardCardState.ready &&
+              (cleanFilter == null ||
+                  HostPathUtils.pathsEqual(
+                    c.targetWorkspaceDir,
+                    cleanFilter,
+                    makeAbsolute: true,
+                  )),
+        )
+        .toList(growable: false)
+      ..sort(BoardCard.comparePriority);
+
+    if (readyCards.isEmpty) {
+      return const SyscallResult<BoardCard>.failure(
+        SyscallError(
+          code: SyscallErrorCode.enoent,
+          reason: 'NO_READY_CARDS',
+          message: 'No ready cards are available to dispatch.',
+          recoverable: true,
+        ),
+      );
+    }
+
+    var topCard = readyCards.first;
+    final cleanOrigin = WorkspaceTaskLedger.normalizeOptional(
+      originChatContextId,
+    );
+    if (cleanOrigin != null && topCard.originChatContextId == null) {
+      final bindRes = await ledger.updateCard(
+        cardId: topCard.cardId,
+        originChatContextId: cleanOrigin,
+        originPersonaId: originPersonaId ?? topCard.originPersonaId,
+        actorType: BoardActorType.system,
+        actorId: 'board_coordinator',
+      );
+      if (bindRes.ok && bindRes.value != null) {
+        topCard = bindRes.value!;
+      }
+    }
+
+    enqueueAutoDispatch(topCard.cardId);
+    return SyscallResult<BoardCard>.success(topCard);
   }
 
   /// Restores persisted cards from disk and non-destructively reconciles them
@@ -543,6 +753,7 @@ class BoardCoordinator {
     }
     _disposed = true;
     eventBus.dispose();
+    await chatNotificationBridge.dispose();
     await ledger.dispose();
     await _eventController.close();
     await _teamEventController.close();

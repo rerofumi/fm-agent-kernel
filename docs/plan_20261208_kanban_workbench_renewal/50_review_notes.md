@@ -330,3 +330,14 @@
 - **残存 `Critical`**: **0 件**
 - **残存 `Must-fix`**: **0 件**
 - **判定**: **計画 `ready` 移行可**。`PT-07`（`60_review_packet.md`・`env_manifest.md` 作成および `ready` 確定）へ進み、引き続く `fm-dev-implement` 工程では **`WP-1` から直ちに実装を開始可能** である。
+
+---
+
+## 7. 実装検証（`WP-7`）・独立受入判定（`H-16`）の残存 `Suggest` 記録クローズ
+
+通常モード（`90_status.md` 指摘対応モード: `通常`）に従い、`WP-7` 独立統合検証（`55_wp7_verification_report.md` §5）および独立受入判定（`H-16`、`REQ-01`〜`REQ-10` 全 10 件 `pass`、`Critical: 0` / `Must-fix: 0`）で挙げられた `Suggest` 2 件を以下のとおり記録してクローズする（いずれも修正ループ不要）。
+
+| ID | レベル | 状態 | 対象・内容・扱い |
+| :---: | :---: | :---: | :--- |
+| `SG-01` | `Suggest` | **記録保持（見送り）** | `packages/agent_runtime/test/workspace_worker_and_conflict_resolver_test.dart`（本プラン変更範囲外の既存テスト）。単独実行時は全 4 件安定合格（`+4: All tests passed!`）するが、`mise run test` の高並列負荷＋既定 30s タイムアウト下で CPU 競合により 30s 超過するケースがある（`--timeout=2x` 付与時は全 7 パッケージ 752 件単一実行で `752 pass / 0 fail / 0 skip`）。将来的な安定運用として同ファイルへ `@Timeout.factor(2)` を検討する余地あり。 |
+| `SG-02` | `Suggest` | **確認済み（同期完了）** | `docs/plan_20261208_kanban_workbench_renewal/env_manifest.md` への最終受け入れ対象版（`WP-1`〜`WP-6` 凍結作業ツリー・`WP-7` 再ビルド AOT 3 `.exe` の SHA-256・`55_wp7_verification_report.md` 参照）の同期。`env_manifest.md` §2・§5 にて同期反映済みであることを確認した。 |

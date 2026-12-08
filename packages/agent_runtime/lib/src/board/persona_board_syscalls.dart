@@ -17,11 +17,23 @@ const String sysDispatchCardName = 'sys_dispatch_card';
 /// Syscall name for Segregation-of-Duties guarded board transitions ([D-906], [D-909]).
 const String sysBoardTransitionName = 'sys_board_transition';
 
-/// Complete set of Mode B/C inter-persona and board collaboration syscall names ([D-909]).
+/// Syscall name for listing Kanban board cards in priority order ([D-1403]).
+const String sysBoardListName = 'sys_board_list';
+
+/// Syscall name for updating Kanban board card metadata ([D-1403]).
+const String sysBoardUpdateName = 'sys_board_update';
+
+/// Syscall name for reordering Kanban board cards ([D-1403]).
+const String sysBoardReorderName = 'sys_board_reorder';
+
+/// Complete set of Mode B/C inter-persona and board collaboration syscall names ([D-909], [D-1403]).
 const Set<String> personaBoardSyscallNames = <String>{
   sysAskPersonaName,
   sysDispatchCardName,
   sysBoardTransitionName,
+  sysBoardListName,
+  sysBoardUpdateName,
+  sysBoardReorderName,
 };
 
 /// Default consultation mini-bucket step cap ([D-908] §7.2).
@@ -344,8 +356,13 @@ SyscallResult<ChatRouteResolution> resolveChatTargetPersona({
   );
 }
 
-/// Canonical tool schemas for the 3 Mode B/C inter-persona collaboration syscalls ([D-909] §1.2).
-List<SyscallToolSchema> buildPersonaBoardToolSchemas() {
+/// Canonical tool schemas for the 3 core Mode B/C inter-persona collaboration syscalls
+/// (`sys_ask_persona`, `sys_dispatch_card`, `sys_board_transition`), optionally including
+/// the 3 extended board syscalls (`sys_board_list`, `sys_board_update`, `sys_board_reorder`)
+/// when [includeExtendedBoardTools] is `true` ([D-909] §1.2, [D-1403]).
+List<SyscallToolSchema> buildPersonaBoardToolSchemas({
+  bool includeExtendedBoardTools = false,
+}) {
   return <SyscallToolSchema>[
     SyscallToolSchema(
       name: sysAskPersonaName,
@@ -439,6 +456,12 @@ List<SyscallToolSchema> buildPersonaBoardToolSchemas() {
             'description':
                 'When true (default), sets state to "ready" and dispatches asynchronously via BoardEventBus, returning immediately. When false, saves in "backlog".',
           },
+          'position': <String, dynamic>{
+            'type': 'string',
+            'enum': <String>['top', 'bottom'],
+            'description':
+                'Optional initial priority placement ("top" places before existing cards, "bottom" appends at end).',
+          },
           'maxReworks': <String, dynamic>{
             'type': 'integer',
             'description':
@@ -493,15 +516,143 @@ List<SyscallToolSchema> buildPersonaBoardToolSchemas() {
         'required': <String>['cardId', 'toState'],
       },
     ),
+    if (includeExtendedBoardTools) ...buildExtendedBoardToolSchemas(),
   ];
 }
 
-/// Builds the 3 [SyscallDefinition]s (`sys_ask_persona`, `sys_dispatch_card`, `sys_board_transition`) ([D-908], [D-909], [D-1312], [D-1314]).
+/// Canonical tool schemas for the 3 extended Kanban board syscalls
+/// (`sys_board_list`, `sys_board_update`, `sys_board_reorder`) ([D-1403]).
+List<SyscallToolSchema> buildExtendedBoardToolSchemas() {
+  return <SyscallToolSchema>[
+    SyscallToolSchema(
+      name: sysBoardListName,
+      description:
+          'List Kanban board cards ordered by priority (sortOrder, createdAtUtc, cardId) with optional filters and available persona IDs.',
+      parametersJsonSchema: const <String, dynamic>{
+        'type': 'object',
+        'properties': <String, dynamic>{
+          'column': <String, dynamic>{
+            'type': 'string',
+            'enum': <String>[
+              'backlog',
+              'ready',
+              'in_progress',
+              'blocked',
+              'review',
+              'done',
+            ],
+            'description': 'Optional 6-column lane filter.',
+          },
+          'state': <String, dynamic>{
+            'type': 'string',
+            'description': 'Optional canonical BoardCardState wire value filter.',
+          },
+          'assigneePersonaId': <String, dynamic>{
+            'type': 'string',
+            'description': 'Optional assignee persona ID filter.',
+          },
+          'onlyCurrentWorkspace': <String, dynamic>{
+            'type': 'boolean',
+            'description':
+                'When true, only include cards targeting the current workspace repository (default false).',
+          },
+        },
+      },
+    ),
+    SyscallToolSchema(
+      name: sysBoardUpdateName,
+      description:
+          'Update an existing Kanban board card metadata (title, description, acceptanceCriteria, assignee, reviewer, parentTaskId, model, reasoning effort, limits, budget).',
+      parametersJsonSchema: const <String, dynamic>{
+        'type': 'object',
+        'properties': <String, dynamic>{
+          'cardId': <String, dynamic>{
+            'type': 'string',
+            'description': 'Target card identifier.',
+          },
+          'title': <String, dynamic>{'type': 'string'},
+          'description': <String, dynamic>{'type': 'string'},
+          'acceptanceCriteria': <String, dynamic>{'type': 'string'},
+          'assigneePersonaId': <String, dynamic>{
+            'type': <String>['string', 'null'],
+          },
+          'reviewerPersonaId': <String, dynamic>{
+            'type': <String>['string', 'null'],
+          },
+          'parentTaskId': <String, dynamic>{
+            'type': <String>['string', 'null'],
+          },
+          'assignedModel': <String, dynamic>{
+            'type': <String>['string', 'null'],
+          },
+          'assignedReasoningEffort': <String, dynamic>{
+            'type': <String>['string', 'null'],
+          },
+          'maxReworks': <String, dynamic>{'type': 'integer'},
+          'maxReplans': <String, dynamic>{'type': 'integer'},
+          'budget': <String, dynamic>{
+            'type': 'object',
+            'properties': <String, dynamic>{
+              'maxTotalTokens': <String, dynamic>{'type': 'integer'},
+              'maxUncachedPromptTokens': <String, dynamic>{'type': 'integer'},
+              'maxCostMicroUsd': <String, dynamic>{'type': 'integer'},
+            },
+          },
+        },
+        'required': <String>['cardId'],
+      },
+    ),
+    SyscallToolSchema(
+      name: sysBoardReorderName,
+      description:
+          'Reorder Kanban board cards either by explicit orderedCardIds or by moving a single card (top/bottom/up/down/targetIndex).',
+      parametersJsonSchema: const <String, dynamic>{
+        'type': 'object',
+        'properties': <String, dynamic>{
+          'orderedCardIds': <String, dynamic>{
+            'type': 'array',
+            'items': <String, dynamic>{'type': 'string'},
+            'description': 'Explicit ordered list of card IDs to place first.',
+          },
+          'cardId': <String, dynamic>{
+            'type': 'string',
+            'description': 'Single card ID to move within its column.',
+          },
+          'position': <String, dynamic>{
+            'type': 'string',
+            'enum': <String>['top', 'bottom', 'up', 'down'],
+            'description': 'Relative move direction for single cardId.',
+          },
+          'targetIndex': <String, dynamic>{
+            'type': 'integer',
+            'description': 'Zero-based target index within the column.',
+          },
+          'scopeColumn': <String, dynamic>{
+            'type': 'string',
+            'enum': <String>[
+              'backlog',
+              'ready',
+              'in_progress',
+              'blocked',
+              'review',
+              'done',
+            ],
+          },
+        },
+      },
+    ),
+  ];
+}
+
+/// Builds the 6 [SyscallDefinition]s (`sys_ask_persona`, `sys_dispatch_card`,
+/// `sys_board_transition`, `sys_board_list`, `sys_board_update`, `sys_board_reorder`)
+/// ([D-908], [D-909], [D-1312], [D-1314], [D-1403]).
 List<SyscallDefinition> buildPersonaBoardSyscallDefinitions({
   required ExecutionRoots executionRoots,
   required SessionRunPhase Function() runPhaseProvider,
   required String Function() workspaceHostRootProvider,
   required bool isConsultSession,
+  String? Function()? sessionContextIdProvider,
   PersonaConsultBudget consultBudget = const PersonaConsultBudget(),
   BoardCoordinator? Function()? boardCoordinatorProvider,
   void Function(TeamEvent event)? onTeamEvent,
@@ -514,6 +665,63 @@ List<SyscallDefinition> buildPersonaBoardSyscallDefinitions({
   final effectiveClock = clock ?? DateTime.now;
   final callerPersonaId =
       executionRoots.isBotMode ? (executionRoots.personaId ?? 'default') : 'mode_a';
+
+  ({String? streamContextId, String? originPersonaId}) resolveOriginChat() {
+    final rawCtx = sessionContextIdProvider?.call()?.trim();
+    if (rawCtx == null || rawCtx.isEmpty) {
+      return (streamContextId: null, originPersonaId: null);
+    }
+    final resolved = ChatTimelineStore.resolveStreamContextId(
+      isBotMode: executionRoots.isBotMode,
+      personaId: callerPersonaId,
+      contextId: rawCtx,
+    );
+    if (resolved == null) {
+      return (streamContextId: null, originPersonaId: null);
+    }
+    final originPersona =
+        resolved == 'chat:group' ? 'group' : callerPersonaId;
+    return (streamContextId: resolved, originPersonaId: originPersona);
+  }
+
+  SyscallError? checkNewBoardSyscallAccess({ProcessControlBlock? pcb}) {
+    if (pcb != null && pcb.ring == ProtectionRing.ring3) {
+      return const SyscallError(
+        code: SyscallErrorCode.eperm,
+        reason: 'RING3_SYSCALL_DENIED',
+        message: 'Ring 3 child workers cannot invoke board syscalls.',
+        recoverable: false,
+      );
+    }
+    if (isConsultSession) {
+      return const SyscallError(
+        code: SyscallErrorCode.eperm,
+        reason: 'CONSULT_MUTATION_DENIED',
+        message:
+            'Board syscalls are forbidden inside a read-only consultation session.',
+        recoverable: false,
+      );
+    }
+    if (!executionRoots.isBotMode || executionRoots.agentHomeDir == null) {
+      return const SyscallError(
+        code: SyscallErrorCode.eperm,
+        reason: 'BOT_MODE_REQUIRED',
+        message: 'Board syscalls require Bot Mode (--bot-home).',
+        recoverable: false,
+      );
+    }
+    final phase = runPhaseProvider();
+    if (phase != SessionRunPhase.task) {
+      return SyscallError(
+        code: SyscallErrorCode.eperm,
+        reason: 'PHASE_SYSCALL_DENIED',
+        message:
+            'Board syscalls are only permitted during Task Phase (current: ${phase.wireValue}).',
+        recoverable: false,
+      );
+    }
+    return null;
+  }
 
   void emitTeam(TeamEvent event) {
     onTeamEvent?.call(event);
@@ -1126,12 +1334,31 @@ List<SyscallDefinition> buildPersonaBoardSyscallDefinitions({
           }
 
           final autoStart = reader.optionalBool('autoStart', defaultValue: true);
+          final rawPosition = reader.optionalString(
+            'position',
+            trim: true,
+            emptyAsNull: true,
+          );
+          if (rawPosition != null &&
+              rawPosition.toLowerCase() != 'top' &&
+              rawPosition.toLowerCase() != 'bottom') {
+            return SyscallResult<Map<String, dynamic>>.failure(
+              SyscallError(
+                code: SyscallErrorCode.einval,
+                reason: 'INVALID_ARGS',
+                message:
+                    'Argument "position" must be "top" or "bottom" (got "$rawPosition").',
+                recoverable: true,
+              ),
+            );
+          }
           final effectiveTargetDir = reader.optionalString(
                 'targetWorkspaceDir',
                 trim: true,
                 emptyAsNull: true,
               ) ??
               workspaceHostRootProvider();
+          final originChat = resolveOriginChat();
 
           final createRes = await coordinator.createCard(
             cardId: reader.optionalString(
@@ -1166,6 +1393,9 @@ List<SyscallDefinition> buildPersonaBoardSyscallDefinitions({
                 ) ??
                 BoardCard.defaultMaxReplans,
             budget: budget,
+            position: rawPosition?.toLowerCase(),
+            originChatContextId: originChat.streamContextId,
+            originPersonaId: originChat.originPersonaId,
             actorType: BoardActorType.bot,
             actorId: callerPersonaId,
           );
@@ -1292,6 +1522,27 @@ List<SyscallDefinition> buildPersonaBoardSyscallDefinitions({
           );
           final comment = reader.optionalString('comment', trim: false);
 
+          // Automatically bind originating chat stream when starting an unlinked card from chat ([D-1403]).
+          final originChat = resolveOriginChat();
+          if (originChat.streamContextId != null &&
+              (toState == BoardCardState.ready ||
+                  toState == BoardCardState.inProgress)) {
+            final existingCard = coordinator.getCard(cardId);
+            if (existingCard != null &&
+                existingCard.originChatContextId == null &&
+                (existingCard.state == BoardCardState.backlog ||
+                    existingCard.state == BoardCardState.ready ||
+                    existingCard.state == BoardCardState.paused)) {
+              await coordinator.updateCard(
+                cardId: cardId,
+                originChatContextId: originChat.streamContextId,
+                originPersonaId: originChat.originPersonaId,
+                actorType: BoardActorType.bot,
+                actorId: callerPersonaId,
+              );
+            }
+          }
+
           // Kernel strictly binds actorType=bot and actorPersonaId=callerPersonaId ([D-909] §1.2(3)).
           final res = await coordinator.transitionCard(
             cardId: cardId,
@@ -1313,6 +1564,534 @@ List<SyscallDefinition> buildPersonaBoardSyscallDefinitions({
             'wasEscalatedToNeedsInput': outcome.wasEscalatedToNeedsInput,
             'escalationReason': ?outcome.escalationReason,
             'card': outcome.card.toJson(),
+          });
+        },
+      ),
+    ),
+
+    // -------------------------------------------------------------------------
+    // 4. sys_board_list (CapRight.llmInfer, read) ([D-1403])
+    // -------------------------------------------------------------------------
+    SyscallDefinition(
+      name: sysBoardListName,
+      requiredRight: CapRight.llmInfer,
+      kind: 'read',
+      applyIoCap: false,
+      validateArgs: (args) {
+        final accessErr = checkNewBoardSyscallAccess();
+        if (accessErr != null) {
+          return accessErr;
+        }
+        return SyscallArgsReader.validate(args, (reader) {
+          final col = reader.optionalString(
+            'column',
+            trim: true,
+            emptyAsNull: true,
+          );
+          if (col != null && BoardColumnKind.tryParse(col) == null) {
+            throw SyscallArgValidationException(
+              SyscallError(
+                code: SyscallErrorCode.einval,
+                reason: 'INVALID_BOARD_COLUMN',
+                message: 'Unknown board column "$col".',
+                recoverable: true,
+              ),
+            );
+          }
+          final stateStr = reader.optionalString(
+            'state',
+            trim: true,
+            emptyAsNull: true,
+          );
+          if (stateStr != null && BoardCardState.tryParse(stateStr) == null) {
+            throw SyscallArgValidationException(
+              SyscallError(
+                code: SyscallErrorCode.einval,
+                reason: 'INVALID_CARD_STATE',
+                message: 'Unknown board card state "$stateStr".',
+                recoverable: true,
+              ),
+            );
+          }
+          reader.optionalString('assigneePersonaId', trim: true);
+          reader.optionalBool('onlyCurrentWorkspace', defaultValue: false);
+        });
+      },
+      evaluatePolicy: (_, _) async => RingDecision.allow,
+      resultSummaryBuilder: (_, result) {
+        if (!result.ok || result.value == null) {
+          return null;
+        }
+        final cards = result.value!['cards'];
+        return <String, dynamic>{
+          'count': cards is List ? cards.length : 0,
+        };
+      },
+      handler: (exec) => SyscallArgsReader.runHandler<Map<String, dynamic>>(
+        exec.args,
+        (reader) async {
+          final accessErr = checkNewBoardSyscallAccess(pcb: exec.pcb);
+          if (accessErr != null) {
+            return SyscallResult<Map<String, dynamic>>.failure(accessErr);
+          }
+          final coordinator = boardCoordinatorProvider?.call();
+          if (coordinator == null) {
+            return const SyscallResult<Map<String, dynamic>>.failure(
+              SyscallError(
+                code: SyscallErrorCode.eio,
+                reason: 'BOARD_COORDINATOR_UNAVAILABLE',
+                message: 'No BoardCoordinator is attached to this session.',
+                recoverable: false,
+              ),
+            );
+          }
+
+          final colStr = reader.optionalString(
+            'column',
+            trim: true,
+            emptyAsNull: true,
+          );
+          final colFilter =
+              colStr != null ? BoardColumnKind.tryParse(colStr) : null;
+          final stateStr = reader.optionalString(
+            'state',
+            trim: true,
+            emptyAsNull: true,
+          );
+          final stateFilter =
+              stateStr != null ? BoardCardState.tryParse(stateStr) : null;
+          final assigneeFilter = reader.optionalString(
+            'assigneePersonaId',
+            trim: true,
+            emptyAsNull: true,
+          );
+          final onlyCurrentWs = reader.optionalBool(
+            'onlyCurrentWorkspace',
+            defaultValue: false,
+          );
+          final currentWs = workspaceHostRootProvider();
+
+          final filtered = coordinator.cards.where((c) {
+            if (colFilter != null && c.resolveColumn() != colFilter) {
+              return false;
+            }
+            if (stateFilter != null && c.state != stateFilter) {
+              return false;
+            }
+            if (assigneeFilter != null &&
+                (c.assigneePersonaId == null ||
+                    c.assigneePersonaId!.toLowerCase() !=
+                        assigneeFilter.toLowerCase())) {
+              return false;
+            }
+            if (onlyCurrentWs &&
+                !HostPathUtils.pathsEqual(
+                  c.targetWorkspaceDir,
+                  currentWs,
+                  makeAbsolute: true,
+                )) {
+              return false;
+            }
+            return true;
+          }).toList(growable: false)
+            ..sort(BoardCard.comparePriority);
+
+          final summaries = filtered
+              .map(
+                (c) => <String, dynamic>{
+                  'cardId': c.cardId,
+                  'title': c.title,
+                  'state': c.state.wireValue,
+                  'column': c.resolveColumn().wireValue,
+                  'sortOrder': c.sortOrder,
+                  'assigneePersonaId': c.assigneePersonaId,
+                  'reviewerPersonaId': c.reviewerPersonaId,
+                  'targetWorkspaceDir': c.targetWorkspaceDir,
+                  'parentTaskId': c.parentTaskId,
+                  'hasConflicts': c.hasConflicts,
+                  'diagnosticReason': c.diagnosticReason,
+                },
+              )
+              .toList(growable: false);
+
+          return SyscallResult<Map<String, dynamic>>.success(<String, dynamic>{
+            'cards': summaries,
+            'availablePersonas':
+                listPersonaIdsInBotHome(executionRoots.agentHomeDir!),
+          });
+        },
+      ),
+    ),
+
+    // -------------------------------------------------------------------------
+    // 5. sys_board_update (CapRight.vcsTx, edit) ([D-1403])
+    // -------------------------------------------------------------------------
+    SyscallDefinition(
+      name: sysBoardUpdateName,
+      requiredRight: CapRight.vcsTx,
+      kind: 'edit',
+      applyIoCap: false,
+      validateArgs: (args) {
+        final accessErr = checkNewBoardSyscallAccess();
+        if (accessErr != null) {
+          return accessErr;
+        }
+        return SyscallArgsReader.validate(args, (reader) {
+          reader.requireString(
+            'cardId',
+            reason: 'INVALID_CARD_ID',
+            message: 'Argument "cardId" must be a non-empty string.',
+          );
+          reader.optionalString('title', trim: false);
+          reader.optionalString('description', trim: false);
+          reader.optionalString('acceptanceCriteria', trim: false);
+          reader.optionalInt(
+            'maxReworks',
+            min: 0,
+            reason: 'INVALID_CARD_LIMITS',
+          );
+          reader.optionalInt(
+            'maxReplans',
+            min: 0,
+            reason: 'INVALID_CARD_LIMITS',
+          );
+          reader.optionalMap('budget', reason: 'INVALID_CARD_BUDGET');
+        });
+      },
+      evaluatePolicy: (_, _) async => RingDecision.allow,
+      resultSummaryBuilder: (_, result) {
+        if (!result.ok || result.value == null) {
+          return null;
+        }
+        final card = result.value!['card'];
+        return <String, dynamic>{
+          if (card is Map) 'cardId': card['cardId'],
+          if (card is Map) 'state': card['state'],
+        };
+      },
+      handler: (exec) => SyscallArgsReader.runHandler<Map<String, dynamic>>(
+        exec.args,
+        (reader) async {
+          final accessErr = checkNewBoardSyscallAccess(pcb: exec.pcb);
+          if (accessErr != null) {
+            return SyscallResult<Map<String, dynamic>>.failure(accessErr);
+          }
+          final coordinator = boardCoordinatorProvider?.call();
+          if (coordinator == null) {
+            return const SyscallResult<Map<String, dynamic>>.failure(
+              SyscallError(
+                code: SyscallErrorCode.eio,
+                reason: 'BOARD_COORDINATOR_UNAVAILABLE',
+                message: 'No BoardCoordinator is attached to this session.',
+                recoverable: false,
+              ),
+            );
+          }
+
+          final agentHomeDir = executionRoots.agentHomeDir!;
+          final cardId = reader.requireString(
+            'cardId',
+            reason: 'INVALID_CARD_ID',
+          );
+
+          Object? assigneeArg = WorkspaceTaskLedger.unset;
+          if (exec.args.containsKey('assigneePersonaId')) {
+            final raw = exec.args['assigneePersonaId'];
+            if (raw == null || (raw is String && raw.trim().isEmpty)) {
+              assigneeArg = null;
+            } else if (raw is String) {
+              final resolved = resolveExistingPersonaIdInBotHome(
+                agentHomeDir,
+                raw,
+              );
+              if (resolved == null) {
+                return SyscallResult<Map<String, dynamic>>.failure(
+                  SyscallError(
+                    code: SyscallErrorCode.enoent,
+                    reason: 'PERSONA_NOT_FOUND',
+                    message:
+                        'Assignee persona "$raw" does not exist in Bot Home "$agentHomeDir".',
+                    recoverable: true,
+                  ),
+                );
+              }
+              assigneeArg = resolved;
+            } else {
+              return const SyscallResult<Map<String, dynamic>>.failure(
+                SyscallError(
+                  code: SyscallErrorCode.einval,
+                  reason: 'INVALID_PERSONA_ID',
+                  message:
+                      'Argument "assigneePersonaId" must be a string or null.',
+                  recoverable: true,
+                ),
+              );
+            }
+          }
+
+          Object? reviewerArg = WorkspaceTaskLedger.unset;
+          if (exec.args.containsKey('reviewerPersonaId')) {
+            final raw = exec.args['reviewerPersonaId'];
+            if (raw == null || (raw is String && raw.trim().isEmpty)) {
+              reviewerArg = null;
+            } else if (raw is String) {
+              final resolved = resolveExistingPersonaIdInBotHome(
+                agentHomeDir,
+                raw,
+              );
+              if (resolved == null) {
+                return SyscallResult<Map<String, dynamic>>.failure(
+                  SyscallError(
+                    code: SyscallErrorCode.enoent,
+                    reason: 'PERSONA_NOT_FOUND',
+                    message:
+                        'Reviewer persona "$raw" does not exist in Bot Home "$agentHomeDir".',
+                    recoverable: true,
+                  ),
+                );
+              }
+              reviewerArg = resolved;
+            } else {
+              return const SyscallResult<Map<String, dynamic>>.failure(
+                SyscallError(
+                  code: SyscallErrorCode.einval,
+                  reason: 'INVALID_PERSONA_ID',
+                  message:
+                      'Argument "reviewerPersonaId" must be a string or null.',
+                  recoverable: true,
+                ),
+              );
+            }
+          }
+
+          Object? modelArg = WorkspaceTaskLedger.unset;
+          if (exec.args.containsKey('assignedModel')) {
+            final raw = exec.args['assignedModel'];
+            if (raw == null || (raw is String && raw.trim().isEmpty)) {
+              modelArg = null;
+            } else if (raw is String) {
+              final parsed = ModelIdentifier.parse(raw.trim());
+              if (!parsed.ok) {
+                return SyscallResult<Map<String, dynamic>>.failure(
+                  parsed.error!,
+                );
+              }
+              final policyErr = modelPolicy?.validateModel(parsed.value!);
+              if (policyErr != null) {
+                return SyscallResult<Map<String, dynamic>>.failure(policyErr);
+              }
+              modelArg = parsed.value!.canonicalId;
+            } else {
+              return const SyscallResult<Map<String, dynamic>>.failure(
+                SyscallError(
+                  code: SyscallErrorCode.einval,
+                  reason: 'INVALID_MODEL_ID',
+                  message:
+                      'Argument "assignedModel" must be a string or null.',
+                  recoverable: true,
+                ),
+              );
+            }
+          }
+
+          final Object? effortArg = exec.args.containsKey(
+            'assignedReasoningEffort',
+          )
+              ? exec.args['assignedReasoningEffort']
+              : WorkspaceTaskLedger.unset;
+
+          final Object? parentArg = exec.args.containsKey('parentTaskId')
+              ? exec.args['parentTaskId']
+              : WorkspaceTaskLedger.unset;
+          if (!identical(parentArg, WorkspaceTaskLedger.unset) &&
+              parentArg != null &&
+              parentArg is! String) {
+            return const SyscallResult<Map<String, dynamic>>.failure(
+              SyscallError(
+                code: SyscallErrorCode.einval,
+                reason: 'INVALID_CARD_ID',
+                message: 'Argument "parentTaskId" must be a string or null.',
+                recoverable: true,
+              ),
+            );
+          }
+
+          CardBudget? budgetLimits;
+          final budgetMap = reader.optionalMap(
+            'budget',
+            reason: 'INVALID_CARD_BUDGET',
+          );
+          if (budgetMap != null) {
+            try {
+              budgetLimits = CardBudget.fromJson(budgetMap);
+            } on FormatException catch (e) {
+              return SyscallResult<Map<String, dynamic>>.failure(
+                SyscallError(
+                  code: SyscallErrorCode.einval,
+                  reason: 'INVALID_CARD_BUDGET',
+                  message: e.message,
+                  recoverable: true,
+                ),
+              );
+            }
+          }
+
+          final updateRes = await coordinator.updateCard(
+            cardId: cardId,
+            title: reader.optionalString('title', trim: false),
+            description: reader.optionalString('description', trim: false),
+            acceptanceCriteria: reader.optionalString(
+              'acceptanceCriteria',
+              trim: false,
+            ),
+            assigneePersonaId: assigneeArg,
+            reviewerPersonaId: reviewerArg,
+            parentTaskId: parentArg,
+            assignedModel: modelArg,
+            assignedReasoningEffort: effortArg,
+            maxReworks: reader.optionalInt(
+              'maxReworks',
+              min: 0,
+              reason: 'INVALID_CARD_LIMITS',
+            ),
+            maxReplans: reader.optionalInt(
+              'maxReplans',
+              min: 0,
+              reason: 'INVALID_CARD_LIMITS',
+            ),
+            budgetLimits: budgetLimits,
+            rawPatchForGuardCheck: exec.args,
+            actorType: BoardActorType.bot,
+            actorId: callerPersonaId,
+          );
+          if (!updateRes.ok) {
+            return SyscallResult<Map<String, dynamic>>.failure(
+              updateRes.error!,
+            );
+          }
+          return SyscallResult<Map<String, dynamic>>.success(<String, dynamic>{
+            'card': updateRes.value!.toJson(),
+          });
+        },
+      ),
+    ),
+
+    // -------------------------------------------------------------------------
+    // 6. sys_board_reorder (CapRight.vcsTx, edit) ([D-1403])
+    // -------------------------------------------------------------------------
+    SyscallDefinition(
+      name: sysBoardReorderName,
+      requiredRight: CapRight.vcsTx,
+      kind: 'edit',
+      applyIoCap: false,
+      validateArgs: (args) {
+        final accessErr = checkNewBoardSyscallAccess();
+        if (accessErr != null) {
+          return accessErr;
+        }
+        return SyscallArgsReader.validate(args, (reader) {
+          final rawIds = args['orderedCardIds'];
+          if (rawIds != null &&
+              (rawIds is! List || rawIds.any((e) => e is! String))) {
+            throw const SyscallArgValidationException(
+              SyscallError(
+                code: SyscallErrorCode.einval,
+                reason: 'INVALID_REORDER_ARGS',
+                message:
+                    'Argument "orderedCardIds" must be an array of cardId strings.',
+                recoverable: true,
+              ),
+            );
+          }
+          reader.optionalString('cardId', trim: true);
+          reader.optionalString('position', trim: true);
+          reader.optionalInt('targetIndex', min: 0);
+          final col = reader.optionalString(
+            'scopeColumn',
+            trim: true,
+            emptyAsNull: true,
+          );
+          if (col != null && BoardColumnKind.tryParse(col) == null) {
+            throw SyscallArgValidationException(
+              SyscallError(
+                code: SyscallErrorCode.einval,
+                reason: 'INVALID_BOARD_COLUMN',
+                message: 'Unknown scopeColumn "$col".',
+                recoverable: true,
+              ),
+            );
+          }
+        });
+      },
+      evaluatePolicy: (_, _) async => RingDecision.allow,
+      resultSummaryBuilder: (_, result) {
+        if (!result.ok || result.value == null) {
+          return null;
+        }
+        final cards = result.value!['cards'];
+        return <String, dynamic>{
+          'count': cards is List ? cards.length : 0,
+        };
+      },
+      handler: (exec) => SyscallArgsReader.runHandler<Map<String, dynamic>>(
+        exec.args,
+        (reader) async {
+          final accessErr = checkNewBoardSyscallAccess(pcb: exec.pcb);
+          if (accessErr != null) {
+            return SyscallResult<Map<String, dynamic>>.failure(accessErr);
+          }
+          final coordinator = boardCoordinatorProvider?.call();
+          if (coordinator == null) {
+            return const SyscallResult<Map<String, dynamic>>.failure(
+              SyscallError(
+                code: SyscallErrorCode.eio,
+                reason: 'BOARD_COORDINATOR_UNAVAILABLE',
+                message: 'No BoardCoordinator is attached to this session.',
+                recoverable: false,
+              ),
+            );
+          }
+
+          final rawIds = exec.args['orderedCardIds'];
+          final orderedCardIds = rawIds is List
+              ? rawIds.cast<String>().toList(growable: false)
+              : null;
+          final colStr = reader.optionalString(
+            'scopeColumn',
+            trim: true,
+            emptyAsNull: true,
+          );
+          final res = await coordinator.reorderCards(
+            orderedCardIds: orderedCardIds,
+            cardId: reader.optionalString(
+              'cardId',
+              trim: true,
+              emptyAsNull: true,
+            ),
+            position: reader.optionalString(
+              'position',
+              trim: true,
+              emptyAsNull: true,
+            ),
+            targetIndex: reader.optionalInt('targetIndex', min: 0),
+            scopeColumn:
+                colStr != null ? BoardColumnKind.tryParse(colStr) : null,
+          );
+          if (!res.ok) {
+            return SyscallResult<Map<String, dynamic>>.failure(res.error!);
+          }
+          return SyscallResult<Map<String, dynamic>>.success(<String, dynamic>{
+            'cards': res.value!
+                .map(
+                  (c) => <String, dynamic>{
+                    'cardId': c.cardId,
+                    'title': c.title,
+                    'state': c.state.wireValue,
+                    'column': c.resolveColumn().wireValue,
+                    'sortOrder': c.sortOrder,
+                  },
+                )
+                .toList(growable: false),
           });
         },
       ),

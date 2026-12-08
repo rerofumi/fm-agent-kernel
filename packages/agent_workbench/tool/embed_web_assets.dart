@@ -1,13 +1,16 @@
 import 'dart:convert';
 import 'dart:io';
 
-/// Expected ordered list of Vanilla ES2022 JS source files under `web/js/` ([D-1325]).
+/// Expected ordered list of Vanilla ES2022 JS source files under `web/js/` ([D-1424]).
 const List<String> expectedWebJsFiles = <String>[
   '01_state_and_api.js',
-  '02_pane_chat_team.js',
-  '03_pane_kanban_board.js',
-  '04_pane_persona_growth.js',
-  '05_ws_and_init.js',
+  '02_markdown_renderer.js',
+  '03_pane_left_and_header.js',
+  '04_pane_center_chat.js',
+  '05_pane_right_kanban.js',
+  '06_pane_right_boards_profiles.js',
+  '07_pane_right_growth_logs.js',
+  '08_ws_and_init.js',
 ];
 
 const String _cssPlaceholder = '/*__INLINE_CSS__*/';

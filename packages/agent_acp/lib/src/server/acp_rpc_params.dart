@@ -333,6 +333,26 @@ class AcpRpcParams {
     );
   }
 
+  /// Reads an optional floating-point number parameter [key]; returns `null` when absent or `null`.
+  double? optionalDouble(
+    String key, {
+    String? message,
+    Object? data,
+  }) {
+    if (!raw.containsKey(key) || raw[key] == null) {
+      return null;
+    }
+    final value = raw[key];
+    final label = _label(key);
+    if (value is! num) {
+      _invalid(
+        message ?? 'Invalid params: $label must be a number.',
+        data: data,
+      );
+    }
+    return value.toDouble();
+  }
+
   /// Reads a required boolean parameter [key].
   bool requireBool(
     String key, {
@@ -772,14 +792,53 @@ abstract interface class AcpServerHost {
   BackgroundJobScheduler get jobScheduler;
   ActorSessionManager get actorManager;
   BoardCoordinatorRegistry get boardRegistry;
+  SharedBoardCoordinatorRegistry get sharedBoardRegistry;
   PersonaInspectionService get personaInspectionService;
+  PersonaManagementService get personaManagementService;
+  GroupChatOrchestrator get groupChatOrchestrator;
+  TaskDecompositionService get taskDecompositionService;
   TaskBoundTurnRunner get taskBoundTurnRunner;
   ProcessSignalDispatcher get processSignalDispatcher;
   Set<String> get knownAgentHomeDirs;
   bool get isDisposed;
 
+  /// Active dynamically-switched workspace `cwd`, or initial session `cwd` if known ([D-1411]).
+  String? get activeWorkspaceCwd;
+
+  /// Active dynamically-switched or default Bot Home directory (`null` in Mode A; [D-1411]).
+  String? get activeAgentHomeDir;
+
+  /// Records an initial active workspace scope from `session/new` when unset.
+  void recordActiveWorkspaceFromSession({
+    required String cwd,
+    String? agentHomeDir,
+  });
+
+  /// Updates the mutable active workspace `cwd` and `agentHomeDir` scope ([D-1411]).
+  void setActiveWorkspaceScope({
+    required String cwd,
+    String? agentHomeDir,
+    bool detachBotHome = false,
+  });
+
+  /// Cancels and removes a stale/evicted [AcpSessionEntry] from the server registry ([D-1411]).
+  Future<void> removeSessionEntry(String sessionId);
+
+  /// Obtains or creates a [BoardCoordinator] with ACP event & chat notification wiring.
+  BoardCoordinator getOrCreateBoardCoordinatorForScope({
+    String? agentHomeDir,
+    required String targetWorkspaceDir,
+  });
+
+  /// Obtains or creates a [SharedBoardCoordinator] with ACP event wiring ([D-1413]).
+  SharedBoardCoordinator getOrCreateSharedBoardCoordinator(String agentHomeDir);
+
   void emitTeamEventNotification(TeamEvent event);
   void emitGrowthEventNotification(GrowthEvent event);
+  void emitWorkspaceEventNotification(Map<String, dynamic> payload);
+  void emitSharedBoardEventNotification(SharedBoardEvent event);
+  void emitPersonaEventNotification(PersonaEvent event);
+  void emitChatEventNotification(Map<String, dynamic> payload);
 
   AcpSessionEntry requireSession(Map<String, dynamic> params);
   Future<AcpSessionEntry> requireOrReloadSession(Map<String, dynamic> params);

@@ -5,6 +5,8 @@ import 'dart:io';
 
 import 'package:agent_wire/agent_wire.dart';
 
+part 'kanban_acp_bridge_renewal.dart';
+
 /// A queued `session/prompt` execution item in [KanbanAcpBridge]'s FIFO queue ([D-323] §4.3).
 class KanbanQueuedRun {
   KanbanQueuedRun({
@@ -85,9 +87,9 @@ class KanbanAcpBridge {
   KanbanAcpBridge._({
     required Process? daemonProcess,
     required WireJsonRpcPeer peer,
-    required this.cwd,
+    required String cwd,
     required this.redactor,
-    this.botHome,
+    String? botHome,
     this.defaultModel,
     this.permissionPolicy = 'interactive',
     this.mcpServers = const <WireMcpServerSpec>[],
@@ -96,7 +98,10 @@ class KanbanAcpBridge {
     void Function(String line)? onDaemonStderr,
   })  : _daemonProcess = daemonProcess,
         _peer = peer,
+        _cwd = cwd,
+        _botHome = botHome,
         _daemonPidFromStatus = initialDaemonPid {
+    _recordRecentWorkspace(cwd);
     _peer.onRequest = _handleIncomingRequest;
     _peer.onNotification = _handleIncomingNotification;
     if (daemonProcess != null) {
@@ -209,8 +214,11 @@ class KanbanAcpBridge {
 
   final Process? _daemonProcess;
   final WireJsonRpcPeer _peer;
-  final String cwd;
-  final String? botHome;
+  String _cwd;
+  String? _botHome;
+  final List<String> _recentWorkspaces = <String>[];
+  String _primaryContextId = 'chat:main';
+  bool _isGroupChatActive = false;
   final String? defaultModel;
   final WireSecretRedactor redactor;
   final String permissionPolicy;
@@ -254,11 +262,16 @@ class KanbanAcpBridge {
   final Map<String, KanbanPendingPermission> _pendingPermissions =
       <String, KanbanPendingPermission>{};
 
+  String get cwd => _cwd;
+  String? get botHome => _botHome;
+  List<String> get recentWorkspaces =>
+      List<String>.unmodifiable(_recentWorkspaces);
+  bool get activeGroupChat => _isGroupChatActive;
   String? get sessionId => _sessionId;
   String get currentReasoningEffort => _currentReasoningEffort;
   List<Map<String, dynamic>> get availableReasoningEfforts =>
       _availableReasoningEfforts;
-  bool get isBotMode => botHome != null && botHome!.trim().isNotEmpty;
+  bool get isBotMode => _botHome != null && _botHome!.trim().isNotEmpty;
   int? get daemonPid => _daemonProcess?.pid ?? _daemonPidFromStatus;
   bool get needsBootstrap => _needsBootstrap;
   String? get primaryRunPhase => _primaryRunPhase;
@@ -275,6 +288,72 @@ class KanbanAcpBridge {
 
   static String _actorKey(String personaId, String contextId) =>
       '$personaId::$contextId';
+
+  void _recordRecentWorkspace(String workspacePath) {
+    final trimmed = workspacePath.trim();
+    if (trimmed.isEmpty) {
+      return;
+    }
+    _recentWorkspaces.removeWhere((p) => p == trimmed);
+    _recentWorkspaces.insert(0, trimmed);
+    if (_recentWorkspaces.length > 12) {
+      _recentWorkspaces.removeRange(12, _recentWorkspaces.length);
+    }
+  }
+
+  Future<void> _reopenPrimarySessionAfterModeSwitch() async {
+    final nextPrimaryContext =
+        isBotMode ? 'chat:direct:default' : 'chat:direct:mode_a';
+    final meta = <String, dynamic>{
+      if (maxContextTokens != null)
+        'fm_agent_os/maxContextTokens': maxContextTokens,
+      if (isBotMode) ...<String, dynamic>{
+        'fm_agent_os/agentHomeDir': _botHome,
+        'fm_agent_os/personaId': 'default',
+        'fm_agent_os/contextId': nextPrimaryContext,
+        'fm_agent_os/resume': true,
+      },
+    };
+    final rawSession = await _peer.sendRequest('session/new', <String, dynamic>{
+      'cwd': _cwd,
+      'mcpServers': mcpServers.map((s) => s.toWireJson()).toList(growable: false),
+      if (meta.isNotEmpty) '_meta': meta,
+    });
+    String? newSid;
+    if (rawSession is Map) {
+      final sessionMap = Map<String, dynamic>.from(rawSession);
+      newSid = sessionMap['sessionId'] as String?;
+      _applyConfigOptions(sessionMap['configOptions']);
+      final rawMeta = sessionMap['_meta'];
+      if (rawMeta is Map) {
+        final phase = rawMeta['fm_agent_os/runPhase'];
+        if (phase is String && phase.isNotEmpty) {
+          _primaryRunPhase = phase;
+          _needsBootstrap = phase == 'bootstrap';
+        }
+      }
+    }
+    if (newSid != null && newSid.isNotEmpty) {
+      _sessionId = newSid;
+      _primaryContextId = nextPrimaryContext;
+      if (isBotMode) {
+        _sessionsByActorKey[_actorKey('default', _primaryContextId)] = newSid;
+        _actorBySessionId[newSid] = <String, String>{
+          'personaId': 'default',
+          'contextId': _primaryContextId,
+          'runPhase': _primaryRunPhase ?? (_needsBootstrap ? 'bootstrap' : 'task'),
+        };
+      } else {
+        _primaryRunPhase = 'task';
+        _needsBootstrap = false;
+        _actorBySessionId[newSid] = <String, String>{
+          'personaId': 'mode_a',
+          'contextId': 'chat:direct:mode_a',
+          'runPhase': 'task',
+        };
+      }
+    }
+  }
 
   /// Performs ACP `initialize` and `session/new` handshake ([D-916] §2.1).
   Future<void> connect() async {
@@ -442,15 +521,29 @@ class KanbanAcpBridge {
       reasoningEffortOverride,
     );
 
-    final effectiveContextId =
-        contextId.trim().isEmpty ? 'chat:main' : contextId.trim();
+    final rawContextId = contextId.trim();
+    final isDirectContext = rawContextId.startsWith('chat:direct:');
+    final explicitTarget = targetPersonaId?.trim();
+    final hasExplicitTarget = explicitTarget != null && explicitTarget.isNotEmpty;
 
     String resolvedPersonaId = isBotMode ? 'default' : 'mode_a';
-    final explicitTarget = targetPersonaId?.trim();
+    String effectiveContextId;
+    var pinSinglePersonaTarget = false;
+
     if (isBotMode) {
-      if (explicitTarget != null && explicitTarget.isNotEmpty) {
-        resolvedPersonaId = explicitTarget;
+      if (hasExplicitTarget || isDirectContext) {
+        pinSinglePersonaTarget = true;
+        if (hasExplicitTarget) {
+          resolvedPersonaId = explicitTarget;
+        } else {
+          final fromContext = rawContextId.substring('chat:direct:'.length).trim();
+          resolvedPersonaId = fromContext.isEmpty ? 'default' : fromContext;
+        }
+        effectiveContextId = _needsBootstrap
+            ? 'chat:direct:default'
+            : 'chat:direct:$resolvedPersonaId';
       } else {
+        effectiveContextId = rawContextId.isEmpty ? 'chat:main' : rawContextId;
         final mentionMatch = _mentionPattern.firstMatch(trimmedMessage);
         if (mentionMatch != null) {
           final candidate = mentionMatch.group(1)!;
@@ -466,6 +559,9 @@ class KanbanAcpBridge {
           }
         }
       }
+    } else {
+      resolvedPersonaId = 'mode_a';
+      effectiveContextId = 'chat:direct:mode_a';
     }
 
     final chatSid = isBotMode
@@ -478,12 +574,14 @@ class KanbanAcpBridge {
     final meta = <String, dynamic>{
       'fm_agent_os/priority': 'high',
       if (isBotMode) ...<String, dynamic>{
-        'fm_agent_os/agentHomeDir': botHome,
+        'fm_agent_os/agentHomeDir': _botHome,
         'fm_agent_os/personaId': resolvedPersonaId,
         'fm_agent_os/contextId': effectiveContextId,
+        if (pinSinglePersonaTarget)
+          'fm_agent_os/targetPersonaId': resolvedPersonaId,
+      } else ...<String, dynamic>{
+        'fm_agent_os/contextId': effectiveContextId,
       },
-      if (explicitTarget != null && explicitTarget.isNotEmpty)
-        'fm_agent_os/targetPersonaId': explicitTarget,
       if (modelOverride != null && modelOverride.trim().isNotEmpty)
         'fm_agent_os/modelOverride': modelOverride.trim(),
       'fm_agent_os/reasoningEffortOverride': ?normalizedEffort,
@@ -675,6 +773,10 @@ class KanbanAcpBridge {
     int? maxReworks,
     int? maxReplans,
     Map<String, dynamic>? budget,
+    int? sortOrder,
+    String? position,
+    String? originChatContextId,
+    String? originPersonaId,
   }) async {
     final sid = _requireSessionId();
     final normalizedEffort = _validateOptionalReasoningEffort(
@@ -724,6 +826,14 @@ class KanbanAcpBridge {
           'maxReworks': ?maxReworks,
           'maxReplans': ?maxReplans,
           'budget': ?budget,
+          'sortOrder': ?sortOrder,
+          if (position != null && position.trim().isNotEmpty)
+            'position': position.trim(),
+          if (originChatContextId != null &&
+              originChatContextId.trim().isNotEmpty)
+            'originChatContextId': originChatContextId.trim(),
+          if (originPersonaId != null && originPersonaId.trim().isNotEmpty)
+            'originPersonaId': originPersonaId.trim(),
         },
       );
       final result = raw is Map
@@ -771,6 +881,9 @@ class KanbanAcpBridge {
     String? comment,
     String actorType = 'human',
     String? actorPersonaId,
+    String? originChatContextId,
+    String? originPersonaId,
+    bool? dispatchNextReady,
   }) async {
     final sid = _requireSessionId();
     final raw = await _peer.sendRequest(
@@ -785,6 +898,12 @@ class KanbanAcpBridge {
         'actorType': actorType,
         if (actorPersonaId != null && actorPersonaId.trim().isNotEmpty)
           'actorPersonaId': actorPersonaId.trim(),
+        if (originChatContextId != null &&
+            originChatContextId.trim().isNotEmpty)
+          'originChatContextId': originChatContextId.trim(),
+        if (originPersonaId != null && originPersonaId.trim().isNotEmpty)
+          'originPersonaId': originPersonaId.trim(),
+        'dispatchNextReady': ?dispatchNextReady,
       },
     );
     final result = raw is Map
@@ -1109,6 +1228,8 @@ class KanbanAcpBridge {
       'personas': personas,
       'growthSummary': ?growthSummary,
       'boardStatus': ?boardStatus,
+      'recentWorkspaces': List<String>.unmodifiable(_recentWorkspaces),
+      'activeGroupChat': _isGroupChatActive,
     };
   }
 
@@ -1867,6 +1988,73 @@ class KanbanAcpBridge {
       _emitEvent(<String, dynamic>{
         ...params,
         'type': 'growth_event',
+        'method': method,
+        'params': params,
+      });
+      return;
+    }
+
+    if (method == '_fm_agent_os/chat_event') {
+      final eventKind = params['eventKind'];
+      if (eventKind == 'group_round_finished') {
+        _isGroupChatActive = false;
+      } else if (eventKind == 'speaking_state' &&
+          params['contextId'] == 'chat:group') {
+        _isGroupChatActive = true;
+      }
+      _emitEvent(<String, dynamic>{
+        ...params,
+        'type': 'chat_event',
+        'method': method,
+        'params': params,
+      });
+      return;
+    }
+
+    if (method == '_fm_agent_os/shared_board_event') {
+      _emitEvent(<String, dynamic>{
+        ...params,
+        'type': 'shared_board_event',
+        'method': method,
+        'params': params,
+      });
+      return;
+    }
+
+    if (method == '_fm_agent_os/persona_event') {
+      _emitEvent(<String, dynamic>{
+        ...params,
+        'type': 'persona_event',
+        'method': method,
+        'params': params,
+      });
+      return;
+    }
+
+    if (method == '_fm_agent_os/workspace_event') {
+      final nextCwd = params['cwd'];
+      if (nextCwd is String && nextCwd.trim().isNotEmpty) {
+        _cwd = nextCwd.trim();
+        _recordRecentWorkspace(_cwd);
+      }
+      if (params.containsKey('agentHomeDir')) {
+        final nextHome = params['agentHomeDir'];
+        _botHome = (nextHome is String && nextHome.trim().isNotEmpty)
+            ? nextHome.trim()
+            : null;
+      }
+      if (params['jjChangeId'] is String) {
+        _jjChangeId = params['jjChangeId'] as String;
+      }
+      if (params['jjOpId'] is String) {
+        _jjOpId = params['jjOpId'] as String;
+      }
+      if (params['needsBootstrap'] is bool) {
+        _needsBootstrap = params['needsBootstrap'] as bool;
+      }
+      _emitEvent(<String, dynamic>{
+        ...params,
+        'type': 'workspace_event',
         'method': method,
         'params': params,
       });

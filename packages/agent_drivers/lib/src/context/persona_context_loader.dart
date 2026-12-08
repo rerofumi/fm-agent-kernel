@@ -248,6 +248,7 @@ class PersonaContextLoader {
     required List<({String label, Map<String, Object?> data})> sources,
   }) {
     String? displayName;
+    String? icon;
     String? preferredModel;
     String? fallbackModel;
     ReasoningEffort? preferredReasoningEffort;
@@ -273,6 +274,20 @@ class PersonaContextLoader {
       if (displayName == null && dn.value != null) {
         displayName = dn.value;
         fieldSources['displayName'] = label;
+      }
+
+      final ic = _extractOptionalString(
+        map,
+        keys: const <String>['icon'],
+        canonicalField: 'icon',
+        sourceLabel: label,
+      );
+      if (!ic.ok) {
+        return SyscallResult<PersonaManifest>.failure(ic.error!);
+      }
+      if (icon == null && ic.value != null) {
+        icon = ic.value;
+        fieldSources['icon'] = label;
       }
 
       final pm = _extractOptionalString(
@@ -367,6 +382,7 @@ class PersonaContextLoader {
       PersonaManifest(
         personaId: personaId,
         displayName: displayName,
+        icon: icon,
         preferredModel: preferredModel,
         fallbackModel: fallbackModel,
         preferredReasoningEffort: preferredReasoningEffort,

@@ -147,7 +147,7 @@ mise run check
 | :--- | :--- |
 | **`build/agent_os_daemon.exe`** | FM Agent OS のカーネル本体（ACP v1 `stdio` デーモン）。CLI や Web アプリのバックエンドとして自動起動されるほか、Zed 等の外部 ACP クライアントから直接接続して利用できます。 |
 | **`build/acp_cli_client.exe`** | ターミナル向けの対話 REPL・バッチ実行・オフライン診断（`context inspect`）用 CLI クライアント。 |
-| **`build/acp_kanban_app.exe`** | ローカル限定（`127.0.0.1`）の **3 ペイン統合 Web ワークベンチ**。ブラウザから Bot チャット・永続カンバンボード・ペルソナ＆成長履歴を操作できます。 |
+| **`build/acp_kanban_app.exe`** | ローカル限定（`127.0.0.1`）の **3 ペイン統合 Web ワークベンチ**。ブラウザから Bot シングル／グループチャット・横 1 列 6 カラムカンバン（独立 `Blocked`）・共有テキストボード・プロファイル CRUD・自己改善モニター・ログ／プロセスを操作できます。 |
 
 ---
 
@@ -171,11 +171,11 @@ build\acp_cli_client.exe context inspect --bot-home <bot_home_jjリポジトリ>
 ## 詳細ドキュメント
 
 - [機能一覧 (`docs/feature.md`)](./docs/feature.md) — 保護リング・`jj` 並列ワークスペース・マルチペルソナ・自律成長・カンバン等の機能解説
-- [アーキテクチャ設計 (`docs/architect.md`)](./docs/architect.md) — 7 パッケージ依存構成・全 45 種システムコール・コンテキスト設計・制約事項
+- [アーキテクチャ設計 (`docs/architect.md`)](./docs/architect.md) — 7 パッケージ依存構成・全 51 種システムコール・コンテキスト設計・制約事項
 - [リファレンス・共通設定 (`docs/reference.md`)](./docs/reference.md) — 3 ツールの使い分け、`.env` / `models.json` / `exec_policy.json` / スキル設定、監査ログ一覧
 - [`agent_os_daemon` 詳細 (`docs/ref_kernel.md`)](./docs/ref_kernel.md) — デーモンの CLI オプション、ACP v1 ＆ `_fm_agent_os/*` RPC 一覧、通知仕様
 - [`acp_cli_client` 詳細 (`docs/ref_cli.md`)](./docs/ref_cli.md) — CLI オプション、REPL スラッシュコマンド一覧、承認ポリシー、`context inspect`
-- [`acp_kanban_app` 詳細 (`docs/ref_app.md`)](./docs/ref_app.md) — Web ワークベンチの起動方法、3 ペイン UI 機能、ローカル API、アセット埋め込み手順
+- [`acp_kanban_app` 詳細 (`docs/ref_app.md`)](./docs/ref_app.md) — Web ワークベンチの起動方法、3 ペイン UI・5 タブ機能、動的プロジェクト切替、ローカル API、アセット埋め込み手順
 - [サンプルプロファイル (`misc/profile/README.md`)](./misc/profile/README.md) — ネル＆ソルの Bot ペルソナ定義サンプル
 
 ---

@@ -138,6 +138,7 @@ class PersonaInspectionService {
                 manifest!.displayName!.trim().isNotEmpty)
             ? manifest.displayName!.trim()
             : (personaId == 'default' ? 'Partner Lead' : personaId),
+        'icon': manifest?.icon,
         'roleDescription': extractPersonaRoleSummary(personaDir, personaId),
         'effectiveModel': effectiveModel,
         'preferredReasoningEffort':
@@ -273,6 +274,7 @@ class PersonaInspectionService {
     return SyscallResult<Map<String, dynamic>>.success(<String, dynamic>{
       'personaId': canonicalPersonaId,
       'agentHomeDir': homeDir,
+      'icon': report.personaManifest?.icon,
       'manifest': report.personaManifest?.toJson(),
       'effectiveModel': report.effectiveModel.canonicalId,
       'modelResolutionReason': report.selectedModelLayer.wireValue,

@@ -17,10 +17,14 @@
        - `42_spec_web_ui_and_markdown.md` (`38,391` bytes): `0403eeddb71693d0d8bf130580cec91aae60492bb0a59a6d6fa9d8220416fe16`
        - `50_review_notes.md` (`63,674` bytes): `f75105fc63aa800a07157cbb7c4a2b58c1592255ccd5903318a62d7fb60294cb`
        - `60_review_packet.md` (`12,865` bytes): `b1980a87e3c4dd1605559625878d05cbbc3c97f3fff42c0b507a60bc6de8670e`
-     - 計画開始時点の既存 Windows AOT バイナリ（旧ベースライン・実装工程 `WP-7` にて最新ソースから再ビルド更新予定）:
+     - 計画開始時点の既存 Windows AOT バイナリ（旧ベースライン）:
        - `build/agent_os_daemon.exe` (`12,019,200` bytes): `f63bae68ec012311fd20285b2f296778d9a9ab1671e281fe2c01a145da9e2b03`
        - `build/acp_cli_client.exe` (`7,705,600` bytes): `631574f9855c6c779386d0f30b2df204bb6e93b496058369164a40b08f6cfa2a`
        - `build/acp_kanban_app.exe` (`7,419,904` bytes): `7048dc51276e56dc5264aa11f27373b42caa17f2f4ca5e8d2f7d94700909c5ef`
+     - 実装完了後（`WP-1`〜`WP-6` 凍結・`WP-7` 先行再ビルド済み）の受け入れ対象 Windows AOT バイナリ（`mise run build` 採取・leader 独立照合済み）:
+       - `build/agent_os_daemon.exe` (`12,454,912` bytes): `AFF68EB01254460B744DAA4FCE53AC0674B09BDD92EFD2A8ABB5D96DBE49B5C7`
+       - `build/acp_cli_client.exe` (`7,723,008` bytes): `09D083962E0654EE34105881692214421317645AD7A841586987C17671CA3213`
+       - `build/acp_kanban_app.exe` (`7,762,944` bytes): `567AB15F6D69F916DA256CCCF93141E79B2F40EE9CB614593928EA5B39471018`
    - 対象範囲: リポジトリルート `c:\Users\rero2\develop\fm-agent-kernel` 配下の現行 7 パッケージ（`packages/agent_wire/`, `packages/agent_kernel/`, `packages/agent_domain/`, `packages/agent_drivers/`, `packages/agent_runtime/`, `packages/agent_acp/`, `packages/agent_workbench/`）、ルート `pubspec.yaml`、`mise.toml`、`README.md`、`docs/cheatsheet/`、および `docs/plan_20261208_kanban_workbench_renewal/`
    - 特定・照合方法: `git rev-parse HEAD`、`git status --short`、および PowerShell `Get-FileHash -Algorithm SHA256` による計画文書・バイナリ同一性の独立照合（Python スクリプト `artifact_identity.py` は不使用）
 3. **テスト資産・fixture**:
@@ -40,3 +44,4 @@
      - **自己申告のみ / 対象外**: ホスト OS エディション（コマンド実測により `mise 2026.12.0`, `Dart 3.14.1`, `jj 0.48.0` は出力確認済み）。有償クラウド実 LLM ライブ通信・人間目視ブラウザ操作・根拠なき数値性能計測（`E4`）は対象外。
 5. **変更履歴（ready以降）**:
    - `2026-12-08` / 初回計画版 `r1` `ready` 確定（Lv.2 `fm-dev-plan` leader `conversation://adaeb64a-e1a2-4221-b246-cbc4a6f07ea8`） / 基準ソース版 `f9729a4fbbd6dd7965da2b2c1c380797009baaf3` および計画固定文書 11 本のバイトサイズ・SHA-256 を記録 / 製品実装未着手（`packages/**` 変更 0 件）
+   - `2026-12-08` / `WP-1`〜`WP-6` 全実装完了および `WP-7` 独立統合検証・AOT 3 `.exe` 先行再ビルド完了（`fm-dev-tester` `conversation://97054a20-a202-404f-afa9-689109e38972`、永続証跡 `55_wp7_verification_report.md`） / 対象ソース版 Git HEAD `da974672b6170a4d0a960779866890e8176157a8` + `WP-1`〜`WP-6` 凍結作業ツリー、`kanban_ui_assets.dart` (`377,838` bytes LF)、最新 AOT 3 `.exe` SHA-256 を更新 / 全 7 パッケージ `dart analyze` 0 issues・全 752 テスト pass・2 形態 `E2` 必須 6 項目＆別 PID 再起動復元すべて PASS（`REQ-01`〜`REQ-10` 独立受入判定中）

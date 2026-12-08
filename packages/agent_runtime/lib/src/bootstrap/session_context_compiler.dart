@@ -5,6 +5,7 @@ import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 
 import '../board/persona_board_syscalls.dart';
+import '../board/shared_board_syscalls.dart';
 import '../process_syscalls.dart';
 import '../prompts/agent_prompts.dart';
 import '../stacked_task_manager.dart';
@@ -46,6 +47,7 @@ final class VfsAclPolicyBuilder {
     '/workspace/shared/skills',
     '/workspace/profiles',
     '/workspace/board',
+    '/workspace/shared_boards',
   ];
 
   /// Writable subpath patterns exempted from [botHomeTaskReadOnlySubpaths] during Task Phase ([D-904] §3.2).
@@ -59,6 +61,7 @@ final class VfsAclPolicyBuilder {
     required SessionRunPhase phase,
     PersonaManifest? manifest,
     bool isConsultSession = false,
+    bool isGroupChatSession = false,
   }) {
     // Mode A: no persona ACL restrictions.
     if (!roots.isBotMode) {
@@ -75,9 +78,10 @@ final class VfsAclPolicyBuilder {
     final agentHomeDir = roots.agentHomeDir!;
     final currentPersonaId = roots.personaId ?? 'default';
 
-    // Short-lived `sys_ask_persona` consultation session: strictly read-only `/workspace`
-    // (including zero write exceptions) while preserving cross-persona privacy boundaries ([D-909]).
-    if (isConsultSession) {
+    // Short-lived `sys_ask_persona` consultation session or group-chat discussion session:
+    // strictly read-only `/workspace` (zero write exceptions) while preserving cross-persona
+    // privacy boundaries ([D-909], [D-1407]).
+    if (isConsultSession || isGroupChatSession) {
       final denied = <String>[];
       if (roots.isTargetDerivedFromAgentHome) {
         for (final other in _discoverOtherPersonaIds(
@@ -275,9 +279,29 @@ class SessionContextCompiler {
     SessionRunPhase runPhase = SessionRunPhase.task,
     CapabilityTable? customCspace,
     CapHandle workspaceHandle = defaultWorkspaceCapHandle,
+    bool isGroupChatSession = false,
   }) {
     if (customCspace != null) {
       return customCspace;
+    }
+    if (isGroupChatSession) {
+      // Group-chat sessions hold read + vcsRead + vcsTx (for board/shared-board syscalls)
+      // + llmInfer + memManage, while excluding writeCow, exec, procSpawn, skillGrow ([D-1407]).
+      final cspace = CapabilityTable();
+      cspace.grant(
+        CapabilityEntry(
+          handle: workspaceHandle,
+          resourceScope: '/workspace',
+          rights: const <CapRight>{
+            CapRight.read,
+            CapRight.vcsRead,
+            CapRight.vcsTx,
+            CapRight.llmInfer,
+            CapRight.memManage,
+          },
+        ),
+      );
+      return cspace;
     }
     if (stage >= 3) {
       return CapabilityTable.stage3LeadAgent(
@@ -311,15 +335,17 @@ class SessionContextCompiler {
     required SessionRunPhase phase,
     required bool enableStructuredStopSyscalls,
     bool isConsultSession = false,
+    bool isGroupChatSession = false,
   }) {
     return !isConsultSession &&
+        !isGroupChatSession &&
         (enableStructuredStopSyscalls ||
             (roots.isBotMode &&
                 (phase == SessionRunPhase.task ||
                     phase == SessionRunPhase.bootstrap)));
   }
 
-  /// Builds the unfiltered phase- and stage-appropriate [SyscallToolSchema] list ([D-1302]).
+  /// Builds the unfiltered phase- and stage-appropriate [SyscallToolSchema] list ([D-1302], [D-1403], [D-1404], [D-1407]).
   static List<SyscallToolSchema> buildAllToolSchemas({
     required ExecutionRoots roots,
     required SessionRunPhase phase,
@@ -331,6 +357,7 @@ class SessionContextCompiler {
     required SkillRegistry skillRegistry,
     required bool enableStructuredStop,
     bool isConsultSession = false,
+    bool isGroupChatSession = false,
     List<SyscallToolSchema> extraToolSchemas = const <SyscallToolSchema>[],
   }) {
     if (phase == SessionRunPhase.bootstrap) {
@@ -368,7 +395,7 @@ class SessionContextCompiler {
 
     final includeSkillSchemas = roots.isBotMode || skillRegistry.isNotEmpty;
 
-    return <SyscallToolSchema>[
+    final schemas = <SyscallToolSchema>[
       ...HostFsDriver.allToolSchemas(),
       ...jjSchemas,
       ...Win32JobExecDriver.toolSchemas(policy: execPolicy),
@@ -383,13 +410,21 @@ class SessionContextCompiler {
       if (enableStructuredStop) ...buildStructuredStopToolSchemas(),
       if (roots.isBotMode &&
           phase == SessionRunPhase.task &&
-          !isConsultSession)
-        ...buildPersonaBoardToolSchemas(),
+          !isConsultSession) ...<SyscallToolSchema>[
+        ...buildPersonaBoardToolSchemas(includeExtendedBoardTools: true),
+        ...buildSharedBoardToolSchemas(),
+      ],
       ...extraToolSchemas,
     ];
+    if (isGroupChatSession) {
+      return schemas
+          .where((s) => !groupChatDeniedSyscalls.contains(s.name))
+          .toList(growable: false);
+    }
+    return schemas;
   }
 
-  /// Builds the CSpace-filtered [SyscallToolSchema] list exposed to a LeadAgent or child PCB ([D-1302]).
+  /// Builds the CSpace-filtered [SyscallToolSchema] list exposed to a LeadAgent or child PCB ([D-1302], [D-1407]).
   static List<SyscallToolSchema> buildLeadToolSchemas({
     required ExecutionRoots roots,
     required SessionRunPhase phase,
@@ -402,6 +437,7 @@ class SessionContextCompiler {
     bool hasMcpManager = false,
     bool hasStackedTaskManager = false,
     bool isConsultSession = false,
+    bool isGroupChatSession = false,
     List<SyscallToolSchema> extraToolSchemas = const <SyscallToolSchema>[],
     ProcessControlBlock? pcb,
   }) {
@@ -412,6 +448,7 @@ class SessionContextCompiler {
       phase: phase,
       enableStructuredStopSyscalls: enableStructuredStopSyscalls,
       isConsultSession: isConsultSession,
+      isGroupChatSession: isGroupChatSession,
     );
     final allSchemas = buildAllToolSchemas(
       roots: roots,
@@ -424,10 +461,14 @@ class SessionContextCompiler {
       skillRegistry: skillRegistry,
       enableStructuredStop: enableStructuredStop,
       isConsultSession: isConsultSession,
+      isGroupChatSession: isGroupChatSession,
       extraToolSchemas: extraToolSchemas,
     );
 
-    if (!isStage2 && phase != SessionRunPhase.bootstrap && !isConsultSession) {
+    if (!isStage2 &&
+        phase != SessionRunPhase.bootstrap &&
+        !isConsultSession &&
+        !isGroupChatSession) {
       return allSchemas;
     }
 
@@ -454,6 +495,7 @@ class SessionContextCompiler {
       allSchemas: allSchemas,
       alwaysExposeSkillReadTools: alwaysExposeSkills,
       isConsultSession: isConsultSession,
+      isGroupChatSession: isGroupChatSession,
     );
   }
 
@@ -502,6 +544,7 @@ class SessionContextCompiler {
     bool hasStackedTaskManager = false,
     bool enableStructuredStopSyscalls = false,
     bool isConsultSession = false,
+    bool isGroupChatSession = false,
     List<SyscallToolSchema> extraToolSchemas = const <SyscallToolSchema>[],
     int generation = 1,
     void Function(String message)? onSkillWarning,
@@ -547,12 +590,13 @@ class SessionContextCompiler {
       captureSnapshot: true,
     );
 
-    // 3. Build phase-specific VfsNamespace multi-layer ACL & Lead CSpace ([D-804], [D-904], [D-1302]).
+    // 3. Build phase-specific VfsNamespace multi-layer ACL & Lead CSpace ([D-804], [D-904], [D-1302], [D-1407]).
     final aclPolicy = VfsAclPolicyBuilder.build(
       roots: roots,
       phase: runPhase,
       manifest: personaBundle.manifest,
       isConsultSession: isConsultSession,
+      isGroupChatSession: isGroupChatSession,
     );
     final namespace = VfsNamespace(
       workspaceHostRoot: roots.targetWorkspaceDir,
@@ -566,6 +610,7 @@ class SessionContextCompiler {
       stage: stage,
       runPhase: runPhase,
       customCspace: leadCspace,
+      isGroupChatSession: isGroupChatSession,
     );
 
     // 4. Filter accessible skills & assemble Segment 0 with 6-slot ContextAssembler ([D-805], [D-818]).
@@ -603,6 +648,7 @@ class SessionContextCompiler {
       phase: runPhase,
       enableStructuredStopSyscalls: enableStructuredStopSyscalls,
       isConsultSession: isConsultSession,
+      isGroupChatSession: isGroupChatSession,
     );
     final allToolSchemas = buildAllToolSchemas(
       roots: roots,
@@ -615,6 +661,7 @@ class SessionContextCompiler {
       skillRegistry: skillRegistry,
       enableStructuredStop: enableStructuredStop,
       isConsultSession: isConsultSession,
+      isGroupChatSession: isGroupChatSession,
       extraToolSchemas: extraToolSchemas,
     );
     final leadToolSchemas = buildLeadToolSchemas(
@@ -629,6 +676,7 @@ class SessionContextCompiler {
       hasMcpManager: hasMcpManager,
       hasStackedTaskManager: hasStackedTaskManager,
       isConsultSession: isConsultSession,
+      isGroupChatSession: isGroupChatSession,
       extraToolSchemas: extraToolSchemas,
     );
 

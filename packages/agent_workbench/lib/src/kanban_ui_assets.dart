@@ -15,6 +15,8 @@ const String kanbanUiStyles = r'''
   --muted: #94a3b8;
   --accent: #38bdf8;
   --accent-soft: rgba(56, 189, 248, 0.14);
+  --teal: #14b8a6;
+  --teal-soft: rgba(20, 184, 166, 0.14);
   --ok: #22c55e;
   --ok-soft: rgba(34, 197, 94, 0.15);
   --warn: #f59e0b;
@@ -23,6 +25,8 @@ const String kanbanUiStyles = r'''
   --danger-soft: rgba(239, 68, 68, 0.16);
   --purple: #a78bfa;
   --purple-soft: rgba(167, 139, 250, 0.16);
+  --chat-accent: #38bdf8;
+  --chat-room-tint: transparent;
 }
 * { box-sizing: border-box; }
 body {
@@ -30,27 +34,36 @@ body {
   font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
   background: var(--bg);
   color: var(--text);
-  min-height: 100vh;
+  height: 100vh;
   display: flex;
   flex-direction: column;
   font-size: 13px;
+  overflow: hidden;
 }
+.hidden { display: none !important; }
+.spacer { flex: 1; }
+.flex-1 { flex: 1; }
+.full-width { width: 100%; }
+.muted-text { color: var(--muted); font-size: 11.5px; }
+
 header.topbar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 10px;
-  padding: 10px 14px;
+  gap: 6px 10px;
+  padding: 8px 12px;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
 }
 .brand {
   font-weight: 700;
-  font-size: 15px;
+  font-size: 14px;
   color: var(--accent);
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  white-space: nowrap;
 }
 .mode-badge {
   font-size: 11px;
@@ -60,11 +73,30 @@ header.topbar {
   background: var(--accent-soft);
   border: 1px solid var(--accent);
   color: var(--accent);
+  white-space: nowrap;
 }
 .mode-badge.bot {
   background: var(--purple-soft);
   border-color: var(--purple);
   color: var(--purple);
+}
+.mode-badge.bootstrap {
+  background: var(--warn-soft);
+  border-color: var(--warn);
+  color: var(--warn);
+}
+.cwd-bar, .topbar-controls, .topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.ctrl-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--muted);
 }
 .meta-pill {
   font-size: 11px;
@@ -73,32 +105,42 @@ header.topbar {
   background: var(--surface-2);
   border: 1px solid var(--border);
   color: var(--muted);
-  max-width: 260px;
+  max-width: 240px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.spacer { flex: 1; }
+.cwd-pill {
+  color: var(--text);
+  border-color: #3b527e;
+  max-width: 280px;
+}
+.bothome-pill {
+  color: var(--purple);
+  border-color: rgba(167, 139, 250, 0.4);
+  max-width: 200px;
+}
 .pane-tabs {
   display: flex;
-  gap: 4px;
+  gap: 3px;
   background: var(--bg);
-  padding: 3px;
-  border-radius: 8px;
+  padding: 2px;
+  border-radius: 7px;
   border: 1px solid var(--border);
 }
 .pane-tabs button {
   background: transparent;
   border: none;
-  padding: 4px 10px;
-  font-size: 12px;
+  padding: 3px 8px;
+  font-size: 11.5px;
   color: var(--muted);
-  border-radius: 6px;
+  border-radius: 5px;
 }
 .pane-tabs button.active {
   background: var(--surface-3);
   color: var(--text);
 }
+
 select, input, textarea, button {
   font-family: inherit;
   font-size: 12px;
@@ -106,23 +148,40 @@ select, input, textarea, button {
   border: 1px solid var(--border);
   background: var(--surface-2);
   color: var(--text);
-  padding: 6px 9px;
+  padding: 5px 8px;
 }
 textarea { resize: vertical; }
-button { cursor: pointer; font-weight: 600; transition: opacity 0.15s; }
+button { cursor: pointer; font-weight: 600; transition: opacity 0.15s, border-color 0.15s; }
 button:hover:not(:disabled) { opacity: 0.92; }
-button.primary { background: #0284c7; border-color: #0369a1; }
-button.warn { background: #b45309; border-color: #92400e; }
-button.danger { background: #b91c1c; border-color: #991b1b; }
-button.ok { background: #15803d; border-color: #166534; }
+button.primary { background: #0284c7; border-color: #0369a1; color: #fff; }
+button.warn { background: #b45309; border-color: #92400e; color: #fff; }
+button.danger { background: #b91c1c; border-color: #991b1b; color: #fff; }
+button.ok { background: #15803d; border-color: #166534; color: #fff; }
 button.subtle { background: var(--surface-2); color: var(--muted); }
 button.small { padding: 3px 7px; font-size: 11px; }
 button:disabled { opacity: 0.45; cursor: not-allowed; }
+.num-narrow { width: 62px; text-align: center; }
+
+.toast-bar {
+  display: none;
+  margin: 6px 12px 0 12px;
+  padding: 7px 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  flex-shrink: 0;
+}
+.toast-bar.visible { display: block; }
+.toast-bar.error { border-color: var(--danger); background: var(--danger-soft); color: #fecaca; }
+.toast-bar.ok { border-color: var(--ok); background: var(--ok-soft); color: #bbf7d0; }
+
 .perm-banner {
   display: none;
   flex-direction: column;
-  gap: 8px;
-  padding: 10px 14px 0 14px;
+  gap: 6px;
+  padding: 8px 12px 0 12px;
+  flex-shrink: 0;
 }
 .perm-banner.visible { display: flex; }
 .perm-box {
@@ -132,89 +191,302 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
   padding: 8px 10px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
 }
-.perm-title { font-weight: 700; font-size: 13px; color: var(--warn); }
+.perm-title { font-weight: 700; font-size: 12.5px; color: var(--warn); }
 .perm-reason { font-size: 12px; color: var(--text); word-break: break-word; }
-.toast-bar {
-  display: none;
-  margin: 8px 14px 0 14px;
-  padding: 8px 12px;
-  border-radius: 8px;
-  font-size: 12px;
-  border: 1px solid var(--border);
-  background: var(--surface-2);
-}
-.toast-bar.visible { display: block; }
-.toast-bar.error { border-color: var(--danger); background: var(--danger-soft); color: #fecaca; }
-.toast-bar.ok { border-color: var(--ok); background: var(--ok-soft); color: #bbf7d0; }
-main.workbench {
+
+/* Main 3-Pane Integrated Grid [D-1418] */
+main#workbench-layout.workbench {
   flex: 1;
   display: grid;
-  grid-template-columns: minmax(290px, 1.05fr) minmax(440px, 1.85fr) minmax(300px, 1.1fr);
+  grid-template-columns: 236px minmax(360px, 1.1fr) minmax(460px, 1.45fr);
   gap: 10px;
-  padding: 10px 12px 14px 12px;
+  padding: 10px 12px 12px 12px;
   min-height: 0;
+  overflow: hidden;
 }
-main.workbench.mode-a {
-  grid-template-columns: minmax(260px, 0.8fr) minmax(560px, 2.2fr) minmax(240px, 0.7fr);
+main#workbench-layout.workbench.single-pane {
+  grid-template-columns: 1fr;
 }
+
 .pane {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 10px;
   display: flex;
   flex-direction: column;
-  min-height: 520px;
-  max-height: calc(100vh - 96px);
+  min-height: 0;
   overflow: hidden;
 }
-.pane.hidden { display: none; }
 .pane-header {
-  padding: 9px 12px;
+  padding: 8px 10px;
   border-bottom: 1px solid var(--border);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   background: var(--surface-2);
+  flex-shrink: 0;
 }
-.pane-title { font-weight: 700; font-size: 13px; }
+.pane-title { font-weight: 700; font-size: 12.5px; }
 .pane-body {
-  padding: 10px;
+  padding: 8px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* Left Pane: Bot List & Dual Indicators (Selected / Activity) */
+.left-body { padding: 6px; }
+.bot-list {
   flex: 1;
   overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
   min-height: 0;
 }
-.subtab-row { display: flex; gap: 4px; }
-.subtab-row button.active {
+.left-footer {
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.bot-list-item {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 8px 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  border-left: 4px solid transparent;
+  background: var(--surface-2);
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+.bot-list-item:hover { border-color: #476293; }
+/* System 1: Selected Indicator */
+.bot-list-item.is-selected {
+  border-left-color: #38bdf8;
+  border-color: rgba(56, 189, 248, 0.55);
+  background: rgba(56, 189, 248, 0.1);
+}
+.bot-item-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.avatar-chip {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--surface-3);
+  border: 1px solid var(--border);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  font-weight: 700;
+  flex-shrink: 0;
+  overflow: hidden;
+}
+.avatar-chip.small { width: 22px; height: 22px; font-size: 11px; }
+.avatar-chip.large { width: 42px; height: 42px; font-size: 18px; }
+.avatar-chip img { width: 100%; height: 100%; object-fit: cover; }
+.bot-item-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.bot-item-name {
+  font-weight: 700;
+  font-size: 12.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bot-item-handle {
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bot-item-model {
+  font-size: 10.5px;
+  color: #7dd3fc;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bot-indicators-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+}
+.selected-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
   background: var(--accent-soft);
-  border-color: var(--accent);
+  border: 1px solid var(--accent);
   color: var(--accent);
+}
+/* System 2: Independent Activity Indicators */
+.activity-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+.pulse-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  display: inline-block;
+  animation: pulseDot 1.2s ease-in-out infinite;
+}
+@keyframes pulseDot {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.35; transform: scale(0.75); }
+}
+.activity-speaking {
+  background: rgba(16, 185, 129, 0.18);
+  border: 1px solid #10b981;
+  color: #6ee7b7;
+}
+.activity-speaking .pulse-dot { background: #10b981; }
+.activity-checking {
+  background: var(--warn-soft);
+  border: 1px solid var(--warn);
+  color: #fcd34d;
+}
+.activity-checking .pulse-dot { background: var(--warn); }
+.activity-working {
+  background: rgba(59, 130, 246, 0.18);
+  border: 1px solid #3b82f6;
+  color: #93c5fd;
+}
+.activity-reflecting {
+  background: var(--purple-soft);
+  border: 1px solid var(--purple);
+  color: #ddd6fe;
+}
+
+/* Center Pane: Single vs Group Theme [D-1419] */
+#pane-center-chat[data-chat-mode="single"] {
+  --chat-accent: #38bdf8;
+  --chat-room-tint: transparent;
+  border-color: var(--border);
+}
+#pane-center-chat[data-chat-mode="group"] {
+  --chat-accent: #14b8a6;
+  --chat-room-tint: rgba(20, 184, 166, 0.09);
+  border-color: rgba(20, 184, 166, 0.65);
+  box-shadow: inset 0 0 0 1px rgba(20, 184, 166, 0.2);
+}
+#pane-center-chat[data-chat-mode="group"] .chat-mode-header,
+#pane-center-chat[data-chat-mode="group"] .chat-subbar,
+#pane-center-chat[data-chat-mode="group"] .chat-form {
+  background: linear-gradient(180deg, rgba(20, 184, 166, 0.14), rgba(245, 158, 11, 0.05));
+}
+.chat-mode-tabs {
+  display: flex;
+  gap: 4px;
+}
+.mode-tab {
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--muted);
+  padding: 4px 10px;
+  font-size: 12px;
+  border-radius: 6px;
+}
+.mode-tab.active {
+  background: var(--surface-3);
+  border-color: var(--chat-accent);
+  color: var(--text);
+}
+.chat-subbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  background: rgba(15, 23, 42, 0.55);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+.single-target-info {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.group-participant-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  font-size: 11px;
+}
+.group-participant-chip.is-speaking {
+  border-color: #10b981;
+  background: rgba(16, 185, 129, 0.2);
+  color: #6ee7b7;
+}
+.chat-body {
+  background: var(--chat-room-tint);
 }
 .bootstrap-banner {
   display: none;
-  padding: 10px 12px;
+  padding: 8px 10px;
   border-radius: 8px;
   border: 1px solid var(--warn);
   background: var(--warn-soft);
   color: #fde68a;
   font-size: 12px;
   line-height: 1.45;
+  flex-shrink: 0;
 }
 .bootstrap-banner.visible { display: block; }
+.mode-a-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--accent);
+  background: var(--accent-soft);
+  color: #e0f2fe;
+  font-size: 12px;
+  flex-shrink: 0;
+}
 .stream-list {
   flex: 1;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  min-height: 180px;
-  padding-right: 2px;
+  min-height: 100px;
+  padding-right: 3px;
 }
+.compact-list { max-height: 220px; min-height: 60px; }
 .msg-item {
   background: var(--surface-2);
   border: 1px solid var(--border);
@@ -224,9 +496,10 @@ main.workbench.mode-a {
   flex-direction: column;
   gap: 4px;
 }
-.msg-item.user { border-left: 3px solid var(--accent); }
+.msg-item.user { border-left: 3px solid var(--chat-accent); }
 .msg-item.bot { border-left: 3px solid var(--purple); }
-.msg-item.event { border-left: 3px solid var(--ok); font-size: 12px; }
+.msg-item.system { border-left: 3px solid var(--muted); font-size: 12px; }
+.msg-item.event { border-left: 3px solid var(--ok); font-size: 11.5px; }
 .msg-head {
   display: flex;
   flex-wrap: wrap;
@@ -239,58 +512,176 @@ main.workbench.mode-a {
   white-space: pre-wrap;
   word-break: break-word;
   font-size: 12.5px;
-  line-height: 1.45;
+  line-height: 1.48;
+}
+
+/* Inline Task Notification Card in Chat [D-1419] */
+.chat-task-notify-card {
+  background: linear-gradient(135deg, rgba(30, 41, 59, 0.95), rgba(19, 28, 49, 0.95));
+  border: 1px solid var(--accent);
+  border-left: 4px solid var(--accent);
+  border-radius: 8px;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.chat-task-notify-card.state-done { border-color: var(--ok); border-left-color: var(--ok); }
+.chat-task-notify-card.state-review { border-color: var(--accent); border-left-color: var(--accent); }
+.chat-task-notify-card.state-blocked { border-color: var(--warn); border-left-color: var(--warn); }
+.chat-task-notify-card.state-failed { border-color: var(--danger); border-left-color: var(--danger); }
+.notify-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.notify-inline-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(148, 163, 184, 0.2);
+}
+
+.group-controls-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(20, 184, 166, 0.45);
+  background: rgba(20, 184, 166, 0.1);
+  flex-shrink: 0;
 }
 .chat-form {
   border-top: 1px solid var(--border);
-  padding-top: 8px;
+  padding: 8px 6px 2px 6px;
+  border-radius: 6px;
   display: flex;
   flex-direction: column;
   gap: 6px;
+  flex-shrink: 0;
 }
-.chat-controls { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
-.filter-bar {
+.chat-controls {
   display: flex;
-  flex-wrap: wrap;
   gap: 6px;
   align-items: center;
+  flex-wrap: wrap;
 }
-.kanban-lanes {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(175px, 1fr));
-  gap: 8px;
+
+/* Right Pane: 5 Tabs */
+.right-tab-header { padding: 6px 8px; }
+.right-tabs {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  width: 100%;
 }
-.lane {
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 8px;
+.rtab {
+  position: relative;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--muted);
+  padding: 5px 10px;
+  font-size: 12px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.rtab.active {
+  background: var(--surface-3);
+  border-color: var(--accent);
+  color: var(--text);
+}
+.tab-unread-dot {
+  display: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--warn);
+}
+.tab-unread-dot.visible { display: inline-block; }
+.right-body { padding: 8px; overflow: hidden; }
+.rtab-panel {
   display: flex;
   flex-direction: column;
-  min-height: 160px;
+  gap: 8px;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
 }
-.lane[data-lane="needs_input"] {
+
+/* Kanban: Horizontal 1-Row 6-Column Non-Wrapping Lanes [D-1420] */
+.kanban-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+#kanban-lanes.kanban-lanes {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  gap: 10px;
+  flex: 1;
+  min-height: 0;
+  align-items: stretch;
+  padding-bottom: 4px;
+}
+.lane {
+  flex: 0 0 230px;
+  display: flex;
+  flex-direction: column;
+  background: rgba(11, 17, 32, 0.72);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  min-height: 0;
+  overflow: hidden;
+}
+.lane.lane-blocked {
   border-color: var(--warn);
   box-shadow: inset 0 0 0 1px rgba(245, 158, 11, 0.25);
 }
+.lane.lane-blocked .lane-header {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fde68a;
+  border-bottom-color: rgba(245, 158, 11, 0.45);
+}
 .lane-header {
   padding: 7px 9px;
-  font-weight: 700;
-  font-size: 12px;
+  background: var(--surface-2);
   border-bottom: 1px solid var(--border);
   display: flex;
-  justify-content: space-between;
   align-items: center;
+  justify-content: space-between;
+  font-weight: 700;
+  font-size: 12px;
+  flex-shrink: 0;
 }
-.lane[data-lane="needs_input"] .lane-header { color: var(--warn); }
+.lane-count {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  color: var(--muted);
+}
 .lane-body {
+  flex: 1;
+  overflow-y: auto;
   padding: 7px;
   display: flex;
   flex-direction: column;
   gap: 7px;
-  flex: 1;
+  min-height: 0;
 }
-.card {
-  background: var(--surface-2);
+.kanban-card {
+  background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 7px;
   padding: 8px;
@@ -298,150 +689,382 @@ main.workbench.mode-a {
   flex-direction: column;
   gap: 5px;
   cursor: pointer;
+  transition: border-color 0.15s;
 }
-.card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
-.card.needs-input-card { border-color: var(--warn); }
+.kanban-card:hover { border-color: var(--accent); }
+.kanban-card.drag-over { border-color: var(--teal); border-style: dashed; }
 .card-title { font-weight: 700; font-size: 12.5px; word-break: break-word; }
 .card-sub { font-size: 11px; color: var(--muted); word-break: break-word; }
-.badge-row { display: flex; flex-wrap: wrap; gap: 4px; }
+.badge-row { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .badge {
-  font-size: 10.5px;
-  padding: 2px 6px;
-  border-radius: 4px;
-  background: var(--surface);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
   border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--muted);
+}
+.badge.needs-input { border-color: var(--warn); background: var(--warn-soft); color: #fde68a; }
+.badge.blocked { border-color: var(--warn); background: var(--warn-soft); color: #fcd34d; }
+.badge.conflict { border-color: var(--danger); background: var(--danger-soft); color: #fecaca; }
+.badge.failed { border-color: var(--danger); background: var(--danger-soft); color: #fca5a5; }
+.badge.ok { border-color: var(--ok); background: var(--ok-soft); color: #bbf7d0; }
+.badge.accent { border-color: var(--accent); background: var(--accent-soft); color: #bae6fd; }
+.badge.purple { border-color: var(--purple); background: var(--purple-soft); color: #ddd6fe; }
+.card-actions { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+.card-reorder-row {
+  display: flex;
+  gap: 3px;
+  align-items: center;
+  padding-top: 3px;
+  border-top: 1px solid rgba(48, 65, 99, 0.5);
+}
+
+/* Shared Text Board & Safe Markdown [D-1421] */
+.shared-board-wrap, .profiles-wrap, .growth-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+.shared-board-wrap { overflow: hidden; }
+.sb-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+.sb-title-input { flex: 1; min-width: 140px; }
+.subtab-row { display: flex; gap: 4px; flex-wrap: wrap; }
+.subtab-row button.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
   color: var(--accent);
 }
-.badge.conflict, .badge.failed, .badge.danger { color: var(--danger); border-color: var(--danger); }
-.badge.queued, .badge.needs-input, .badge.tentative, .badge.paused, .badge.warn {
-  color: var(--warn);
-  border-color: var(--warn);
+.external-update-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--warn);
+  background: var(--warn-soft);
+  color: #fde68a;
+  font-size: 12px;
+  flex-shrink: 0;
 }
-.badge.verified, .badge.core, .badge.ok { color: var(--ok); border-color: var(--ok); }
-.badge.shared, .badge.persona { color: var(--purple); border-color: var(--purple); }
-.badge.subprocess { color: var(--warn); border-color: var(--warn); }
-.card-actions { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 3px; }
-.detail-panel {
-  background: var(--bg);
+.sb-workspace {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  gap: 8px;
+}
+.sb-workspace.mode-split { grid-template-columns: 1fr 1fr; }
+.sb-workspace.mode-edit { grid-template-columns: 1fr; }
+.sb-workspace.mode-edit .sb-preview { display: none; }
+.sb-workspace.mode-preview { grid-template-columns: 1fr; }
+.sb-workspace.mode-preview .sb-editor { display: none; }
+.sb-editor {
+  width: 100%;
+  height: 100%;
+  min-height: 220px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  resize: none;
+}
+.sb-preview {
+  overflow-y: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: rgba(11, 17, 32, 0.65);
+  min-height: 220px;
+}
+
+/* Safe Markdown Rendered Styles */
+.md-body {
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text);
+  word-break: break-word;
+}
+.md-body h1, .md-body h2, .md-body h3, .md-body h4, .md-body h5, .md-body h6 {
+  margin: 10px 0 6px 0;
+  color: #e2e8f0;
+  border-bottom: 1px solid rgba(48, 65, 99, 0.55);
+  padding-bottom: 3px;
+}
+.md-body h1 { font-size: 17px; }
+.md-body h2 { font-size: 15px; }
+.md-body h3 { font-size: 13.5px; border-bottom: none; }
+.md-body p { margin: 0 0 8px 0; }
+.md-body ul, .md-body ol { margin: 0 0 8px 0; padding-left: 20px; }
+.md-body li { margin: 2px 0; }
+.md-body hr { border: none; border-top: 1px solid var(--border); margin: 10px 0; }
+.md-body code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  background: var(--surface-3);
+  padding: 1px 4px;
+  border-radius: 4px;
+}
+.md-code {
+  background: #070c17;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 10px;
+  overflow-x: auto;
+  margin: 6px 0;
+}
+.md-code code { background: transparent; padding: 0; font-size: 11.5px; }
+.md-code-lang {
+  display: inline-block;
+  font-size: 10px;
+  color: var(--accent);
+  margin-bottom: 4px;
+}
+.md-quote {
+  margin: 6px 0;
+  padding: 5px 10px;
+  border-left: 3px solid var(--accent);
+  background: rgba(56, 189, 248, 0.08);
+  color: #cbd5e1;
+}
+.md-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 6px 0;
+  font-size: 12px;
+}
+.md-table th, .md-table td {
+  border: 1px solid var(--border);
+  padding: 5px 8px;
+  text-align: left;
+}
+.md-table th { background: var(--surface-2); font-weight: 700; }
+.md-body a { color: var(--accent); text-decoration: underline; }
+.md-check { margin-right: 6px; }
+
+/* Profile Settings [D-1422] */
+.profile-form { display: flex; flex-direction: column; gap: 10px; }
+.icon-picker-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.icon-preset-grid { display: flex; gap: 4px; flex-wrap: wrap; }
+.icon-preset-btn {
+  padding: 3px 7px;
+  font-size: 11px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.icon-preset-btn.active { border-color: var(--accent); background: var(--accent-soft); }
+.file-upload-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 600;
+}
+.pf-md-section { display: flex; flex-direction: column; gap: 6px; }
+.pf-md-preview {
+  min-height: 150px;
+  max-height: 300px;
+  overflow-y: auto;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: rgba(11, 17, 32, 0.65);
+}
+
+/* Growth & Logs [D-1423] */
+.section-box {
+  background: rgba(11, 17, 32, 0.55);
   border: 1px solid var(--border);
   border-radius: 8px;
-  padding: 10px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.flex-grow-box { flex: 1; min-height: 0; overflow: hidden; }
+.section-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-weight: 700;
+  font-size: 12.5px;
+}
+.section-subtitle {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--muted);
+  margin-top: 2px;
+}
+.growth-table-wrap { overflow-x: auto; }
+.growth-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+}
+.growth-table th, .growth-table td {
+  border: 1px solid var(--border);
+  padding: 5px 7px;
+  text-align: left;
+}
+.growth-table th { background: var(--surface-2); color: var(--muted); }
+
+/* Forms & Dialogs */
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.form-row { display: flex; flex-direction: column; gap: 3px; }
+.form-row.full { grid-column: 1 / -1; }
+.form-row label { font-size: 11.5px; color: var(--muted); }
+.checkbox-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text);
+  cursor: pointer;
+}
+.input-with-btn { display: flex; gap: 6px; align-items: center; }
+.input-with-btn input { flex: 1; }
+.pill-row { display: flex; flex-wrap: wrap; gap: 5px; }
+
+dialog.wb-dialog {
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px 16px;
+  max-width: 92vw;
+  max-height: 90vh;
+  overflow-y: auto;
+  width: 560px;
+}
+dialog.wb-dialog.wide-dialog { width: 760px; }
+dialog.wb-dialog::backdrop { background: rgba(2, 6, 23, 0.72); }
+dialog.wb-dialog h3 { margin: 0 0 10px 0; font-size: 15px; }
+.dialog-footer {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.dialog-error {
+  margin-top: 8px;
+  padding: 7px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--danger);
+  background: var(--danger-soft);
+  color: #fecaca;
+  font-size: 12px;
+}
+
+.dir-browser {
+  max-height: 200px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: rgba(11, 17, 32, 0.65);
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.dir-entry {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+  font-size: 12px;
+}
+.dir-entry:hover { background: var(--surface-2); }
+
+.governance-section {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 .detail-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(120px, 1fr));
-  gap: 6px 10px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 10px;
   font-size: 11.5px;
-}
-.budget-meter {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  font-size: 11.5px;
-}
-.meter-track {
-  height: 6px;
-  border-radius: 999px;
-  background: var(--surface-2);
+  background: rgba(11, 17, 32, 0.55);
+  padding: 8px;
+  border-radius: 6px;
   border: 1px solid var(--border);
-  overflow: hidden;
 }
-.meter-fill {
-  height: 100%;
-  background: var(--accent);
-  width: 0%;
-}
-.meter-fill.warn { background: var(--warn); }
-.meter-fill.danger { background: var(--danger); }
+.budget-meter { display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; }
 .needs-input-box {
-  display: none;
-  flex-direction: column;
-  gap: 7px;
-  padding: 10px;
-  border-radius: 8px;
+  padding: 9px;
+  border-radius: 7px;
   border: 1px solid var(--warn);
   background: var(--warn-soft);
-}
-.needs-input-box.visible { display: flex; }
-.stream-box, .code-viewer {
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-  font-size: 11px;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 7px;
-  max-height: 160px;
-  overflow: auto;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-.section-box {
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 9px;
   display: flex;
   flex-direction: column;
-  gap: 7px;
-}
-.section-title {
-  font-weight: 700;
-  font-size: 12px;
-  color: var(--accent);
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
   gap: 6px;
 }
-.pill-row { display: flex; flex-wrap: wrap; gap: 5px; }
-.pill-btn.active { background: var(--purple-soft); border-color: var(--purple); color: var(--text); }
-.skill-item, .growth-item {
-  background: var(--surface-2);
+.code-viewer {
+  background: #070c17;
   border: 1px solid var(--border);
   border-radius: 6px;
-  padding: 7px 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-details summary { cursor: pointer; font-weight: 600; font-size: 11.5px; color: var(--muted); }
-dialog {
-  background: var(--surface);
-  color: var(--text);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  max-width: 680px;
-  width: 94vw;
-  padding: 16px;
-}
-dialog::backdrop { background: rgba(0, 0, 0, 0.68); }
-.form-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(180px, 1fr));
-  gap: 8px 10px;
-}
-.form-row { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
-.form-row.full { grid-column: 1 / -1; }
-.diff-pre {
-  background: var(--bg);
-  border: 1px solid var(--border);
-  padding: 10px;
-  border-radius: 6px;
-  max-height: 300px;
-  overflow: auto;
-  font-family: ui-monospace, Consolas, monospace;
+  padding: 8px 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 11.5px;
   white-space: pre-wrap;
+  word-break: break-word;
+  overflow-y: auto;
+  margin: 0;
 }
-@media (max-width: 1180px) {
-  main.workbench, main.workbench.mode-a {
-    grid-template-columns: 1fr;
-  }
-  .pane { max-height: none; }
-  .kanban-lanes { grid-template-columns: repeat(2, minmax(150px, 1fr)); }
+.diff-viewer-pre { min-height: 200px; max-height: 60vh; }
+
+/* Decomposition Preview Dialog */
+.dec-summary {
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  margin-bottom: 10px;
+  white-space: pre-wrap;
+}
+.dec-items-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 48vh;
+  overflow-y: auto;
+  margin-bottom: 10px;
+}
+.dec-item-card {
+  background: rgba(11, 17, 32, 0.6);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }''';
 
 /// Embedded Vanilla ES2022 JS bundle for the self-contained 3-pane Bot & Kanban Workbench UI ([D-918], [D-1325], [D-1326]).
@@ -462,28 +1085,77 @@ let state = {
   botHome: null,
   needsBootstrap: false,
   personas: [],
-  growthSummary: null
+  growthSummary: null,
+  recentWorkspaces: [],
+  activeGroupChat: false
 };
 
-let selectedCardId = '';
 let selectedPersonaId = 'default';
-let selectedPersonaFile = 'SOUL.md';
+let activeChatMode = 'single'; // 'single' | 'group'
+let activeRightTab = 'kanban'; // 'kanban' | 'shared-board' | 'profiles' | 'growth' | 'logs'
+let activePaneMode = 'all'; // 'all' | 'left' | 'center' | 'right'
+let activeWorkspaceFilter = 'all'; // 'current' | 'all'
+let activeExceptionFilter = 'all';
+
 let inspectedPersona = null;
 let loadedPersonaInspectorId = null;
 let personaInspectorStale = true;
 let growthTimelineStale = true;
+let growthStatusStale = true;
+let sharedBoardsStale = true;
+
 let growthData = { commits: [], conflictPendingJobs: [], sharedSkillProposals: [] };
-let activeChatSubtab = 'chat';
-let activeExceptionFilter = 'all';
-let activePaneMode = 'all';
+let growthStatusData = { personas: [], recentJobs: [] };
+
+let sharedBoardsList = [];
+let activeSharedBoardId = null;
+let activeSharedBoard = null;
+let sharedBoardViewMode = 'split'; // 'edit' | 'preview' | 'split'
+let sharedBoardDirty = false;
+let pendingExternalBoardUpdate = null;
+
+let profileEditorIsNew = false;
+let profileEditorIcon = '';
+let profileEditorActiveFile = 'SOUL.md';
+let profileEditorMdPreview = false;
+let profileFileDrafts = {
+  'SOUL.md': '',
+  'AGENTS.md': '',
+  'MEMORY.md': '',
+  'WORKSPACE.md': ''
+};
+
+let editingCardId = '';
+let cardEditorMode = 'create'; // 'create' | 'edit'
 let editingTaskId = '';
+let currentDecomposePreview = null;
+let wsBrowserTarget = 'cwd'; // 'cwd' | 'botHome'
+let wsBrowserCurrentPath = '';
+let wsBrowserParentPath = null;
+
+let groupTurnCurrent = 0;
+let groupTurnMax = 6;
+let groupChatRunning = false;
 
 let stateOnlyRefreshTimer = null;
 let stateOnlyRefreshPromise = null;
 
-const chatMessages = [];
-const activeStreamByKey = new Map();
-const teamRoomEvents = [];
+const timelinesByStreamKey = new Map();
+const streamingBubbleByKey = new Map();
+const activityByPersona = new Map();
+const unifiedEventLogs = [];
+const unreadRightTabs = new Set();
+
+const ICON_PRESETS = [
+  { value: 'preset:lead', label: 'Lead', glyph: 'LD' },
+  { value: 'preset:architect', label: 'Architect', glyph: 'AR' },
+  { value: 'preset:coder', label: 'Coder', glyph: 'CD' },
+  { value: 'preset:reviewer', label: 'Reviewer', glyph: 'RV' },
+  { value: 'preset:tester', label: 'Tester', glyph: 'TS' },
+  { value: 'preset:security', label: 'Security', glyph: 'SC' },
+  { value: 'preset:docs', label: 'Docs', glyph: 'DC' },
+  { value: 'preset:spark', label: 'Spark', glyph: 'SP' }
+];
 
 function escapeHtml(raw) {
   return String(raw == null ? '' : raw)
@@ -523,7 +1195,9 @@ async function api(path, method = 'GET', body = null) {
     parsed = { error: text };
   }
   if (!res.ok) {
-    const msg = (parsed && (parsed.reason ? (parsed.reason + ': ' + (parsed.error || '')) : parsed.error)) || ('Status ' + res.status);
+    const msg =
+      (parsed && (parsed.reason ? (parsed.reason + ': ' + (parsed.error || '')) : parsed.error)) ||
+      ('Status ' + res.status);
     throw new Error(msg);
   }
   return parsed;
@@ -534,47 +1208,278 @@ function cardIdOf(card) {
 }
 
 function canonicalLaneForCard(card, pendingPerms) {
-  const cid = cardIdOf(card);
   const rawState = String((card && card.state) || 'backlog').toLowerCase();
-  if (rawState === 'needs_input') return 'needs_input';
   if (rawState === 'done') return 'done';
-  if (rawState === 'review' || rawState === 'conflict' || (card && card.hasConflicts)) {
-    return 'review';
+  if (
+    rawState === 'needs_input' ||
+    rawState === 'blocked' ||
+    rawState === 'conflict' ||
+    rawState === 'failed' ||
+    Boolean(card && card.hasConflicts)
+  ) {
+    return 'blocked';
   }
-  const hasPerm = (pendingPerms || []).some(p => p.taskId === cid);
-  if (hasPerm) return 'review';
-  if (rawState === 'in_progress' || rawState === 'running' || (card && card.queued)) {
+  if (rawState === 'review') return 'review';
+  if (rawState === 'in_progress' || rawState === 'running' || Boolean(card && card.queued)) {
     return 'in_progress';
   }
-  if (rawState === 'ready') return 'ready';
-  if (rawState === 'paused' || rawState === 'stopped' || rawState === 'blocked' || rawState === 'failed') {
+  if (rawState === 'ready' || rawState === 'todo') return 'ready';
+  if (rawState === 'backlog' || rawState === 'paused' || rawState === 'stopped') {
     return 'backlog';
   }
-  if (rawState === 'todo') return 'ready';
+  const cid = cardIdOf(card);
+  if (cid && (pendingPerms || []).some(p => p.taskId === cid)) {
+    return 'review';
+  }
   return 'backlog';
+}
+
+function compareCardsByPriority(a, b) {
+  const sa = typeof a.sortOrder === 'number' ? a.sortOrder : Number.MAX_SAFE_INTEGER;
+  const sb = typeof b.sortOrder === 'number' ? b.sortOrder : Number.MAX_SAFE_INTEGER;
+  if (sa !== sb) return sa - sb;
+  const ca = String(a.createdAtUtc || '');
+  const cb = String(b.createdAtUtc || '');
+  if (ca !== cb) return ca < cb ? -1 : 1;
+  const ia = cardIdOf(a);
+  const ib = cardIdOf(b);
+  return ia < ib ? -1 : (ia > ib ? 1 : 0);
+}
+
+function normalizePathForCompare(p) {
+  return String(p || '').trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+}
+
+function matchesWorkspaceFilter(card) {
+  if (activeWorkspaceFilter !== 'current') return true;
+  const activeCwd = normalizePathForCompare(state && state.session && state.session.cwd);
+  if (!activeCwd) return true;
+  const cardDir = normalizePathForCompare(card && card.targetWorkspaceDir);
+  if (!cardDir) return true;
+  return cardDir === activeCwd;
 }
 
 function matchesExceptionFilter(card) {
   if (activeExceptionFilter === 'all') return true;
-  const st = String(card.state || '').toLowerCase();
+  const st = String((card && card.state) || '').toLowerCase();
+  if (activeExceptionFilter === 'blocked_group') {
+    return canonicalLaneForCard(card, state.pendingPermissions) === 'blocked';
+  }
   if (activeExceptionFilter === 'conflict') {
-    return st === 'conflict' || Boolean(card.hasConflicts);
+    return st === 'conflict' || Boolean(card && card.hasConflicts);
   }
   return st === activeExceptionFilter;
 }
 
+function isCompleteCardPayload(card) {
+  if (!card || typeof card !== 'object') return false;
+  const id = cardIdOf(card);
+  return Boolean(id) && typeof card.title === 'string' && typeof card.state === 'string';
+}
+
+function upsertCardInState(card) {
+  const id = cardIdOf(card);
+  if (!id) return;
+  if (!Array.isArray(state.cards)) state.cards = [];
+  const idx = state.cards.findIndex(c => cardIdOf(c) === id);
+  if (idx >= 0) {
+    state.cards[idx] = Object.assign({}, state.cards[idx], card);
+  } else {
+    state.cards.push(card);
+  }
+}
+
+function getPersonaActivity(personaId) {
+  const key = String(personaId || 'default');
+  let entry = activityByPersona.get(key);
+  if (!entry) {
+    entry = { speaking: false, checkingIntent: false, reflecting: false };
+    activityByPersona.set(key, entry);
+  }
+  return entry;
+}
+
+function countWorkingCardsForPersona(personaId) {
+  const pid = String(personaId || '');
+  if (!pid || !Array.isArray(state.cards)) return 0;
+  let count = 0;
+  for (const c of state.cards) {
+    const st = String(c.state || '').toLowerCase();
+    if (st === 'in_progress' || st === 'running' || c.queued) {
+      if (c.assigneePersonaId === pid || c.reviewerPersonaId === pid) {
+        count += 1;
+      }
+    }
+  }
+  return count;
+}
+
+function currentChatStreamKey() {
+  if (activeChatMode === 'group') return 'chat:group';
+  if (!state.botMode) return 'chat:direct:mode_a';
+  return 'chat:direct:' + (selectedPersonaId || 'default');
+}
+
+function renderAvatarInto(containerEl, persona) {
+  if (!containerEl) return;
+  containerEl.replaceChildren();
+  const icon = persona && typeof persona.icon === 'string' ? persona.icon.trim() : '';
+  if (icon && /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(icon)) {
+    const img = document.createElement('img');
+    img.src = icon;
+    img.alt = (persona && (persona.displayName || persona.personaId)) || 'icon';
+    containerEl.appendChild(img);
+    return;
+  }
+  const preset = ICON_PRESETS.find(p => p.value === icon);
+  if (preset) {
+    containerEl.textContent = preset.glyph;
+    return;
+  }
+  if (icon && icon.length <= 4 && !icon.includes(':')) {
+    containerEl.textContent = icon;
+    return;
+  }
+  const label = (persona && (persona.displayName || persona.personaId)) || 'A';
+  containerEl.textContent = label.slice(0, 2).toUpperCase();
+}
+
+function markTabUnread(tabKey) {
+  if (activeRightTab === tabKey) return;
+  unreadRightTabs.add(tabKey);
+  const dot = document.querySelector('.tab-unread-dot[data-dot="' + tabKey + '"]');
+  if (dot) dot.classList.add('visible');
+}
+
+function clearTabUnread(tabKey) {
+  unreadRightTabs.delete(tabKey);
+  const dot = document.querySelector('.tab-unread-dot[data-dot="' + tabKey + '"]');
+  if (dot) dot.classList.remove('visible');
+}
+
+function selectRightTab(tabKey) {
+  activeRightTab = tabKey;
+  clearTabUnread(tabKey);
+  document.querySelectorAll('.rtab').forEach(btn => {
+    const isAct = btn.getAttribute('data-rtab') === tabKey;
+    btn.classList.toggle('active', isAct);
+    btn.setAttribute('aria-selected', isAct ? 'true' : 'false');
+  });
+  document.querySelectorAll('.rtab-panel').forEach(panel => {
+    const isAct = panel.id === 'rtab-panel-' + tabKey;
+    panel.classList.toggle('hidden', !isAct);
+    panel.classList.toggle('active', isAct);
+  });
+
+  if (tabKey === 'shared-board' && state.botMode && sharedBoardsStale) {
+    refreshSharedBoards({ force: false });
+  } else if (tabKey === 'profiles' && state.botMode && personaInspectorStale) {
+    inspectSelectedPersona({ force: false });
+  } else if (tabKey === 'growth' && state.botMode) {
+    if (growthStatusStale) refreshGrowthStatus({ force: false });
+    if (growthTimelineStale) refreshGrowthTimeline({ force: false });
+    if (personaInspectorStale) inspectSelectedPersona({ force: false });
+  }
+}
+
+function applyPaneVisibility() {
+  const layout = document.getElementById('workbench-layout');
+  const pLeft = document.getElementById('pane-left-bots');
+  const pCenter = document.getElementById('pane-center-chat');
+  const pRight = document.getElementById('pane-right-workspace');
+  if (!layout || !pLeft || !pCenter || !pRight) return;
+
+  const isAll = activePaneMode === 'all';
+  layout.classList.toggle('single-pane', !isAll);
+  pLeft.classList.toggle('hidden', !isAll && activePaneMode !== 'left');
+  pCenter.classList.toggle('hidden', !isAll && activePaneMode !== 'center');
+  pRight.classList.toggle('hidden', !isAll && activePaneMode !== 'right');
+
+  document.querySelectorAll('#pane-tabs button').forEach(btn => {
+    btn.classList.toggle('active', btn.getAttribute('data-pane') === activePaneMode);
+  });
+}
+
+function getCacheState() {
+  return {
+    selectedPersonaId,
+    loadedPersonaInspectorId,
+    personaInspectorStale,
+    growthTimelineStale,
+    growthStatusStale,
+    sharedBoardsStale,
+    activeChatMode,
+    activeRightTab
+  };
+}
+
+function pushUnifiedLog(category, title, detail) {
+  unifiedEventLogs.push({
+    category,
+    title: String(title || ''),
+    detail: String(detail || ''),
+    timestamp: new Date().toLocaleTimeString()
+  });
+  if (unifiedEventLogs.length > 400) {
+    unifiedEventLogs.shift();
+  }
+  if (typeof renderLogsTab === 'function') {
+    renderLogsTab();
+  }
+}
+
+async function openDiffViewerDialog(cardId, title) {
+  const dlg = document.getElementById('diff-viewer-dialog');
+  const titleEl = document.getElementById('diff-viewer-title');
+  const conflictsEl = document.getElementById('diff-viewer-conflicts');
+  const contentEl = document.getElementById('diff-viewer-content');
+  if (!dlg || !contentEl) return;
+  if (titleEl) titleEl.textContent = 'jj diff — ' + (title || cardId || 'workspace');
+  if (conflictsEl) {
+    conflictsEl.textContent = '';
+    conflictsEl.classList.add('hidden');
+  }
+  contentEl.textContent = 'Loading diff...';
+  if (typeof dlg.showModal === 'function' && !dlg.open) {
+    dlg.showModal();
+  }
+  try {
+    const res = await api('/api/diff', 'POST', cardId ? { taskId: cardId } : {});
+    contentEl.textContent = (res && res.diff) ? res.diff : '(No diff changes)';
+    if (conflictsEl && res && Array.isArray(res.conflictedFiles) && res.conflictedFiles.length > 0) {
+      conflictsEl.textContent = 'Conflicted files: ' + res.conflictedFiles.join(', ');
+      conflictsEl.classList.remove('hidden');
+    }
+  } catch (err) {
+    contentEl.textContent = 'Error loading diff: ' + err.message;
+  }
+}
+
 function renderAll() {
-  renderHeader();
-  renderPermissions();
-  renderPane1Chat();
-  renderPane2Board();
-  renderPane3PersonaAndGrowth();
+  if (typeof renderHeader === 'function') renderHeader();
+  if (typeof renderPermissions === 'function') renderPermissions();
+  if (typeof renderLeftBotList === 'function') renderLeftBotList();
+  if (typeof renderCenterChat === 'function') renderCenterChat();
+  if (typeof renderKanbanBoard === 'function') renderKanbanBoard();
+  if (typeof renderSharedBoardTab === 'function') renderSharedBoardTab();
+  if (typeof renderProfilesTab === 'function') renderProfilesTab();
+  if (typeof renderGrowthTab === 'function') renderGrowthTab();
+  if (typeof renderLogsTab === 'function') renderLogsTab();
   applyPaneVisibility();
 }
 
 async function refreshStateOnly() {
   try {
     state = await api('/api/state', 'GET');
+    if (state.botMode && Array.isArray(state.personas) && state.personas.length > 0) {
+      const exists = state.personas.some(p => p.personaId === selectedPersonaId);
+      if (!exists) {
+        selectedPersonaId = state.personas[0].personaId || 'default';
+      }
+    } else if (!state.botMode) {
+      selectedPersonaId = 'mode_a';
+    }
+    groupChatRunning = Boolean(state.activeGroupChat);
     renderAll();
   } catch (err) {
     console.error(err);
@@ -600,1434 +1505,3721 @@ function scheduleStateOnlyRefresh() {
 
 async function refresh() {
   await refreshStateOnly();
+  if (typeof refreshActiveChatHistory === 'function') {
+    await refreshActiveChatHistory();
+  }
   if (state.botMode) {
     personaInspectorStale = true;
     growthTimelineStale = true;
-    await Promise.all([
-      inspectSelectedPersona({ force: true }),
-      refreshGrowthTimeline({ force: true })
-    ]);
+    growthStatusStale = true;
+    sharedBoardsStale = true;
+    const tasks = [];
+    if (typeof inspectSelectedPersona === 'function') {
+      tasks.push(inspectSelectedPersona({ force: true }));
+    }
+    if (typeof refreshGrowthTimeline === 'function') {
+      tasks.push(refreshGrowthTimeline({ force: true }));
+    }
+    if (typeof refreshGrowthStatus === 'function') {
+      tasks.push(refreshGrowthStatus({ force: true }));
+    }
+    if (typeof refreshSharedBoards === 'function') {
+      tasks.push(refreshSharedBoards({ force: true }));
+    }
+    await Promise.all(tasks);
   }
+}
+
+// Safe built-in Markdown DOM renderer ([D-1421], A-01).
+// Uses exclusively document.createElement + textContent (zero HTML string parsing, zero URL scheme literals).
+
+function sanitizeLinkHref(rawHref) {
+  const trimmed = String(rawHref || '').trim();
+  if (!trimmed) return null;
+  if (
+    trimmed.startsWith('#') ||
+    trimmed.startsWith('/') ||
+    trimmed.startsWith('./') ||
+    trimmed.startsWith('../')
+  ) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    const proto = parsed.protocol.toLowerCase();
+    if (proto === 'http:' || proto === 'https:' || proto === 'mailto:') {
+      return parsed.href;
+    }
+  } catch (_) {
+    return null;
+  }
+  return null;
+}
+
+function appendInlineMarkdownNodes(parentEl, rawText) {
+  const text = String(rawText || '');
+  const tokenRe = /`([^`]+)`|\[([^\]]+)\]\(([^)]+)\)|\*\*([^*]+)\*\*|~~([^~]+)~~|\*([^*]+)\*/g;
+  let lastIndex = 0;
+  let match;
+  while ((match = tokenRe.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      parentEl.appendChild(document.createTextNode(text.slice(lastIndex, match.index)));
+    }
+    if (match[1] !== undefined) {
+      const codeEl = document.createElement('code');
+      codeEl.textContent = match[1];
+      parentEl.appendChild(codeEl);
+    } else if (match[2] !== undefined && match[3] !== undefined) {
+      const safeHref = sanitizeLinkHref(match[3]);
+      if (safeHref) {
+        const aEl = document.createElement('a');
+        aEl.setAttribute('href', safeHref);
+        aEl.setAttribute('rel', 'noopener noreferrer');
+        aEl.setAttribute('target', '_blank');
+        aEl.textContent = match[2];
+        parentEl.appendChild(aEl);
+      } else {
+        const spanEl = document.createElement('span');
+        spanEl.textContent = match[2];
+        parentEl.appendChild(spanEl);
+      }
+    } else if (match[4] !== undefined) {
+      const strongEl = document.createElement('strong');
+      appendInlineMarkdownNodes(strongEl, match[4]);
+      parentEl.appendChild(strongEl);
+    } else if (match[5] !== undefined) {
+      const delEl = document.createElement('del');
+      appendInlineMarkdownNodes(delEl, match[5]);
+      parentEl.appendChild(delEl);
+    } else if (match[6] !== undefined) {
+      const emEl = document.createElement('em');
+      appendInlineMarkdownNodes(emEl, match[6]);
+      parentEl.appendChild(emEl);
+    }
+    lastIndex = tokenRe.lastIndex;
+  }
+  if (lastIndex < text.length) {
+    parentEl.appendChild(document.createTextNode(text.slice(lastIndex)));
+  }
+}
+
+function parseTableRowCells(line) {
+  let trimmed = line.trim();
+  if (trimmed.startsWith('|')) trimmed = trimmed.slice(1);
+  if (trimmed.endsWith('|')) trimmed = trimmed.slice(0, -1);
+  return trimmed.split('|').map(c => c.trim());
+}
+
+function isTableSeparatorLine(line) {
+  const trimmed = String(line || '').trim();
+  if (!trimmed.includes('|') || !trimmed.includes('-')) return false;
+  const cells = parseTableRowCells(trimmed);
+  if (cells.length === 0) return false;
+  return cells.every(c => /^:?-{3,}:?$/.test(c));
+}
+
+function renderSafeMarkdown(containerEl, markdownSource) {
+  if (!containerEl) return;
+  containerEl.replaceChildren();
+  const normalized = String(markdownSource == null ? '' : markdownSource)
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n');
+  if (!normalized.trim()) {
+    const emptyEl = document.createElement('p');
+    emptyEl.className = 'muted-text';
+    emptyEl.textContent = '(空のドキュメント)';
+    containerEl.appendChild(emptyEl);
+    return;
+  }
+
+  const lines = normalized.split('\n');
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    if (!trimmed) {
+      i += 1;
+      continue;
+    }
+
+    // Fenced code block
+    const fenceMatch = /^```([a-zA-Z0-9_+-]*)\s*$/.exec(trimmed);
+    if (fenceMatch) {
+      const lang = fenceMatch[1] || '';
+      const codeLines = [];
+      i += 1;
+      while (i < lines.length && !/^```\s*$/.test(lines[i].trim())) {
+        codeLines.push(lines[i]);
+        i += 1;
+      }
+      if (i < lines.length) i += 1;
+      const preEl = document.createElement('pre');
+      preEl.className = 'md-code';
+      if (lang) {
+        const langBadge = document.createElement('div');
+        langBadge.className = 'md-code-lang';
+        langBadge.textContent = lang;
+        preEl.appendChild(langBadge);
+      }
+      const codeEl = document.createElement('code');
+      codeEl.textContent = codeLines.join('\n');
+      preEl.appendChild(codeEl);
+      containerEl.appendChild(preEl);
+      continue;
+    }
+
+    // Heading (# .. ######)
+    const headingMatch = /^(#{1,6})\s+(.*)$/.exec(trimmed);
+    if (headingMatch) {
+      const level = headingMatch[1].length;
+      const hEl = document.createElement('h' + level);
+      appendInlineMarkdownNodes(hEl, headingMatch[2]);
+      containerEl.appendChild(hEl);
+      i += 1;
+      continue;
+    }
+
+    // Horizontal rule
+    if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+      containerEl.appendChild(document.createElement('hr'));
+      i += 1;
+      continue;
+    }
+
+    // Blockquote
+    if (trimmed.startsWith('>')) {
+      const quoteLines = [];
+      while (i < lines.length && lines[i].trim().startsWith('>')) {
+        quoteLines.push(lines[i].trim().replace(/^>\s?/, ''));
+        i += 1;
+      }
+      const bq = document.createElement('blockquote');
+      bq.className = 'md-quote';
+      for (const ql of quoteLines) {
+        const p = document.createElement('p');
+        appendInlineMarkdownNodes(p, ql);
+        bq.appendChild(p);
+      }
+      containerEl.appendChild(bq);
+      continue;
+    }
+
+    // GFM Table
+    if (line.includes('|') && i + 1 < lines.length && isTableSeparatorLine(lines[i + 1])) {
+      const headers = parseTableRowCells(line);
+      i += 2;
+      const table = document.createElement('table');
+      table.className = 'md-table';
+      const thead = document.createElement('thead');
+      const headRow = document.createElement('tr');
+      for (const h of headers) {
+        const th = document.createElement('th');
+        appendInlineMarkdownNodes(th, h);
+        headRow.appendChild(th);
+      }
+      thead.appendChild(headRow);
+      table.appendChild(thead);
+
+      const tbody = document.createElement('tbody');
+      while (i < lines.length && lines[i].trim().includes('|') && lines[i].trim() !== '') {
+        const cells = parseTableRowCells(lines[i]);
+        const tr = document.createElement('tr');
+        for (let c = 0; c < headers.length; c += 1) {
+          const td = document.createElement('td');
+          appendInlineMarkdownNodes(td, cells[c] || '');
+          tr.appendChild(td);
+        }
+        tbody.appendChild(tr);
+        i += 1;
+      }
+      table.appendChild(tbody);
+      containerEl.appendChild(table);
+      continue;
+    }
+
+    // Unordered list / Checklist
+    if (/^[-*+]\s+/.test(trimmed)) {
+      const ul = document.createElement('ul');
+      while (i < lines.length && /^[-*+]\s+/.test(lines[i].trim())) {
+        const itemText = lines[i].trim().replace(/^[-*+]\s+/, '');
+        const li = document.createElement('li');
+        const checkMatch = /^\[(x|X| )\]\s+(.*)$/.exec(itemText);
+        if (checkMatch) {
+          const cb = document.createElement('input');
+          cb.type = 'checkbox';
+          cb.disabled = true;
+          cb.checked = checkMatch[1].toLowerCase() === 'x';
+          cb.className = 'md-check';
+          li.appendChild(cb);
+          appendInlineMarkdownNodes(li, checkMatch[2]);
+        } else {
+          appendInlineMarkdownNodes(li, itemText);
+        }
+        ul.appendChild(li);
+        i += 1;
+      }
+      containerEl.appendChild(ul);
+      continue;
+    }
+
+    // Ordered list
+    if (/^\d+\.\s+/.test(trimmed)) {
+      const ol = document.createElement('ol');
+      while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) {
+        const itemText = lines[i].trim().replace(/^\d+\.\s+/, '');
+        const li = document.createElement('li');
+        appendInlineMarkdownNodes(li, itemText);
+        ol.appendChild(li);
+        i += 1;
+      }
+      containerEl.appendChild(ol);
+      continue;
+    }
+
+    // Paragraph (coalesce contiguous plain lines)
+    const paraLines = [];
+    while (i < lines.length) {
+      const cur = lines[i].trim();
+      if (
+        !cur ||
+        /^```/.test(cur) ||
+        /^#{1,6}\s+/.test(cur) ||
+        /^(-{3,}|\*{3,}|_{3,})$/.test(cur) ||
+        cur.startsWith('>') ||
+        /^[-*+]\s+/.test(cur) ||
+        /^\d+\.\s+/.test(cur) ||
+        (cur.includes('|') && i + 1 < lines.length && isTableSeparatorLine(lines[i + 1]))
+      ) {
+        break;
+      }
+      paraLines.push(lines[i]);
+      i += 1;
+    }
+    const pEl = document.createElement('p');
+    appendInlineMarkdownNodes(pEl, paraLines.join('\n'));
+    containerEl.appendChild(pEl);
+  }
+}
+
+// Topbar, Workspace Switcher Dialog, Permissions Banner, and Left Pane Bot List ([D-1418]).
+
+function formatShortCwd(fullPath) {
+  const raw = String(fullPath || '').trim();
+  if (!raw) return '-';
+  const parts = raw.replace(/\\/g, '/').split('/').filter(Boolean);
+  if (parts.length <= 2) return raw;
+  return '.../' + parts.slice(-2).join('/');
 }
 
 function renderHeader() {
   const s = state.session || {};
   const modeBadge = document.getElementById('mode-badge');
-  const isBot = Boolean(state.botMode);
-  modeBadge.textContent = isBot ? 'Bot Workbench' : 'Mode A';
-  modeBadge.className = 'mode-badge' + (isBot ? ' bot' : '');
+  if (modeBadge) {
+    if (state.botMode) {
+      modeBadge.textContent = state.needsBootstrap ? 'Bootstrap' : 'Bot Workbench';
+      modeBadge.className = 'mode-badge ' + (state.needsBootstrap ? 'bootstrap' : 'bot');
+    } else {
+      modeBadge.textContent = 'Mode A';
+      modeBadge.className = 'mode-badge';
+    }
+  }
 
-  document.getElementById('workbench-layout').className =
-    'workbench' + (isBot ? '' : ' mode-a');
+  const cwdPill = document.getElementById('cwd-display-pill');
+  if (cwdPill) {
+    const cwdVal = s.cwd || '-';
+    cwdPill.textContent = 'cwd: ' + formatShortCwd(cwdVal);
+    cwdPill.setAttribute('title', cwdVal);
+  }
 
-  document.getElementById('repo-pill').textContent =
-    (isBot && state.botHome ? ('bot: ' + state.botHome + ' | ') : '') +
-    'cwd: ' + (s.cwd || '-');
-  document.getElementById('change-pill').textContent =
-    'change: ' + (s.jjChangeId || '-') +
-    (state.daemonPid ? (' | pid: ' + state.daemonPid) : '');
-  document.getElementById('ctx-pill').textContent =
-    'swap: ' + (s.swappedDirtyPagesTotal || 0);
+  const changePill = document.getElementById('change-pill');
+  if (changePill) {
+    changePill.textContent = 'change: ' + (s.jjChangeId || '-');
+  }
 
-  const models = s.availableModels || [];
+  const botHomePill = document.getElementById('bothome-pill');
+  if (botHomePill) {
+    if (state.botMode && state.botHome) {
+      botHomePill.textContent = 'Bot Home: ' + formatShortCwd(state.botHome);
+      botHomePill.setAttribute('title', state.botHome);
+    } else {
+      botHomePill.textContent = 'Bot Home: 未接続';
+      botHomePill.setAttribute('title', 'Bot Home 未接続 (Mode A)');
+    }
+  }
+
+  // Model selector
   const modelSel = document.getElementById('session-model');
-  const ncModelSel = document.getElementById('nc-model');
-  if (modelSel.options.length === 0 && models.length > 0) {
-    for (const m of models) {
-      const opt1 = document.createElement('option');
-      opt1.value = m.value;
-      opt1.textContent = m.name || m.value;
-      modelSel.appendChild(opt1);
-      const opt2 = document.createElement('option');
-      opt2.value = m.value;
-      opt2.textContent = m.name || m.value;
-      ncModelSel.appendChild(opt2);
+  if (modelSel) {
+    const models = Array.isArray(s.availableModels) ? s.availableModels : [];
+    const current = s.currentModel || '';
+    const prevVal = modelSel.value;
+    modelSel.replaceChildren();
+    if (models.length === 0 && current) {
+      const opt = document.createElement('option');
+      opt.value = current;
+      opt.textContent = current;
+      modelSel.appendChild(opt);
+    } else {
+      for (const m of models) {
+        const opt = document.createElement('option');
+        opt.value = m.value || m.id || '';
+        opt.textContent = m.name || m.value || m.id || '';
+        modelSel.appendChild(opt);
+      }
+    }
+    if (current) modelSel.value = current;
+    else if (prevVal) modelSel.value = prevVal;
+
+    // Sync profile datalist options
+    const dl = document.getElementById('pf-model-datalist');
+    if (dl) {
+      dl.replaceChildren();
+      for (const m of models) {
+        const opt = document.createElement('option');
+        opt.value = m.value || m.id || '';
+        dl.appendChild(opt);
+      }
     }
   }
-  if (s.currentModel) {
-    modelSel.value = s.currentModel;
-  }
 
-  const efforts = s.availableReasoningEfforts || [];
+  // Reasoning effort selector ([D-1012])
   const effortSel = document.getElementById('session-reasoning-effort');
-  const ncEffortSel = document.getElementById('nc-reasoning-effort');
-  if (effortSel && efforts.length > 0) {
-    effortSel.textContent = '';
+  if (effortSel) {
+    const efforts = Array.isArray(s.availableReasoningEfforts) && s.availableReasoningEfforts.length > 0
+      ? s.availableReasoningEfforts
+      : [
+          { value: 'default', name: 'Default' },
+          { value: 'off', name: 'Off' },
+          { value: 'low', name: 'Low' },
+          { value: 'medium', name: 'Medium' },
+          { value: 'high', name: 'High' },
+          { value: 'max', name: 'Max' }
+        ];
+    const currentEffort = s.currentReasoningEffort || 'default';
+    effortSel.replaceChildren();
     for (const ef of efforts) {
-      const opt1 = document.createElement('option');
-      opt1.value = ef.value;
-      opt1.textContent = ef.name || ef.value;
-      effortSel.appendChild(opt1);
+      const opt = document.createElement('option');
+      opt.value = ef.value || '';
+      opt.textContent = ef.name || ef.value || '';
+      effortSel.appendChild(opt);
     }
-    effortSel.value = s.currentReasoningEffort || 'default';
-  }
-  if (ncEffortSel && efforts.length > 0) {
-    const prevNcEffort = ncEffortSel.value;
-    ncEffortSel.textContent = '';
-    const defaultOpt = document.createElement('option');
-    defaultOpt.value = '';
-    defaultOpt.textContent = '(Persona / Session Default)';
-    ncEffortSel.appendChild(defaultOpt);
-    for (const ef of efforts) {
-      if (ef.value === 'default') continue;
-      const opt2 = document.createElement('option');
-      opt2.value = ef.value;
-      opt2.textContent = ef.name || ef.value;
-      ncEffortSel.appendChild(opt2);
-    }
-    ncEffortSel.value = prevNcEffort;
-  }
-}
-
-function renderPermissions() {
-  const banner = document.getElementById('permission-banner');
-  const globalEl = document.getElementById('global-permissions');
-  const perms = state.pendingPermissions || [];
-  banner.textContent = '';
-  globalEl.textContent = '';
-  if (perms.length > 0) {
-    banner.classList.add('visible');
-    for (const perm of perms) {
-      banner.appendChild(buildPermissionBox(perm));
-    }
-  } else {
-    banner.classList.remove('visible');
+    effortSel.value = currentEffort;
   }
 }
 
 function buildPermissionBox(perm) {
   const box = document.createElement('div');
   box.className = 'perm-box';
-  box.dataset.requestId = perm.requestId || '';
 
-  const titleEl = document.createElement('div');
-  titleEl.className = 'perm-title';
-  titleEl.textContent = (perm.toolCall && perm.toolCall.title) || 'Approval Required';
-  box.appendChild(titleEl);
-
-  const badgeRow = document.createElement('div');
-  badgeRow.className = 'badge-row';
-  if (perm.personaId) {
-    const pb = document.createElement('span');
-    pb.className = 'badge persona';
-    pb.textContent = '@' + perm.personaId;
-    badgeRow.appendChild(pb);
-  }
-  if (perm.taskId) {
-    const tb = document.createElement('span');
-    tb.className = 'badge';
-    tb.textContent = 'card: ' + perm.taskId;
-    badgeRow.appendChild(tb);
-  }
+  const title = document.createElement('div');
+  title.className = 'perm-title';
+  const tc = perm.toolCall || {};
   const meta = perm.approvalMeta || {};
-  if (meta.pid !== undefined && meta.pid !== null && meta.pid !== 1) {
-    const b = document.createElement('span');
-    b.className = 'badge subprocess';
-    b.textContent = 'Subprocess PID ' + meta.pid + (meta.profile ? ' (' + meta.profile + ')' : '');
-    badgeRow.appendChild(b);
-  }
-  if (badgeRow.childNodes.length > 0) {
-    box.appendChild(badgeRow);
-  }
+  const subPidPrefix = meta.childPid != null ? ('Subprocess PID ' + meta.childPid + ' — ') : '';
+  title.textContent = subPidPrefix + 'ツール実行承認待ち: ' + (tc.title || tc.name || perm.requestId);
+  box.appendChild(title);
 
-  if (meta.reason) {
-    const reasonEl = document.createElement('div');
-    reasonEl.className = 'perm-reason';
-    reasonEl.textContent = 'Reason: ' + meta.reason;
-    box.appendChild(reasonEl);
-  }
+  const reason = document.createElement('div');
+  reason.className = 'perm-reason';
+  const metaBits = [];
+  if (perm.personaId) metaBits.push('@' + perm.personaId);
+  if (perm.taskId) metaBits.push('card:' + perm.taskId);
+  if (perm.contextId) metaBits.push(perm.contextId);
+  reason.textContent = metaBits.join(' / ') || 'Approval required';
+  box.appendChild(reason);
 
-  const previewParts = [];
-  const rawContent = perm.toolCall && Array.isArray(perm.toolCall.content)
-    ? perm.toolCall.content
-    : [];
-  for (const item of rawContent) {
-    if (!item || typeof item !== 'object') continue;
-    if (item.type === 'content' && item.content && typeof item.content.text === 'string' && item.content.text.trim()) {
-      previewParts.push(item.content.text.trim());
-    } else if (item.type === 'diff') {
-      previewParts.push('diff: ' + (item.path || '(file)'));
-    }
-  }
-  if (previewParts.length > 0) {
-    const previewBox = document.createElement('div');
-    previewBox.className = 'stream-box';
-    previewBox.textContent = previewParts.join('\n');
-    box.appendChild(previewBox);
-  }
-
-  const btnRow = document.createElement('div');
-  btnRow.className = 'card-actions';
-  const opts = (Array.isArray(perm.options) && perm.options.length > 0)
+  const actions = document.createElement('div');
+  actions.className = 'card-actions';
+  const options = Array.isArray(perm.options) && perm.options.length > 0
     ? perm.options
     : [
         { optionId: 'allow_once', name: 'Allow Once' },
         { optionId: 'allow_always', name: 'Allow Always' },
         { optionId: 'reject_once', name: 'Reject' }
       ];
-  for (const opt of opts) {
+  for (const opt of options) {
     const btn = document.createElement('button');
-    if (opt.optionId === 'reject_once') {
-      btn.className = 'danger small';
-    } else if (opt.optionId === 'allow_always') {
-      btn.className = 'primary small';
-    } else {
-      btn.className = 'ok small';
-    }
+    btn.type = 'button';
+    btn.className = opt.optionId === 'reject_once' ? 'danger small' : 'ok small';
     btn.textContent = opt.name || opt.optionId;
-    btn.addEventListener('click', () => {
-      api('/api/permissions/respond', 'POST', {
-        requestId: perm.requestId,
-        optionId: opt.optionId
-      }).then(refreshStateOnly).catch(err => showToast(err.message, 'error'));
+    btn.addEventListener('click', async () => {
+      try {
+        await api('/api/permissions/respond', 'POST', {
+          requestId: perm.requestId,
+          optionId: opt.optionId
+        });
+        showToast('承認応答を送信しました: ' + opt.optionId, 'ok');
+        scheduleStateOnlyRefresh();
+      } catch (err) {
+        showToast('承認送信エラー: ' + err.message, 'error');
+      }
     });
-    btnRow.appendChild(btn);
+    actions.appendChild(btn);
   }
-  box.appendChild(btnRow);
+  box.appendChild(actions);
   return box;
 }
 
-function renderPane1Chat() {
-  const banner = document.getElementById('bootstrap-banner');
-  if (state.botMode && state.needsBootstrap) {
-    banner.classList.add('visible');
-  } else {
-    banner.classList.remove('visible');
-  }
+function renderPermissions() {
+  const banner = document.getElementById('permission-banner');
+  if (!banner) return;
+  const perms = Array.isArray(state.pendingPermissions) ? state.pendingPermissions : [];
+  banner.replaceChildren();
+  banner.classList.toggle('visible', perms.length > 0);
 
-  const targetSel = document.getElementById('chat-target-persona');
-  const prevVal = targetSel.value;
-  targetSel.textContent = '';
-  const personas = state.personas || [];
-  if (personas.length === 0) {
-    const opt = document.createElement('option');
-    opt.value = '';
-    opt.textContent = state.botMode ? 'default (Partner)' : 'Session Lead (Mode A)';
-    targetSel.appendChild(opt);
-  } else {
-    const autoOpt = document.createElement('option');
-    autoOpt.value = '';
-    autoOpt.textContent = 'Auto (@mention or default)';
-    targetSel.appendChild(autoOpt);
-    for (const p of personas) {
-      const opt = document.createElement('option');
-      opt.value = p.personaId;
-      opt.textContent = '@' + p.personaId + (p.displayName ? (' — ' + p.displayName) : '');
-      targetSel.appendChild(opt);
+  for (const p of perms) {
+    banner.appendChild(buildPermissionBox(p));
+  }
+}
+
+function getEffectivePersonasList() {
+  if (state.botMode && Array.isArray(state.personas) && state.personas.length > 0) {
+    return state.personas;
+  }
+  return [
+    {
+      personaId: 'mode_a',
+      displayName: 'Default Agent',
+      icon: 'preset:lead',
+      effectiveModel: (state.session && state.session.currentModel) || ''
     }
-  }
-  if (prevVal) targetSel.value = prevVal;
-
-  const chatStream = document.getElementById('chat-stream');
-  const teamStream = document.getElementById('team-room-stream');
-  const tabChat = document.getElementById('tab-chat');
-  const tabTeam = document.getElementById('tab-team-room');
-
-  tabChat.classList.toggle('active', activeChatSubtab === 'chat');
-  tabTeam.classList.toggle('active', activeChatSubtab === 'team');
-  chatStream.style.display = activeChatSubtab === 'chat' ? 'flex' : 'none';
-  teamStream.style.display = activeChatSubtab === 'team' ? 'flex' : 'none';
-
-  chatStream.textContent = '';
-  if (chatMessages.length === 0) {
-    const empty = document.createElement('div');
-    empty.className = 'card-sub';
-    empty.textContent = state.botMode
-      ? 'Send a message to default Partner or mention @architect / @implementer.'
-      : 'Mode A: single-repo Kanban session. You can still send a prompt or manage cards in Pane 2.';
-    chatStream.appendChild(empty);
-  } else {
-    for (const m of chatMessages) {
-      const item = document.createElement('div');
-      item.className = 'msg-item ' + (m.role === 'user' ? 'user' : 'bot');
-
-      const head = document.createElement('div');
-      head.className = 'msg-head';
-      const actorBadge = document.createElement('span');
-      actorBadge.className = 'badge persona';
-      actorBadge.textContent = m.role === 'user' ? 'You' : ('@' + (m.personaId || 'default'));
-      head.appendChild(actorBadge);
-
-      if (m.contextId) {
-        const ctxB = document.createElement('span');
-        ctxB.className = 'badge';
-        ctxB.textContent = m.contextId;
-        head.appendChild(ctxB);
-      }
-      if (m.runPhase && m.runPhase !== 'task') {
-        const phB = document.createElement('span');
-        phB.className = 'badge warn';
-        phB.textContent = '[' + m.runPhase + ']';
-        head.appendChild(phB);
-      }
-      item.appendChild(head);
-
-      const body = document.createElement('div');
-      body.className = 'msg-body';
-      body.textContent = m.text || '';
-      item.appendChild(body);
-      chatStream.appendChild(item);
-    }
-  }
-
-  teamStream.textContent = '';
-  if (teamRoomEvents.length === 0) {
-    const empty = document.createElement('div');
-    empty.className = 'card-sub';
-    empty.textContent = 'No team room activity yet.';
-    teamStream.appendChild(empty);
-  } else {
-    for (const ev of teamRoomEvents.slice(-80)) {
-      const item = document.createElement('div');
-      item.className = 'msg-item event';
-
-      const head = document.createElement('div');
-      head.className = 'msg-head';
-      const pb = document.createElement('span');
-      pb.className = 'badge persona';
-      pb.textContent = '@' + (ev.personaId || 'system');
-      head.appendChild(pb);
-
-      const kb = document.createElement('span');
-      kb.className = 'badge';
-      kb.textContent = ev.kind || 'event';
-      head.appendChild(kb);
-
-      if (ev.contextId) {
-        const cb = document.createElement('span');
-        cb.className = 'badge';
-        cb.textContent = ev.contextId;
-        head.appendChild(cb);
-      }
-      item.appendChild(head);
-
-      const body = document.createElement('div');
-      body.className = 'msg-body';
-      body.textContent = ev.summary || '';
-      item.appendChild(body);
-      teamStream.appendChild(item);
-    }
-  }
-}
-
-function applyPaneVisibility() {
-  const p1 = document.getElementById('pane-chat-team');
-  const p2 = document.getElementById('pane-kanban-board');
-  const p3 = document.getElementById('pane-persona-growth');
-  p1.classList.toggle('hidden', activePaneMode !== 'all' && activePaneMode !== 'chat');
-  p2.classList.toggle('hidden', activePaneMode !== 'all' && activePaneMode !== 'board');
-  p3.classList.toggle('hidden', activePaneMode !== 'all' && activePaneMode !== 'persona');
-  for (const btn of document.querySelectorAll('#pane-tabs button')) {
-    btn.classList.toggle('active', btn.dataset.pane === activePaneMode);
-  }
-}
-
-function isCompleteCardPayload(card) {
-  return Boolean(
-    card &&
-    typeof card === 'object' &&
-    cardIdOf(card) &&
-    typeof card.state === 'string' &&
-    typeof card.title === 'string'
-  );
-}
-
-function upsertCardInState(card) {
-  const cid = cardIdOf(card);
-  if (!cid) return false;
-  if (!Array.isArray(state.cards)) {
-    state.cards = [];
-  }
-  const idx = state.cards.findIndex(c => cardIdOf(c) === cid);
-  if (idx >= 0) {
-    state.cards[idx] = { ...state.cards[idx], ...card };
-  } else {
-    state.cards.push(card);
-  }
-  return true;
-}
-
-function renderPane2Board() {
-  const lanes = {
-    backlog: [],
-    ready: [],
-    in_progress: [],
-    needs_input: [],
-    review: [],
-    done: []
-  };
-  const cards = (state.cards || []).filter(matchesExceptionFilter);
-  for (const card of cards) {
-    const laneKey = canonicalLaneForCard(card, state.pendingPermissions || []);
-    lanes[laneKey].push(card);
-  }
-
-  for (const key of Object.keys(lanes)) {
-    const el = document.getElementById('lane-' + key);
-    const countEl = document.getElementById('count-' + key);
-    if (!el || !countEl) continue;
-    countEl.textContent = String(lanes[key].length);
-    el.textContent = '';
-    for (const card of lanes[key]) {
-      el.appendChild(buildCardElement(card));
-    }
-  }
-
-  const parentSel = document.getElementById('nc-parent');
-  const prevParent = parentSel.value;
-  parentSel.textContent = '';
-  const rootOpt = document.createElement('option');
-  rootOpt.value = '';
-  rootOpt.textContent = '(None — Root Card)';
-  parentSel.appendChild(rootOpt);
-  for (const c of (state.cards || [])) {
-    const cid = cardIdOf(c);
-    const opt = document.createElement('option');
-    opt.value = cid;
-    opt.textContent = cid + ': ' + (c.title || '');
-    parentSel.appendChild(opt);
-  }
-  parentSel.value = prevParent;
-
-  populatePersonaSelect(document.getElementById('nc-assignee'), '(Unassigned / Default)');
-  populatePersonaSelect(document.getElementById('nc-reviewer'), '(None — Human Review)');
-
-  renderCardDetailPanel();
-}
-
-function populatePersonaSelect(selectEl, emptyLabel) {
-  if (!selectEl) return;
-  const prev = selectEl.value;
-  selectEl.textContent = '';
-  const noneOpt = document.createElement('option');
-  noneOpt.value = '';
-  noneOpt.textContent = emptyLabel;
-  selectEl.appendChild(noneOpt);
-  for (const p of (state.personas || [])) {
-    const opt = document.createElement('option');
-    opt.value = p.personaId;
-    opt.textContent = '@' + p.personaId + (p.displayName ? (' — ' + p.displayName) : '');
-    selectEl.appendChild(opt);
-  }
-  selectEl.value = prev;
-}
-
-function buildCardElement(card) {
-  const cid = cardIdOf(card);
-  const div = document.createElement('div');
-  div.className = 'card' +
-    (cid === selectedCardId ? ' selected' : '') +
-    (card.state === 'needs_input' ? ' needs-input-card' : '');
-  div.dataset.cardId = cid;
-  div.addEventListener('click', () => {
-    selectedCardId = cid;
-    renderPane2Board();
-  });
-
-  const title = document.createElement('div');
-  title.className = 'card-title';
-  title.textContent = card.title || cid;
-  div.appendChild(title);
-
-  const sub = document.createElement('div');
-  sub.className = 'card-sub';
-  sub.textContent = cid + (card.workingChangeId ? (' | ' + card.workingChangeId.slice(0, 8)) : '');
-  div.appendChild(sub);
-
-  const badges = document.createElement('div');
-  badges.className = 'badge-row';
-
-  const stateB = document.createElement('span');
-  stateB.className = 'badge ' + (
-    card.state === 'needs_input' ? 'needs-input' :
-    card.state === 'conflict' || card.state === 'failed' ? 'conflict' :
-    card.state === 'paused' || card.state === 'blocked' ? 'paused' :
-    card.state === 'done' ? 'ok' : ''
-  );
-  stateB.textContent = card.state || 'backlog';
-  badges.appendChild(stateB);
-
-  if (card.assigneePersonaId) {
-    const ab = document.createElement('span');
-    ab.className = 'badge persona';
-    ab.textContent = '@' + card.assigneePersonaId;
-    badges.appendChild(ab);
-  }
-  if (card.parentTaskId) {
-    const pb = document.createElement('span');
-    pb.className = 'badge';
-    pb.textContent = 'stack:' + card.parentTaskId;
-    badges.appendChild(pb);
-  }
-  if (card.queued) {
-    const qb = document.createElement('span');
-    qb.className = 'badge queued';
-    qb.textContent = 'Queued #' + card.queuePosition;
-    badges.appendChild(qb);
-  }
-  if (card.hasConflicts) {
-    const cb = document.createElement('span');
-    cb.className = 'badge conflict';
-    cb.textContent = 'Conflicts: ' + ((card.conflictedFiles || []).length);
-    badges.appendChild(cb);
-  }
-  if (card.reworkCount && card.reworkCount > 0) {
-    const rb = document.createElement('span');
-    rb.className = 'badge warn';
-    rb.textContent = 'rework ' + card.reworkCount + '/' + (card.maxReworks ?? 3);
-    badges.appendChild(rb);
-  }
-  if (card.assignedReasoningEffort) {
-    const eb = document.createElement('span');
-    eb.className = 'badge';
-    eb.textContent = 'effort: ' + card.assignedReasoningEffort;
-    badges.appendChild(eb);
-  }
-  div.appendChild(badges);
-
-  return div;
-}
-
-function renderCardDetailPanel() {
-  const panel = document.getElementById('card-detail-panel');
-  const needsBox = document.getElementById('needs-input-box');
-  const diffViewer = document.getElementById('card-diff-viewer');
-  const cards = state.cards || [];
-  let card = cards.find(c => cardIdOf(c) === selectedCardId) || null;
-  if (!card && cards.length > 0) {
-    card = cards[0];
-    selectedCardId = cardIdOf(card);
-  }
-
-  const headerEl = document.getElementById('detail-card-title');
-  const metaEl = document.getElementById('detail-governance-meta');
-  const budgetEl = document.getElementById('detail-budget-meters');
-  const actionsEl = document.getElementById('detail-card-actions');
-  const reworkWrap = document.getElementById('detail-rework-wrap');
-
-  if (!card) {
-    headerEl.textContent = 'Select a card to inspect governance, budget, and actions.';
-    metaEl.textContent = '';
-    budgetEl.textContent = '';
-    actionsEl.textContent = '';
-    reworkWrap.style.display = 'none';
-    needsBox.classList.remove('visible');
-    diffViewer.textContent = '';
-    return;
-  }
-
-  const cid = cardIdOf(card);
-  headerEl.textContent = (card.title || cid) + ' (' + cid + ')';
-
-  metaEl.textContent = '';
-  const implList = Array.isArray(card.implementedByPersonaIds) ? card.implementedByPersonaIds : [];
-  const metaRows = [
-    ['State', card.state || '-'],
-    ['Assignee', card.assigneePersonaId ? ('@' + card.assigneePersonaId) : '-'],
-    ['Reviewer', card.reviewerPersonaId ? ('@' + card.reviewerPersonaId) : 'Human'],
-    ['Implemented By', implList.length > 0 ? implList.map(x => '@' + x).join(', ') : '(none)'],
-    ['Reworks', String(card.reworkCount ?? 0) + ' / ' + String(card.maxReworks ?? 3)],
-    ['Replans', String(card.replanCount ?? 0) + ' / ' + String(card.maxReplans ?? 2)]
   ];
-  for (const [label, val] of metaRows) {
-    const row = document.createElement('div');
-    const b = document.createElement('strong');
-    b.textContent = label + ': ';
-    const s = document.createElement('span');
-    s.textContent = val;
-    row.appendChild(b);
-    row.appendChild(s);
-    metaEl.appendChild(row);
-  }
-  if (card.description) {
-    const desc = document.createElement('div');
-    desc.className = 'card-sub';
-    desc.style.gridColumn = '1 / -1';
-    desc.textContent = 'Description: ' + card.description;
-    metaEl.appendChild(desc);
-  }
-  if (card.acceptanceCriteria) {
-    const ac = document.createElement('div');
-    ac.className = 'card-sub';
-    ac.style.gridColumn = '1 / -1';
-    ac.textContent = 'Acceptance: ' + card.acceptanceCriteria;
-    metaEl.appendChild(ac);
-  }
-
-  budgetEl.textContent = '';
-  const b = card.budget || {};
-  renderBudgetBar(budgetEl, 'Total Tokens', b.consumedTotalTokens ?? 0, b.maxTotalTokens);
-  renderBudgetBar(budgetEl, 'Uncached Prompt Tokens', b.consumedUncachedPromptTokens ?? 0, b.maxUncachedPromptTokens);
-  renderBudgetBar(budgetEl, 'Cost (micro-USD)', b.consumedCostMicroUsd ?? 0, b.maxCostMicroUsd);
-
-  if (card.state === 'needs_input') {
-    needsBox.classList.add('visible');
-    const pi = card.pendingInput || {};
-    document.getElementById('needs-input-reason').textContent =
-      pi.escalationReason || card.escalationReason || 'NEEDS_INPUT';
-    document.getElementById('needs-input-question').textContent =
-      pi.question || 'Input required to resume this card.';
-    document.getElementById('needs-input-summary').textContent =
-      pi.contextSummary || '';
-
-    const optsWrap = document.getElementById('needs-input-options');
-    optsWrap.textContent = '';
-    const options = Array.isArray(pi.options) ? pi.options : [];
-    for (const opt of options) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'subtle small';
-      btn.textContent = String(opt);
-      btn.addEventListener('click', () => {
-        document.getElementById('needs-input-answer').value = String(opt);
-      });
-      optsWrap.appendChild(btn);
-    }
-  } else {
-    needsBox.classList.remove('visible');
-  }
-
-  actionsEl.textContent = '';
-  if (card.state === 'backlog' || card.state === 'paused') {
-    const startBtn = document.createElement('button');
-    startBtn.className = 'primary small';
-    startBtn.textContent = card.state === 'paused' ? 'Resume Card' : 'Start Card';
-    startBtn.addEventListener('click', () => {
-      if (state.botMode) {
-        const target = card.state === 'paused' ? 'in_progress' : 'ready';
-        api('/api/board/transition', 'POST', { cardId: cid, toState: target })
-          .then(() => { showToast('Card transitioned to ' + target); return refreshStateOnly(); })
-          .catch(err => showToast(err.message, 'error'));
-      } else {
-        api('/api/cards/run', 'POST', {
-          taskId: cid,
-          prompt: card.description || card.title,
-          model: card.assignedModel || undefined,
-          reasoningEffort: card.assignedReasoningEffort || undefined
-        }).then(refreshStateOnly).catch(err => showToast(err.message, 'error'));
-      }
-    });
-    actionsEl.appendChild(startBtn);
-  }
-
-  if ((card.state === 'todo' || card.state === 'ready') && !card.queued && !state.botMode) {
-    const runBtn = document.createElement('button');
-    runBtn.className = 'primary small';
-    runBtn.textContent = 'Run';
-    runBtn.addEventListener('click', () => {
-      api('/api/cards/run', 'POST', {
-        taskId: cid,
-        prompt: card.description || card.title,
-        executionMode: card.executionMode || 'single',
-        model: card.assignedModel || undefined,
-        reasoningEffort: card.assignedReasoningEffort || undefined
-      }).then(refreshStateOnly).catch(err => showToast(err.message, 'error'));
-    });
-    actionsEl.appendChild(runBtn);
-  }
-
-  if (card.state === 'review') {
-    const approveBtn = document.createElement('button');
-    approveBtn.id = 'btn-approve-done';
-    approveBtn.className = 'ok small';
-    approveBtn.textContent = 'Approve -> Done';
-    approveBtn.addEventListener('click', () => {
-      api('/api/board/transition', 'POST', {
-        cardId: cid,
-        toState: 'done',
-        actorType: 'human'
-      }).then(() => { showToast('Approved: ' + cid); return refreshStateOnly(); })
-        .catch(err => showToast(err.message, 'error'));
-    });
-    actionsEl.appendChild(approveBtn);
-
-    const sqBtn = document.createElement('button');
-    sqBtn.className = 'subtle small';
-    sqBtn.textContent = 'Squash';
-    sqBtn.addEventListener('click', () => {
-      api('/api/squash', 'POST', { taskId: cid })
-        .then(refreshStateOnly).catch(err => showToast(err.message, 'error'));
-    });
-    actionsEl.appendChild(sqBtn);
-    reworkWrap.style.display = 'flex';
-  } else {
-    reworkWrap.style.display = 'none';
-  }
-
-  if (card.state === 'running' || card.state === 'in_progress' || card.queued) {
-    const pauseBtn = document.createElement('button');
-    pauseBtn.className = 'warn small';
-    pauseBtn.textContent = 'Pause (SIGSTOP)';
-    pauseBtn.addEventListener('click', () => {
-      api('/api/signal', 'POST', { signal: 'SIGSTOP', taskId: cid })
-        .then(refreshStateOnly).catch(err => showToast(err.message, 'error'));
-    });
-    actionsEl.appendChild(pauseBtn);
-
-    const killBtn = document.createElement('button');
-    killBtn.className = 'danger small';
-    killBtn.textContent = 'Kill (SIGKILL)';
-    killBtn.addEventListener('click', () => {
-      api('/api/signal', 'POST', { signal: 'SIGKILL', taskId: cid })
-        .then(refreshStateOnly).catch(err => showToast(err.message, 'error'));
-    });
-    actionsEl.appendChild(killBtn);
-  }
-
-  const diffBtn = document.createElement('button');
-  diffBtn.className = 'subtle small';
-  diffBtn.textContent = 'View jj diff';
-  diffBtn.addEventListener('click', () => loadCardDiff(cid));
-  actionsEl.appendChild(diffBtn);
-
-  const editBtn = document.createElement('button');
-  editBtn.className = 'subtle small';
-  editBtn.textContent = 'Edit File & Auto-Rebase';
-  editBtn.addEventListener('click', () => {
-    editingTaskId = cid;
-    document.getElementById('edit-task-id').textContent = cid;
-    document.getElementById('edit-dialog').showModal();
-  });
-  actionsEl.appendChild(editBtn);
-
-  if (panel) {
-    panel.dataset.selectedCardId = cid;
-  }
 }
 
-function renderBudgetBar(container, label, consumed, maxVal) {
-  const wrap = document.createElement('div');
-  wrap.className = 'budget-meter';
-  const row = document.createElement('div');
-  row.textContent = label + ': ' + consumed + (maxVal != null ? (' / ' + maxVal) : ' (unbounded)');
-  wrap.appendChild(row);
-  if (maxVal != null && maxVal > 0) {
-    const pct = Math.min(100, Math.round((consumed / maxVal) * 100));
-    const track = document.createElement('div');
-    track.className = 'meter-track';
-    const fill = document.createElement('div');
-    fill.className = 'meter-fill' + (pct >= 95 ? ' danger' : pct >= 75 ? ' warn' : '');
-    fill.style.width = pct + '%';
-    track.appendChild(fill);
-    wrap.appendChild(track);
-  }
-  container.appendChild(wrap);
-}
+function renderLeftBotList() {
+  const listEl = document.getElementById('bot-list');
+  if (!listEl) return;
+  listEl.replaceChildren();
 
-async function loadCardDiff(cid) {
-  try {
-    const res = await api('/api/diff', 'POST', { taskId: cid });
-    const viewer = document.getElementById('card-diff-viewer');
-    const conflicts = Array.isArray(res.conflictedFiles) ? res.conflictedFiles : [];
-    const prefix = conflicts.length > 0 ? ('CONFLICTS: ' + conflicts.join(', ') + '\n\n') : '';
-    viewer.textContent = prefix + (res.diff || '(no diff)');
-  } catch (err) {
-    showToast(err.message, 'error');
-  }
-}
-
-function renderPane3PersonaAndGrowth() {
-  const pillsEl = document.getElementById('persona-pills');
-  pillsEl.textContent = '';
-  const personas = state.personas || [];
-  if (!state.botMode) {
-    const note = document.createElement('div');
-    note.className = 'card-sub';
-    note.textContent = 'Start with --bot-home <repo> to inspect personas, skills, and growth timeline.';
-    pillsEl.appendChild(note);
-  } else {
-    for (const p of personas) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'pill-btn small' + (p.personaId === selectedPersonaId ? ' active' : '');
-      btn.textContent = '@' + p.personaId + ' (' + (p.personalSkillCount ?? 0) + ')';
-      btn.addEventListener('click', () => {
-        selectedPersonaId = p.personaId;
-        if (selectedPersonaId !== loadedPersonaInspectorId) {
-          personaInspectorStale = true;
-        }
-        inspectSelectedPersona();
-      });
-      pillsEl.appendChild(btn);
-    }
+  const personas = getEffectivePersonasList();
+  const newBtn = document.getElementById('btn-left-new-persona');
+  if (newBtn) {
+    newBtn.disabled = !state.botMode;
+    newBtn.title = state.botMode ? '新規プロファイルを追加' : 'Bot フォルダ接続後に利用可能';
   }
 
-  const modelEl = document.getElementById('persona-model-meta');
-  const manifestEl = document.getElementById('persona-manifest-meta');
-  const fileContentEl = document.getElementById('persona-file-content');
-  const fileMetaEl = document.getElementById('persona-file-meta');
-  const skillsEl = document.getElementById('persona-skills-list');
+  for (const p of personas) {
+    const pid = p.personaId || 'default';
+    const isSelected = pid === selectedPersonaId;
+    const act = getPersonaActivity(pid);
+    const workingCount = countWorkingCardsForPersona(pid);
 
-  if (inspectedPersona) {
-    modelEl.textContent = 'Effective Model: ' + (inspectedPersona.effectiveModel || '-') +
-      (inspectedPersona.modelResolutionReason ? (' (' + inspectedPersona.modelResolutionReason + ')') : '');
-    const manifest = inspectedPersona.manifest || {};
-    manifestEl.textContent = 'Writable: ' + JSON.stringify(manifest.writableSubpaths || []) +
-      ' | Disallowed: ' + JSON.stringify(manifest.disallowedTools || []);
-
-    const files = inspectedPersona.files || {};
-    const fileInfo = files[selectedPersonaFile] || null;
-    if (fileInfo && fileInfo.exists) {
-      fileMetaEl.textContent = selectedPersonaFile + ' | chars: ' + (fileInfo.charCount ?? 0) +
-        (fileInfo.sha256 ? (' | sha256: ' + String(fileInfo.sha256).slice(0, 12)) : '');
-      fileContentEl.textContent = fileInfo.content || '';
-    } else {
-      fileMetaEl.textContent = selectedPersonaFile + ' (not created yet)';
-      fileContentEl.textContent = '';
-    }
-
-    skillsEl.textContent = '';
-    const personalSkills = Array.isArray(inspectedPersona.personalSkills) ? inspectedPersona.personalSkills : [];
-    const sharedSkills = Array.isArray(inspectedPersona.sharedSkills) ? inspectedPersona.sharedSkills : [];
-    const proposals = Array.isArray(inspectedPersona.proposals) ? inspectedPersona.proposals : [];
-
-    if (personalSkills.length === 0 && sharedSkills.length === 0) {
-      const empty = document.createElement('div');
-      empty.className = 'card-sub';
-      empty.textContent = 'No skills registered yet.';
-      skillsEl.appendChild(empty);
-    }
-
-    for (const sk of personalSkills) {
-      skillsEl.appendChild(buildSkillItem(sk, false, inspectedPersona.personaId));
-    }
-    for (const sk of sharedSkills) {
-      skillsEl.appendChild(buildSkillItem(sk, true, 'shared'));
-    }
-    for (const prop of proposals) {
-      if ((prop.status || 'proposed') === 'proposed') {
-        const item = document.createElement('div');
-        item.className = 'skill-item';
-        const title = document.createElement('div');
-        title.className = 'card-title';
-        title.textContent = 'Proposal: ' + (prop.skillName || '');
-        item.appendChild(title);
-        const btn = document.createElement('button');
-        btn.className = 'ok small';
-        btn.textContent = 'Promote to Shared';
-        btn.addEventListener('click', () => {
-          promoteSkill(prop.personaId || inspectedPersona.personaId, prop.skillName);
-        });
-        item.appendChild(btn);
-        skillsEl.appendChild(item);
-      }
-    }
-  } else {
-    modelEl.textContent = 'Effective Model: -';
-    manifestEl.textContent = '';
-    fileMetaEl.textContent = selectedPersonaFile;
-    fileContentEl.textContent = '';
-    skillsEl.textContent = '';
-  }
-
-  renderGrowthTimeline();
-}
-
-function buildSkillItem(sk, isShared, ownerPersonaId) {
-  const item = document.createElement('div');
-  item.className = 'skill-item';
-
-  const head = document.createElement('div');
-  head.className = 'badge-row';
-  const nameEl = document.createElement('strong');
-  nameEl.textContent = sk.name || '(unnamed)';
-  head.appendChild(nameEl);
-
-  const mat = isShared ? 'shared' : String(sk.maturity || 'tentative');
-  const matBadge = document.createElement('span');
-  matBadge.className = 'badge ' + mat;
-  matBadge.textContent = mat;
-  head.appendChild(matBadge);
-
-  const stats = sk.stats || {};
-  const statsEl = document.createElement('span');
-  statsEl.className = 'card-sub';
-  statsEl.textContent =
-    'act:' + (stats.activatedCount ?? stats.activated_count ?? 0) +
-    ' ok:' + (stats.successCount ?? stats.success_count ?? 0) +
-    ' rw:' + (stats.reworkCount ?? stats.rework_count ?? 0);
-  head.appendChild(statsEl);
-  item.appendChild(head);
-
-  if (sk.description) {
-    const desc = document.createElement('div');
-    desc.className = 'card-sub';
-    desc.textContent = sk.description;
-    item.appendChild(desc);
-  }
-
-  if (sk.bodyMarkdown) {
-    const det = document.createElement('details');
-    const sum = document.createElement('summary');
-    sum.textContent = 'Inspect SKILL.md';
-    const pre = document.createElement('div');
-    pre.className = 'code-viewer';
-    pre.textContent = sk.bodyMarkdown;
-    det.appendChild(sum);
-    det.appendChild(pre);
-    item.appendChild(det);
-  }
-
-  if (!isShared && (mat === 'verified' || mat === 'core')) {
-    const btnRow = document.createElement('div');
-    btnRow.className = 'card-actions';
-    const btn = document.createElement('button');
-    btn.className = 'ok small';
-    btn.textContent = 'Promote to Shared';
-    btn.addEventListener('click', () => promoteSkill(ownerPersonaId, sk.name));
-    btnRow.appendChild(btn);
-    item.appendChild(btnRow);
-  }
-
-  return item;
-}
-
-function renderGrowthTimeline() {
-  const listEl = document.getElementById('growth-timeline-list');
-  listEl.textContent = '';
-
-  const conflicts = Array.isArray(growthData.conflictPendingJobs) ? growthData.conflictPendingJobs : [];
-  for (const job of conflicts) {
-    const box = document.createElement('div');
-    box.className = 'perm-box';
-    const title = document.createElement('div');
-    title.className = 'perm-title';
-    title.textContent = 'Conflict Pending Job: ' + (job.jobId || '');
-    box.appendChild(title);
-    const btn = document.createElement('button');
-    btn.className = 'danger small';
-    btn.textContent = 'Discard Conflicted Patch';
-    btn.addEventListener('click', () => revertGrowthItem({ jobId: job.jobId }));
-    box.appendChild(btn);
-    listEl.appendChild(box);
-  }
-
-  const commits = Array.isArray(growthData.commits) ? growthData.commits : [];
-  if (commits.length === 0 && conflicts.length === 0) {
-    const empty = document.createElement('div');
-    empty.className = 'card-sub';
-    empty.textContent = 'No growth or genesis commits yet.';
-    listEl.appendChild(empty);
-    return;
-  }
-
-  for (const c of commits) {
     const item = document.createElement('div');
-    item.className = 'growth-item';
+    item.className = 'bot-list-item' + (isSelected ? ' is-selected' : '');
+    item.setAttribute('data-persona-id', pid);
+    item.setAttribute('role', 'option');
+    item.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+    item.addEventListener('click', () => {
+      selectPersona(pid);
+    });
 
-    const head = document.createElement('div');
-    head.className = 'badge-row';
-    const cidBadge = document.createElement('span');
-    cidBadge.className = 'badge';
-    cidBadge.textContent = String(c.changeId || '').slice(0, 12);
-    head.appendChild(cidBadge);
+    const topRow = document.createElement('div');
+    topRow.className = 'bot-item-top';
 
-    if (c.personaId) {
-      const pb = document.createElement('span');
-      pb.className = 'badge persona';
-      pb.textContent = '@' + c.personaId;
-      head.appendChild(pb);
+    const avatar = document.createElement('span');
+    avatar.className = 'avatar-chip';
+    renderAvatarInto(avatar, p);
+    topRow.appendChild(avatar);
+
+    const metaWrap = document.createElement('div');
+    metaWrap.className = 'bot-item-meta';
+
+    const nameEl = document.createElement('div');
+    nameEl.className = 'bot-item-name';
+    nameEl.textContent = p.displayName || pid;
+    metaWrap.appendChild(nameEl);
+
+    const handleEl = document.createElement('div');
+    handleEl.className = 'bot-item-handle';
+    handleEl.textContent = '@' + pid;
+    metaWrap.appendChild(handleEl);
+
+    if (p.effectiveModel || p.preferredModel) {
+      const modelEl = document.createElement('div');
+      modelEl.className = 'bot-item-model';
+      modelEl.textContent = p.effectiveModel || p.preferredModel;
+      metaWrap.appendChild(modelEl);
     }
-    item.appendChild(head);
 
-    const desc = document.createElement('div');
-    desc.className = 'card-title';
-    desc.textContent = c.description || '';
-    item.appendChild(desc);
+    topRow.appendChild(metaWrap);
+    item.appendChild(topRow);
 
-    if (Array.isArray(c.changedFiles) && c.changedFiles.length > 0) {
-      const files = document.createElement('div');
-      files.className = 'card-sub';
-      files.textContent = 'Files: ' + c.changedFiles.join(', ');
-      item.appendChild(files);
+    // Dual independent indicator row: System 1 (Selected) + System 2 (Activity)
+    const indRow = document.createElement('div');
+    indRow.className = 'bot-indicators-row';
+
+    if (isSelected) {
+      const selBadge = document.createElement('span');
+      selBadge.className = 'selected-badge';
+      selBadge.textContent = '選択中';
+      indRow.appendChild(selBadge);
     }
 
-    if (String(c.description || '').includes('[growth:')) {
-      const act = document.createElement('div');
-      act.className = 'card-actions';
-      const btn = document.createElement('button');
-      btn.className = 'danger small';
-      btn.textContent = 'Revert Growth';
-      btn.addEventListener('click', () => revertGrowthItem({ changeId: c.changeId }));
-      act.appendChild(btn);
-      item.appendChild(act);
+    if (act.speaking) {
+      const sp = document.createElement('span');
+      sp.className = 'activity-pill activity-speaking';
+      const dot = document.createElement('span');
+      dot.className = 'pulse-dot';
+      sp.appendChild(dot);
+      sp.appendChild(document.createTextNode('発言中'));
+      indRow.appendChild(sp);
+    }
+
+    if (act.checkingIntent) {
+      const ch = document.createElement('span');
+      ch.className = 'activity-pill activity-checking';
+      const dot = document.createElement('span');
+      dot.className = 'pulse-dot';
+      ch.appendChild(dot);
+      ch.appendChild(document.createTextNode('確認中'));
+      indRow.appendChild(ch);
+    }
+
+    if (workingCount > 0) {
+      const wk = document.createElement('span');
+      wk.className = 'activity-pill activity-working';
+      wk.textContent = '作業中 (' + workingCount + ')';
+      indRow.appendChild(wk);
+    }
+
+    if (act.reflecting) {
+      const rf = document.createElement('span');
+      rf.className = 'activity-pill activity-reflecting';
+      rf.textContent = '内省中';
+      indRow.appendChild(rf);
+    }
+
+    if (indRow.childNodes.length > 0) {
+      item.appendChild(indRow);
     }
 
     listEl.appendChild(item);
   }
 }
 
+async function selectPersona(personaId) {
+  const nextId = String(personaId || (state.botMode ? 'default' : 'mode_a'));
+  const changed = nextId !== selectedPersonaId;
+  selectedPersonaId = nextId;
+  profileEditorIsNew = false;
+  if (changed && selectedPersonaId !== loadedPersonaInspectorId) {
+    personaInspectorStale = true;
+  }
+
+  renderLeftBotList();
+  if (typeof renderCenterChat === 'function') {
+    renderCenterChat();
+  }
+  if (activeChatMode === 'single' && typeof refreshActiveChatHistory === 'function') {
+    await refreshActiveChatHistory();
+  }
+  if (state.botMode && (activeRightTab === 'profiles' || activeRightTab === 'growth')) {
+    if (typeof inspectSelectedPersona === 'function') {
+      await inspectSelectedPersona({ force: false });
+    }
+  }
+}
+
+// Workspace & Bot Home Switcher Dialog ([D-1418])
+
+function setWsBrowserTarget(target) {
+  wsBrowserTarget = target === 'botHome' ? 'botHome' : 'cwd';
+  const label = document.getElementById('ws-browser-target-label');
+  if (label) {
+    label.textContent =
+      wsBrowserTarget === 'botHome'
+        ? 'フォルダブラウザ (botHome 選択中)'
+        : 'フォルダブラウザ (cwd 選択中)';
+  }
+}
+
+async function browseWorkspacePath(targetPath) {
+  const browserEl = document.getElementById('ws-dir-browser');
+  const pathEl = document.getElementById('ws-browser-path');
+  const errEl = document.getElementById('ws-dialog-error');
+  if (!browserEl) return;
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+  }
+  try {
+    const query = targetPath ? ('?path=' + encodeURIComponent(targetPath)) : '';
+    const res = await api('/api/workspace/browse' + query, 'GET');
+    wsBrowserCurrentPath = res.currentPath || '';
+    wsBrowserParentPath = res.parentPath || null;
+    if (pathEl) {
+      pathEl.textContent = wsBrowserCurrentPath || '(roots)';
+      pathEl.setAttribute('title', wsBrowserCurrentPath || '');
+    }
+    browserEl.replaceChildren();
+    const entries = Array.isArray(res.entries) ? res.entries : [];
+    if (entries.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'muted-text';
+      empty.textContent = '(サブフォルダがありません)';
+      browserEl.appendChild(empty);
+      return;
+    }
+    for (const entry of entries) {
+      const row = document.createElement('div');
+      row.className = 'dir-entry';
+
+      const nameSpan = document.createElement('span');
+      nameSpan.textContent = entry.name || entry.path;
+      row.appendChild(nameSpan);
+
+      const badges = document.createElement('span');
+      badges.className = 'badge-row';
+      if (entry.isJjRepo) {
+        const b = document.createElement('span');
+        b.className = 'badge ok';
+        b.textContent = '[.jj]';
+        badges.appendChild(b);
+      }
+      if (entry.hasBotSoul) {
+        const b = document.createElement('span');
+        b.className = 'badge purple';
+        b.textContent = '[SOUL.md]';
+        badges.appendChild(b);
+      }
+      if (entry.isGitRepo && !entry.isJjRepo) {
+        const b = document.createElement('span');
+        b.className = 'badge';
+        b.textContent = '[.git]';
+        badges.appendChild(b);
+      }
+      const pickBtn = document.createElement('button');
+      pickBtn.type = 'button';
+      pickBtn.className = 'subtle small';
+      pickBtn.textContent = '選択';
+      pickBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        if (wsBrowserTarget === 'botHome') {
+          const inp = document.getElementById('ws-bothome-input');
+          if (inp) inp.value = entry.path;
+        } else {
+          const inp = document.getElementById('ws-cwd-input');
+          if (inp) inp.value = entry.path;
+        }
+      });
+      badges.appendChild(pickBtn);
+      row.appendChild(badges);
+
+      row.addEventListener('click', () => {
+        browseWorkspacePath(entry.path);
+      });
+      browserEl.appendChild(row);
+    }
+  } catch (err) {
+    if (errEl) {
+      errEl.textContent = 'フォルダ参照エラー: ' + err.message;
+      errEl.classList.remove('hidden');
+    }
+  }
+}
+
+async function openWorkspaceSwitchDialog(initialTarget) {
+  const dlg = document.getElementById('workspace-switch-dialog');
+  if (!dlg) return;
+  const cwdInput = document.getElementById('ws-cwd-input');
+  const homeInput = document.getElementById('ws-bothome-input');
+  const initJj = document.getElementById('ws-init-jj');
+  const errEl = document.getElementById('ws-dialog-error');
+  const recentEl = document.getElementById('ws-recent-list');
+
+  if (cwdInput) cwdInput.value = (state.session && state.session.cwd) || '';
+  if (homeInput) homeInput.value = state.botHome || '';
+  if (initJj) initJj.checked = false;
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+  }
+
+  if (recentEl) {
+    recentEl.replaceChildren();
+    const recents = Array.isArray(state.recentWorkspaces) ? state.recentWorkspaces : [];
+    for (const r of recents) {
+      const pill = document.createElement('button');
+      pill.type = 'button';
+      pill.className = 'subtle small';
+      pill.textContent = formatShortCwd(r);
+      pill.setAttribute('title', r);
+      pill.addEventListener('click', () => {
+        if (cwdInput) cwdInput.value = r;
+        browseWorkspacePath(r);
+      });
+      recentEl.appendChild(pill);
+    }
+  }
+
+  setWsBrowserTarget(initialTarget || 'cwd');
+  if (typeof dlg.showModal === 'function' && !dlg.open) {
+    dlg.showModal();
+  }
+  const startPath = (initialTarget === 'botHome' && state.botHome)
+    ? state.botHome
+    : ((state.session && state.session.cwd) || '');
+  await browseWorkspacePath(startPath);
+}
+
+async function submitWorkspaceSwitch() {
+  const dlg = document.getElementById('workspace-switch-dialog');
+  const cwdVal = (document.getElementById('ws-cwd-input')?.value || '').trim();
+  const homeVal = (document.getElementById('ws-bothome-input')?.value || '').trim();
+  const initJj = Boolean(document.getElementById('ws-init-jj')?.checked);
+  const errEl = document.getElementById('ws-dialog-error');
+
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+  }
+
+  const payload = { initJjIfMissing: initJj };
+  if (cwdVal) payload.cwd = cwdVal;
+  if (homeVal) payload.botHome = homeVal;
+
+  try {
+    await api('/api/workspace/switch', 'POST', payload);
+    if (dlg && dlg.open) dlg.close();
+    showToast('プロジェクト / Bot フォルダを切り替えました', 'ok');
+    timelinesByStreamKey.clear();
+    streamingBubbleByKey.clear();
+    await refresh();
+  } catch (err) {
+    if (errEl) {
+      errEl.textContent = err.message;
+      errEl.classList.remove('hidden');
+    }
+  }
+}
+
+// Center Pane: Single / Group Chat with Distinct Theme, maxBotTurns, Stream Isolation,
+// and Inline Task Notification Cards ([D-1419]).
+
+function setChatMode(mode) {
+  activeChatMode = mode === 'group' ? 'group' : 'single';
+  const pane = document.getElementById('pane-center-chat');
+  if (pane) pane.setAttribute('data-chat-mode', activeChatMode);
+
+  const tabSingle = document.getElementById('tab-chat-single');
+  const tabGroup = document.getElementById('tab-chat-group');
+  if (tabSingle) {
+    tabSingle.classList.toggle('active', activeChatMode === 'single');
+    tabSingle.setAttribute('aria-selected', activeChatMode === 'single' ? 'true' : 'false');
+  }
+  if (tabGroup) {
+    tabGroup.classList.toggle('active', activeChatMode === 'group');
+    tabGroup.setAttribute('aria-selected', activeChatMode === 'group' ? 'true' : 'false');
+  }
+
+  renderCenterChat();
+  refreshActiveChatHistory();
+}
+
+function getOrCreateTimeline(streamKey) {
+  let list = timelinesByStreamKey.get(streamKey);
+  if (!list) {
+    list = [];
+    timelinesByStreamKey.set(streamKey, list);
+  }
+  return list;
+}
+
+async function refreshActiveChatHistory() {
+  if (activeChatMode === 'group' && !state.botMode) {
+    renderCenterChat();
+    return;
+  }
+  const streamKey = currentChatStreamKey();
+  try {
+    const query = activeChatMode === 'group'
+      ? '?mode=group&limit=200'
+      : ('?mode=single&personaId=' + encodeURIComponent(selectedPersonaId || 'default') + '&limit=200');
+    const res = await api('/api/chat/history' + query, 'GET');
+    const entries = Array.isArray(res.entries) ? res.entries : [];
+    timelinesByStreamKey.set(streamKey, entries);
+    if (typeof res.isGroupActive === 'boolean') {
+      groupChatRunning = res.isGroupActive;
+    }
+    renderCenterChat();
+  } catch (err) {
+    console.error('Failed to load chat history:', err);
+  }
+}
+
+function isNonChatContextId(contextId) {
+  const ctx = String(contextId || '');
+  return (
+    ctx.startsWith('card:') ||
+    ctx.startsWith('retro:') ||
+    ctx.startsWith('consult:') ||
+    ctx.startsWith('task:')
+  );
+}
+
+function resolveChatStreamKeyFromEvent(contextId, personaId) {
+  const ctx = String(contextId || '');
+  if (isNonChatContextId(ctx)) return null;
+  if (ctx === 'chat:group') return 'chat:group';
+  if (ctx.startsWith('chat:direct:')) return ctx;
+  if (!state.botMode) return 'chat:direct:mode_a';
+  const pid = String(personaId || selectedPersonaId || 'default');
+  return 'chat:direct:' + pid;
+}
+
+function appendSessionChatChunk(msg) {
+  const update = msg && msg.params && msg.params.update;
+  if (!update) return;
+  const actor = msg.actor || {};
+  const ctx = msg.contextId || actor.contextId || '';
+  const pid = msg.personaId || actor.personaId || (state.botMode ? 'default' : 'mode_a');
+
+  if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
+    const title = update.title || update.name || update.toolCallId || 'tool';
+    const status = update.status ? (' [' + update.status + ']') : '';
+    pushUnifiedLog('tool', '@' + pid + ' ' + title + status, ctx);
+    return;
+  }
+
+  if (update.sessionUpdate !== 'agent_message_chunk') return;
+  if (isNonChatContextId(ctx)) return;
+
+  const text = (update.content && update.content.text) || '';
+  if (!text) return;
+
+  const streamKey = resolveChatStreamKeyFromEvent(ctx, pid);
+  if (!streamKey) return;
+
+  const act = getPersonaActivity(pid);
+  act.speaking = true;
+  act.checkingIntent = false;
+  renderLeftBotList();
+
+  const list = getOrCreateTimeline(streamKey);
+  const bubbleKey = streamKey + '::' + pid;
+  let activeEntry = streamingBubbleByKey.get(bubbleKey);
+  if (!activeEntry) {
+    activeEntry = {
+      entryId: 'stream_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+      streamContextId: streamKey,
+      kind: 'bot_message',
+      personaId: pid,
+      displayName: pid,
+      text: '',
+      timestampUtc: new Date().toISOString(),
+      _streaming: true
+    };
+    list.push(activeEntry);
+    streamingBubbleByKey.set(bubbleKey, activeEntry);
+  }
+  activeEntry.text += text;
+
+  if (streamKey === currentChatStreamKey()) {
+    renderCenterChat();
+  }
+}
+
+function handleChatEvent(msg) {
+  const eventKind = msg.eventKind || (msg.params && msg.params.eventKind) || '';
+  const payload = msg.params || msg;
+
+  if (eventKind === 'speaking_state') {
+    const pid = payload.personaId || 'default';
+    const speakingState = String(payload.state || 'idle');
+    const act = getPersonaActivity(pid);
+    act.speaking = speakingState === 'speaking';
+    act.checkingIntent = speakingState === 'checking_intent';
+    if (typeof payload.botTurnsExecuted === 'number') {
+      groupTurnCurrent = payload.botTurnsExecuted;
+    }
+    if (typeof payload.maxBotTurns === 'number') {
+      groupTurnMax = payload.maxBotTurns;
+    }
+    if (payload.contextId === 'chat:group') {
+      groupChatRunning = speakingState !== 'idle';
+    }
+    renderLeftBotList();
+    renderCenterChat();
+    return;
+  }
+
+  if (eventKind === 'group_round_finished') {
+    groupChatRunning = false;
+    if (typeof payload.botTurnsExecuted === 'number') {
+      groupTurnCurrent = payload.botTurnsExecuted;
+    }
+    for (const act of activityByPersona.values()) {
+      act.speaking = false;
+      act.checkingIntent = false;
+    }
+    streamingBubbleByKey.clear();
+    renderLeftBotList();
+    renderCenterChat();
+    return;
+  }
+
+  if (eventKind === 'message_appended' || eventKind === 'task_notification') {
+    const entry = payload.entry || payload;
+    const streamKey = entry.streamContextId || payload.streamContextId;
+    if (!streamKey || isNonChatContextId(streamKey)) return;
+
+    const pid = entry.personaId || 'default';
+    const bubbleKey = streamKey + '::' + pid;
+    const list = getOrCreateTimeline(streamKey);
+
+    // Replace active streaming bubble if matching bot_message arrives
+    if (entry.kind === 'bot_message' && streamingBubbleByKey.has(bubbleKey)) {
+      const streamingEntry = streamingBubbleByKey.get(bubbleKey);
+      const idx = list.indexOf(streamingEntry);
+      streamingBubbleByKey.delete(bubbleKey);
+      if (idx >= 0) {
+        list[idx] = entry;
+      } else {
+        list.push(entry);
+      }
+      const act = getPersonaActivity(pid);
+      act.speaking = false;
+      act.checkingIntent = false;
+      renderLeftBotList();
+    } else {
+      const existsIdx = entry.entryId
+        ? list.findIndex(e => e.entryId === entry.entryId)
+        : -1;
+      if (existsIdx >= 0) {
+        list[existsIdx] = entry;
+      } else {
+        list.push(entry);
+      }
+    }
+
+    if (streamKey === currentChatStreamKey()) {
+      renderCenterChat();
+    }
+  }
+}
+
+function findNextReadyCard() {
+  const cards = Array.isArray(state.cards) ? state.cards.slice() : [];
+  cards.sort(compareCardsByPriority);
+  return cards.find(c => canonicalLaneForCard(c, state.pendingPermissions) === 'ready') || null;
+}
+
+function buildTaskNotificationCardEl(entry) {
+  const meta = entry.metadata || {};
+  const cardId = meta.cardId || '';
+  const toState = String(meta.toState || '').toLowerCase();
+  const title = meta.title || cardId || 'タスク通知';
+
+  const cardEl = document.createElement('div');
+  let stateCls = '';
+  if (toState === 'done') stateCls = ' state-done';
+  else if (toState === 'review') stateCls = ' state-review';
+  else if (toState === 'failed' || toState === 'conflict') stateCls = ' state-failed';
+  else if (toState === 'needs_input' || toState === 'blocked') stateCls = ' state-blocked';
+  cardEl.className = 'chat-task-notify-card' + stateCls;
+
+  const head = document.createElement('div');
+  head.className = 'notify-header';
+
+  const titleStrong = document.createElement('strong');
+  titleStrong.textContent = '[' + cardId + '] ' + title;
+  head.appendChild(titleStrong);
+
+  const badge = document.createElement('span');
+  badge.className = 'badge ' + (
+    toState === 'done' ? 'ok' :
+    toState === 'review' ? 'accent' :
+    toState === 'failed' ? 'failed' :
+    toState === 'conflict' ? 'conflict' : 'needs-input'
+  );
+  badge.textContent = toState.toUpperCase().replace('_', ' ') || 'UPDATE';
+  head.appendChild(badge);
+  cardEl.appendChild(head);
+
+  const body = document.createElement('div');
+  body.className = 'msg-body';
+  body.textContent = entry.text || '';
+  cardEl.appendChild(body);
+
+  const infoParts = [];
+  if (meta.assigneePersonaId) infoParts.push('担当: @' + meta.assigneePersonaId);
+  if (Array.isArray(meta.implementedByPersonaIds) && meta.implementedByPersonaIds.length > 0) {
+    infoParts.push('実装関与: ' + meta.implementedByPersonaIds.map(id => '@' + id).join(', '));
+  }
+  if (infoParts.length > 0) {
+    const infoEl = document.createElement('div');
+    infoEl.className = 'muted-text';
+    infoEl.textContent = infoParts.join(' / ');
+    cardEl.appendChild(infoEl);
+  }
+
+  // Inline needs_input form inside notification card
+  if (toState === 'needs_input') {
+    const liveCard = (state.cards || []).find(c => cardIdOf(c) === cardId);
+    const pendingInput = meta.pendingInput || (liveCard && liveCard.pendingInput) || {};
+    const formWrap = document.createElement('div');
+    formWrap.className = 'notify-inline-form';
+
+    if (pendingInput.question) {
+      const qEl = document.createElement('div');
+      qEl.className = 'card-title';
+      qEl.textContent = '質問: ' + pendingInput.question;
+      formWrap.appendChild(qEl);
+    }
+
+    const ansInput = document.createElement('input');
+    ansInput.type = 'text';
+    ansInput.placeholder = '回答を入力して再開...';
+    formWrap.appendChild(ansInput);
+
+    if (Array.isArray(pendingInput.options) && pendingInput.options.length > 0) {
+      const optRow = document.createElement('div');
+      optRow.className = 'card-actions';
+      for (const opt of pendingInput.options) {
+        const optBtn = document.createElement('button');
+        optBtn.type = 'button';
+        optBtn.className = 'subtle small';
+        optBtn.textContent = String(opt);
+        optBtn.addEventListener('click', () => {
+          ansInput.value = String(opt);
+        });
+        optRow.appendChild(optBtn);
+      }
+      formWrap.appendChild(optRow);
+    }
+
+    const ansBtn = document.createElement('button');
+    ansBtn.type = 'button';
+    ansBtn.className = 'ok small';
+    ansBtn.textContent = '回答して再開';
+    ansBtn.addEventListener('click', async () => {
+      const val = ansInput.value.trim();
+      if (!val) {
+        showToast('回答を入力してください', 'error');
+        return;
+      }
+      try {
+        await api('/api/board/answer', 'POST', { cardId, answerText: val });
+        showToast('回答を送信してタスクを再開しました', 'ok');
+        scheduleStateOnlyRefresh();
+      } catch (err) {
+        showToast('回答送信エラー: ' + err.message, 'error');
+      }
+    });
+    formWrap.appendChild(ansBtn);
+    cardEl.appendChild(formWrap);
+  }
+
+  // Action buttons row
+  const actions = document.createElement('div');
+  actions.className = 'card-actions';
+
+  if (cardId) {
+    const diffBtn = document.createElement('button');
+    diffBtn.type = 'button';
+    diffBtn.className = 'subtle small';
+    diffBtn.textContent = '差分 (jj diff) を確認';
+    diffBtn.addEventListener('click', () => openDiffViewerDialog(cardId, title));
+    actions.appendChild(diffBtn);
+  }
+
+  if (toState === 'review' && cardId) {
+    const approveBtn = document.createElement('button');
+    approveBtn.type = 'button';
+    approveBtn.className = 'ok small';
+    approveBtn.textContent = '承認して Done へ';
+    approveBtn.addEventListener('click', async () => {
+      try {
+        await api('/api/board/transition', 'POST', {
+          cardId,
+          toState: 'done',
+          actorType: 'human'
+        });
+        showToast('カードを Done へ承認しました', 'ok');
+        scheduleStateOnlyRefresh();
+      } catch (err) {
+        showToast('承認エラー: ' + err.message, 'error');
+      }
+    });
+    actions.appendChild(approveBtn);
+
+    const reworkWrap = document.createElement('div');
+    reworkWrap.className = 'chat-controls hidden';
+    const rwInput = document.createElement('input');
+    rwInput.type = 'text';
+    rwInput.placeholder = '差し戻し理由 (必須)...';
+    const rwSubmit = document.createElement('button');
+    rwSubmit.type = 'button';
+    rwSubmit.className = 'warn small';
+    rwSubmit.textContent = '差し戻し確定';
+    rwSubmit.addEventListener('click', async () => {
+      const comment = rwInput.value.trim();
+      if (!comment) {
+        showToast('差し戻し理由を入力してください', 'error');
+        return;
+      }
+      try {
+        await api('/api/board/transition', 'POST', {
+          cardId,
+          toState: 'in_progress',
+          comment,
+          actorType: 'human'
+        });
+        showToast('カードを Rework 差し戻ししました', 'ok');
+        reworkWrap.classList.add('hidden');
+        scheduleStateOnlyRefresh();
+      } catch (err) {
+        showToast('差し戻しエラー: ' + err.message, 'error');
+      }
+    });
+    reworkWrap.appendChild(rwInput);
+    reworkWrap.appendChild(rwSubmit);
+
+    const rwToggle = document.createElement('button');
+    rwToggle.type = 'button';
+    rwToggle.className = 'warn small';
+    rwToggle.textContent = '差し戻し (Rework)';
+    rwToggle.addEventListener('click', () => {
+      reworkWrap.classList.toggle('hidden');
+    });
+    actions.appendChild(rwToggle);
+    cardEl.appendChild(actions);
+    cardEl.appendChild(reworkWrap);
+    return cardEl;
+  }
+
+  if (toState === 'done') {
+    const nextReady = findNextReadyCard();
+    if (nextReady) {
+      const nextBtn = document.createElement('button');
+      nextBtn.type = 'button';
+      nextBtn.className = 'primary small';
+      nextBtn.textContent = '次の Ready タスクを開始 (' + nextReady.title + ')';
+      nextBtn.addEventListener('click', async () => {
+        try {
+          await api('/api/board/transition', 'POST', {
+            cardId: cardIdOf(nextReady),
+            toState: 'ready',
+            actorType: 'human',
+            originChatContextId: currentChatStreamKey(),
+            originPersonaId: selectedPersonaId
+          });
+          showToast('次の Ready タスクを開始しました', 'ok');
+          scheduleStateOnlyRefresh();
+        } catch (err) {
+          showToast('タスク開始エラー: ' + err.message, 'error');
+        }
+      });
+      actions.appendChild(nextBtn);
+    }
+  }
+
+  cardEl.appendChild(actions);
+  return cardEl;
+}
+
+function renderCenterChat() {
+  const pane = document.getElementById('pane-center-chat');
+  if (pane) pane.setAttribute('data-chat-mode', activeChatMode);
+
+  const badge = document.getElementById('chat-stream-badge');
+  if (badge) {
+    badge.textContent = activeChatMode === 'group' ? '全員参加ルーム' : '1対1 対話';
+  }
+
+  // Single header vs Group participants bar
+  const singleBar = document.getElementById('single-chat-header');
+  const groupBar = document.getElementById('group-participants-bar');
+  const groupControls = document.getElementById('group-controls-bar');
+  const modeANotice = document.getElementById('chat-mode-a-notice');
+  const bootBanner = document.getElementById('bootstrap-banner');
+
+  if (bootBanner) {
+    bootBanner.classList.toggle('visible', Boolean(state.botMode && state.needsBootstrap));
+  }
+
+  const personas = getEffectivePersonasList();
+  const selectedPersona = personas.find(p => p.personaId === selectedPersonaId) || personas[0];
+
+  if (singleBar) singleBar.classList.toggle('hidden', activeChatMode !== 'single');
+  if (groupBar) groupBar.classList.toggle('hidden', activeChatMode !== 'group');
+  if (groupControls) groupControls.classList.toggle('hidden', activeChatMode !== 'group' || !state.botMode);
+  if (modeANotice) modeANotice.classList.toggle('hidden', !(activeChatMode === 'group' && !state.botMode));
+
+  if (activeChatMode === 'single' && selectedPersona) {
+    renderAvatarInto(document.getElementById('single-chat-target-avatar'), selectedPersona);
+    const nameEl = document.getElementById('single-chat-target-name');
+    if (nameEl) nameEl.textContent = '1対1 対話相手: ' + (selectedPersona.displayName || selectedPersona.personaId);
+    const metaEl = document.getElementById('single-chat-target-meta');
+    if (metaEl) {
+      const modelTxt = selectedPersona.effectiveModel || (state.session && state.session.currentModel) || '-';
+      const effortTxt = (state.session && state.session.currentReasoningEffort) || 'default';
+      metaEl.textContent = '@' + selectedPersona.personaId + ' | Model: ' + modelTxt + ' | Effort: ' + effortTxt;
+    }
+  }
+
+  if (activeChatMode === 'group' && groupBar) {
+    groupBar.replaceChildren();
+    for (const p of personas) {
+      const chip = document.createElement('span');
+      const act = getPersonaActivity(p.personaId);
+      chip.className = 'group-participant-chip' + (act.speaking ? ' is-speaking' : '');
+      const av = document.createElement('span');
+      av.className = 'avatar-chip small';
+      renderAvatarInto(av, p);
+      chip.appendChild(av);
+      chip.appendChild(document.createTextNode('@' + p.personaId));
+      groupBar.appendChild(chip);
+    }
+  }
+
+  const counterEl = document.getElementById('group-turn-counter');
+  if (counterEl) {
+    const maxInput = document.getElementById('group-max-turns');
+    const maxVal = maxInput ? (parseInt(maxInput.value, 10) || groupTurnMax) : groupTurnMax;
+    counterEl.textContent = '発言 ' + groupTurnCurrent + ' / ' + maxVal + (groupChatRunning ? ' (議論中)' : '');
+  }
+
+  const streamEl = document.getElementById('chat-stream');
+  if (!streamEl) return;
+  streamEl.replaceChildren();
+
+  const entries = getOrCreateTimeline(currentChatStreamKey());
+  if (entries.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted-text';
+    empty.textContent = activeChatMode === 'group'
+      ? 'グループチャット履歴はまだありません。@personaId メンションまたは全体への議題を送信して議論を開始してください。'
+      : '会話履歴はまだありません。メッセージを送信してください。';
+    streamEl.appendChild(empty);
+    return;
+  }
+
+  for (const entry of entries) {
+    if (entry.kind === 'task_notification') {
+      streamEl.appendChild(buildTaskNotificationCardEl(entry));
+      continue;
+    }
+    const item = document.createElement('div');
+    const isUser = entry.kind === 'user_message';
+    const isSys = entry.kind === 'system_notice';
+    item.className = 'msg-item ' + (isUser ? 'user' : (isSys ? 'system' : 'bot'));
+
+    const head = document.createElement('div');
+    head.className = 'msg-head';
+    const who = document.createElement('strong');
+    who.textContent = isUser
+      ? 'You'
+      : (isSys ? 'System' : ((entry.displayName || entry.personaId || 'Bot') + (entry.personaId ? ' (@' + entry.personaId + ')' : '')));
+    head.appendChild(who);
+
+    if (entry.timestampUtc) {
+      const ts = document.createElement('span');
+      ts.textContent = String(entry.timestampUtc).slice(11, 19);
+      head.appendChild(ts);
+    }
+    item.appendChild(head);
+
+    const body = document.createElement('div');
+    body.className = 'msg-body';
+    body.textContent = entry.text || '';
+    item.appendChild(body);
+    streamEl.appendChild(item);
+  }
+  streamEl.scrollTop = streamEl.scrollHeight;
+}
+
+async function submitChatMessage() {
+  const input = document.getElementById('chat-input');
+  if (!input) return;
+  const message = input.value.trim();
+  if (!message) return;
+
+  if (activeChatMode === 'group') {
+    if (!state.botMode) {
+      showToast('グループチャットには Bot フォルダの接続が必要です', 'error');
+      openWorkspaceSwitchDialog('botHome');
+      return;
+    }
+    const maxInput = document.getElementById('group-max-turns');
+    const maxTurns = Math.min(30, Math.max(1, parseInt(maxInput?.value || '6', 10) || 6));
+    groupTurnMax = maxTurns;
+    groupTurnCurrent = 0;
+    const interrupt = groupChatRunning;
+    groupChatRunning = true;
+    input.value = '';
+    renderCenterChat();
+    try {
+      const res = await api('/api/chat/group/send', 'POST', {
+        message,
+        maxBotTurns: maxTurns,
+        defaultResponderPersonaId: selectedPersonaId || 'default',
+        interrupt
+      });
+      groupTurnCurrent = typeof res.botTurnsExecuted === 'number' ? res.botTurnsExecuted : groupTurnCurrent;
+      showToast('グループ議論終了: ' + (res.stopReason || 'done'), 'ok');
+    } catch (err) {
+      showToast('グループチャットエラー: ' + err.message, 'error');
+    } finally {
+      groupChatRunning = false;
+      await refreshActiveChatHistory();
+    }
+    return;
+  }
+
+  // Single chat
+  const targetPid = state.botMode ? (selectedPersonaId || 'default') : 'mode_a';
+  const ctxId = state.botMode ? ('chat:direct:' + targetPid) : 'chat:direct:mode_a';
+  const streamKey = currentChatStreamKey();
+  const list = getOrCreateTimeline(streamKey);
+  list.push({
+    entryId: 'local_u_' + Date.now(),
+    streamContextId: streamKey,
+    kind: 'user_message',
+    text: message,
+    timestampUtc: new Date().toISOString()
+  });
+  input.value = '';
+  const act = getPersonaActivity(targetPid);
+  act.speaking = true;
+  renderLeftBotList();
+  renderCenterChat();
+
+  try {
+    await api('/api/chat/send', 'POST', {
+      message,
+      targetPersonaId: state.botMode ? targetPid : undefined,
+      contextId: ctxId
+    });
+  } catch (err) {
+    showToast('チャット送信エラー: ' + err.message, 'error');
+  } finally {
+    act.speaking = false;
+    streamingBubbleByKey.delete(streamKey + '::' + targetPid);
+    renderLeftBotList();
+    await refreshActiveChatHistory();
+    scheduleStateOnlyRefresh();
+  }
+}
+
+// Right Pane Tab 1: Horizontal 6-Column Kanban Board, Card Editor Dialog,
+// and Task Decomposition Preview Dialog ([D-1420]).
+
+let draggedCardId = '';
+
+function populateCardEditorDropdowns() {
+  const personas = getEffectivePersonasList();
+  const s = state.session || {};
+  const models = Array.isArray(s.availableModels) ? s.availableModels : [];
+  const efforts = Array.isArray(s.availableReasoningEfforts) && s.availableReasoningEfforts.length > 0
+    ? s.availableReasoningEfforts
+    : [
+        { value: 'off', name: 'Off' },
+        { value: 'low', name: 'Low' },
+        { value: 'medium', name: 'Medium' },
+        { value: 'high', name: 'High' },
+        { value: 'max', name: 'Max' }
+      ];
+
+  const assigneeSel = document.getElementById('ce-assignee');
+  const reviewerSel = document.getElementById('ce-reviewer');
+  for (const sel of [assigneeSel, reviewerSel]) {
+    if (!sel) continue;
+    sel.replaceChildren();
+    const blank = document.createElement('option');
+    blank.value = '';
+    blank.textContent = '(未指定 / 自動)';
+    sel.appendChild(blank);
+    for (const p of personas) {
+      if (p.personaId === 'mode_a') continue;
+      const opt = document.createElement('option');
+      opt.value = p.personaId;
+      opt.textContent = (p.displayName || p.personaId) + ' (@' + p.personaId + ')';
+      sel.appendChild(opt);
+    }
+  }
+
+  const parentSel = document.getElementById('ce-parent');
+  if (parentSel) {
+    parentSel.replaceChildren();
+    const noneOpt = document.createElement('option');
+    noneOpt.value = '';
+    noneOpt.textContent = '(なし — ルートカード)';
+    parentSel.appendChild(noneOpt);
+    for (const c of (state.cards || [])) {
+      const cid = cardIdOf(c);
+      if (!cid || cid === editingCardId) continue;
+      const opt = document.createElement('option');
+      opt.value = cid;
+      opt.textContent = cid + ': ' + (c.title || '');
+      parentSel.appendChild(opt);
+    }
+  }
+
+  const modelSel = document.getElementById('ce-model');
+  if (modelSel) {
+    modelSel.replaceChildren();
+    const defOpt = document.createElement('option');
+    defOpt.value = '';
+    defOpt.textContent = '(プロファイル / セッション既定)';
+    modelSel.appendChild(defOpt);
+    for (const m of models) {
+      const opt = document.createElement('option');
+      opt.value = m.value || m.id || '';
+      opt.textContent = m.name || m.value || m.id || '';
+      modelSel.appendChild(opt);
+    }
+  }
+
+  const effortSel = document.getElementById('ce-reasoning-effort');
+  if (effortSel) {
+    effortSel.replaceChildren();
+    const defOpt = document.createElement('option');
+    defOpt.value = '';
+    defOpt.textContent = '(プロファイル / セッション既定)';
+    effortSel.appendChild(defOpt);
+    for (const ef of efforts) {
+      if (ef.value === 'default') continue;
+      const opt = document.createElement('option');
+      opt.value = ef.value || '';
+      opt.textContent = ef.name || ef.value || '';
+      effortSel.appendChild(opt);
+    }
+  }
+}
+
+function getBlockedReasonBadge(card) {
+  const st = String((card && card.state) || '').toLowerCase();
+  if (st === 'needs_input') return { label: 'NEEDS INPUT', cls: 'needs-input' };
+  if (st === 'conflict' || (card && card.hasConflicts)) return { label: 'CONFLICT', cls: 'conflict' };
+  if (st === 'failed') return { label: 'FAILED', cls: 'failed' };
+  if (st === 'blocked') return { label: 'BLOCKED', cls: 'blocked' };
+  return null;
+}
+
+async function reorderCardAction(cardId, position, laneKey) {
+  try {
+    await api('/api/board/reorder', 'POST', {
+      cardId,
+      position,
+      column: laneKey
+    });
+    scheduleStateOnlyRefresh();
+  } catch (err) {
+    showToast('順列変更エラー: ' + err.message, 'error');
+  }
+}
+
+async function startOrResumeCard(card) {
+  const cid = cardIdOf(card);
+  if (!cid) return;
+  try {
+    if (state.botMode) {
+      await api('/api/board/transition', 'POST', {
+        cardId: cid,
+        toState: 'ready',
+        actorType: 'human',
+        originChatContextId: currentChatStreamKey(),
+        originPersonaId: selectedPersonaId,
+        reasoningEffort: card.assignedReasoningEffort || undefined
+      });
+    } else {
+      await api('/api/cards/run', 'POST', {
+        taskId: cid,
+        prompt: card.description || card.title,
+        model: card.assignedModel || undefined,
+        reasoningEffort: card.assignedReasoningEffort || undefined
+      });
+    }
+    showToast('カードを開始しました: ' + cid, 'ok');
+    scheduleStateOnlyRefresh();
+  } catch (err) {
+    showToast('カード開始エラー: ' + err.message, 'error');
+  }
+}
+
+function renderKanbanBoard() {
+  const laneKeys = ['backlog', 'ready', 'in_progress', 'blocked', 'review', 'done'];
+  const grouped = {};
+  for (const k of laneKeys) grouped[k] = [];
+
+  const cards = (Array.isArray(state.cards) ? state.cards : [])
+    .filter(matchesWorkspaceFilter)
+    .filter(matchesExceptionFilter)
+    .slice()
+    .sort(compareCardsByPriority);
+
+  for (const c of cards) {
+    const lane = canonicalLaneForCard(c, state.pendingPermissions);
+    if (grouped[lane]) grouped[lane].push(c);
+    else grouped.backlog.push(c);
+  }
+
+  for (const laneKey of laneKeys) {
+    const bodyEl = document.getElementById('lane-' + laneKey);
+    const countEl = document.getElementById('count-' + laneKey);
+    const list = grouped[laneKey];
+    if (countEl) countEl.textContent = String(list.length);
+    if (!bodyEl) continue;
+    bodyEl.replaceChildren();
+
+    for (const card of list) {
+      const cid = cardIdOf(card);
+      const cardEl = document.createElement('article');
+      cardEl.className = 'kanban-card';
+      cardEl.setAttribute('data-card-id', cid);
+      cardEl.draggable = true;
+
+      cardEl.addEventListener('dragstart', (ev) => {
+        draggedCardId = cid;
+        if (ev.dataTransfer) {
+          ev.dataTransfer.effectAllowed = 'move';
+          ev.dataTransfer.setData('text/plain', cid);
+        }
+      });
+      cardEl.addEventListener('dragover', (ev) => {
+        ev.preventDefault();
+        cardEl.classList.add('drag-over');
+      });
+      cardEl.addEventListener('dragleave', () => {
+        cardEl.classList.remove('drag-over');
+      });
+      cardEl.addEventListener('drop', async (ev) => {
+        ev.preventDefault();
+        cardEl.classList.remove('drag-over');
+        const fromId = draggedCardId || (ev.dataTransfer && ev.dataTransfer.getData('text/plain'));
+        draggedCardId = '';
+        if (!fromId || fromId === cid) return;
+        const laneIds = list.map(item => cardIdOf(item)).filter(id => id !== fromId);
+        const targetIdx = laneIds.indexOf(cid);
+        laneIds.splice(targetIdx >= 0 ? targetIdx : laneIds.length, 0, fromId);
+        try {
+          await api('/api/board/reorder', 'POST', {
+            orderedCardIds: laneIds,
+            column: laneKey
+          });
+          scheduleStateOnlyRefresh();
+        } catch (err) {
+          showToast('並び替えエラー: ' + err.message, 'error');
+        }
+      });
+
+      cardEl.addEventListener('click', () => openCardEditorDialog('edit', card));
+
+      const badges = document.createElement('div');
+      badges.className = 'badge-row';
+
+      const blockedBadge = getBlockedReasonBadge(card);
+      if (blockedBadge) {
+        const b = document.createElement('span');
+        b.className = 'badge ' + blockedBadge.cls;
+        b.textContent = blockedBadge.label;
+        badges.appendChild(b);
+      }
+
+      const idBadge = document.createElement('span');
+      idBadge.className = 'badge';
+      idBadge.textContent = cid;
+      badges.appendChild(idBadge);
+
+      if (card.assigneePersonaId) {
+        const ab = document.createElement('span');
+        ab.className = 'badge accent';
+        ab.textContent = '@' + card.assigneePersonaId;
+        badges.appendChild(ab);
+      }
+      if (card.reviewerPersonaId) {
+        const rb = document.createElement('span');
+        rb.className = 'badge purple';
+        rb.textContent = 'rev:@' + card.reviewerPersonaId;
+        badges.appendChild(rb);
+      }
+      if (card.assignedReasoningEffort) {
+        const eb = document.createElement('span');
+        eb.className = 'badge';
+        eb.textContent = 'effort: ' + card.assignedReasoningEffort;
+        badges.appendChild(eb);
+      }
+      if (card.queued) {
+        const qb = document.createElement('span');
+        qb.className = 'badge accent';
+        qb.textContent = 'queued #' + (card.queuePosition || 1);
+        badges.appendChild(qb);
+      }
+      cardEl.appendChild(badges);
+
+      const titleEl = document.createElement('div');
+      titleEl.className = 'card-title';
+      titleEl.textContent = card.title || cid;
+      cardEl.appendChild(titleEl);
+
+      if (card.description) {
+        const sub = document.createElement('div');
+        sub.className = 'card-sub';
+        sub.textContent = String(card.description).slice(0, 90);
+        cardEl.appendChild(sub);
+      }
+
+      const reorderRow = document.createElement('div');
+      reorderRow.className = 'card-reorder-row';
+
+      const btnTop = document.createElement('button');
+      btnTop.type = 'button';
+      btnTop.className = 'subtle small';
+      btnTop.textContent = 'Top';
+      btnTop.title = '先頭へ移動';
+      btnTop.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        reorderCardAction(cid, 'top', laneKey);
+      });
+      reorderRow.appendChild(btnTop);
+
+      const btnUp = document.createElement('button');
+      btnUp.type = 'button';
+      btnUp.className = 'subtle small';
+      btnUp.textContent = 'Up';
+      btnUp.title = '上へ移動';
+      btnUp.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        reorderCardAction(cid, 'up', laneKey);
+      });
+      reorderRow.appendChild(btnUp);
+
+      const btnDown = document.createElement('button');
+      btnDown.type = 'button';
+      btnDown.className = 'subtle small';
+      btnDown.textContent = 'Dn';
+      btnDown.title = '下へ移動';
+      btnDown.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        reorderCardAction(cid, 'down', laneKey);
+      });
+      reorderRow.appendChild(btnDown);
+
+      const st = String(card.state || '').toLowerCase();
+      if (st === 'backlog' || st === 'ready' || st === 'paused' || st === 'todo') {
+        const sp = document.createElement('span');
+        sp.className = 'spacer';
+        reorderRow.appendChild(sp);
+
+        const startBtn = document.createElement('button');
+        startBtn.type = 'button';
+        startBtn.className = 'ok small';
+        startBtn.textContent = '開始';
+        startBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          startOrResumeCard(card);
+        });
+        reorderRow.appendChild(startBtn);
+      }
+
+      cardEl.appendChild(reorderRow);
+      bodyEl.appendChild(cardEl);
+    }
+  }
+}
+
+function validateCardEditorSegregation() {
+  const assignee = (document.getElementById('ce-assignee')?.value || '').trim();
+  const reviewer = (document.getElementById('ce-reviewer')?.value || '').trim();
+  const warnEl = document.getElementById('ce-validation-warn');
+  if (!warnEl) return true;
+  if (assignee && reviewer && assignee === reviewer) {
+    warnEl.textContent = '職務分掌エラー: 担当プロファイル (Assignee) と独立レビュアー (Reviewer) に同一プロファイルは指定できません。';
+    warnEl.classList.remove('hidden');
+    return false;
+  }
+  warnEl.textContent = '';
+  warnEl.classList.add('hidden');
+  return true;
+}
+
+function openCardEditorDialog(mode, card) {
+  const dlg = document.getElementById('card-editor-dialog');
+  if (!dlg) return;
+
+  cardEditorMode = mode === 'edit' && card ? 'edit' : 'create';
+  editingCardId = cardEditorMode === 'edit' ? cardIdOf(card) : '';
+  populateCardEditorDropdowns();
+
+  const heading = document.getElementById('card-editor-heading');
+  const submitBtn = document.getElementById('btn-ce-submit');
+  const decBtn = document.getElementById('btn-ce-decompose');
+  const govSec = document.getElementById('ce-governance-section');
+  const autoWrap = document.getElementById('ce-autostart-wrap');
+  const modeWrap = document.getElementById('ce-mode-wrap');
+
+  if (heading) {
+    heading.textContent = cardEditorMode === 'edit'
+      ? ('タスク詳細・常時編集: ' + editingCardId)
+      : '新規タスク作成';
+  }
+  if (submitBtn) submitBtn.textContent = cardEditorMode === 'edit' ? '保存 (Update)' : '作成 (Create)';
+  if (decBtn) decBtn.classList.toggle('hidden', cardEditorMode !== 'edit');
+  if (govSec) govSec.classList.toggle('hidden', cardEditorMode !== 'edit');
+  if (autoWrap) autoWrap.classList.toggle('hidden', cardEditorMode === 'edit');
+  if (modeWrap) modeWrap.classList.toggle('hidden', state.botMode || cardEditorMode === 'edit');
+
+  const c = card || {};
+  const b = c.budget || {};
+  const setVal = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.value = val == null ? '' : String(val);
+  };
+
+  setVal('ce-title', c.title || '');
+  setVal('ce-description', c.description || '');
+  setVal('ce-acceptance', c.acceptanceCriteria || '');
+  setVal('ce-assignee', c.assigneePersonaId || '');
+  setVal('ce-reviewer', c.reviewerPersonaId || '');
+  setVal('ce-target-workspace', c.targetWorkspaceDir || '');
+  setVal('ce-parent', c.parentTaskId || '');
+  setVal('ce-model', c.assignedModel || '');
+  setVal('ce-reasoning-effort', c.assignedReasoningEffort || '');
+  setVal('ce-max-reworks', c.maxReworks != null ? c.maxReworks : '');
+  setVal('ce-max-replans', c.maxReplans != null ? c.maxReplans : '');
+  setVal('ce-budget-total', b.maxTotalTokens != null ? b.maxTotalTokens : '');
+  setVal('ce-budget-uncached', b.maxUncachedPromptTokens != null ? b.maxUncachedPromptTokens : '');
+  setVal('ce-budget-cost', b.maxCostMicroUsd != null ? b.maxCostMicroUsd : '');
+
+  validateCardEditorSegregation();
+
+  if (cardEditorMode === 'edit') {
+    renderCardEditorGovernance(c);
+  }
+
+  if (typeof dlg.showModal === 'function' && !dlg.open) {
+    dlg.showModal();
+  }
+}
+
+function renderCardEditorGovernance(card) {
+  const cid = cardIdOf(card);
+  const metaEl = document.getElementById('ce-governance-meta');
+  const budgetEl = document.getElementById('ce-budget-meters');
+  const niBox = document.getElementById('ce-needs-input-box');
+  const rwWrap = document.getElementById('ce-rework-wrap');
+  const actionBar = document.getElementById('ce-action-bar');
+
+  if (metaEl) {
+    metaEl.replaceChildren();
+    const rows = [
+      ['State', card.state || '-'],
+      ['workingChangeId', card.workingChangeId || '-'],
+      ['implementedByPersonaIds', Array.isArray(card.implementedByPersonaIds) && card.implementedByPersonaIds.length > 0 ? card.implementedByPersonaIds.join(', ') : '(none)'],
+      ['reworkCount', String(card.reworkCount || 0) + ' / ' + String(card.maxReworks != null ? card.maxReworks : 3)],
+      ['sortOrder', card.sortOrder != null ? String(card.sortOrder) : '-'],
+      ['originChatContextId', card.originChatContextId || '-']
+    ];
+    for (const [k, v] of rows) {
+      const div = document.createElement('div');
+      const strong = document.createElement('strong');
+      strong.textContent = k + ': ';
+      div.appendChild(strong);
+      div.appendChild(document.createTextNode(v));
+      metaEl.appendChild(div);
+    }
+  }
+
+  if (budgetEl) {
+    budgetEl.replaceChildren();
+    const b = card.budget || {};
+    const tUsed = b.consumedTotalTokens || 0;
+    const tMax = b.maxTotalTokens || '-';
+    const uUsed = b.consumedUncachedPromptTokens || 0;
+    const uMax = b.maxUncachedPromptTokens || '-';
+    const line = document.createElement('div');
+    line.textContent =
+      'Tokens: ' + tUsed + ' / ' + tMax +
+      ' | consumedUncachedPromptTokens: ' + uUsed + ' / ' + uMax;
+    budgetEl.appendChild(line);
+  }
+
+  const st = String(card.state || '').toLowerCase();
+  if (niBox) {
+    const hasNi = st === 'needs_input';
+    niBox.classList.toggle('hidden', !hasNi);
+    if (hasNi) {
+      const pi = card.pendingInput || {};
+      const qEl = document.getElementById('ce-needs-input-question');
+      const sEl = document.getElementById('ce-needs-input-summary');
+      const oEl = document.getElementById('ce-needs-input-options');
+      const ansEl = document.getElementById('ce-needs-input-answer');
+      if (qEl) qEl.textContent = pi.question || '回答を入力してください';
+      if (sEl) sEl.textContent = pi.contextSummary || '';
+      if (ansEl) ansEl.value = '';
+      if (oEl) {
+        oEl.replaceChildren();
+        for (const opt of (Array.isArray(pi.options) ? pi.options : [])) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'subtle small';
+          btn.textContent = String(opt);
+          btn.addEventListener('click', () => {
+            if (ansEl) ansEl.value = String(opt);
+          });
+          oEl.appendChild(btn);
+        }
+      }
+    }
+  }
+
+  if (rwWrap) {
+    rwWrap.classList.toggle('hidden', st !== 'review');
+  }
+
+  if (actionBar) {
+    actionBar.replaceChildren();
+
+    if (st === 'backlog' || st === 'ready' || st === 'paused' || st === 'todo') {
+      const startBtn = document.createElement('button');
+      startBtn.type = 'button';
+      startBtn.className = 'ok small';
+      startBtn.textContent = '実行開始';
+      startBtn.addEventListener('click', async () => {
+        await startOrResumeCard(card);
+        const dlg = document.getElementById('card-editor-dialog');
+        if (dlg && dlg.open) dlg.close();
+      });
+      actionBar.appendChild(startBtn);
+    }
+
+    const diffBtn = document.createElement('button');
+    diffBtn.type = 'button';
+    diffBtn.className = 'subtle small';
+    diffBtn.textContent = '差分 (jj diff)';
+    diffBtn.addEventListener('click', () => openDiffViewerDialog(cid, card.title));
+    actionBar.appendChild(diffBtn);
+
+    if (st === 'review') {
+      const approveBtn = document.createElement('button');
+      approveBtn.type = 'button';
+      approveBtn.className = 'ok small';
+      approveBtn.textContent = 'Approve -> Done';
+      approveBtn.addEventListener('click', async () => {
+        try {
+          await api('/api/board/transition', 'POST', {
+            cardId: cid,
+            toState: 'done',
+            actorType: 'human'
+          });
+          showToast('Approve -> Done 完了', 'ok');
+          const dlg = document.getElementById('card-editor-dialog');
+          if (dlg && dlg.open) dlg.close();
+          scheduleStateOnlyRefresh();
+        } catch (err) {
+          showToast('Approve エラー: ' + err.message, 'error');
+        }
+      });
+      actionBar.appendChild(approveBtn);
+    }
+
+    const editWsBtn = document.createElement('button');
+    editWsBtn.type = 'button';
+    editWsBtn.className = 'subtle small';
+    editWsBtn.textContent = 'ワークスペースファイル編集';
+    editWsBtn.addEventListener('click', () => {
+      editingTaskId = cid;
+      const tidEl = document.getElementById('edit-task-id');
+      if (tidEl) tidEl.textContent = cid;
+      const editDlg = document.getElementById('edit-dialog');
+      if (editDlg && typeof editDlg.showModal === 'function') editDlg.showModal();
+    });
+    actionBar.appendChild(editWsBtn);
+  }
+}
+
+async function submitCardEditorForm() {
+  if (!validateCardEditorSegregation()) return;
+
+  const title = (document.getElementById('ce-title')?.value || '').trim();
+  if (!title) {
+    showToast('タイトルは必須です', 'error');
+    return;
+  }
+
+  const numOrUndef = (id) => {
+    const raw = (document.getElementById(id)?.value || '').trim();
+    if (!raw) return undefined;
+    const n = parseInt(raw, 10);
+    return Number.isFinite(n) ? n : undefined;
+  };
+  const strOrUndef = (id) => {
+    const raw = (document.getElementById(id)?.value || '').trim();
+    return raw ? raw : undefined;
+  };
+
+  const budget = {};
+  const bTotal = numOrUndef('ce-budget-total');
+  const bUncached = numOrUndef('ce-budget-uncached');
+  const bCost = numOrUndef('ce-budget-cost');
+  if (bTotal !== undefined) budget.maxTotalTokens = bTotal;
+  if (bUncached !== undefined) budget.maxUncachedPromptTokens = bUncached;
+  if (bCost !== undefined) budget.maxCostMicroUsd = bCost;
+
+  const dlg = document.getElementById('card-editor-dialog');
+
+  try {
+    if (cardEditorMode === 'edit' && editingCardId) {
+      const patch = {
+        cardId: editingCardId,
+        title,
+        description: document.getElementById('ce-description')?.value || '',
+        acceptanceCriteria: document.getElementById('ce-acceptance')?.value || '',
+        assigneePersonaId: strOrUndef('ce-assignee') || null,
+        reviewerPersonaId: strOrUndef('ce-reviewer') || null,
+        targetWorkspaceDir: strOrUndef('ce-target-workspace'),
+        parentTaskId: strOrUndef('ce-parent') || null,
+        assignedModel: strOrUndef('ce-model') || null,
+        assignedReasoningEffort: strOrUndef('ce-reasoning-effort') || null,
+        maxReworks: numOrUndef('ce-max-reworks'),
+        maxReplans: numOrUndef('ce-max-replans'),
+        budget: Object.keys(budget).length > 0 ? budget : undefined
+      };
+      await api('/api/board/update', 'POST', patch);
+      showToast('タスクを更新しました: ' + editingCardId, 'ok');
+    } else if (state.botMode) {
+      await api('/api/board/create', 'POST', {
+        title,
+        description: document.getElementById('ce-description')?.value || '',
+        acceptanceCriteria: document.getElementById('ce-acceptance')?.value || '',
+        assigneePersonaId: strOrUndef('ce-assignee'),
+        reviewerPersonaId: strOrUndef('ce-reviewer'),
+        targetWorkspaceDir: strOrUndef('ce-target-workspace'),
+        parentTaskId: strOrUndef('ce-parent'),
+        assignedModel: strOrUndef('ce-model'),
+        assignedReasoningEffort: strOrUndef('ce-reasoning-effort'),
+        maxReworks: numOrUndef('ce-max-reworks'),
+        maxReplans: numOrUndef('ce-max-replans'),
+        budget: Object.keys(budget).length > 0 ? budget : undefined,
+        autoStart: Boolean(document.getElementById('ce-autostart')?.checked),
+        originChatContextId: currentChatStreamKey(),
+        originPersonaId: selectedPersonaId
+      });
+      showToast('タスクを作成しました', 'ok');
+    } else {
+      await api('/api/cards', 'POST', {
+        title,
+        description: document.getElementById('ce-description')?.value || '',
+        parentTaskId: strOrUndef('ce-parent'),
+        model: strOrUndef('ce-model'),
+        reasoningEffort: strOrUndef('ce-reasoning-effort'),
+        executionMode: document.getElementById('ce-mode')?.value || 'single',
+        autoStart: Boolean(document.getElementById('ce-autostart')?.checked)
+      });
+      showToast('カードを作成しました', 'ok');
+    }
+    if (dlg && dlg.open) dlg.close();
+    scheduleStateOnlyRefresh();
+  } catch (err) {
+    const warnEl = document.getElementById('ce-validation-warn');
+    if (warnEl) {
+      warnEl.textContent = err.message;
+      warnEl.classList.remove('hidden');
+    }
+    showToast('カード保存エラー: ' + err.message, 'error');
+  }
+}
+
+// Task Decomposition Preview Dialog (U-02, [D-1420])
+
+async function openDecomposePreview({ sourceCardId, requirementText }) {
+  if (!state.botMode) {
+    showToast('要件分析＆タスク分解には Bot フォルダの接続が必要です', 'error');
+    openWorkspaceSwitchDialog('botHome');
+    return;
+  }
+  const dlg = document.getElementById('decompose-preview-dialog');
+  const sumEl = document.getElementById('dec-summary');
+  const listEl = document.getElementById('dec-items-list');
+  const errEl = document.getElementById('dec-error');
+  if (!dlg || !listEl) return;
+
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+  }
+  if (sumEl) sumEl.textContent = 'コードベースを Read-Only 調査し、サブタスク分解案を生成しています...';
+  listEl.replaceChildren();
+  currentDecomposePreview = null;
+  if (typeof dlg.showModal === 'function' && !dlg.open) {
+    dlg.showModal();
+  }
+
+  try {
+    const res = await api('/api/board/decompose', 'POST', {
+      sourceCardId: sourceCardId || undefined,
+      requirementText: requirementText || undefined,
+      analyzerPersonaId: selectedPersonaId || 'default',
+      originChatContextId: currentChatStreamKey()
+    });
+    const preview = res.preview || res;
+    currentDecomposePreview = {
+      sourceCardId: preview.sourceCardId || sourceCardId || null,
+      analysisSummary: preview.analysisSummary || '',
+      subtasks: (Array.isArray(preview.subtasks) ? preview.subtasks : []).map((st, idx) => ({
+        included: true,
+        tempId: st.tempId || ('sub_' + (idx + 1)),
+        title: st.title || ('Subtask ' + (idx + 1)),
+        description: st.description || '',
+        acceptanceCriteria: st.acceptanceCriteria || '',
+        assigneePersonaId: st.assigneePersonaId || '',
+        reviewerPersonaId: st.reviewerPersonaId || '',
+        stackOnTempId: st.stackOnTempId || null
+      }))
+    };
+    renderDecomposePreviewItems();
+  } catch (err) {
+    if (sumEl) sumEl.textContent = '分解プレビュー生成に失敗しました。';
+    if (errEl) {
+      errEl.textContent = err.message;
+      errEl.classList.remove('hidden');
+    }
+  }
+}
+
+function renderDecomposePreviewItems() {
+  const sumEl = document.getElementById('dec-summary');
+  const listEl = document.getElementById('dec-items-list');
+  if (!currentDecomposePreview || !listEl) return;
+
+  if (sumEl) {
+    sumEl.textContent = currentDecomposePreview.analysisSummary || '(分析サマリなし)';
+  }
+  listEl.replaceChildren();
+
+  const personas = getEffectivePersonasList().filter(p => p.personaId !== 'mode_a');
+  const items = currentDecomposePreview.subtasks;
+
+  items.forEach((item, idx) => {
+    const card = document.createElement('div');
+    card.className = 'dec-item-card';
+
+    const top = document.createElement('div');
+    top.className = 'chat-controls';
+
+    const incLabel = document.createElement('label');
+    incLabel.className = 'checkbox-label';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = item.included;
+    cb.addEventListener('change', () => {
+      item.included = cb.checked;
+    });
+    incLabel.appendChild(cb);
+    incLabel.appendChild(document.createTextNode('採用 #' + (idx + 1)));
+    top.appendChild(incLabel);
+
+    const sp = document.createElement('span');
+    sp.className = 'spacer';
+    top.appendChild(sp);
+
+    const upBtn = document.createElement('button');
+    upBtn.type = 'button';
+    upBtn.className = 'subtle small';
+    upBtn.textContent = 'Up';
+    upBtn.disabled = idx === 0;
+    upBtn.addEventListener('click', () => {
+      const tmp = items[idx - 1];
+      items[idx - 1] = items[idx];
+      items[idx] = tmp;
+      renderDecomposePreviewItems();
+    });
+    top.appendChild(upBtn);
+
+    const dnBtn = document.createElement('button');
+    dnBtn.type = 'button';
+    dnBtn.className = 'subtle small';
+    dnBtn.textContent = 'Dn';
+    dnBtn.disabled = idx === items.length - 1;
+    dnBtn.addEventListener('click', () => {
+      const tmp = items[idx + 1];
+      items[idx + 1] = items[idx];
+      items[idx] = tmp;
+      renderDecomposePreviewItems();
+    });
+    top.appendChild(dnBtn);
+    card.appendChild(top);
+
+    const titleInp = document.createElement('input');
+    titleInp.type = 'text';
+    titleInp.value = item.title;
+    titleInp.placeholder = 'サブタスクタイトル';
+    titleInp.addEventListener('input', () => { item.title = titleInp.value; });
+    card.appendChild(titleInp);
+
+    const descInp = document.createElement('textarea');
+    descInp.rows = 2;
+    descInp.value = item.description;
+    descInp.placeholder = '説明';
+    descInp.addEventListener('input', () => { item.description = descInp.value; });
+    card.appendChild(descInp);
+
+    const acInp = document.createElement('input');
+    acInp.type = 'text';
+    acInp.value = item.acceptanceCriteria;
+    acInp.placeholder = '受入条件';
+    acInp.addEventListener('input', () => { item.acceptanceCriteria = acInp.value; });
+    card.appendChild(acInp);
+
+    const metaRow = document.createElement('div');
+    metaRow.className = 'form-grid';
+
+    const makePersonaSelect = (labelText, currentVal, onChange) => {
+      const wrap = document.createElement('div');
+      wrap.className = 'form-row';
+      const lbl = document.createElement('label');
+      lbl.textContent = labelText;
+      const sel = document.createElement('select');
+      const blank = document.createElement('option');
+      blank.value = '';
+      blank.textContent = '(自動)';
+      sel.appendChild(blank);
+      for (const p of personas) {
+        const opt = document.createElement('option');
+        opt.value = p.personaId;
+        opt.textContent = '@' + p.personaId;
+        sel.appendChild(opt);
+      }
+      sel.value = currentVal || '';
+      sel.addEventListener('change', () => onChange(sel.value));
+      wrap.appendChild(lbl);
+      wrap.appendChild(sel);
+      return wrap;
+    };
+
+    metaRow.appendChild(makePersonaSelect('Assignee', item.assigneePersonaId, v => { item.assigneePersonaId = v; }));
+    metaRow.appendChild(makePersonaSelect('Reviewer', item.reviewerPersonaId, v => { item.reviewerPersonaId = v; }));
+    card.appendChild(metaRow);
+
+    listEl.appendChild(card);
+  });
+}
+
+async function commitDecomposePreview() {
+  const errEl = document.getElementById('dec-error');
+  const dlg = document.getElementById('decompose-preview-dialog');
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+  }
+  if (!currentDecomposePreview) return;
+  const selectedItems = currentDecomposePreview.subtasks
+    .filter(st => st.included && st.title.trim().length > 0)
+    .map(st => ({
+      tempId: st.tempId,
+      title: st.title.trim(),
+      description: st.description,
+      acceptanceCriteria: st.acceptanceCriteria,
+      assigneePersonaId: st.assigneePersonaId || undefined,
+      reviewerPersonaId: st.reviewerPersonaId || undefined,
+      stackOnTempId: st.stackOnTempId || undefined
+    }));
+
+  if (selectedItems.length === 0) {
+    if (errEl) {
+      errEl.textContent = '採用するサブタスクを 1 件以上選択してください。';
+      errEl.classList.remove('hidden');
+    }
+    return;
+  }
+
+  try {
+    const res = await api('/api/board/batch_create', 'POST', {
+      sourceCardId: currentDecomposePreview.sourceCardId || undefined,
+      linkSourceAsParent: Boolean(document.getElementById('dec-link-parent')?.checked),
+      autoStartFirst: Boolean(document.getElementById('dec-auto-start')?.checked),
+      originChatContextId: currentChatStreamKey(),
+      originPersonaId: selectedPersonaId,
+      items: selectedItems
+    });
+    const createdCount = Array.isArray(res.cards) ? res.cards.length : selectedItems.length;
+    showToast('サブタスクを ' + createdCount + ' 件カンバンへ反映しました', 'ok');
+    currentDecomposePreview = null;
+    if (dlg && dlg.open) dlg.close();
+    selectRightTab('kanban');
+    scheduleStateOnlyRefresh();
+  } catch (err) {
+    if (errEl) {
+      errEl.textContent = err.message;
+      errEl.classList.remove('hidden');
+    }
+  }
+}
+
+// Right Pane Tab 2 (Shared Text Board) & Tab 3 (Profile Settings CRUD) ([D-1421], [D-1422]).
+
+// --- Tab 2: Shared Text Board ---
+
+function setSharedBoardViewMode(mode) {
+  sharedBoardViewMode = mode === 'edit' || mode === 'preview' ? mode : 'split';
+  const ws = document.getElementById('shared-board-workspace');
+  if (ws) {
+    ws.className = 'sb-workspace mode-' + sharedBoardViewMode;
+  }
+  const map = {
+    edit: 'btn-sb-mode-edit',
+    preview: 'btn-sb-mode-preview',
+    split: 'btn-sb-mode-split'
+  };
+  for (const [k, id] of Object.entries(map)) {
+    const btn = document.getElementById(id);
+    if (btn) btn.classList.toggle('active', k === sharedBoardViewMode);
+  }
+  updateSharedBoardPreview();
+}
+
+function updateSharedBoardPreview() {
+  const editor = document.getElementById('shared-board-editor');
+  const preview = document.getElementById('shared-board-preview');
+  if (!preview) return;
+  renderSafeMarkdown(preview, editor ? editor.value : '');
+}
+
+function renderSharedBoardTab() {
+  const notice = document.getElementById('shared-board-mode-a-notice');
+  const wrap = document.getElementById('shared-board-content-wrap');
+  if (notice) notice.classList.toggle('hidden', state.botMode);
+  if (wrap) wrap.classList.toggle('hidden', !state.botMode);
+  if (!state.botMode) return;
+
+  const sel = document.getElementById('shared-board-selector');
+  if (sel) {
+    sel.replaceChildren();
+    if (sharedBoardsList.length === 0) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = '(保存済みボードなし)';
+      sel.appendChild(opt);
+    } else {
+      for (const b of sharedBoardsList) {
+        const opt = document.createElement('option');
+        opt.value = b.boardId;
+        opt.textContent = (b.title || b.boardId) + ' (' + b.boardId + ')';
+        sel.appendChild(opt);
+      }
+      if (activeSharedBoardId) sel.value = activeSharedBoardId;
+    }
+  }
+
+  const titleEl = document.getElementById('shared-board-title');
+  const metaEl = document.getElementById('shared-board-meta');
+  const editorEl = document.getElementById('shared-board-editor');
+  if (activeSharedBoard) {
+    if (titleEl && !sharedBoardDirty) titleEl.value = activeSharedBoard.title || '';
+    if (editorEl && !sharedBoardDirty) editorEl.value = activeSharedBoard.contentMarkdown || '';
+    if (metaEl) {
+      const by = activeSharedBoard.lastEditedById
+        ? ('@' + activeSharedBoard.lastEditedById)
+        : (activeSharedBoard.lastEditedByActorType || '-');
+      const at = activeSharedBoard.updatedAtUtc
+        ? String(activeSharedBoard.updatedAtUtc).replace('T', ' ').slice(0, 19)
+        : '-';
+      metaEl.textContent = '最終更新: ' + by + ' (' + at + ')';
+    }
+  } else if (metaEl) {
+    metaEl.textContent = '最終更新: -';
+  }
+
+  const extBanner = document.getElementById('shared-board-external-banner');
+  const extMsg = document.getElementById('shared-board-external-msg');
+  if (extBanner) {
+    extBanner.classList.toggle('hidden', !pendingExternalBoardUpdate);
+    if (pendingExternalBoardUpdate && extMsg) {
+      const who = pendingExternalBoardUpdate.actorId || 'Bot';
+      extMsg.textContent = '@' + who + ' がボードを更新しました。';
+    }
+  }
+
+  updateSharedBoardPreview();
+}
+
+async function refreshSharedBoards({ force = false } = {}) {
+  if (!state.botMode) return;
+  if (!force && !sharedBoardsStale) return;
+  try {
+    const listRes = await api('/api/shared_boards', 'GET');
+    sharedBoardsList = Array.isArray(listRes.boards) ? listRes.boards : [];
+    activeSharedBoardId = listRes.activeBoardId || (sharedBoardsList[0] && sharedBoardsList[0].boardId) || null;
+    sharedBoardsStale = false;
+    if (activeSharedBoardId) {
+      await loadSharedBoard(activeSharedBoardId, { activate: false });
+    } else {
+      activeSharedBoard = null;
+      sharedBoardDirty = false;
+      renderSharedBoardTab();
+    }
+  } catch (err) {
+    console.error('Failed to refresh shared boards:', err);
+  }
+}
+
+async function loadSharedBoard(boardId, { activate = true } = {}) {
+  if (!state.botMode || !boardId) return;
+  try {
+    const res = activate
+      ? await api('/api/shared_boards/activate', 'POST', { boardId })
+      : await api('/api/shared_boards/get?boardId=' + encodeURIComponent(boardId), 'GET');
+    activeSharedBoardId = res.activeBoardId || boardId;
+    activeSharedBoard = res.board || null;
+    sharedBoardDirty = false;
+    pendingExternalBoardUpdate = null;
+    renderSharedBoardTab();
+  } catch (err) {
+    showToast('共有ボード読込エラー: ' + err.message, 'error');
+  }
+}
+
+async function saveSharedBoard(mode = 'overwrite') {
+  if (!state.botMode) return;
+  const title = (document.getElementById('shared-board-title')?.value || '').trim();
+  const contentMarkdown = document.getElementById('shared-board-editor')?.value || '';
+  try {
+    const res = await api('/api/shared_boards/save', 'POST', {
+      boardId: activeSharedBoardId || undefined,
+      title: title || 'Shared Notes',
+      contentMarkdown: mode === 'clear' ? '' : contentMarkdown,
+      mode,
+      setActive: true
+    });
+    activeSharedBoardId = res.activeBoardId || (res.board && res.board.boardId) || activeSharedBoardId;
+    activeSharedBoard = res.board || activeSharedBoard;
+    sharedBoardDirty = false;
+    pendingExternalBoardUpdate = null;
+    sharedBoardsStale = true;
+    await refreshSharedBoards({ force: true });
+    showToast(mode === 'clear' ? '共有ボード本文をクリアしました' : '共有ボードを保存しました', 'ok');
+  } catch (err) {
+    showToast('共有ボード保存エラー: ' + err.message, 'error');
+  }
+}
+
+async function createNewSharedBoard() {
+  if (!state.botMode) return;
+  const title = 'Notes ' + new Date().toISOString().slice(0, 10);
+  const boardId = 'board_' + Date.now();
+  try {
+    const res = await api('/api/shared_boards/save', 'POST', {
+      boardId,
+      title,
+      contentMarkdown: '# ' + title + '\n\n',
+      mode: 'overwrite',
+      setActive: true
+    });
+    activeSharedBoardId = res.activeBoardId || boardId;
+    activeSharedBoard = res.board || null;
+    sharedBoardDirty = false;
+    pendingExternalBoardUpdate = null;
+    sharedBoardsStale = true;
+    await refreshSharedBoards({ force: true });
+    showToast('新規共有ボードを作成しました', 'ok');
+  } catch (err) {
+    showToast('新規ボード作成エラー: ' + err.message, 'error');
+  }
+}
+
+async function deleteCurrentSharedBoard() {
+  if (!state.botMode || !activeSharedBoardId) return;
+  try {
+    await api('/api/shared_boards/delete', 'POST', { boardId: activeSharedBoardId });
+    activeSharedBoardId = null;
+    activeSharedBoard = null;
+    sharedBoardDirty = false;
+    pendingExternalBoardUpdate = null;
+    sharedBoardsStale = true;
+    await refreshSharedBoards({ force: true });
+    showToast('共有ボードを削除しました', 'ok');
+  } catch (err) {
+    showToast('共有ボード削除エラー: ' + err.message, 'error');
+  }
+}
+
+function handleSharedBoardEvent(msg) {
+  const payload = msg.params || msg;
+  const board = payload.board || null;
+  const eventKind = payload.eventKind || '';
+  const actorId = payload.actorId || (board && board.lastEditedById) || 'bot';
+
+  if (board && board.boardId) {
+    const idx = sharedBoardsList.findIndex(b => b.boardId === board.boardId);
+    const summary = {
+      boardId: board.boardId,
+      title: board.title,
+      createdAtUtc: board.createdAtUtc,
+      updatedAtUtc: board.updatedAtUtc,
+      lastEditedByActorType: board.lastEditedByActorType,
+      lastEditedById: board.lastEditedById
+    };
+    if (idx >= 0) sharedBoardsList[idx] = summary;
+    else sharedBoardsList.unshift(summary);
+
+    if (!activeSharedBoardId || activeSharedBoardId === board.boardId || eventKind === 'board_activated') {
+      if (sharedBoardDirty && activeSharedBoardId === board.boardId) {
+        pendingExternalBoardUpdate = { actorId, board };
+      } else {
+        activeSharedBoardId = board.boardId;
+        activeSharedBoard = board;
+        pendingExternalBoardUpdate = null;
+      }
+    }
+  } else if (eventKind === 'board_deleted' && payload.boardId) {
+    sharedBoardsList = sharedBoardsList.filter(b => b.boardId !== payload.boardId);
+    if (activeSharedBoardId === payload.boardId) {
+      activeSharedBoardId = payload.activeBoardId || null;
+      activeSharedBoard = null;
+    }
+  }
+
+  markTabUnread('shared-board');
+  pushUnifiedLog('shared_board', eventKind || 'shared_board_event', (board && board.boardId) || payload.boardId || '');
+  renderSharedBoardTab();
+}
+
+// --- Tab 3: Profile Settings CRUD ([D-1422]) ---
+
+function renderProfileIconPresets() {
+  const grid = document.getElementById('pf-icon-presets');
+  const prev = document.getElementById('pf-icon-preview');
+  if (prev) {
+    renderAvatarInto(prev, {
+      personaId: document.getElementById('pf-persona-id')?.value || 'new',
+      displayName: document.getElementById('pf-display-name')?.value || 'Bot',
+      icon: profileEditorIcon
+    });
+  }
+  if (!grid) return;
+  grid.replaceChildren();
+  for (const preset of ICON_PRESETS) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'icon-preset-btn' + (profileEditorIcon === preset.value ? ' active' : '');
+    btn.textContent = preset.glyph + ' ' + preset.label;
+    btn.addEventListener('click', () => {
+      profileEditorIcon = preset.value;
+      renderProfileIconPresets();
+    });
+    grid.appendChild(btn);
+  }
+}
+
+function renderProfileMdArea() {
+  const editor = document.getElementById('pf-md-editor');
+  const preview = document.getElementById('pf-md-preview');
+  const editBtn = document.getElementById('btn-pf-md-edit');
+  const prevBtn = document.getElementById('btn-pf-md-preview');
+
+  if (editor) {
+    editor.value = profileFileDrafts[profileEditorActiveFile] || '';
+    editor.classList.toggle('hidden', profileEditorMdPreview);
+  }
+  if (preview) {
+    preview.classList.toggle('hidden', !profileEditorMdPreview);
+    if (profileEditorMdPreview) {
+      renderSafeMarkdown(preview, profileFileDrafts[profileEditorActiveFile] || '');
+    }
+  }
+  if (editBtn) editBtn.classList.toggle('active', !profileEditorMdPreview);
+  if (prevBtn) prevBtn.classList.toggle('active', profileEditorMdPreview);
+
+  document.querySelectorAll('#pf-md-tabs button').forEach(btn => {
+    btn.classList.toggle('active', btn.getAttribute('data-file') === profileEditorActiveFile);
+  });
+}
+
+function enterProfileNewMode() {
+  profileEditorIsNew = true;
+  profileEditorIcon = 'preset:coder';
+  profileFileDrafts = {
+    'SOUL.md': '# New Persona\n\n役割と性格を記述してください。\n',
+    'AGENTS.md': '専門領域の行動ルールを記述してください。\n',
+    'MEMORY.md': '',
+    'WORKSPACE.md': (inspectedPersona && inspectedPersona.files && inspectedPersona.files['WORKSPACE.md'] && inspectedPersona.files['WORKSPACE.md'].content) || ''
+  };
+  const setVal = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.value = val == null ? '' : String(val);
+  };
+  setVal('pf-persona-id', '');
+  setVal('pf-display-name', '');
+  setVal('pf-preferred-model', '');
+  setVal('pf-fallback-model', '');
+  setVal('pf-reasoning-effort', '');
+  setVal('pf-temperature', '');
+  setVal('pf-allowed-tools', '');
+  setVal('pf-writable-subpaths', '');
+  renderProfilesTab();
+}
+
+function populateProfileFormFromInspected(data) {
+  if (!data) return;
+  const manifest = data.manifest || {};
+  const setVal = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.value = val == null ? '' : String(val);
+  };
+  setVal('pf-persona-id', data.personaId || selectedPersonaId || 'default');
+  setVal('pf-display-name', data.displayName || manifest.displayName || '');
+  setVal('pf-preferred-model', manifest.preferredModel || data.preferredModel || '');
+  setVal('pf-fallback-model', manifest.fallbackModel || '');
+  setVal('pf-reasoning-effort', manifest.preferredReasoningEffort || '');
+  setVal('pf-temperature', manifest.temperature != null ? manifest.temperature : '');
+  setVal('pf-allowed-tools', Array.isArray(manifest.allowedTools) ? manifest.allowedTools.join('\n') : '');
+  setVal('pf-writable-subpaths', Array.isArray(manifest.writableSubpaths) ? manifest.writableSubpaths.join('\n') : '');
+
+  profileEditorIcon = data.icon || manifest.icon || '';
+  const files = data.files || {};
+  profileFileDrafts = {
+    'SOUL.md': (files['SOUL.md'] && files['SOUL.md'].content) || '',
+    'AGENTS.md': (files['AGENTS.md'] && files['AGENTS.md'].content) || '',
+    'MEMORY.md': (files['MEMORY.md'] && files['MEMORY.md'].content) || '',
+    'WORKSPACE.md': (files['WORKSPACE.md'] && files['WORKSPACE.md'].content) || ''
+  };
+}
+
+function renderProfilesTab() {
+  const notice = document.getElementById('profiles-mode-a-notice');
+  const wrap = document.getElementById('profiles-content-wrap');
+  if (notice) notice.classList.toggle('hidden', state.botMode);
+  if (wrap) wrap.classList.toggle('hidden', !state.botMode);
+  if (!state.botMode) return;
+
+  const modeLabel = document.getElementById('profile-editor-mode-label');
+  const idInput = document.getElementById('pf-persona-id');
+  const delBtn = document.getElementById('btn-profile-delete');
+
+  if (modeLabel) {
+    modeLabel.textContent = profileEditorIsNew
+      ? '新規プロファイル作成'
+      : ('プロファイル編集: ' + (selectedPersonaId || 'default'));
+  }
+  if (idInput) {
+    idInput.readOnly = !profileEditorIsNew;
+  }
+  if (delBtn) {
+    const canDelete = !profileEditorIsNew && selectedPersonaId && selectedPersonaId !== 'default';
+    delBtn.classList.toggle('hidden', !canDelete);
+  }
+
+  renderProfileIconPresets();
+  renderProfileMdArea();
+}
+
+async function inspectSelectedPersona({ force = false } = {}) {
+  if (!state.botMode) return;
+  if (!force && !personaInspectorStale && loadedPersonaInspectorId === selectedPersonaId && inspectedPersona !== null) {
+    return;
+  }
+  const targetId = selectedPersonaId || 'default';
+  try {
+    const res = await api('/api/personas/inspect?personaId=' + encodeURIComponent(targetId), 'GET');
+    inspectedPersona = res;
+    loadedPersonaInspectorId = targetId;
+    personaInspectorStale = false;
+    if (!profileEditorIsNew) {
+      populateProfileFormFromInspected(res);
+    }
+    renderProfilesTab();
+    if (typeof renderGrowthTab === 'function') renderGrowthTab();
+  } catch (err) {
+    console.error('Failed to inspect persona:', err);
+  }
+}
+
+async function submitProfileForm() {
+  if (!state.botMode) return;
+  const pid = (document.getElementById('pf-persona-id')?.value || '').trim();
+  if (!pid) {
+    showToast('Persona ID を入力してください', 'error');
+    return;
+  }
+  const parseList = (raw) => {
+    const items = String(raw || '').split(/[\n,]/).map(s => s.trim()).filter(Boolean);
+    return items.length > 0 ? items : null;
+  };
+  const tempRaw = (document.getElementById('pf-temperature')?.value || '').trim();
+  const temperature = tempRaw !== '' ? parseFloat(tempRaw) : null;
+
+  const payload = {
+    personaId: pid,
+    displayName: (document.getElementById('pf-display-name')?.value || '').trim() || undefined,
+    icon: profileEditorIcon || null,
+    preferredModel: (document.getElementById('pf-preferred-model')?.value || '').trim() || null,
+    fallbackModel: (document.getElementById('pf-fallback-model')?.value || '').trim() || null,
+    preferredReasoningEffort: (document.getElementById('pf-reasoning-effort')?.value || '').trim() || null,
+    temperature: Number.isFinite(temperature) ? temperature : null,
+    allowedTools: parseList(document.getElementById('pf-allowed-tools')?.value),
+    writableSubpaths: parseList(document.getElementById('pf-writable-subpaths')?.value),
+    soulMd: profileFileDrafts['SOUL.md'],
+    agentsMd: profileFileDrafts['AGENTS.md'],
+    memoryMd: profileFileDrafts['MEMORY.md'],
+    workspaceMd: profileFileDrafts['WORKSPACE.md']
+  };
+
+  try {
+    if (profileEditorIsNew) {
+      await api('/api/personas/create', 'POST', payload);
+      selectedPersonaId = pid;
+      profileEditorIsNew = false;
+      showToast('プロファイルを作成し即時反映しました: @' + pid, 'ok');
+    } else {
+      await api('/api/personas/update', 'POST', payload);
+      showToast('プロファイルを保存し即時反映しました: @' + pid, 'ok');
+    }
+    personaInspectorStale = true;
+    await refreshStateOnly();
+    await inspectSelectedPersona({ force: true });
+  } catch (err) {
+    showToast('プロファイル保存エラー: ' + err.message, 'error');
+  }
+}
+
+async function deleteSelectedPersona() {
+  if (!state.botMode || !selectedPersonaId || selectedPersonaId === 'default') return;
+  try {
+    await api('/api/personas/delete', 'POST', { personaId: selectedPersonaId });
+    showToast('プロファイルをアーカイブ削除しました: @' + selectedPersonaId, 'ok');
+    selectedPersonaId = 'default';
+    personaInspectorStale = true;
+    await refreshStateOnly();
+    await inspectSelectedPersona({ force: true });
+  } catch (err) {
+    showToast('プロファイル削除エラー: ' + err.message, 'error');
+  }
+}
+
+// Right Pane Tab 4 (Self-Improvement & Skills) & Tab 5 (Logs & Processes) ([D-1423]).
+
+async function refreshGrowthStatus({ force = false } = {}) {
+  if (!state.botMode) return;
+  if (!force && !growthStatusStale) return;
+  try {
+    const res = await api('/api/growth/status?limit=30', 'GET');
+    growthStatusData = {
+      personas: Array.isArray(res.personas) ? res.personas : [],
+      recentJobs: Array.isArray(res.recentJobs) ? res.recentJobs : []
+    };
+    growthStatusStale = false;
+
+    for (const p of growthStatusData.personas) {
+      const act = getPersonaActivity(p.personaId);
+      act.reflecting = Boolean(p.isReflecting);
+    }
+    renderLeftBotList();
+    renderGrowthTab();
+  } catch (err) {
+    console.error('Failed to refresh growth status:', err);
+  }
+}
+
+async function refreshGrowthTimeline({ force = false } = {}) {
+  if (!state.botMode) return;
+  if (!force && !growthTimelineStale) return;
+  try {
+    const res = await api('/api/growth/timeline', 'GET');
+    growthData = {
+      commits: Array.isArray(res.commits) ? res.commits : [],
+      conflictPendingJobs: Array.isArray(res.conflictPendingJobs) ? res.conflictPendingJobs : [],
+      sharedSkillProposals: Array.isArray(res.sharedSkillProposals) ? res.sharedSkillProposals : []
+    };
+    growthTimelineStale = false;
+    renderGrowthTab();
+  } catch (err) {
+    console.error('Failed to refresh growth timeline:', err);
+  }
+}
+
+async function triggerReflectNow() {
+  if (!state.botMode) return;
+  const sel = document.getElementById('growth-reflect-persona');
+  const personaId = (sel && sel.value) || selectedPersonaId || 'default';
+  try {
+    await api('/api/growth/reflect', 'POST', { personaId, wait: false });
+    showToast('内省ジョブを起動しました: @' + personaId, 'ok');
+    growthStatusStale = true;
+    await refreshGrowthStatus({ force: true });
+  } catch (err) {
+    showToast('内省実行エラー: ' + err.message, 'error');
+  }
+}
+
 async function promoteSkill(personaId, skillName) {
   try {
     await api('/api/skills/promote', 'POST', { personaId, skillName });
-    showToast('Promoted ' + skillName + ' to shared skills.');
+    showToast('共有スキルへ昇格しました: ' + skillName, 'ok');
     personaInspectorStale = true;
     growthTimelineStale = true;
     await Promise.all([
       inspectSelectedPersona({ force: true }),
-      refreshGrowthTimeline({ force: true }),
-      refreshStateOnly()
+      refreshGrowthTimeline({ force: true })
     ]);
   } catch (err) {
-    showToast(err.message, 'error');
+    showToast('スキル昇格エラー: ' + err.message, 'error');
   }
 }
 
-async function revertGrowthItem(payload) {
+async function revertGrowthItem({ changeId, jobId }) {
   try {
-    await api('/api/growth/revert', 'POST', payload);
-    showToast('Growth reverted cleanly.');
+    await api('/api/growth/revert', 'POST', {
+      changeId: changeId || undefined,
+      jobId: jobId || undefined
+    });
+    showToast('成長変更を Revert しました', 'ok');
     personaInspectorStale = true;
     growthTimelineStale = true;
+    growthStatusStale = true;
     await Promise.all([
-      refreshGrowthTimeline({ force: true }),
       inspectSelectedPersona({ force: true }),
-      refreshStateOnly()
+      refreshGrowthTimeline({ force: true }),
+      refreshGrowthStatus({ force: true })
     ]);
   } catch (err) {
-    showToast(err.message, 'error');
+    showToast('Revert エラー: ' + err.message, 'error');
   }
 }
 
-async function inspectSelectedPersona(opts = {}) {
-  if (!state.botMode) {
-    inspectedPersona = null;
-    loadedPersonaInspectorId = null;
-    personaInspectorStale = false;
-    renderPane3PersonaAndGrowth();
-    return;
+function renderGrowthTab() {
+  const notice = document.getElementById('growth-mode-a-notice');
+  const wrap = document.getElementById('growth-content-wrap');
+  if (notice) notice.classList.toggle('hidden', state.botMode);
+  if (wrap) wrap.classList.toggle('hidden', !state.botMode);
+  if (!state.botMode) return;
+
+  // Reflect target persona select
+  const sel = document.getElementById('growth-reflect-persona');
+  if (sel) {
+    const prev = sel.value;
+    sel.replaceChildren();
+    for (const p of getEffectivePersonasList()) {
+      if (p.personaId === 'mode_a') continue;
+      const opt = document.createElement('option');
+      opt.value = p.personaId;
+      opt.textContent = '@' + p.personaId;
+      sel.appendChild(opt);
+    }
+    if (prev && Array.from(sel.options).some(o => o.value === prev)) {
+      sel.value = prev;
+    } else if (selectedPersonaId) {
+      sel.value = selectedPersonaId;
+    }
   }
-  const force = Boolean(opts && opts.force);
-  if (!force && !personaInspectorStale && loadedPersonaInspectorId === selectedPersonaId && inspectedPersona !== null) {
-    renderPane3PersonaAndGrowth();
-    return;
+
+  // Section A1: Buffers & Timers Table
+  const tableWrap = document.getElementById('growth-buffers-table');
+  if (tableWrap) {
+    tableWrap.replaceChildren();
+    const pList = growthStatusData.personas || [];
+    if (pList.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'muted-text';
+      empty.textContent = '内省ステータスデータがありません。「状態更新」を押して取得してください。';
+      tableWrap.appendChild(empty);
+    } else {
+      const table = document.createElement('table');
+      table.className = 'growth-table';
+      const thead = document.createElement('thead');
+      const hr = document.createElement('tr');
+      for (const col of ['Persona', '状態', '未蒸留ターン', '摩擦', 'タイマー残', '直近結果']) {
+        const th = document.createElement('th');
+        th.textContent = col;
+        hr.appendChild(th);
+      }
+      thead.appendChild(hr);
+      table.appendChild(thead);
+
+      const tbody = document.createElement('tbody');
+      for (const p of pList) {
+        const tr = document.createElement('tr');
+        const buf = p.pendingBuffer || {};
+        const timer = p.idleTimer || {};
+        const last = p.lastCompletedOrTerminalJob || null;
+
+        const statusLabel = p.isReflecting
+          ? 'REFLECTING'
+          : (timer.active ? 'TIMER WAITING' : 'IDLE');
+        const remSec = timer.active ? (Math.ceil((timer.remainingMs || 0) / 1000) + 's') : '-';
+        const lastSummary = last
+          ? (last.status + (last.noopReason ? (' (' + last.noopReason + ')') : (last.errorMessage ? (' (' + last.errorMessage + ')') : '')))
+          : '-';
+
+        for (const val of [
+          '@' + p.personaId,
+          statusLabel,
+          String(buf.bufferedTurnCount || 0),
+          String(buf.bufferedFrictionCount || 0),
+          remSec,
+          lastSummary
+        ]) {
+          const td = document.createElement('td');
+          td.textContent = val;
+          tr.appendChild(td);
+        }
+        tbody.appendChild(tr);
+      }
+      table.appendChild(tbody);
+      tableWrap.appendChild(table);
+    }
   }
-  try {
-    const requestedPersonaId = selectedPersonaId;
-    inspectedPersona = await api(
-      '/api/personas/inspect?personaId=' + encodeURIComponent(requestedPersonaId),
-      'GET'
-    );
-    loadedPersonaInspectorId = requestedPersonaId;
-    personaInspectorStale = false;
-    renderPane3PersonaAndGrowth();
-  } catch (err) {
-    showToast(err.message, 'error');
+
+  // Section A2: Recent Jobs List
+  const jobsEl = document.getElementById('growth-jobs-list');
+  if (jobsEl) {
+    jobsEl.replaceChildren();
+    const jobs = growthStatusData.recentJobs || [];
+    if (jobs.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'muted-text';
+      empty.textContent = '内省ジョブ履歴はまだありません。';
+      jobsEl.appendChild(empty);
+    } else {
+      for (const job of jobs) {
+        const item = document.createElement('div');
+        item.className = 'msg-item event';
+
+        const head = document.createElement('div');
+        head.className = 'badge-row';
+        const stBadge = document.createElement('span');
+        const st = String(job.status || '');
+        stBadge.className = 'badge ' + (
+          st === 'running' ? 'purple' :
+          st === 'completed' ? 'ok' :
+          st === 'conflict_pending' ? 'conflict' :
+          st === 'failed' ? 'failed' : 'accent'
+        );
+        stBadge.textContent = st.toUpperCase();
+        head.appendChild(stBadge);
+
+        const idSpan = document.createElement('strong');
+        idSpan.textContent = job.jobId + ' (@' + job.personaId + ')';
+        head.appendChild(idSpan);
+
+        if (job.triggerReason) {
+          const trBadge = document.createElement('span');
+          trBadge.className = 'badge';
+          trBadge.textContent = job.triggerReason;
+          head.appendChild(trBadge);
+        }
+        if (st === 'running') {
+          const wsBadge = document.createElement('span');
+          wsBadge.className = 'badge purple';
+          wsBadge.textContent = 'ws-retro-' + job.jobId;
+          head.appendChild(wsBadge);
+        }
+        item.appendChild(head);
+
+        const details = [];
+        if (Array.isArray(job.mutatedSkills) && job.mutatedSkills.length > 0) {
+          details.push('更新スキル: ' + job.mutatedSkills.join(', '));
+        }
+        if (job.noopReason) details.push('noopReason: ' + job.noopReason);
+        if (job.errorMessage) details.push('error: ' + job.errorMessage);
+        if (Array.isArray(job.conflictedFiles) && job.conflictedFiles.length > 0) {
+          details.push('conflictedFiles: ' + job.conflictedFiles.join(', '));
+        }
+        if (details.length > 0) {
+          const body = document.createElement('div');
+          body.className = 'card-sub';
+          body.textContent = details.join(' | ');
+          item.appendChild(body);
+        }
+
+        if (st === 'conflict_pending') {
+          const actions = document.createElement('div');
+          actions.className = 'card-actions';
+          const discardBtn = document.createElement('button');
+          discardBtn.type = 'button';
+          discardBtn.className = 'danger small';
+          discardBtn.textContent = '競合ジョブを破棄 (Revert Growth)';
+          discardBtn.addEventListener('click', () => revertGrowthItem({ jobId: job.jobId }));
+          actions.appendChild(discardBtn);
+          item.appendChild(actions);
+        }
+
+        jobsEl.appendChild(item);
+      }
+    }
+  }
+
+  // Section B: Skills & Shared Promotion
+  const skillsEl = document.getElementById('persona-skills-list');
+  if (skillsEl) {
+    skillsEl.replaceChildren();
+    const personal = (inspectedPersona && Array.isArray(inspectedPersona.personalSkills)) ? inspectedPersona.personalSkills : [];
+    const shared = (inspectedPersona && Array.isArray(inspectedPersona.sharedSkills)) ? inspectedPersona.sharedSkills : [];
+    const allSkills = [
+      ...personal.map(s => Object.assign({}, s, { _scope: 'personal' })),
+      ...shared.map(s => Object.assign({}, s, { _scope: 'shared' }))
+    ];
+    if (allSkills.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'muted-text';
+      empty.textContent = '登録済みスキルはまだありません。';
+      skillsEl.appendChild(empty);
+    } else {
+      for (const sk of allSkills) {
+        const card = document.createElement('div');
+        card.className = 'msg-item';
+
+        const head = document.createElement('div');
+        head.className = 'badge-row';
+        const nameEl = document.createElement('strong');
+        nameEl.textContent = sk.name || '(unnamed)';
+        head.appendChild(nameEl);
+
+        const matBadge = document.createElement('span');
+        matBadge.className = 'badge ' + (sk._scope === 'shared' ? 'ok' : 'accent');
+        matBadge.textContent = sk._scope === 'shared' ? 'SHARED' : String(sk.maturity || 'tentative').toUpperCase();
+        head.appendChild(matBadge);
+
+        const stats = sk.stats || {};
+        const statSpan = document.createElement('span');
+        statSpan.className = 'muted-text';
+        statSpan.textContent =
+          'act:' + (stats.activated_count || 0) +
+          ' ok:' + (stats.success_count || 0) +
+          ' rw:' + (stats.rework_count || 0);
+        head.appendChild(statSpan);
+        card.appendChild(head);
+
+        if (sk.description) {
+          const desc = document.createElement('div');
+          desc.className = 'card-sub';
+          desc.textContent = sk.description;
+          card.appendChild(desc);
+        }
+
+        if (sk.bodyMarkdown) {
+          const det = document.createElement('details');
+          const sum = document.createElement('summary');
+          sum.className = 'muted-text';
+          sum.textContent = 'SKILL.md プレビュー';
+          det.appendChild(sum);
+          const mdDiv = document.createElement('div');
+          mdDiv.className = 'md-body';
+          renderSafeMarkdown(mdDiv, sk.bodyMarkdown);
+          det.appendChild(mdDiv);
+          card.appendChild(det);
+        }
+
+        if (sk._scope === 'personal' && (sk.maturity === 'verified' || sk.maturity === 'core')) {
+          const actions = document.createElement('div');
+          actions.className = 'card-actions';
+          const promBtn = document.createElement('button');
+          promBtn.type = 'button';
+          promBtn.className = 'ok small';
+          promBtn.textContent = 'Promote to Shared';
+          promBtn.addEventListener('click', () => {
+            promoteSkill(selectedPersonaId || 'default', sk.name);
+          });
+          actions.appendChild(promBtn);
+          card.appendChild(actions);
+        }
+
+        skillsEl.appendChild(card);
+      }
+    }
+  }
+
+  // Section C: Growth Timeline & Safe Revert
+  const tlEl = document.getElementById('growth-timeline-list');
+  if (tlEl) {
+    tlEl.replaceChildren();
+    const commits = growthData.commits || [];
+    if (commits.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'muted-text';
+      empty.textContent = '[growth:*] / [genesis:*] コミット履歴はまだありません。';
+      tlEl.appendChild(empty);
+    } else {
+      for (const c of commits) {
+        const item = document.createElement('div');
+        item.className = 'msg-item';
+
+        const head = document.createElement('div');
+        head.className = 'badge-row';
+        const cid = document.createElement('span');
+        cid.className = 'badge purple';
+        cid.textContent = c.changeId || '-';
+        head.appendChild(cid);
+        const pid = document.createElement('strong');
+        pid.textContent = '@' + (c.personaId || 'default');
+        head.appendChild(pid);
+        const ts = document.createElement('span');
+        ts.className = 'muted-text';
+        ts.textContent = c.timestamp || '';
+        head.appendChild(ts);
+        item.appendChild(head);
+
+        const desc = document.createElement('div');
+        desc.className = 'msg-body';
+        desc.textContent = c.description || '';
+        item.appendChild(desc);
+
+        if (Array.isArray(c.changedFiles) && c.changedFiles.length > 0) {
+          const files = document.createElement('div');
+          files.className = 'card-sub';
+          files.textContent = 'Files: ' + c.changedFiles.join(', ');
+          item.appendChild(files);
+        }
+
+        if (c.changeId) {
+          const actions = document.createElement('div');
+          actions.className = 'card-actions';
+          const revBtn = document.createElement('button');
+          revBtn.type = 'button';
+          revBtn.className = 'danger small';
+          revBtn.textContent = 'Revert Growth';
+          revBtn.addEventListener('click', () => revertGrowthItem({ changeId: c.changeId }));
+          actions.appendChild(revBtn);
+          item.appendChild(actions);
+        }
+
+        tlEl.appendChild(item);
+      }
+    }
   }
 }
 
-async function refreshGrowthTimeline(opts = {}) {
-  if (!state.botMode) {
-    growthData = { commits: [], conflictPendingJobs: [], sharedSkillProposals: [] };
-    growthTimelineStale = false;
-    renderGrowthTimeline();
-    return;
+// --- Tab 5: Logs & Processes ---
+
+function renderLogsTab() {
+  const procEl = document.getElementById('processes-list');
+  if (procEl) {
+    procEl.replaceChildren();
+    const procs = Array.isArray(state.processes) ? state.processes : [];
+    if (procs.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'muted-text';
+      empty.textContent = 'アクティブな子プロセスはありません (Lead PID 1 待機中)。';
+      procEl.appendChild(empty);
+    } else {
+      for (const pr of procs) {
+        const item = document.createElement('div');
+        item.className = 'msg-item';
+
+        const head = document.createElement('div');
+        head.className = 'badge-row';
+        const pidBadge = document.createElement('span');
+        pidBadge.className = 'badge accent';
+        pidBadge.textContent = 'PID ' + (pr.pid != null ? pr.pid : '-');
+        head.appendChild(pidBadge);
+        const nameEl = document.createElement('strong');
+        nameEl.textContent = (pr.profile || pr.name || 'process') + ' [' + (pr.state || 'unknown') + ']';
+        head.appendChild(nameEl);
+        if (pr.step != null) {
+          const stepSpan = document.createElement('span');
+          stepSpan.className = 'muted-text';
+          stepSpan.textContent = 'step ' + pr.step;
+          head.appendChild(stepSpan);
+        }
+        item.appendChild(head);
+
+        const actions = document.createElement('div');
+        actions.className = 'card-actions';
+        for (const [sig, cls] of [['SIGSTOP', 'warn'], ['SIGCONT', 'ok'], ['SIGKILL', 'danger']]) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = cls + ' small';
+          btn.textContent = sig;
+          btn.addEventListener('click', async () => {
+            try {
+              await api('/api/signal', 'POST', { signal: sig, pid: pr.pid });
+              showToast('シグナル送信: ' + sig + ' (PID ' + pr.pid + ')', 'ok');
+              scheduleStateOnlyRefresh();
+            } catch (err) {
+              showToast('シグナルエラー: ' + err.message, 'error');
+            }
+          });
+          actions.appendChild(btn);
+        }
+        item.appendChild(actions);
+        procEl.appendChild(item);
+      }
+    }
   }
-  const force = Boolean(opts && opts.force);
-  if (!force && !growthTimelineStale) {
-    renderGrowthTimeline();
-    return;
+
+  const logEl = document.getElementById('event-log-list');
+  if (logEl) {
+    const filter = document.getElementById('log-type-filter')?.value || 'all';
+    logEl.replaceChildren();
+    const filtered = filter === 'all'
+      ? unifiedEventLogs
+      : unifiedEventLogs.filter(e => e.category === filter);
+    if (filtered.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'muted-text';
+      empty.textContent = 'イベントログはまだありません。';
+      logEl.appendChild(empty);
+    } else {
+      for (let i = filtered.length - 1; i >= 0; i -= 1) {
+        const ev = filtered[i];
+        const row = document.createElement('div');
+        row.className = 'msg-item event';
+        const head = document.createElement('div');
+        head.className = 'msg-head';
+        const cat = document.createElement('span');
+        cat.className = 'badge';
+        cat.textContent = ev.category;
+        head.appendChild(cat);
+        const title = document.createElement('strong');
+        title.textContent = ev.title;
+        head.appendChild(title);
+        const ts = document.createElement('span');
+        ts.textContent = ev.timestamp;
+        head.appendChild(ts);
+        row.appendChild(head);
+        if (ev.detail) {
+          const det = document.createElement('div');
+          det.className = 'card-sub';
+          det.textContent = ev.detail;
+          row.appendChild(det);
+        }
+        logEl.appendChild(row);
+      }
+    }
   }
-  try {
-    growthData = await api('/api/growth/timeline', 'GET');
-    growthTimelineStale = false;
-    renderGrowthTimeline();
-  } catch (_) {}
 }
+
+// WebSocket Event-Scoped Refresh, DOM Event Wiring, Initialization, and Test Helpers ([D-1424]).
 
 function handleWsMessage(msg) {
   if (!msg || typeof msg !== 'object') return;
 
+  // 1. snapshot (initial connect / WS reconnect)
   if (msg.type === 'snapshot') {
     state = msg;
+    if (state.botMode && Array.isArray(state.personas) && state.personas.length > 0) {
+      if (!state.personas.some(p => p.personaId === selectedPersonaId)) {
+        selectedPersonaId = state.personas[0].personaId || 'default';
+      }
+    } else if (!state.botMode) {
+      selectedPersonaId = 'mode_a';
+    }
+    groupChatRunning = Boolean(state.activeGroupChat);
     renderAll();
-    personaInspectorStale = true;
-    growthTimelineStale = true;
+    refreshActiveChatHistory();
     if (state.botMode) {
+      personaInspectorStale = true;
+      growthTimelineStale = true;
+      growthStatusStale = true;
+      sharedBoardsStale = true;
       inspectSelectedPersona({ force: true });
       refreshGrowthTimeline({ force: true });
+      refreshGrowthStatus({ force: true });
+      refreshSharedBoards({ force: true });
     }
     return;
   }
 
+  // 2. session_update (ZERO HTTP API calls)
   if (msg.type === 'session_update') {
-    const params = msg.params || {};
-    const update = params.update || {};
-    const meta = update._meta || {};
-    const actor = msg.actor || meta['fm_agent_os/actor'] || {
-      personaId: msg.personaId || 'default',
-      contextId: msg.contextId || 'chat:main',
-      runPhase: msg.runPhase || 'task'
-    };
-    const uType = update.sessionUpdate;
-    if (uType === 'agent_message_chunk' && update.content && typeof update.content.text === 'string') {
-      const key = (actor.personaId || 'default') + '::' + (actor.contextId || 'chat:main');
-      let entry = activeStreamByKey.get(key);
-      if (!entry) {
-        entry = {
-          role: 'bot',
-          personaId: actor.personaId || 'default',
-          contextId: actor.contextId || 'chat:main',
-          runPhase: actor.runPhase || 'task',
-          text: ''
-        };
-        activeStreamByKey.set(key, entry);
-        chatMessages.push(entry);
-      }
-      entry.text += update.content.text;
-      renderPane1Chat();
-    } else if (uType === 'tool_call' || uType === 'tool_call_update') {
-      teamRoomEvents.push({
-        personaId: actor.personaId || 'default',
-        contextId: actor.contextId || '',
-        kind: uType,
-        summary: (update.title || update.kind || 'tool') + (update.status ? (' [' + update.status + ']') : '')
-      });
-      renderPane1Chat();
-    }
+    appendSessionChatChunk(msg);
     return;
   }
 
+  // 3. chat_event (ZERO HTTP API calls)
+  if (msg.type === 'chat_event') {
+    handleChatEvent(msg);
+    return;
+  }
+
+  // 4. team_event (ZERO HTTP API calls)
   if (msg.type === 'team_event') {
-    teamRoomEvents.push({
-      personaId: msg.personaId || 'default',
-      contextId: msg.contextId || '',
-      kind: msg.eventKind || 'team_event',
-      summary: msg.summary || (msg.targetPersonaId ? ('@' + msg.targetPersonaId) : '')
-    });
-    renderPane1Chat();
+    const payload = msg.params || msg;
+    pushUnifiedLog('team', payload.eventKind || 'team_event', JSON.stringify(payload).slice(0, 180));
+    markTabUnread('logs');
     return;
   }
 
+  // 5. board_event (in-place upsert; NEVER calls inspectSelectedPersona or refreshGrowthTimeline)
   if (msg.type === 'board_event') {
-    const card = msg.card || {};
-    teamRoomEvents.push({
-      personaId: msg.personaId || card.assigneePersonaId || 'board',
-      contextId: msg.contextId || ('card:' + cardIdOf(card)),
-      kind: 'board:' + (msg.eventKind || 'updated'),
-      summary: cardIdOf(card) + ' -> ' + (card.state || '')
-    });
-    renderPane1Chat();
+    const card = msg.card || (msg.params && msg.params.card);
+    const kind = msg.eventKind || msg.kind || (msg.params && msg.params.eventKind) || '';
+    pushUnifiedLog('board', kind || 'board_event', card ? cardIdOf(card) : '');
     if (isCompleteCardPayload(card)) {
       upsertCardInState(card);
-      renderPane2Board();
-      const needsHeaderOrPermSync =
-        msg.refreshState === true ||
-        (Array.isArray(state.pendingPermissions) && state.pendingPermissions.length > 0) ||
-        card.state === 'review' ||
-        card.state === 'conflict' ||
-        card.state === 'done';
-      if (needsHeaderOrPermSync) {
-        scheduleStateOnlyRefresh();
-      }
-    } else {
+      renderLeftBotList();
+      renderKanbanBoard();
+      markTabUnread('kanban');
+    }
+    if (kind === 'cards_reordered' || !isCompleteCardPayload(card)) {
       scheduleStateOnlyRefresh();
     }
     return;
   }
 
+  // 6. shared_board_event (ZERO HTTP API calls)
+  if (msg.type === 'shared_board_event') {
+    handleSharedBoardEvent(msg);
+    return;
+  }
+
+  // 7. persona_event
+  if (msg.type === 'persona_event') {
+    personaInspectorStale = true;
+    scheduleStateOnlyRefresh();
+    const evPid = msg.personaId || (msg.params && msg.params.personaId);
+    if (!evPid || evPid === selectedPersonaId) {
+      inspectSelectedPersona({ force: true });
+    }
+    return;
+  }
+
+  // 8. growth_event
   if (msg.type === 'growth_event') {
-    teamRoomEvents.push({
-      personaId: msg.personaId || 'growth',
-      contextId: msg.contextId || 'growth',
-      kind: msg.kind || 'growth_event',
-      summary: Array.isArray(msg.skills) ? msg.skills.join(', ') : (msg.jjChangeId || '')
-    });
-    renderPane1Chat();
-    growthTimelineStale = true;
-    const isBootstrap = msg.kind === 'persona_bootstrapped';
-    const affectsSelectedPersona =
-      isBootstrap ||
-      msg.personaId === 'shared' ||
-      (Boolean(msg.personaId) && msg.personaId === selectedPersonaId);
-    if (affectsSelectedPersona) {
-      personaInspectorStale = true;
-    }
-    if (state.botMode) {
-      refreshGrowthTimeline({ force: true });
-      if (affectsSelectedPersona) {
-        inspectSelectedPersona({ force: true });
+    const kind = msg.kind || (msg.params && msg.params.kind) || '';
+    const pid = msg.personaId || (msg.params && msg.params.personaId) || '';
+    pushUnifiedLog('growth', kind || 'growth_event', pid ? ('@' + pid) : '');
+
+    if (kind === 'job_started') {
+      if (pid) {
+        getPersonaActivity(pid).reflecting = true;
+        renderLeftBotList();
       }
+      growthStatusStale = true;
+      refreshGrowthStatus({ force: true });
+      return;
     }
-    if (isBootstrap) {
-      scheduleStateOnlyRefresh();
+
+    if (pid) {
+      getPersonaActivity(pid).reflecting = false;
+      renderLeftBotList();
     }
+    growthStatusStale = true;
+    growthTimelineStale = true;
+    refreshGrowthStatus({ force: true });
+    refreshGrowthTimeline({ force: true });
+    if (
+      kind === 'persona_bootstrapped' ||
+      pid === 'shared' ||
+      pid === selectedPersonaId
+    ) {
+      personaInspectorStale = true;
+      inspectSelectedPersona({ force: true });
+    }
+    scheduleStateOnlyRefresh();
+    markTabUnread('growth');
     return;
   }
 
-  // permission_requested / permission_request / permission_cancelled / queue_changed / other control notices:
-  // refresh ONLY /api/state (never Pane 3 persona inspector or growth timeline).
+  // 9. workspace_event / workspace_switched
+  if (msg.type === 'workspace_event' || msg.type === 'workspace_switched') {
+    pushUnifiedLog('workspace', msg.type, msg.cwd || '');
+    timelinesByStreamKey.clear();
+    streamingBubbleByKey.clear();
+    refresh();
+    return;
+  }
+
+  // permission_requested / permission_resolved / queue_changed / signal_sent
   scheduleStateOnlyRefresh();
 }
 
 function connectWs() {
-  const wsProto = location.protocol === 'https:' ? 'wss://' : 'ws://';
-  const ws = new WebSocket(wsProto + location.host + '/ws?token=' + encodeURIComponent(csrfToken));
-  ws.onmessage = (ev) => {
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const ws = new WebSocket(proto + '//' + location.host + '/ws?token=' + encodeURIComponent(csrfToken));
+  ws.addEventListener('message', (ev) => {
     try {
-      handleWsMessage(JSON.parse(ev.data));
-    } catch (_) {}
-  };
-  ws.onclose = () => setTimeout(connectWs, 1500);
+      const parsed = JSON.parse(ev.data);
+      handleWsMessage(parsed);
+    } catch (err) {
+      console.error('WS parse error:', err);
+    }
+  });
+  ws.addEventListener('close', () => {
+    setTimeout(connectWs, 1500);
+  });
 }
 
-// Wire DOM event listeners (CSP compliant — zero inline handlers).
-document.getElementById('pane-tabs').addEventListener('click', (e) => {
-  const btn = e.target.closest('button[data-pane]');
-  if (!btn) return;
-  activePaneMode = btn.dataset.pane;
-  applyPaneVisibility();
-});
-
-document.getElementById('tab-chat').addEventListener('click', () => {
-  activeChatSubtab = 'chat';
-  renderPane1Chat();
-});
-document.getElementById('tab-team-room').addEventListener('click', () => {
-  activeChatSubtab = 'team';
-  renderPane1Chat();
-});
-
-document.getElementById('chat-form').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const inputEl = document.getElementById('chat-input');
-  const message = inputEl.value.trim();
-  if (!message) return;
-  const targetPersonaId = document.getElementById('chat-target-persona').value || undefined;
-  const wasBootstrapping = Boolean(state.needsBootstrap);
-  chatMessages.push({
-    role: 'user',
-    personaId: targetPersonaId || 'default',
-    contextId: 'chat:main',
-    runPhase: 'task',
-    text: message
+function bindWorkbenchEvents() {
+  // Copy cwd
+  document.getElementById('btn-copy-cwd')?.addEventListener('click', async () => {
+    const cwd = (state.session && state.session.cwd) || '';
+    if (!cwd) return;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(cwd);
+        showToast('cwd パスをコピーしました', 'ok');
+      }
+    } catch (_) {
+      showToast(cwd, 'ok');
+    }
   });
-  activeStreamByKey.clear();
-  inputEl.value = '';
-  renderPane1Chat();
-  try {
-    const res = await api('/api/chat/send', 'POST', { message, targetPersonaId });
-    if (res && typeof res.needsBootstrap === 'boolean') {
-      state.needsBootstrap = res.needsBootstrap;
+
+  // Workspace switcher triggers
+  document.getElementById('btn-open-workspace-dialog')?.addEventListener('click', () => openWorkspaceSwitchDialog('cwd'));
+  document.getElementById('btn-connect-bothome')?.addEventListener('click', () => openWorkspaceSwitchDialog('botHome'));
+  document.getElementById('btn-chat-connect-bothome')?.addEventListener('click', () => openWorkspaceSwitchDialog('botHome'));
+  document.getElementById('btn-sb-connect-bothome')?.addEventListener('click', () => openWorkspaceSwitchDialog('botHome'));
+  document.getElementById('btn-pf-connect-bothome')?.addEventListener('click', () => openWorkspaceSwitchDialog('botHome'));
+  document.getElementById('btn-growth-connect-bothome')?.addEventListener('click', () => openWorkspaceSwitchDialog('botHome'));
+
+  document.getElementById('btn-ws-browse-cwd')?.addEventListener('click', () => setWsBrowserTarget('cwd'));
+  document.getElementById('btn-ws-browse-bothome')?.addEventListener('click', () => setWsBrowserTarget('botHome'));
+  document.getElementById('btn-ws-browse-up')?.addEventListener('click', () => {
+    if (wsBrowserParentPath) browseWorkspacePath(wsBrowserParentPath);
+  });
+  document.getElementById('btn-ws-browse-roots')?.addEventListener('click', () => browseWorkspacePath('__roots__'));
+  document.getElementById('btn-ws-switch-submit')?.addEventListener('click', submitWorkspaceSwitch);
+  document.getElementById('btn-ws-switch-cancel')?.addEventListener('click', () => {
+    const dlg = document.getElementById('workspace-switch-dialog');
+    if (dlg && dlg.open) dlg.close();
+  });
+
+  // Model & Reasoning Effort
+  document.getElementById('session-model')?.addEventListener('change', async (ev) => {
+    const model = ev.target.value;
+    if (!model) return;
+    try {
+      await api('/api/model', 'POST', { model });
+      showToast('モデルを変更しました: ' + model, 'ok');
+      scheduleStateOnlyRefresh();
+    } catch (err) {
+      showToast('モデル変更エラー: ' + err.message, 'error');
     }
-    if (wasBootstrapping && !state.needsBootstrap) {
-      await refresh();
-    } else {
-      await refreshStateOnly();
+  });
+
+  document.getElementById('session-reasoning-effort')?.addEventListener('change', async (ev) => {
+    const reasoningEffort = ev.target.value;
+    if (!reasoningEffort) return;
+    try {
+      await api('/api/reasoning_effort', 'POST', { reasoningEffort });
+      showToast('推論強度を変更しました: ' + reasoningEffort, 'ok');
+      scheduleStateOnlyRefresh();
+    } catch (err) {
+      showToast('推論強度変更エラー: ' + err.message, 'error');
     }
-  } catch (err) {
-    showToast(err.message, 'error');
-  }
-});
+  });
 
-document.getElementById('chat-cancel-btn').addEventListener('click', () => {
-  const personaId = document.getElementById('chat-target-persona').value || undefined;
-  api('/api/chat/cancel', 'POST', { personaId })
-    .then(() => showToast('Chat turn cancelled.'))
-    .catch(err => showToast(err.message, 'error'));
-});
-
-document.getElementById('board-exception-filter').addEventListener('change', (e) => {
-  activeExceptionFilter = e.target.value;
-  renderPane2Board();
-});
-
-document.getElementById('btn-answer-resume').addEventListener('click', async () => {
-  if (!selectedCardId) return;
-  const answerText = document.getElementById('needs-input-answer').value.trim();
-  if (!answerText) {
-    showToast('Please enter an answer before resuming.', 'error');
-    return;
-  }
-  const extraTotal = parseInt(document.getElementById('needs-input-budget-tokens').value, 10);
-  const extraUncached = parseInt(document.getElementById('needs-input-budget-uncached').value, 10);
-  const updatedBudget = {};
-  if (!Number.isNaN(extraTotal) && extraTotal > 0) updatedBudget.maxTotalTokens = extraTotal;
-  if (!Number.isNaN(extraUncached) && extraUncached > 0) updatedBudget.maxUncachedPromptTokens = extraUncached;
-
-  try {
-    await api('/api/board/answer', 'POST', {
-      cardId: selectedCardId,
-      answerText,
-      updatedBudget: Object.keys(updatedBudget).length > 0 ? updatedBudget : undefined
+  // Pane visibility tabs
+  document.querySelectorAll('#pane-tabs button').forEach(btn => {
+    btn.addEventListener('click', () => {
+      activePaneMode = btn.getAttribute('data-pane') || 'all';
+      applyPaneVisibility();
     });
-    document.getElementById('needs-input-answer').value = '';
-    showToast('Answer submitted; card resumed.');
-    await refreshStateOnly();
-  } catch (err) {
-    showToast(err.message, 'error');
-  }
-});
+  });
 
-document.getElementById('btn-request-rework').addEventListener('click', async () => {
-  if (!selectedCardId) return;
-  const comment = document.getElementById('rework-comment-input').value.trim();
-  if (!comment) {
-    showToast('Rework comment is required.', 'error');
-    return;
-  }
-  try {
-    await api('/api/board/transition', 'POST', {
-      cardId: selectedCardId,
-      toState: 'in_progress',
-      comment,
-      actorType: 'human'
-    });
-    document.getElementById('rework-comment-input').value = '';
-    showToast('Rework requested.');
-    await refreshStateOnly();
-  } catch (err) {
-    showToast(err.message, 'error');
-  }
-});
-
-document.getElementById('persona-file-tabs').addEventListener('click', (e) => {
-  const btn = e.target.closest('button[data-file]');
-  if (!btn) return;
-  selectedPersonaFile = btn.dataset.file;
-  for (const b of document.querySelectorAll('#persona-file-tabs button')) {
-    b.classList.toggle('active', b.dataset.file === selectedPersonaFile);
-  }
-  renderPane3PersonaAndGrowth();
-});
-
-document.getElementById('btn-persona-reload').addEventListener('click', async () => {
-  try {
-    await api('/api/personas/reload', 'POST', { personaId: selectedPersonaId });
-    showToast('Context reloaded for @' + selectedPersonaId);
-    personaInspectorStale = true;
-    await inspectSelectedPersona({ force: true });
-  } catch (err) {
-    showToast(err.message, 'error');
-  }
-});
-
-document.getElementById('session-model').addEventListener('change', (e) => {
-  api('/api/model', 'POST', { model: e.target.value })
-    .then(refreshStateOnly).catch(err => showToast(err.message, 'error'));
-});
-
-document.getElementById('session-reasoning-effort').addEventListener('change', (e) => {
-  api('/api/reasoning_effort', 'POST', { reasoningEffort: e.target.value })
-    .then(refreshStateOnly).catch(err => showToast(err.message, 'error'));
-});
-
-document.getElementById('btn-new-card').addEventListener('click', () => {
-  document.getElementById('new-card-dialog').showModal();
-});
-document.getElementById('nc-cancel').addEventListener('click', () => {
-  document.getElementById('new-card-dialog').close();
-});
-
-document.getElementById('board-create-form').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const title = document.getElementById('nc-title').value.trim();
-  if (!title) return;
-  const description = document.getElementById('nc-description').value.trim();
-  const acceptanceCriteria = document.getElementById('nc-acceptance').value.trim();
-  const assigneePersonaId = document.getElementById('nc-assignee').value || undefined;
-  const reviewerPersonaId = document.getElementById('nc-reviewer').value || undefined;
-  const targetWorkspaceDir = document.getElementById('nc-target-workspace').value.trim() || undefined;
-  const parentTaskId = document.getElementById('nc-parent').value || undefined;
-  const assignedModel = document.getElementById('nc-model').value || undefined;
-  const assignedReasoningEffort = document.getElementById('nc-reasoning-effort').value || undefined;
-  const executionMode = document.getElementById('nc-mode').value || 'single';
-  const autoStart = document.getElementById('nc-autostart').checked;
-
-  const maxTotal = parseInt(document.getElementById('nc-budget-total').value, 10);
-  const maxUncached = parseInt(document.getElementById('nc-budget-uncached').value, 10);
-  const maxCost = parseInt(document.getElementById('nc-budget-cost').value, 10);
-  const budget = {};
-  if (!Number.isNaN(maxTotal) && maxTotal > 0) budget.maxTotalTokens = maxTotal;
-  if (!Number.isNaN(maxUncached) && maxUncached > 0) budget.maxUncachedPromptTokens = maxUncached;
-  if (!Number.isNaN(maxCost) && maxCost > 0) budget.maxCostMicroUsd = maxCost;
-
-  try {
-    if (state.botMode) {
-      await api('/api/board/create', 'POST', {
-        title,
-        description: description || title,
-        acceptanceCriteria: acceptanceCriteria || description || title,
-        assigneePersonaId,
-        reviewerPersonaId,
-        targetWorkspaceDir,
-        parentTaskId,
-        assignedModel,
-        assignedReasoningEffort,
-        autoStart,
-        budget: Object.keys(budget).length > 0 ? budget : undefined
-      });
-    } else {
-      await api('/api/cards', 'POST', {
-        title,
-        description: description || title,
-        prompt: description || title,
-        executionMode,
-        parentTaskId,
-        model: assignedModel,
-        reasoningEffort: assignedReasoningEffort,
-        autoStart
-      });
+  // Global signals & shutdown
+  document.getElementById('btn-global-stop')?.addEventListener('click', async () => {
+    try {
+      await api('/api/signal', 'POST', { signal: 'SIGSTOP' });
+      showToast('全プロセスを一時停止しました (SIGSTOP)', 'ok');
+      scheduleStateOnlyRefresh();
+    } catch (err) {
+      showToast('SIGSTOP エラー: ' + err.message, 'error');
     }
-    document.getElementById('new-card-dialog').close();
-    document.getElementById('board-create-form').reset();
-    showToast('Card created.');
-    await refreshStateOnly();
-  } catch (err) {
-    showToast(err.message, 'error');
-  }
-});
+  });
+  document.getElementById('btn-global-cont')?.addEventListener('click', async () => {
+    try {
+      await api('/api/signal', 'POST', { signal: 'SIGCONT' });
+      showToast('全プロセスを再開しました (SIGCONT)', 'ok');
+      scheduleStateOnlyRefresh();
+    } catch (err) {
+      showToast('SIGCONT エラー: ' + err.message, 'error');
+    }
+  });
+  document.getElementById('btn-shutdown')?.addEventListener('click', async () => {
+    try {
+      await api('/api/shutdown', 'POST', {});
+      showToast('ワークベンチを終了しています...', 'ok');
+    } catch (err) {
+      showToast('終了エラー: ' + err.message, 'error');
+    }
+  });
 
-document.getElementById('edit-cancel').addEventListener('click', () => {
-  document.getElementById('edit-dialog').close();
-});
-document.getElementById('edit-save').addEventListener('click', async () => {
-  const relativePath = document.getElementById('edit-path').value.trim();
-  const content = document.getElementById('edit-content').value;
-  if (!editingTaskId || !relativePath) return;
-  try {
-    await api('/api/cards/edit', 'POST', { taskId: editingTaskId, relativePath, content });
-    document.getElementById('edit-dialog').close();
-    showToast('Saved & cascaded rebase.');
-    await refreshStateOnly();
-  } catch (err) {
-    showToast(err.message, 'error');
-  }
-});
+  // Left pane new persona button
+  document.getElementById('btn-left-new-persona')?.addEventListener('click', () => {
+    selectRightTab('profiles');
+    enterProfileNewMode();
+  });
 
-document.getElementById('btn-global-stop').addEventListener('click', () => {
-  api('/api/signal', 'POST', { signal: 'SIGSTOP', pid: 1 })
-    .then(refreshStateOnly).catch(err => showToast(err.message, 'error'));
-});
-document.getElementById('btn-global-cont').addEventListener('click', () => {
-  api('/api/signal', 'POST', { signal: 'SIGCONT', pid: 1 })
-    .then(refreshStateOnly).catch(err => showToast(err.message, 'error'));
-});
-document.getElementById('btn-shutdown').addEventListener('click', () => {
-  api('/api/shutdown', 'POST', {}).catch(() => {});
-});
+  // Center pane chat mode & controls
+  document.getElementById('tab-chat-single')?.addEventListener('click', () => setChatMode('single'));
+  document.getElementById('tab-chat-group')?.addEventListener('click', () => setChatMode('group'));
+  document.getElementById('chat-form')?.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    submitChatMessage();
+  });
+  document.getElementById('chat-input')?.addEventListener('keydown', (ev) => {
+    if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') {
+      ev.preventDefault();
+      submitChatMessage();
+    }
+  });
+  document.getElementById('chat-cancel-btn')?.addEventListener('click', async () => {
+    try {
+      if (activeChatMode === 'group') {
+        await api('/api/chat/group/cancel', 'POST', {});
+      } else {
+        await api('/api/chat/cancel', 'POST', {
+          personaId: state.botMode ? selectedPersonaId : undefined,
+          contextId: currentChatStreamKey()
+        });
+      }
+      showToast('キャンセル要求を送信しました', 'ok');
+    } catch (err) {
+      showToast('キャンセルエラー: ' + err.message, 'error');
+    }
+  });
+  document.getElementById('btn-group-stop')?.addEventListener('click', async () => {
+    try {
+      await api('/api/chat/group/cancel', 'POST', {});
+      groupChatRunning = false;
+      showToast('グループ議論を停止しました', 'ok');
+      renderCenterChat();
+    } catch (err) {
+      showToast('グループ議論停止エラー: ' + err.message, 'error');
+    }
+  });
+  document.getElementById('btn-chat-decompose')?.addEventListener('click', () => {
+    const reqText = (document.getElementById('chat-input')?.value || '').trim();
+    openDecomposePreview({ requirementText: reqText || '現在の会話・要件をサブタスクへ分解してください' });
+  });
 
+  // Right pane 5 tabs
+  document.querySelectorAll('.rtab').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const tabKey = btn.getAttribute('data-rtab') || 'kanban';
+      selectRightTab(tabKey);
+    });
+  });
+
+  // Kanban toolbar & dialogs
+  document.getElementById('btn-new-card')?.addEventListener('click', () => openCardEditorDialog('create', null));
+  document.getElementById('btn-board-decompose')?.addEventListener('click', () => {
+    openDecomposePreview({ requirementText: 'プロジェクトの要件を調査してサブタスクへ分解してください' });
+  });
+  document.getElementById('board-workspace-filter')?.addEventListener('change', (ev) => {
+    activeWorkspaceFilter = ev.target.value || 'all';
+    renderKanbanBoard();
+  });
+  document.getElementById('board-exception-filter')?.addEventListener('change', (ev) => {
+    activeExceptionFilter = ev.target.value || 'all';
+    renderKanbanBoard();
+  });
+
+  document.getElementById('ce-assignee')?.addEventListener('change', validateCardEditorSegregation);
+  document.getElementById('ce-reviewer')?.addEventListener('change', validateCardEditorSegregation);
+  document.getElementById('card-editor-form')?.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    submitCardEditorForm();
+  });
+  document.getElementById('btn-ce-cancel')?.addEventListener('click', () => {
+    const dlg = document.getElementById('card-editor-dialog');
+    if (dlg && dlg.open) dlg.close();
+  });
+  document.getElementById('btn-ce-decompose')?.addEventListener('click', () => {
+    const dlg = document.getElementById('card-editor-dialog');
+    if (dlg && dlg.open) dlg.close();
+    openDecomposePreview({ sourceCardId: editingCardId });
+  });
+  document.getElementById('btn-ce-answer-resume')?.addEventListener('click', async () => {
+    const ans = (document.getElementById('ce-needs-input-answer')?.value || '').trim();
+    if (!ans || !editingCardId) {
+      showToast('回答を入力してください', 'error');
+      return;
+    }
+    const updBudget = {};
+    const tVal = parseInt(document.getElementById('ce-needs-input-budget-tokens')?.value || '', 10);
+    const uVal = parseInt(document.getElementById('ce-needs-input-budget-uncached')?.value || '', 10);
+    if (Number.isFinite(tVal) && tVal > 0) updBudget.maxTotalTokens = tVal;
+    if (Number.isFinite(uVal) && uVal > 0) updBudget.maxUncachedPromptTokens = uVal;
+    try {
+      await api('/api/board/answer', 'POST', {
+        cardId: editingCardId,
+        answerText: ans,
+        updatedBudget: Object.keys(updBudget).length > 0 ? updBudget : undefined
+      });
+      showToast('回答を送信してタスクを再開しました', 'ok');
+      const dlg = document.getElementById('card-editor-dialog');
+      if (dlg && dlg.open) dlg.close();
+      scheduleStateOnlyRefresh();
+    } catch (err) {
+      showToast('回答エラー: ' + err.message, 'error');
+    }
+  });
+  document.getElementById('btn-ce-request-rework')?.addEventListener('click', async () => {
+    const comment = (document.getElementById('ce-rework-comment')?.value || '').trim();
+    if (!comment || !editingCardId) {
+      showToast('差し戻し理由を入力してください', 'error');
+      return;
+    }
+    try {
+      await api('/api/board/transition', 'POST', {
+        cardId: editingCardId,
+        toState: 'in_progress',
+        comment,
+        actorType: 'human'
+      });
+      showToast('カードを Rework 差し戻ししました', 'ok');
+      const dlg = document.getElementById('card-editor-dialog');
+      if (dlg && dlg.open) dlg.close();
+      scheduleStateOnlyRefresh();
+    } catch (err) {
+      showToast('差し戻しエラー: ' + err.message, 'error');
+    }
+  });
+
+  // Decompose preview dialog
+  document.getElementById('btn-dec-commit')?.addEventListener('click', commitDecomposePreview);
+  document.getElementById('btn-dec-cancel')?.addEventListener('click', () => {
+    currentDecomposePreview = null;
+    const dlg = document.getElementById('decompose-preview-dialog');
+    if (dlg && dlg.open) dlg.close();
+  });
+
+  // Diff viewer & Edit dialog
+  document.getElementById('btn-diff-close')?.addEventListener('click', () => {
+    const dlg = document.getElementById('diff-viewer-dialog');
+    if (dlg && dlg.open) dlg.close();
+  });
+  document.getElementById('edit-cancel')?.addEventListener('click', () => {
+    const dlg = document.getElementById('edit-dialog');
+    if (dlg && dlg.open) dlg.close();
+  });
+  document.getElementById('edit-save')?.addEventListener('click', async () => {
+    const relPath = (document.getElementById('edit-path')?.value || '').trim();
+    const content = document.getElementById('edit-content')?.value || '';
+    if (!editingTaskId || !relPath) {
+      showToast('相対パスを入力してください', 'error');
+      return;
+    }
+    try {
+      await api('/api/cards/edit', 'POST', {
+        taskId: editingTaskId,
+        relativePath: relPath,
+        content
+      });
+      showToast('ファイルを保存しスタックをリベースしました', 'ok');
+      const dlg = document.getElementById('edit-dialog');
+      if (dlg && dlg.open) dlg.close();
+      scheduleStateOnlyRefresh();
+    } catch (err) {
+      showToast('ファイル編集エラー: ' + err.message, 'error');
+    }
+  });
+
+  // Shared board tab controls
+  document.getElementById('shared-board-selector')?.addEventListener('change', (ev) => {
+    if (ev.target.value) loadSharedBoard(ev.target.value, { activate: true });
+  });
+  document.getElementById('btn-shared-board-new')?.addEventListener('click', createNewSharedBoard);
+  document.getElementById('btn-sb-mode-edit')?.addEventListener('click', () => setSharedBoardViewMode('edit'));
+  document.getElementById('btn-sb-mode-preview')?.addEventListener('click', () => setSharedBoardViewMode('preview'));
+  document.getElementById('btn-sb-mode-split')?.addEventListener('click', () => setSharedBoardViewMode('split'));
+  document.getElementById('shared-board-editor')?.addEventListener('input', () => {
+    sharedBoardDirty = true;
+    updateSharedBoardPreview();
+  });
+  document.getElementById('shared-board-title')?.addEventListener('input', () => {
+    sharedBoardDirty = true;
+  });
+  document.getElementById('btn-sb-save')?.addEventListener('click', () => saveSharedBoard('overwrite'));
+  document.getElementById('btn-sb-clear')?.addEventListener('click', () => saveSharedBoard('clear'));
+  document.getElementById('btn-sb-delete')?.addEventListener('click', deleteCurrentSharedBoard);
+  document.getElementById('btn-sb-reload-latest')?.addEventListener('click', () => {
+    if (pendingExternalBoardUpdate && pendingExternalBoardUpdate.board) {
+      activeSharedBoard = pendingExternalBoardUpdate.board;
+      sharedBoardDirty = false;
+      pendingExternalBoardUpdate = null;
+      renderSharedBoardTab();
+    } else if (activeSharedBoardId) {
+      loadSharedBoard(activeSharedBoardId, { activate: false });
+    }
+  });
+
+  // Profile Settings tab controls
+  document.getElementById('btn-profile-new-mode')?.addEventListener('click', enterProfileNewMode);
+  document.getElementById('btn-persona-reload')?.addEventListener('click', async () => {
+    try {
+      await api('/api/personas/reload', 'POST', { personaId: selectedPersonaId || 'default' });
+      personaInspectorStale = true;
+      await inspectSelectedPersona({ force: true });
+      showToast('コンテキストを再読み込みしました', 'ok');
+    } catch (err) {
+      showToast('Reload Context エラー: ' + err.message, 'error');
+    }
+  });
+  document.getElementById('btn-profile-delete')?.addEventListener('click', deleteSelectedPersona);
+  document.getElementById('profile-editor-form')?.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    submitProfileForm();
+  });
+  document.getElementById('btn-pf-icon-clear')?.addEventListener('click', () => {
+    profileEditorIcon = '';
+    renderProfileIconPresets();
+  });
+  document.getElementById('pf-icon-file')?.addEventListener('change', (ev) => {
+    const file = ev.target.files && ev.target.files[0];
+    if (!file) return;
+    if (file.size > 65536) {
+      showToast('アイコン画像は 64 KiB 以下にしてください', 'error');
+      ev.target.value = '';
+      return;
+    }
+    const reader = new FileReader();
+    reader.addEventListener('load', () => {
+      if (typeof reader.result === 'string') {
+        profileEditorIcon = reader.result;
+        renderProfileIconPresets();
+      }
+    });
+    reader.readAsDataURL(file);
+  });
+  document.querySelectorAll('#pf-md-tabs button').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const editor = document.getElementById('pf-md-editor');
+      if (editor) profileFileDrafts[profileEditorActiveFile] = editor.value;
+      profileEditorActiveFile = btn.getAttribute('data-file') || 'SOUL.md';
+      renderProfileMdArea();
+    });
+  });
+  document.getElementById('pf-md-editor')?.addEventListener('input', (ev) => {
+    profileFileDrafts[profileEditorActiveFile] = ev.target.value;
+  });
+  document.getElementById('btn-pf-md-edit')?.addEventListener('click', () => {
+    profileEditorMdPreview = false;
+    renderProfileMdArea();
+  });
+  document.getElementById('btn-pf-md-preview')?.addEventListener('click', () => {
+    const editor = document.getElementById('pf-md-editor');
+    if (editor) profileFileDrafts[profileEditorActiveFile] = editor.value;
+    profileEditorMdPreview = true;
+    renderProfileMdArea();
+  });
+
+  // Growth & Logs tab controls
+  document.getElementById('btn-reflect-now')?.addEventListener('click', triggerReflectNow);
+  document.getElementById('btn-growth-refresh')?.addEventListener('click', async () => {
+    growthStatusStale = true;
+    growthTimelineStale = true;
+    await Promise.all([
+      refreshGrowthStatus({ force: true }),
+      refreshGrowthTimeline({ force: true })
+    ]);
+  });
+  document.getElementById('log-type-filter')?.addEventListener('change', renderLogsTab);
+  document.getElementById('btn-log-clear')?.addEventListener('click', () => {
+    unifiedEventLogs.length = 0;
+    renderLogsTab();
+  });
+}
+
+// Expose deterministic helpers for automated UI & purity tests ([D-1424]).
 window.__fmWorkbenchHelpers = {
   escapeHtml,
+  renderSafeMarkdown,
+  sanitizeLinkHref,
+  canonicalLaneForCard,
   handleWsMessage,
-  selectPersona: (personaId) => {
-    selectedPersonaId = personaId;
-    if (selectedPersonaId !== loadedPersonaInspectorId) {
-      personaInspectorStale = true;
-    }
-    return inspectSelectedPersona();
-  },
-  getCacheState: () => ({
-    selectedPersonaId,
-    loadedPersonaInspectorId,
-    personaInspectorStale,
-    growthTimelineStale,
-    cards: state.cards
-  })
+  selectPersona,
+  getCacheState
 };
 
-refresh();
+bindWorkbenchEvents();
 connectWs();
+refresh();
 })();''';
 
 /// Self-contained embedded HTML/CSS/Vanilla ES2022 JS for the local 3-pane
@@ -2035,12 +5227,12 @@ connectWs();
 /// Strictly contains ZERO external network URLs or CDN references (`TA-P4-06`).
 const String kanbanIndexHtml = r'''
 <!DOCTYPE html>
-<html lang="en">
+<html lang="ja">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="csrf-token" content="__CSRF_TOKEN__" />
-  <title>FM Agent OS — Bot &amp; Kanban Workbench</title>
+  <title>FM Agent OS — Integrated 3-Pane Workbench</title>
   <style>
 :root {
   --bg: #0b1120;
@@ -2052,6 +5244,8 @@ const String kanbanIndexHtml = r'''
   --muted: #94a3b8;
   --accent: #38bdf8;
   --accent-soft: rgba(56, 189, 248, 0.14);
+  --teal: #14b8a6;
+  --teal-soft: rgba(20, 184, 166, 0.14);
   --ok: #22c55e;
   --ok-soft: rgba(34, 197, 94, 0.15);
   --warn: #f59e0b;
@@ -2060,6 +5254,8 @@ const String kanbanIndexHtml = r'''
   --danger-soft: rgba(239, 68, 68, 0.16);
   --purple: #a78bfa;
   --purple-soft: rgba(167, 139, 250, 0.16);
+  --chat-accent: #38bdf8;
+  --chat-room-tint: transparent;
 }
 * { box-sizing: border-box; }
 body {
@@ -2067,27 +5263,36 @@ body {
   font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
   background: var(--bg);
   color: var(--text);
-  min-height: 100vh;
+  height: 100vh;
   display: flex;
   flex-direction: column;
   font-size: 13px;
+  overflow: hidden;
 }
+.hidden { display: none !important; }
+.spacer { flex: 1; }
+.flex-1 { flex: 1; }
+.full-width { width: 100%; }
+.muted-text { color: var(--muted); font-size: 11.5px; }
+
 header.topbar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 10px;
-  padding: 10px 14px;
+  gap: 6px 10px;
+  padding: 8px 12px;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
 }
 .brand {
   font-weight: 700;
-  font-size: 15px;
+  font-size: 14px;
   color: var(--accent);
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  white-space: nowrap;
 }
 .mode-badge {
   font-size: 11px;
@@ -2097,11 +5302,30 @@ header.topbar {
   background: var(--accent-soft);
   border: 1px solid var(--accent);
   color: var(--accent);
+  white-space: nowrap;
 }
 .mode-badge.bot {
   background: var(--purple-soft);
   border-color: var(--purple);
   color: var(--purple);
+}
+.mode-badge.bootstrap {
+  background: var(--warn-soft);
+  border-color: var(--warn);
+  color: var(--warn);
+}
+.cwd-bar, .topbar-controls, .topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.ctrl-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--muted);
 }
 .meta-pill {
   font-size: 11px;
@@ -2110,32 +5334,42 @@ header.topbar {
   background: var(--surface-2);
   border: 1px solid var(--border);
   color: var(--muted);
-  max-width: 260px;
+  max-width: 240px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.spacer { flex: 1; }
+.cwd-pill {
+  color: var(--text);
+  border-color: #3b527e;
+  max-width: 280px;
+}
+.bothome-pill {
+  color: var(--purple);
+  border-color: rgba(167, 139, 250, 0.4);
+  max-width: 200px;
+}
 .pane-tabs {
   display: flex;
-  gap: 4px;
+  gap: 3px;
   background: var(--bg);
-  padding: 3px;
-  border-radius: 8px;
+  padding: 2px;
+  border-radius: 7px;
   border: 1px solid var(--border);
 }
 .pane-tabs button {
   background: transparent;
   border: none;
-  padding: 4px 10px;
-  font-size: 12px;
+  padding: 3px 8px;
+  font-size: 11.5px;
   color: var(--muted);
-  border-radius: 6px;
+  border-radius: 5px;
 }
 .pane-tabs button.active {
   background: var(--surface-3);
   color: var(--text);
 }
+
 select, input, textarea, button {
   font-family: inherit;
   font-size: 12px;
@@ -2143,23 +5377,40 @@ select, input, textarea, button {
   border: 1px solid var(--border);
   background: var(--surface-2);
   color: var(--text);
-  padding: 6px 9px;
+  padding: 5px 8px;
 }
 textarea { resize: vertical; }
-button { cursor: pointer; font-weight: 600; transition: opacity 0.15s; }
+button { cursor: pointer; font-weight: 600; transition: opacity 0.15s, border-color 0.15s; }
 button:hover:not(:disabled) { opacity: 0.92; }
-button.primary { background: #0284c7; border-color: #0369a1; }
-button.warn { background: #b45309; border-color: #92400e; }
-button.danger { background: #b91c1c; border-color: #991b1b; }
-button.ok { background: #15803d; border-color: #166534; }
+button.primary { background: #0284c7; border-color: #0369a1; color: #fff; }
+button.warn { background: #b45309; border-color: #92400e; color: #fff; }
+button.danger { background: #b91c1c; border-color: #991b1b; color: #fff; }
+button.ok { background: #15803d; border-color: #166534; color: #fff; }
 button.subtle { background: var(--surface-2); color: var(--muted); }
 button.small { padding: 3px 7px; font-size: 11px; }
 button:disabled { opacity: 0.45; cursor: not-allowed; }
+.num-narrow { width: 62px; text-align: center; }
+
+.toast-bar {
+  display: none;
+  margin: 6px 12px 0 12px;
+  padding: 7px 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  flex-shrink: 0;
+}
+.toast-bar.visible { display: block; }
+.toast-bar.error { border-color: var(--danger); background: var(--danger-soft); color: #fecaca; }
+.toast-bar.ok { border-color: var(--ok); background: var(--ok-soft); color: #bbf7d0; }
+
 .perm-banner {
   display: none;
   flex-direction: column;
-  gap: 8px;
-  padding: 10px 14px 0 14px;
+  gap: 6px;
+  padding: 8px 12px 0 12px;
+  flex-shrink: 0;
 }
 .perm-banner.visible { display: flex; }
 .perm-box {
@@ -2169,89 +5420,302 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
   padding: 8px 10px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
 }
-.perm-title { font-weight: 700; font-size: 13px; color: var(--warn); }
+.perm-title { font-weight: 700; font-size: 12.5px; color: var(--warn); }
 .perm-reason { font-size: 12px; color: var(--text); word-break: break-word; }
-.toast-bar {
-  display: none;
-  margin: 8px 14px 0 14px;
-  padding: 8px 12px;
-  border-radius: 8px;
-  font-size: 12px;
-  border: 1px solid var(--border);
-  background: var(--surface-2);
-}
-.toast-bar.visible { display: block; }
-.toast-bar.error { border-color: var(--danger); background: var(--danger-soft); color: #fecaca; }
-.toast-bar.ok { border-color: var(--ok); background: var(--ok-soft); color: #bbf7d0; }
-main.workbench {
+
+/* Main 3-Pane Integrated Grid [D-1418] */
+main#workbench-layout.workbench {
   flex: 1;
   display: grid;
-  grid-template-columns: minmax(290px, 1.05fr) minmax(440px, 1.85fr) minmax(300px, 1.1fr);
+  grid-template-columns: 236px minmax(360px, 1.1fr) minmax(460px, 1.45fr);
   gap: 10px;
-  padding: 10px 12px 14px 12px;
+  padding: 10px 12px 12px 12px;
   min-height: 0;
+  overflow: hidden;
 }
-main.workbench.mode-a {
-  grid-template-columns: minmax(260px, 0.8fr) minmax(560px, 2.2fr) minmax(240px, 0.7fr);
+main#workbench-layout.workbench.single-pane {
+  grid-template-columns: 1fr;
 }
+
 .pane {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 10px;
   display: flex;
   flex-direction: column;
-  min-height: 520px;
-  max-height: calc(100vh - 96px);
+  min-height: 0;
   overflow: hidden;
 }
-.pane.hidden { display: none; }
 .pane-header {
-  padding: 9px 12px;
+  padding: 8px 10px;
   border-bottom: 1px solid var(--border);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   background: var(--surface-2);
+  flex-shrink: 0;
 }
-.pane-title { font-weight: 700; font-size: 13px; }
+.pane-title { font-weight: 700; font-size: 12.5px; }
 .pane-body {
-  padding: 10px;
+  padding: 8px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* Left Pane: Bot List & Dual Indicators (Selected / Activity) */
+.left-body { padding: 6px; }
+.bot-list {
   flex: 1;
   overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
   min-height: 0;
 }
-.subtab-row { display: flex; gap: 4px; }
-.subtab-row button.active {
+.left-footer {
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.bot-list-item {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 8px 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  border-left: 4px solid transparent;
+  background: var(--surface-2);
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+.bot-list-item:hover { border-color: #476293; }
+/* System 1: Selected Indicator */
+.bot-list-item.is-selected {
+  border-left-color: #38bdf8;
+  border-color: rgba(56, 189, 248, 0.55);
+  background: rgba(56, 189, 248, 0.1);
+}
+.bot-item-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.avatar-chip {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--surface-3);
+  border: 1px solid var(--border);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  font-weight: 700;
+  flex-shrink: 0;
+  overflow: hidden;
+}
+.avatar-chip.small { width: 22px; height: 22px; font-size: 11px; }
+.avatar-chip.large { width: 42px; height: 42px; font-size: 18px; }
+.avatar-chip img { width: 100%; height: 100%; object-fit: cover; }
+.bot-item-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.bot-item-name {
+  font-weight: 700;
+  font-size: 12.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bot-item-handle {
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bot-item-model {
+  font-size: 10.5px;
+  color: #7dd3fc;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bot-indicators-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+}
+.selected-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
   background: var(--accent-soft);
-  border-color: var(--accent);
+  border: 1px solid var(--accent);
   color: var(--accent);
+}
+/* System 2: Independent Activity Indicators */
+.activity-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+.pulse-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  display: inline-block;
+  animation: pulseDot 1.2s ease-in-out infinite;
+}
+@keyframes pulseDot {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.35; transform: scale(0.75); }
+}
+.activity-speaking {
+  background: rgba(16, 185, 129, 0.18);
+  border: 1px solid #10b981;
+  color: #6ee7b7;
+}
+.activity-speaking .pulse-dot { background: #10b981; }
+.activity-checking {
+  background: var(--warn-soft);
+  border: 1px solid var(--warn);
+  color: #fcd34d;
+}
+.activity-checking .pulse-dot { background: var(--warn); }
+.activity-working {
+  background: rgba(59, 130, 246, 0.18);
+  border: 1px solid #3b82f6;
+  color: #93c5fd;
+}
+.activity-reflecting {
+  background: var(--purple-soft);
+  border: 1px solid var(--purple);
+  color: #ddd6fe;
+}
+
+/* Center Pane: Single vs Group Theme [D-1419] */
+#pane-center-chat[data-chat-mode="single"] {
+  --chat-accent: #38bdf8;
+  --chat-room-tint: transparent;
+  border-color: var(--border);
+}
+#pane-center-chat[data-chat-mode="group"] {
+  --chat-accent: #14b8a6;
+  --chat-room-tint: rgba(20, 184, 166, 0.09);
+  border-color: rgba(20, 184, 166, 0.65);
+  box-shadow: inset 0 0 0 1px rgba(20, 184, 166, 0.2);
+}
+#pane-center-chat[data-chat-mode="group"] .chat-mode-header,
+#pane-center-chat[data-chat-mode="group"] .chat-subbar,
+#pane-center-chat[data-chat-mode="group"] .chat-form {
+  background: linear-gradient(180deg, rgba(20, 184, 166, 0.14), rgba(245, 158, 11, 0.05));
+}
+.chat-mode-tabs {
+  display: flex;
+  gap: 4px;
+}
+.mode-tab {
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--muted);
+  padding: 4px 10px;
+  font-size: 12px;
+  border-radius: 6px;
+}
+.mode-tab.active {
+  background: var(--surface-3);
+  border-color: var(--chat-accent);
+  color: var(--text);
+}
+.chat-subbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  background: rgba(15, 23, 42, 0.55);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+.single-target-info {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.group-participant-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  font-size: 11px;
+}
+.group-participant-chip.is-speaking {
+  border-color: #10b981;
+  background: rgba(16, 185, 129, 0.2);
+  color: #6ee7b7;
+}
+.chat-body {
+  background: var(--chat-room-tint);
 }
 .bootstrap-banner {
   display: none;
-  padding: 10px 12px;
+  padding: 8px 10px;
   border-radius: 8px;
   border: 1px solid var(--warn);
   background: var(--warn-soft);
   color: #fde68a;
   font-size: 12px;
   line-height: 1.45;
+  flex-shrink: 0;
 }
 .bootstrap-banner.visible { display: block; }
+.mode-a-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--accent);
+  background: var(--accent-soft);
+  color: #e0f2fe;
+  font-size: 12px;
+  flex-shrink: 0;
+}
 .stream-list {
   flex: 1;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  min-height: 180px;
-  padding-right: 2px;
+  min-height: 100px;
+  padding-right: 3px;
 }
+.compact-list { max-height: 220px; min-height: 60px; }
 .msg-item {
   background: var(--surface-2);
   border: 1px solid var(--border);
@@ -2261,9 +5725,10 @@ main.workbench.mode-a {
   flex-direction: column;
   gap: 4px;
 }
-.msg-item.user { border-left: 3px solid var(--accent); }
+.msg-item.user { border-left: 3px solid var(--chat-accent); }
 .msg-item.bot { border-left: 3px solid var(--purple); }
-.msg-item.event { border-left: 3px solid var(--ok); font-size: 12px; }
+.msg-item.system { border-left: 3px solid var(--muted); font-size: 12px; }
+.msg-item.event { border-left: 3px solid var(--ok); font-size: 11.5px; }
 .msg-head {
   display: flex;
   flex-wrap: wrap;
@@ -2276,58 +5741,176 @@ main.workbench.mode-a {
   white-space: pre-wrap;
   word-break: break-word;
   font-size: 12.5px;
-  line-height: 1.45;
+  line-height: 1.48;
+}
+
+/* Inline Task Notification Card in Chat [D-1419] */
+.chat-task-notify-card {
+  background: linear-gradient(135deg, rgba(30, 41, 59, 0.95), rgba(19, 28, 49, 0.95));
+  border: 1px solid var(--accent);
+  border-left: 4px solid var(--accent);
+  border-radius: 8px;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.chat-task-notify-card.state-done { border-color: var(--ok); border-left-color: var(--ok); }
+.chat-task-notify-card.state-review { border-color: var(--accent); border-left-color: var(--accent); }
+.chat-task-notify-card.state-blocked { border-color: var(--warn); border-left-color: var(--warn); }
+.chat-task-notify-card.state-failed { border-color: var(--danger); border-left-color: var(--danger); }
+.notify-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.notify-inline-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(148, 163, 184, 0.2);
+}
+
+.group-controls-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(20, 184, 166, 0.45);
+  background: rgba(20, 184, 166, 0.1);
+  flex-shrink: 0;
 }
 .chat-form {
   border-top: 1px solid var(--border);
-  padding-top: 8px;
+  padding: 8px 6px 2px 6px;
+  border-radius: 6px;
   display: flex;
   flex-direction: column;
   gap: 6px;
+  flex-shrink: 0;
 }
-.chat-controls { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
-.filter-bar {
+.chat-controls {
   display: flex;
-  flex-wrap: wrap;
   gap: 6px;
   align-items: center;
+  flex-wrap: wrap;
 }
-.kanban-lanes {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(175px, 1fr));
-  gap: 8px;
+
+/* Right Pane: 5 Tabs */
+.right-tab-header { padding: 6px 8px; }
+.right-tabs {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  width: 100%;
 }
-.lane {
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 8px;
+.rtab {
+  position: relative;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--muted);
+  padding: 5px 10px;
+  font-size: 12px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.rtab.active {
+  background: var(--surface-3);
+  border-color: var(--accent);
+  color: var(--text);
+}
+.tab-unread-dot {
+  display: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--warn);
+}
+.tab-unread-dot.visible { display: inline-block; }
+.right-body { padding: 8px; overflow: hidden; }
+.rtab-panel {
   display: flex;
   flex-direction: column;
-  min-height: 160px;
+  gap: 8px;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
 }
-.lane[data-lane="needs_input"] {
+
+/* Kanban: Horizontal 1-Row 6-Column Non-Wrapping Lanes [D-1420] */
+.kanban-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+#kanban-lanes.kanban-lanes {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  gap: 10px;
+  flex: 1;
+  min-height: 0;
+  align-items: stretch;
+  padding-bottom: 4px;
+}
+.lane {
+  flex: 0 0 230px;
+  display: flex;
+  flex-direction: column;
+  background: rgba(11, 17, 32, 0.72);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  min-height: 0;
+  overflow: hidden;
+}
+.lane.lane-blocked {
   border-color: var(--warn);
   box-shadow: inset 0 0 0 1px rgba(245, 158, 11, 0.25);
 }
+.lane.lane-blocked .lane-header {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fde68a;
+  border-bottom-color: rgba(245, 158, 11, 0.45);
+}
 .lane-header {
   padding: 7px 9px;
-  font-weight: 700;
-  font-size: 12px;
+  background: var(--surface-2);
   border-bottom: 1px solid var(--border);
   display: flex;
-  justify-content: space-between;
   align-items: center;
+  justify-content: space-between;
+  font-weight: 700;
+  font-size: 12px;
+  flex-shrink: 0;
 }
-.lane[data-lane="needs_input"] .lane-header { color: var(--warn); }
+.lane-count {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  color: var(--muted);
+}
 .lane-body {
+  flex: 1;
+  overflow-y: auto;
   padding: 7px;
   display: flex;
   flex-direction: column;
   gap: 7px;
-  flex: 1;
+  min-height: 0;
 }
-.card {
-  background: var(--surface-2);
+.kanban-card {
+  background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 7px;
   padding: 8px;
@@ -2335,184 +5918,427 @@ main.workbench.mode-a {
   flex-direction: column;
   gap: 5px;
   cursor: pointer;
+  transition: border-color 0.15s;
 }
-.card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
-.card.needs-input-card { border-color: var(--warn); }
+.kanban-card:hover { border-color: var(--accent); }
+.kanban-card.drag-over { border-color: var(--teal); border-style: dashed; }
 .card-title { font-weight: 700; font-size: 12.5px; word-break: break-word; }
 .card-sub { font-size: 11px; color: var(--muted); word-break: break-word; }
-.badge-row { display: flex; flex-wrap: wrap; gap: 4px; }
+.badge-row { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .badge {
-  font-size: 10.5px;
-  padding: 2px 6px;
-  border-radius: 4px;
-  background: var(--surface);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
   border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--muted);
+}
+.badge.needs-input { border-color: var(--warn); background: var(--warn-soft); color: #fde68a; }
+.badge.blocked { border-color: var(--warn); background: var(--warn-soft); color: #fcd34d; }
+.badge.conflict { border-color: var(--danger); background: var(--danger-soft); color: #fecaca; }
+.badge.failed { border-color: var(--danger); background: var(--danger-soft); color: #fca5a5; }
+.badge.ok { border-color: var(--ok); background: var(--ok-soft); color: #bbf7d0; }
+.badge.accent { border-color: var(--accent); background: var(--accent-soft); color: #bae6fd; }
+.badge.purple { border-color: var(--purple); background: var(--purple-soft); color: #ddd6fe; }
+.card-actions { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+.card-reorder-row {
+  display: flex;
+  gap: 3px;
+  align-items: center;
+  padding-top: 3px;
+  border-top: 1px solid rgba(48, 65, 99, 0.5);
+}
+
+/* Shared Text Board & Safe Markdown [D-1421] */
+.shared-board-wrap, .profiles-wrap, .growth-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+.shared-board-wrap { overflow: hidden; }
+.sb-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+.sb-title-input { flex: 1; min-width: 140px; }
+.subtab-row { display: flex; gap: 4px; flex-wrap: wrap; }
+.subtab-row button.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
   color: var(--accent);
 }
-.badge.conflict, .badge.failed, .badge.danger { color: var(--danger); border-color: var(--danger); }
-.badge.queued, .badge.needs-input, .badge.tentative, .badge.paused, .badge.warn {
-  color: var(--warn);
-  border-color: var(--warn);
+.external-update-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--warn);
+  background: var(--warn-soft);
+  color: #fde68a;
+  font-size: 12px;
+  flex-shrink: 0;
 }
-.badge.verified, .badge.core, .badge.ok { color: var(--ok); border-color: var(--ok); }
-.badge.shared, .badge.persona { color: var(--purple); border-color: var(--purple); }
-.badge.subprocess { color: var(--warn); border-color: var(--warn); }
-.card-actions { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 3px; }
-.detail-panel {
-  background: var(--bg);
+.sb-workspace {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  gap: 8px;
+}
+.sb-workspace.mode-split { grid-template-columns: 1fr 1fr; }
+.sb-workspace.mode-edit { grid-template-columns: 1fr; }
+.sb-workspace.mode-edit .sb-preview { display: none; }
+.sb-workspace.mode-preview { grid-template-columns: 1fr; }
+.sb-workspace.mode-preview .sb-editor { display: none; }
+.sb-editor {
+  width: 100%;
+  height: 100%;
+  min-height: 220px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  resize: none;
+}
+.sb-preview {
+  overflow-y: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: rgba(11, 17, 32, 0.65);
+  min-height: 220px;
+}
+
+/* Safe Markdown Rendered Styles */
+.md-body {
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text);
+  word-break: break-word;
+}
+.md-body h1, .md-body h2, .md-body h3, .md-body h4, .md-body h5, .md-body h6 {
+  margin: 10px 0 6px 0;
+  color: #e2e8f0;
+  border-bottom: 1px solid rgba(48, 65, 99, 0.55);
+  padding-bottom: 3px;
+}
+.md-body h1 { font-size: 17px; }
+.md-body h2 { font-size: 15px; }
+.md-body h3 { font-size: 13.5px; border-bottom: none; }
+.md-body p { margin: 0 0 8px 0; }
+.md-body ul, .md-body ol { margin: 0 0 8px 0; padding-left: 20px; }
+.md-body li { margin: 2px 0; }
+.md-body hr { border: none; border-top: 1px solid var(--border); margin: 10px 0; }
+.md-body code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  background: var(--surface-3);
+  padding: 1px 4px;
+  border-radius: 4px;
+}
+.md-code {
+  background: #070c17;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 10px;
+  overflow-x: auto;
+  margin: 6px 0;
+}
+.md-code code { background: transparent; padding: 0; font-size: 11.5px; }
+.md-code-lang {
+  display: inline-block;
+  font-size: 10px;
+  color: var(--accent);
+  margin-bottom: 4px;
+}
+.md-quote {
+  margin: 6px 0;
+  padding: 5px 10px;
+  border-left: 3px solid var(--accent);
+  background: rgba(56, 189, 248, 0.08);
+  color: #cbd5e1;
+}
+.md-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 6px 0;
+  font-size: 12px;
+}
+.md-table th, .md-table td {
+  border: 1px solid var(--border);
+  padding: 5px 8px;
+  text-align: left;
+}
+.md-table th { background: var(--surface-2); font-weight: 700; }
+.md-body a { color: var(--accent); text-decoration: underline; }
+.md-check { margin-right: 6px; }
+
+/* Profile Settings [D-1422] */
+.profile-form { display: flex; flex-direction: column; gap: 10px; }
+.icon-picker-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.icon-preset-grid { display: flex; gap: 4px; flex-wrap: wrap; }
+.icon-preset-btn {
+  padding: 3px 7px;
+  font-size: 11px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.icon-preset-btn.active { border-color: var(--accent); background: var(--accent-soft); }
+.file-upload-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 600;
+}
+.pf-md-section { display: flex; flex-direction: column; gap: 6px; }
+.pf-md-preview {
+  min-height: 150px;
+  max-height: 300px;
+  overflow-y: auto;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: rgba(11, 17, 32, 0.65);
+}
+
+/* Growth & Logs [D-1423] */
+.section-box {
+  background: rgba(11, 17, 32, 0.55);
   border: 1px solid var(--border);
   border-radius: 8px;
-  padding: 10px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.flex-grow-box { flex: 1; min-height: 0; overflow: hidden; }
+.section-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-weight: 700;
+  font-size: 12.5px;
+}
+.section-subtitle {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--muted);
+  margin-top: 2px;
+}
+.growth-table-wrap { overflow-x: auto; }
+.growth-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+}
+.growth-table th, .growth-table td {
+  border: 1px solid var(--border);
+  padding: 5px 7px;
+  text-align: left;
+}
+.growth-table th { background: var(--surface-2); color: var(--muted); }
+
+/* Forms & Dialogs */
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.form-row { display: flex; flex-direction: column; gap: 3px; }
+.form-row.full { grid-column: 1 / -1; }
+.form-row label { font-size: 11.5px; color: var(--muted); }
+.checkbox-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text);
+  cursor: pointer;
+}
+.input-with-btn { display: flex; gap: 6px; align-items: center; }
+.input-with-btn input { flex: 1; }
+.pill-row { display: flex; flex-wrap: wrap; gap: 5px; }
+
+dialog.wb-dialog {
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px 16px;
+  max-width: 92vw;
+  max-height: 90vh;
+  overflow-y: auto;
+  width: 560px;
+}
+dialog.wb-dialog.wide-dialog { width: 760px; }
+dialog.wb-dialog::backdrop { background: rgba(2, 6, 23, 0.72); }
+dialog.wb-dialog h3 { margin: 0 0 10px 0; font-size: 15px; }
+.dialog-footer {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.dialog-error {
+  margin-top: 8px;
+  padding: 7px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--danger);
+  background: var(--danger-soft);
+  color: #fecaca;
+  font-size: 12px;
+}
+
+.dir-browser {
+  max-height: 200px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: rgba(11, 17, 32, 0.65);
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.dir-entry {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+  font-size: 12px;
+}
+.dir-entry:hover { background: var(--surface-2); }
+
+.governance-section {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 .detail-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(120px, 1fr));
-  gap: 6px 10px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 10px;
   font-size: 11.5px;
-}
-.budget-meter {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  font-size: 11.5px;
-}
-.meter-track {
-  height: 6px;
-  border-radius: 999px;
-  background: var(--surface-2);
+  background: rgba(11, 17, 32, 0.55);
+  padding: 8px;
+  border-radius: 6px;
   border: 1px solid var(--border);
-  overflow: hidden;
 }
-.meter-fill {
-  height: 100%;
-  background: var(--accent);
-  width: 0%;
-}
-.meter-fill.warn { background: var(--warn); }
-.meter-fill.danger { background: var(--danger); }
+.budget-meter { display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; }
 .needs-input-box {
-  display: none;
-  flex-direction: column;
-  gap: 7px;
-  padding: 10px;
-  border-radius: 8px;
+  padding: 9px;
+  border-radius: 7px;
   border: 1px solid var(--warn);
   background: var(--warn-soft);
-}
-.needs-input-box.visible { display: flex; }
-.stream-box, .code-viewer {
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-  font-size: 11px;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 7px;
-  max-height: 160px;
-  overflow: auto;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-.section-box {
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 9px;
   display: flex;
   flex-direction: column;
-  gap: 7px;
-}
-.section-title {
-  font-weight: 700;
-  font-size: 12px;
-  color: var(--accent);
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
   gap: 6px;
 }
-.pill-row { display: flex; flex-wrap: wrap; gap: 5px; }
-.pill-btn.active { background: var(--purple-soft); border-color: var(--purple); color: var(--text); }
-.skill-item, .growth-item {
-  background: var(--surface-2);
+.code-viewer {
+  background: #070c17;
   border: 1px solid var(--border);
   border-radius: 6px;
-  padding: 7px 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-details summary { cursor: pointer; font-weight: 600; font-size: 11.5px; color: var(--muted); }
-dialog {
-  background: var(--surface);
-  color: var(--text);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  max-width: 680px;
-  width: 94vw;
-  padding: 16px;
-}
-dialog::backdrop { background: rgba(0, 0, 0, 0.68); }
-.form-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(180px, 1fr));
-  gap: 8px 10px;
-}
-.form-row { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
-.form-row.full { grid-column: 1 / -1; }
-.diff-pre {
-  background: var(--bg);
-  border: 1px solid var(--border);
-  padding: 10px;
-  border-radius: 6px;
-  max-height: 300px;
-  overflow: auto;
-  font-family: ui-monospace, Consolas, monospace;
+  padding: 8px 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 11.5px;
   white-space: pre-wrap;
+  word-break: break-word;
+  overflow-y: auto;
+  margin: 0;
 }
-@media (max-width: 1180px) {
-  main.workbench, main.workbench.mode-a {
-    grid-template-columns: 1fr;
-  }
-  .pane { max-height: none; }
-  .kanban-lanes { grid-template-columns: repeat(2, minmax(150px, 1fr)); }
+.diff-viewer-pre { min-height: 200px; max-height: 60vh; }
+
+/* Decomposition Preview Dialog */
+.dec-summary {
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  margin-bottom: 10px;
+  white-space: pre-wrap;
+}
+.dec-items-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 48vh;
+  overflow-y: auto;
+  margin-bottom: 10px;
+}
+.dec-item-card {
+  background: rgba(11, 17, 32, 0.6);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
   </style>
 </head>
 <body>
   <header class="topbar">
     <span class="brand">
-      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-        <rect x="3" y="4" width="7" height="16" rx="1"></rect>
-        <rect x="14" y="4" width="7" height="7" rx="1"></rect>
-        <rect x="14" y="13" width="7" height="7" rx="1"></rect>
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <rect x="3" y="4" width="5" height="16" rx="1"></rect>
+        <rect x="10" y="4" width="5" height="16" rx="1"></rect>
+        <rect x="17" y="4" width="4" height="7" rx="1"></rect>
+        <rect x="17" y="13" width="4" height="7" rx="1"></rect>
       </svg>
-      FM Agent OS Workbench
+      FM Agent OS
     </span>
     <span id="mode-badge" class="mode-badge">Mode A</span>
-    <span id="repo-pill" class="meta-pill">cwd: -</span>
-    <span id="change-pill" class="meta-pill">change: -</span>
-    <span id="ctx-pill" class="meta-pill">swap: 0</span>
-    <label>Model:
-      <select id="session-model"></select>
-    </label>
-    <label>Effort:
-      <select id="session-reasoning-effort"></select>
-    </label>
-    <div id="pane-tabs" class="pane-tabs" role="tablist" aria-label="Workspace Panes">
-      <button type="button" data-pane="all" class="active">3-Pane</button>
-      <button type="button" data-pane="chat">Chat &amp; Team</button>
-      <button type="button" data-pane="board">Kanban</button>
-      <button type="button" data-pane="persona">Persona &amp; Growth</button>
+
+    <div class="cwd-bar">
+      <span id="cwd-display-pill" class="meta-pill cwd-pill" title="-">cwd: -</span>
+      <button id="btn-copy-cwd" type="button" class="subtle small" title="カレントディレクトリパスをコピー">Copy</button>
+      <span id="change-pill" class="meta-pill" title="jj Change ID">change: -</span>
+      <span id="bothome-pill" class="meta-pill bothome-pill" title="Bot Home">Bot Home: 未接続</span>
+      <button id="btn-open-workspace-dialog" type="button" class="primary small">プロジェクト切替 / Bot 接続</button>
     </div>
+
+    <div class="topbar-controls">
+      <label class="ctrl-label">Model:
+        <select id="session-model"></select>
+      </label>
+      <label class="ctrl-label">Effort:
+        <select id="session-reasoning-effort"></select>
+      </label>
+      <div id="pane-tabs" class="pane-tabs" role="tablist" aria-label="Layout View">
+        <button type="button" data-pane="all" class="active">3-Pane</button>
+        <button type="button" data-pane="left">Bots</button>
+        <button type="button" data-pane="center">Chat</button>
+        <button type="button" data-pane="right">Workspace</button>
+      </div>
+    </div>
+
     <div class="spacer"></div>
-    <button id="btn-new-card" class="primary">+ New Card</button>
-    <button id="btn-global-stop" class="warn">Pause All</button>
-    <button id="btn-global-cont" class="ok">Resume All</button>
-    <button id="btn-shutdown" class="danger">Shutdown</button>
+    <div class="topbar-actions">
+      <button id="btn-global-stop" type="button" class="warn small">Pause All</button>
+      <button id="btn-global-cont" type="button" class="ok small">Resume All</button>
+      <button id="btn-shutdown" type="button" class="danger small">Shutdown</button>
+    </div>
   </header>
 
   <div id="toast-bar" class="toast-bar" role="status" aria-live="polite"></div>
@@ -2520,232 +6346,547 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.68); }
   <section id="global-permissions" class="perm-banner"></section>
 
   <main id="workbench-layout" class="workbench">
-    <!-- Pane 1: Bot Chat & Team Room -->
-    <section id="pane-chat-team" class="pane" aria-label="Bot Chat and Team Room">
+    <!-- Left Pane: Bot / Profile List with Dual Indicators (Selected / Activity) -->
+    <aside id="pane-left-bots" class="pane pane-left" aria-label="Bot Profiles">
       <div class="pane-header">
-        <span class="pane-title">1. Bot Chat &amp; Team Room</span>
-        <div class="subtab-row">
-          <button id="tab-chat" type="button" class="small active">Chat</button>
-          <button id="tab-team-room" type="button" class="small">Team Room</button>
+        <span class="pane-title">Bots / Profiles</span>
+        <button id="btn-left-new-persona" type="button" class="subtle small" title="新規プロファイルを追加">+ 追加</button>
+      </div>
+      <div class="pane-body left-body">
+        <div id="bot-list" class="bot-list" role="listbox" aria-label="Bot Profile List"></div>
+        <div class="left-footer">
+          <button id="btn-connect-bothome" type="button" class="subtle small full-width">Bot フォルダを選択／初期化</button>
         </div>
       </div>
-      <div class="pane-body">
-        <div id="bootstrap-banner" class="bootstrap-banner" role="alert">
-          <strong>Bootstrap Mode:</strong> SOUL.md has not been created yet. Describe your desired partner name, personality, tone, and focus areas in chat below to initialize this Bot home.
+    </aside>
+
+    <!-- Center Pane: Single / Group Chat with Distinct Theme & Inline Task Notifications -->
+    <section id="pane-center-chat" class="pane pane-center" data-chat-mode="single" aria-label="Chat Area">
+      <div class="pane-header chat-mode-header">
+        <div class="chat-mode-tabs" role="tablist" aria-label="Chat Mode">
+          <button id="tab-chat-single" type="button" class="mode-tab active" role="tab" aria-selected="true">シングルチャット</button>
+          <button id="tab-chat-group" type="button" class="mode-tab" role="tab" aria-selected="false">グループチャット (全員参加)</button>
         </div>
+        <span id="chat-stream-badge" class="meta-pill">1対1</span>
+      </div>
+
+      <div id="single-chat-header" class="chat-subbar single-subbar">
+        <span id="single-chat-target-avatar" class="avatar-chip"></span>
+        <div class="single-target-info">
+          <strong id="single-chat-target-name">Default Agent</strong>
+          <span id="single-chat-target-meta" class="muted-text">@mode_a</span>
+        </div>
+      </div>
+
+      <div id="group-participants-bar" class="chat-subbar group-subbar hidden" aria-label="Group Participants"></div>
+
+      <div class="pane-body chat-body">
+        <div id="bootstrap-banner" class="bootstrap-banner" role="alert">
+          <strong>Bootstrap Mode:</strong> SOUL.md が未作成です。この Bot の名前・性格・口調・役割をチャットで伝えると初期設定が完了します。
+        </div>
+        <div id="chat-mode-a-notice" class="mode-a-notice hidden">
+          <span>Bot フォルダ（<code>--bot-home</code>）を接続するとマルチプロファイルのグループ議論機能が有効になります。</span>
+          <button id="btn-chat-connect-bothome" type="button" class="primary small">Bot フォルダを接続</button>
+        </div>
+
         <div id="chat-stream" class="stream-list" aria-live="polite"></div>
-        <div id="team-room-stream" class="stream-list" style="display:none;" aria-live="polite"></div>
+
+        <div id="group-controls-bar" class="group-controls-bar hidden">
+          <label class="ctrl-label" for="group-max-turns">Bot 最大発言回数:
+            <input id="group-max-turns" type="number" min="1" max="30" value="6" class="num-narrow" />
+          </label>
+          <span id="group-turn-counter" class="meta-pill">発言 0 / 6</span>
+          <div class="spacer"></div>
+          <button id="btn-group-stop" type="button" class="warn small">議論を一時停止／打ち切り</button>
+        </div>
+
         <form id="chat-form" class="chat-form">
+          <textarea id="chat-input" rows="3" placeholder="メッセージを入力... (Ctrl+Enter で送信)"></textarea>
           <div class="chat-controls">
-            <label for="chat-target-persona">Target:</label>
-            <select id="chat-target-persona"></select>
-          </div>
-          <textarea id="chat-input" rows="3" placeholder="Ask Partner or mention @architect / @implementer..."></textarea>
-          <div class="chat-controls">
-            <button id="chat-send-btn" type="submit" class="primary">Send</button>
-            <button id="chat-cancel-btn" type="button" class="warn">Cancel Turn</button>
+            <button id="chat-send-btn" type="submit" class="primary">送信</button>
+            <button id="chat-cancel-btn" type="button" class="warn small">キャンセル</button>
+            <div class="spacer"></div>
+            <button id="btn-chat-decompose" type="button" class="subtle small" title="要件を分析してサブタスク分解プレビューを開く">要件を分析してタスク分解</button>
           </div>
         </form>
       </div>
     </section>
 
-    <!-- Pane 2: Kanban Task Board -->
-    <section id="pane-kanban-board" class="pane" aria-label="Kanban Task Board">
-      <div class="pane-header">
-        <span class="pane-title">2. Kanban Task Board</span>
-        <div class="filter-bar">
-          <label for="board-exception-filter">Filter:</label>
-          <select id="board-exception-filter">
-            <option value="all">All Cards</option>
-            <option value="needs_input">needs_input</option>
-            <option value="paused">paused</option>
-            <option value="blocked">blocked</option>
-            <option value="conflict">conflict</option>
-            <option value="failed">failed</option>
-          </select>
+    <!-- Right Pane: 5-Tab Dynamic Workspace -->
+    <section id="pane-right-workspace" class="pane pane-right" aria-label="Right Workspace">
+      <div class="pane-header right-tab-header">
+        <div class="right-tabs" role="tablist" aria-label="Workspace Tabs">
+          <button id="rtab-kanban" type="button" class="rtab active" data-rtab="kanban" role="tab" aria-selected="true">
+            カンバン<span class="tab-unread-dot" data-dot="kanban"></span>
+          </button>
+          <button id="rtab-shared-board" type="button" class="rtab" data-rtab="shared-board" role="tab" aria-selected="false">
+            共有テキスト<span class="tab-unread-dot" data-dot="shared-board"></span>
+          </button>
+          <button id="rtab-profiles" type="button" class="rtab" data-rtab="profiles" role="tab" aria-selected="false">
+            プロファイル設定<span class="tab-unread-dot" data-dot="profiles"></span>
+          </button>
+          <button id="rtab-growth" type="button" class="rtab" data-rtab="growth" role="tab" aria-selected="false">
+            自己改善・スキル<span class="tab-unread-dot" data-dot="growth"></span>
+          </button>
+          <button id="rtab-logs" type="button" class="rtab" data-rtab="logs" role="tab" aria-selected="false">
+            ログ / プロセス<span class="tab-unread-dot" data-dot="logs"></span>
+          </button>
         </div>
       </div>
-      <div class="pane-body">
-        <div id="kanban-lanes" class="kanban-lanes">
-          <section class="lane" data-lane="backlog">
-            <div class="lane-header"><span>Backlog / Paused</span><span id="count-backlog">0</span></div>
-            <div class="lane-body" id="lane-backlog"></div>
-          </section>
-          <section class="lane" data-lane="ready">
-            <div class="lane-header"><span>Ready / Todo</span><span id="count-ready">0</span></div>
-            <div class="lane-body" id="lane-ready"></div>
-          </section>
-          <section class="lane" data-lane="in_progress">
-            <div class="lane-header"><span>In Progress</span><span id="count-in_progress">0</span></div>
-            <div class="lane-body" id="lane-in_progress"></div>
-          </section>
-          <section class="lane" data-lane="needs_input">
-            <div class="lane-header"><span>Needs Input</span><span id="count-needs_input">0</span></div>
-            <div class="lane-body" id="lane-needs_input"></div>
-          </section>
-          <section class="lane" data-lane="review">
-            <div class="lane-header"><span>Review / Conflict</span><span id="count-review">0</span></div>
-            <div class="lane-body" id="lane-review"></div>
-          </section>
-          <section class="lane" data-lane="done">
-            <div class="lane-header"><span>Done</span><span id="count-done">0</span></div>
-            <div class="lane-body" id="lane-done"></div>
-          </section>
+
+      <div class="pane-body right-body">
+        <!-- Tab 1: Kanban (Horizontal 6-Column Non-Wrapping Lanes with Dedicated Blocked) -->
+        <div id="rtab-panel-kanban" class="rtab-panel active" role="tabpanel">
+          <div class="kanban-toolbar">
+            <button id="btn-new-card" type="button" class="primary small">+ タスク追加</button>
+            <button id="btn-board-decompose" type="button" class="subtle small">要件分析＆タスク分解</button>
+            <label class="ctrl-label" for="board-workspace-filter">範囲:
+              <select id="board-workspace-filter">
+                <option value="current">現在のプロジェクト (cwd) のみ</option>
+                <option value="all" selected>全プロジェクトのカード</option>
+              </select>
+            </label>
+            <label class="ctrl-label" for="board-exception-filter">状態:
+              <select id="board-exception-filter">
+                <option value="all">すべて</option>
+                <option value="blocked_group">Blocked 系統すべて</option>
+                <option value="needs_input">needs_input</option>
+                <option value="blocked">blocked</option>
+                <option value="conflict">conflict</option>
+                <option value="failed">failed</option>
+                <option value="paused">paused</option>
+              </select>
+            </label>
+          </div>
+          <div id="kanban-lanes" class="kanban-lanes">
+            <section class="lane" data-lane="backlog">
+              <div class="lane-header"><span>Backlog</span><span id="count-backlog" class="lane-count">0</span></div>
+              <div class="lane-body" id="lane-backlog"></div>
+            </section>
+            <section class="lane" data-lane="ready">
+              <div class="lane-header"><span>Ready</span><span id="count-ready" class="lane-count">0</span></div>
+              <div class="lane-body" id="lane-ready"></div>
+            </section>
+            <section class="lane" data-lane="in_progress">
+              <div class="lane-header"><span>In Progress</span><span id="count-in_progress" class="lane-count">0</span></div>
+              <div class="lane-body" id="lane-in_progress"></div>
+            </section>
+            <section class="lane lane-blocked" data-lane="blocked">
+              <div class="lane-header"><span>Blocked</span><span id="count-blocked" class="lane-count">0</span></div>
+              <div class="lane-body" id="lane-blocked"></div>
+            </section>
+            <section class="lane" data-lane="review">
+              <div class="lane-header"><span>Review</span><span id="count-review" class="lane-count">0</span></div>
+              <div class="lane-body" id="lane-review"></div>
+            </section>
+            <section class="lane" data-lane="done">
+              <div class="lane-header"><span>Done</span><span id="count-done" class="lane-count">0</span></div>
+              <div class="lane-body" id="lane-done"></div>
+            </section>
+          </div>
         </div>
 
-        <section id="card-detail-panel" class="detail-panel" aria-label="Card Detail and Governance">
-          <div id="detail-card-title" class="card-title">Select a card to inspect governance, budget, and actions.</div>
-          <div id="detail-governance-meta" class="detail-grid"></div>
-          <div id="detail-budget-meters" class="budget-meter"></div>
-
-          <div id="needs-input-box" class="needs-input-box">
-            <div class="badge-row">
-              <strong>Awaiting Human Input</strong>
-              <span id="needs-input-reason" class="badge needs-input">NEEDS_INPUT</span>
+        <!-- Tab 2: Shared Text Board & Safe Markdown Preview -->
+        <div id="rtab-panel-shared-board" class="rtab-panel hidden" role="tabpanel">
+          <div id="shared-board-mode-a-notice" class="mode-a-notice hidden">
+            <span>Bot フォルダ（<code>--bot-home</code>）を接続すると共有テキストボードの保存・共同編集機能が有効になります。</span>
+            <button id="btn-sb-connect-bothome" type="button" class="primary small">Bot フォルダを接続</button>
+          </div>
+          <div id="shared-board-content-wrap" class="shared-board-wrap">
+            <div class="sb-toolbar">
+              <label class="ctrl-label" for="shared-board-selector">ボード:
+                <select id="shared-board-selector"></select>
+              </label>
+              <button id="btn-shared-board-new" type="button" class="subtle small">+ 新規ボード</button>
+              <input id="shared-board-title" type="text" placeholder="ボードタイトル..." class="sb-title-input" />
+              <span id="shared-board-meta" class="meta-pill">最終更新: -</span>
             </div>
-            <div id="needs-input-question" class="card-title"></div>
-            <div id="needs-input-summary" class="card-sub"></div>
-            <div id="needs-input-options" class="card-actions"></div>
-            <textarea id="needs-input-answer" rows="2" placeholder="Enter your answer or decision to resume..."></textarea>
-            <div class="form-grid">
-              <input id="needs-input-budget-tokens" type="number" min="1" placeholder="Optional new maxTotalTokens" />
-              <input id="needs-input-budget-uncached" type="number" min="1" placeholder="Optional new maxUncachedPromptTokens" />
+            <div class="sb-toolbar">
+              <div class="subtab-row" role="group" aria-label="View Mode">
+                <button id="btn-sb-mode-edit" type="button" class="small">編集</button>
+                <button id="btn-sb-mode-preview" type="button" class="small">Markdown プレビュー</button>
+                <button id="btn-sb-mode-split" type="button" class="small active">左右分割</button>
+              </div>
+              <div class="spacer"></div>
+              <button id="btn-sb-save" type="button" class="primary small">保存</button>
+              <button id="btn-sb-clear" type="button" class="warn small">本文をクリア</button>
+              <button id="btn-sb-delete" type="button" class="danger small">ボード削除</button>
             </div>
-            <div class="card-actions">
-              <button id="btn-answer-resume" type="button" class="ok small">Answer &amp; Resume</button>
+            <div id="shared-board-external-banner" class="external-update-banner hidden">
+              <span id="shared-board-external-msg">Bot がボードを更新しました。</span>
+              <button id="btn-sb-reload-latest" type="button" class="primary small">最新を読み込む</button>
+            </div>
+            <div id="shared-board-workspace" class="sb-workspace mode-split">
+              <textarea id="shared-board-editor" class="sb-editor" placeholder="# 共有メモ / 仕様ドラフト&#10;人間と Bot が共同編集する Markdown テキスト..."></textarea>
+              <div id="shared-board-preview" class="sb-preview md-body" aria-label="Markdown Preview"></div>
             </div>
           </div>
-
-          <div id="detail-card-actions" class="card-actions"></div>
-
-          <div id="detail-rework-wrap" class="chat-controls" style="display:none;">
-            <input id="rework-comment-input" type="text" placeholder="Rework comment (required)..." style="flex:1;" />
-            <button id="btn-request-rework" type="button" class="warn small">Request Rework</button>
-          </div>
-
-          <pre id="card-diff-viewer" class="code-viewer"></pre>
-        </section>
-      </div>
-    </section>
-
-    <!-- Pane 3: Persona & Growth Timeline -->
-    <section id="pane-persona-growth" class="pane" aria-label="Persona and Growth Timeline">
-      <div class="pane-header">
-        <span class="pane-title">3. Persona &amp; Growth Timeline</span>
-        <button id="btn-persona-reload" type="button" class="subtle small">Reload Context</button>
-      </div>
-      <div class="pane-body">
-        <div id="persona-inspector" class="section-box">
-          <div class="section-title"><span>Personas &amp; Definition Files</span></div>
-          <div id="persona-pills" class="pill-row"></div>
-          <div id="persona-model-meta" class="card-sub">Effective Model: -</div>
-          <div id="persona-manifest-meta" class="card-sub"></div>
-          <div id="persona-file-tabs" class="subtab-row">
-            <button type="button" class="small" data-file="WORKSPACE.md">WORKSPACE.md</button>
-            <button type="button" class="small active" data-file="SOUL.md">SOUL.md</button>
-            <button type="button" class="small" data-file="AGENTS.md">AGENTS.md</button>
-            <button type="button" class="small" data-file="MEMORY.md">MEMORY.md</button>
-          </div>
-          <div id="persona-file-meta" class="card-sub">SOUL.md</div>
-          <pre id="persona-file-content" class="code-viewer"></pre>
         </div>
 
-        <div class="section-box">
-          <div class="section-title"><span>Skills &amp; Shared Promotion</span></div>
-          <div id="persona-skills-list" class="stream-list" style="max-height:220px;"></div>
+        <!-- Tab 3: Profile Settings CRUD UI -->
+        <div id="rtab-panel-profiles" class="rtab-panel hidden" role="tabpanel">
+          <div id="profiles-mode-a-notice" class="mode-a-notice hidden">
+            <span>Bot フォルダ（<code>--bot-home</code>）を接続するとマルチプロファイルの追加・編集機能が有効になります。</span>
+            <button id="btn-pf-connect-bothome" type="button" class="primary small">Bot フォルダを接続</button>
+          </div>
+          <div id="profiles-content-wrap" class="profiles-wrap">
+            <div class="sb-toolbar">
+              <strong id="profile-editor-mode-label">プロファイル編集: default</strong>
+              <div class="spacer"></div>
+              <button id="btn-profile-new-mode" type="button" class="subtle small">+ 新規作成モード</button>
+              <button id="btn-persona-reload" type="button" class="subtle small">Reload Context</button>
+              <button id="btn-profile-delete" type="button" class="danger small hidden">アーカイブ削除</button>
+            </div>
+
+            <form id="profile-editor-form" class="profile-form">
+              <div class="form-grid">
+                <div class="form-row">
+                  <label for="pf-persona-id">Persona ID (<code>[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}</code>)</label>
+                  <input id="pf-persona-id" type="text" required placeholder="e.g. architect" />
+                </div>
+                <div class="form-row">
+                  <label for="pf-display-name">表示名 (displayName)</label>
+                  <input id="pf-display-name" type="text" placeholder="e.g. Architect" />
+                </div>
+
+                <div class="form-row full">
+                  <label>アイコン設定（プリセット または 64 KiB 以下 PNG/JPEG/WEBP/GIF）</label>
+                  <div class="icon-picker-row">
+                    <span id="pf-icon-preview" class="avatar-chip large"></span>
+                    <div id="pf-icon-presets" class="icon-preset-grid"></div>
+                    <label class="file-upload-btn small">
+                      画像選択
+                      <input id="pf-icon-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif" class="hidden" />
+                    </label>
+                    <button id="btn-pf-icon-clear" type="button" class="subtle small">クリア</button>
+                  </div>
+                </div>
+
+                <div class="form-row">
+                  <label for="pf-preferred-model">Preferred Model</label>
+                  <input id="pf-preferred-model" type="text" list="pf-model-datalist" placeholder="(デフォルト)" />
+                  <datalist id="pf-model-datalist"></datalist>
+                </div>
+                <div class="form-row">
+                  <label for="pf-fallback-model">Fallback Model</label>
+                  <input id="pf-fallback-model" type="text" list="pf-model-datalist" placeholder="(なし)" />
+                </div>
+                <div class="form-row">
+                  <label for="pf-reasoning-effort">Preferred Reasoning Effort</label>
+                  <select id="pf-reasoning-effort">
+                    <option value="">(デフォルト)</option>
+                    <option value="default">default</option>
+                    <option value="off">off</option>
+                    <option value="low">low</option>
+                    <option value="medium">medium</option>
+                    <option value="high">high</option>
+                    <option value="max">max</option>
+                  </select>
+                </div>
+                <div class="form-row">
+                  <label for="pf-temperature">Temperature (0.0 〜 2.0)</label>
+                  <input id="pf-temperature" type="number" min="0" max="2" step="0.05" placeholder="e.g. 0.3" />
+                </div>
+                <div class="form-row">
+                  <label for="pf-allowed-tools">Allowed Tools (カンマ/改行区切り、空欄=無制限)</label>
+                  <textarea id="pf-allowed-tools" rows="2" placeholder="空欄は制限なし"></textarea>
+                </div>
+                <div class="form-row">
+                  <label for="pf-writable-subpaths">Writable Subpaths (改行区切り、空欄=無制限)</label>
+                  <textarea id="pf-writable-subpaths" rows="2" placeholder="空欄は制限なし"></textarea>
+                </div>
+              </div>
+
+              <div class="pf-md-section">
+                <div class="sb-toolbar">
+                  <div id="pf-md-tabs" class="subtab-row">
+                    <button type="button" class="small active" data-file="SOUL.md">SOUL.md</button>
+                    <button type="button" class="small" data-file="AGENTS.md">AGENTS.md</button>
+                    <button type="button" class="small" data-file="MEMORY.md">MEMORY.md</button>
+                    <button type="button" class="small" data-file="WORKSPACE.md">共通 WORKSPACE.md</button>
+                  </div>
+                  <div class="spacer"></div>
+                  <div class="subtab-row">
+                    <button id="btn-pf-md-edit" type="button" class="small active">編集</button>
+                    <button id="btn-pf-md-preview" type="button" class="small">Markdown プレビュー</button>
+                  </div>
+                </div>
+                <textarea id="pf-md-editor" rows="8" placeholder="Markdown 定義..."></textarea>
+                <div id="pf-md-preview" class="md-body pf-md-preview hidden"></div>
+              </div>
+
+              <div class="card-actions">
+                <button id="btn-profile-save" type="submit" class="primary">保存して即時反映</button>
+              </div>
+            </form>
+          </div>
         </div>
 
-        <div class="section-box">
-          <div class="section-title"><span>Growth Timeline &amp; Safe Revert</span></div>
-          <div id="growth-timeline-list" class="stream-list" style="max-height:240px;"></div>
+        <!-- Tab 4: Self-Improvement & Skills (Real-time Reflection Monitor + Skills + Timeline) -->
+        <div id="rtab-panel-growth" class="rtab-panel hidden" role="tabpanel">
+          <div id="growth-mode-a-notice" class="mode-a-notice hidden">
+            <span>Bot フォルダ（<code>--bot-home</code>）を接続すると自己改善・スキル進行モニターが有効になります。</span>
+            <button id="btn-growth-connect-bothome" type="button" class="primary small">Bot フォルダを接続</button>
+          </div>
+          <div id="growth-content-wrap" class="growth-wrap">
+            <div class="section-box">
+              <div class="section-title">
+                <span>A. 内省パイプライン進行モニター (デバッグ)</span>
+                <div class="chat-controls">
+                  <select id="growth-reflect-persona"></select>
+                  <button id="btn-reflect-now" type="button" class="primary small">今すぐ内省を実行 (Reflect Now)</button>
+                  <button id="btn-growth-refresh" type="button" class="subtle small">状態更新</button>
+                </div>
+              </div>
+              <div id="growth-buffers-table" class="growth-table-wrap"></div>
+              <div class="section-subtitle">内省ジョブキュー＆結果履歴 (noopReason / エラー / 競合)</div>
+              <div id="growth-jobs-list" class="stream-list compact-list"></div>
+            </div>
+
+            <div class="section-box">
+              <div class="section-title"><span>B. スキル成熟度・統計・共有昇格</span></div>
+              <div id="persona-skills-list" class="stream-list compact-list"></div>
+            </div>
+
+            <div class="section-box">
+              <div class="section-title"><span>C. 成長タイムライン＆ 2 段階安全 Revert</span></div>
+              <div id="growth-timeline-list" class="stream-list compact-list"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 5: Logs & Processes (Isolated Monitoring Tab) -->
+        <div id="rtab-panel-logs" class="rtab-panel hidden" role="tabpanel">
+          <div class="section-box">
+            <div class="section-title"><span>稼働プロセス監視＆シグナル制御</span></div>
+            <div id="processes-list" class="stream-list compact-list"></div>
+          </div>
+          <div class="section-box flex-grow-box">
+            <div class="section-title">
+              <span>統合イベントログ</span>
+              <div class="chat-controls">
+                <select id="log-type-filter">
+                  <option value="all">すべて</option>
+                  <option value="tool">ツール・Syscall</option>
+                  <option value="team">チーム連携</option>
+                  <option value="board">カンバン</option>
+                  <option value="growth">自己改善</option>
+                  <option value="shared_board">共有テキスト</option>
+                  <option value="workspace">ワークスペース</option>
+                </select>
+                <button id="btn-log-clear" type="button" class="subtle small">クリア</button>
+              </div>
+            </div>
+            <div id="event-log-list" class="stream-list"></div>
+          </div>
         </div>
       </div>
     </section>
   </main>
 
-  <dialog id="new-card-dialog">
-    <h3>Create Workbench Card</h3>
-    <form id="board-create-form">
+  <!-- Dialog 1: Workspace & Bot Home Switcher -->
+  <dialog id="workspace-switch-dialog" class="wb-dialog wide-dialog">
+    <h3>プロジェクト切替 / Bot フォルダ接続</h3>
+    <div class="form-grid">
+      <div class="form-row full">
+        <label for="ws-cwd-input">作業対象プロジェクト (cwd)</label>
+        <div class="input-with-btn">
+          <input id="ws-cwd-input" type="text" placeholder="プロジェクトの絶対パス..." />
+          <button id="btn-ws-browse-cwd" type="button" class="subtle small">参照先にする</button>
+        </div>
+      </div>
+      <div class="form-row full">
+        <label for="ws-bothome-input">Bot ホームフォルダ (botHome、空欄は変更なし)</label>
+        <div class="input-with-btn">
+          <input id="ws-bothome-input" type="text" placeholder="Bot ホームの絶対パス (任意)" />
+          <button id="btn-ws-browse-bothome" type="button" class="subtle small">参照先にする</button>
+        </div>
+      </div>
+      <div class="form-row full">
+        <label>最近使ったプロジェクト</label>
+        <div id="ws-recent-list" class="pill-row"></div>
+      </div>
+      <div class="form-row full">
+        <div class="sb-toolbar">
+          <strong id="ws-browser-target-label">フォルダブラウザ (cwd 選択中)</strong>
+          <span id="ws-browser-path" class="meta-pill">-</span>
+          <div class="spacer"></div>
+          <button id="btn-ws-browse-up" type="button" class="subtle small">親フォルダへ</button>
+          <button id="btn-ws-browse-roots" type="button" class="subtle small">ドライブ一覧</button>
+        </div>
+        <div id="ws-dir-browser" class="dir-browser"></div>
+      </div>
+      <div class="form-row full">
+        <label class="checkbox-label">
+          <input id="ws-init-jj" type="checkbox" />
+          .jj が未作成のフォルダを <code>jj git init --colocate</code> で初期化して接続する
+        </label>
+      </div>
+    </div>
+    <div id="ws-dialog-error" class="dialog-error hidden"></div>
+    <div class="card-actions">
+      <button id="btn-ws-switch-submit" type="button" class="primary">切り替えて接続</button>
+      <button id="btn-ws-switch-cancel" type="button">キャンセル</button>
+    </div>
+  </dialog>
+
+  <!-- Dialog 2: Card Create / Edit / Detail Integrated Dialog -->
+  <dialog id="card-editor-dialog" class="wb-dialog wide-dialog">
+    <h3 id="card-editor-heading">新規タスク作成</h3>
+    <form id="card-editor-form">
       <div class="form-grid">
         <div class="form-row full">
-          <label for="nc-title">Title</label>
-          <input id="nc-title" type="text" required placeholder="Card title" />
+          <label for="ce-title">タイトル</label>
+          <input id="ce-title" type="text" required placeholder="タスクタイトル" />
         </div>
         <div class="form-row full">
-          <label for="nc-description">Description / Instruction</label>
-          <textarea id="nc-description" rows="2" placeholder="Task details and background"></textarea>
+          <label for="ce-description">説明 / 指示</label>
+          <textarea id="ce-description" rows="3" placeholder="詳細なタスク背景・実装指示"></textarea>
         </div>
         <div class="form-row full">
-          <label for="nc-acceptance">Acceptance Criteria</label>
-          <textarea id="nc-acceptance" rows="2" placeholder="Verifiable acceptance criteria"></textarea>
+          <label for="ce-acceptance">受入条件 (Acceptance Criteria)</label>
+          <textarea id="ce-acceptance" rows="2" placeholder="検証可能な完了条件"></textarea>
         </div>
         <div class="form-row">
-          <label for="nc-assignee">Assignee Persona</label>
-          <select id="nc-assignee"></select>
+          <label for="ce-assignee">担当プロファイル (Assignee)</label>
+          <select id="ce-assignee"></select>
         </div>
         <div class="form-row">
-          <label for="nc-reviewer">Independent Reviewer Persona</label>
-          <select id="nc-reviewer"></select>
+          <label for="ce-reviewer">独立レビュアー (Reviewer)</label>
+          <select id="ce-reviewer"></select>
         </div>
         <div class="form-row">
-          <label for="nc-target-workspace">Target Workspace Dir (optional)</label>
-          <input id="nc-target-workspace" type="text" placeholder="Defaults to bot-home or cwd" />
+          <label for="ce-target-workspace">対象リポジトリ (targetWorkspaceDir)</label>
+          <input id="ce-target-workspace" type="text" placeholder="省略時はアクティブ cwd" />
         </div>
         <div class="form-row">
-          <label for="nc-parent">Stacked Parent Card (optional)</label>
-          <select id="nc-parent"><option value="">(None — Root Card)</option></select>
+          <label for="ce-parent">親カード (Stacked Parent)</label>
+          <select id="ce-parent"><option value="">(なし — ルートカード)</option></select>
         </div>
         <div class="form-row">
-          <label for="nc-model">Assigned Model (optional)</label>
-          <select id="nc-model"><option value="">(Persona / Session Default)</option></select>
+          <label for="ce-model">Assigned Model</label>
+          <select id="ce-model"><option value="">(プロファイル / セッション既定)</option></select>
         </div>
         <div class="form-row">
-          <label for="nc-reasoning-effort">Reasoning Effort (optional)</label>
-          <select id="nc-reasoning-effort"><option value="">(Persona / Session Default)</option></select>
+          <label for="ce-reasoning-effort">Reasoning Effort</label>
+          <select id="ce-reasoning-effort"><option value="">(プロファイル / セッション既定)</option></select>
         </div>
         <div class="form-row">
-          <label for="nc-mode">Mode A Execution Mode</label>
-          <select id="nc-mode">
+          <label for="ce-max-reworks">maxReworks</label>
+          <input id="ce-max-reworks" type="number" min="0" max="20" placeholder="3" />
+        </div>
+        <div class="form-row">
+          <label for="ce-max-replans">maxReplans</label>
+          <input id="ce-max-replans" type="number" min="0" max="20" placeholder="2" />
+        </div>
+        <div class="form-row">
+          <label for="ce-budget-total">CardBudget maxTotalTokens</label>
+          <input id="ce-budget-total" type="number" min="1" placeholder="e.g. 64000" />
+        </div>
+        <div class="form-row">
+          <label for="ce-budget-uncached">CardBudget maxUncachedPromptTokens</label>
+          <input id="ce-budget-uncached" type="number" min="1" placeholder="e.g. 16000" />
+        </div>
+        <div class="form-row">
+          <label for="ce-budget-cost">CardBudget maxCostMicroUsd</label>
+          <input id="ce-budget-cost" type="number" min="1" placeholder="e.g. 500000" />
+        </div>
+        <div class="form-row" id="ce-mode-wrap">
+          <label for="ce-mode">Mode A 実行モード</label>
+          <select id="ce-mode">
             <option value="single">Single Agent</option>
             <option value="parallel_team">Parallel WorkspaceWorker Team</option>
           </select>
         </div>
-        <div class="form-row">
-          <label for="nc-budget-total">CardBudget maxTotalTokens</label>
-          <input id="nc-budget-total" type="number" min="1" placeholder="e.g. 64000" />
-        </div>
-        <div class="form-row">
-          <label for="nc-budget-uncached">CardBudget maxUncachedPromptTokens</label>
-          <input id="nc-budget-uncached" type="number" min="1" placeholder="e.g. 16000" />
-        </div>
-        <div class="form-row">
-          <label for="nc-budget-cost">CardBudget maxCostMicroUsd</label>
-          <input id="nc-budget-cost" type="number" min="1" placeholder="e.g. 500000" />
-        </div>
-        <div class="form-row">
-          <label><input id="nc-autostart" type="checkbox" checked /> Auto-start on creation</label>
+        <div class="form-row" id="ce-autostart-wrap">
+          <label class="checkbox-label"><input id="ce-autostart" type="checkbox" checked /> 作成と同時に実行開始 (autoStart)</label>
         </div>
       </div>
-      <div class="card-actions">
-        <button id="nc-submit" type="submit" class="primary">Create Card</button>
-        <button id="nc-cancel" type="button">Cancel</button>
+
+      <div id="ce-validation-warn" class="dialog-error hidden"></div>
+
+      <!-- Read-Only Governance & Actions (Edit Mode Only) -->
+      <div id="ce-governance-section" class="governance-section hidden">
+        <div class="section-subtitle">ガバナンス記録 (Read-Only)</div>
+        <div id="ce-governance-meta" class="detail-grid"></div>
+        <div id="ce-budget-meters" class="budget-meter"></div>
+
+        <div id="ce-needs-input-box" class="needs-input-box hidden">
+          <div class="badge-row">
+            <strong>人間の回答待ち (needs_input)</strong>
+            <span id="ce-needs-input-reason" class="badge needs-input">NEEDS INPUT</span>
+          </div>
+          <div id="ce-needs-input-question" class="card-title"></div>
+          <div id="ce-needs-input-summary" class="muted-text"></div>
+          <div id="ce-needs-input-options" class="card-actions"></div>
+          <textarea id="ce-needs-input-answer" rows="2" placeholder="回答または再開指示を入力..."></textarea>
+          <div class="form-grid">
+            <input id="ce-needs-input-budget-tokens" type="number" min="1" placeholder="任意: 新 maxTotalTokens" />
+            <input id="ce-needs-input-budget-uncached" type="number" min="1" placeholder="任意: 新 maxUncachedPromptTokens" />
+          </div>
+          <div class="card-actions">
+            <button id="btn-ce-answer-resume" type="button" class="ok small">回答して再開 (Answer &amp; Resume)</button>
+          </div>
+        </div>
+
+        <div id="ce-rework-wrap" class="chat-controls hidden">
+          <input id="ce-rework-comment" type="text" placeholder="差し戻し理由 (必須)..." class="flex-1" />
+          <button id="btn-ce-request-rework" type="button" class="warn small">差し戻し (Rework)</button>
+        </div>
+
+        <div id="ce-action-bar" class="card-actions"></div>
+      </div>
+
+      <div class="card-actions dialog-footer">
+        <button id="btn-ce-submit" type="submit" class="primary">作成</button>
+        <button id="btn-ce-decompose" type="button" class="subtle hidden">要件分析＆タスク分解</button>
+        <div class="spacer"></div>
+        <button id="btn-ce-cancel" type="button">閉じる</button>
       </div>
     </form>
   </dialog>
 
-  <dialog id="edit-dialog">
-    <h3>Edit File &amp; Auto-Rebase Stack (<span id="edit-task-id"></span>)</h3>
+  <!-- Dialog 3: Task Decomposition Preview Dialog (U-02) -->
+  <dialog id="decompose-preview-dialog" class="wb-dialog wide-dialog">
+    <h3>要件分析＆タスク分解プレビュー</h3>
+    <div id="dec-summary" class="dec-summary"></div>
+    <div id="dec-items-list" class="dec-items-list"></div>
+    <div class="chat-controls">
+      <label class="checkbox-label"><input id="dec-link-parent" type="checkbox" /> 元カードを親カードとして関連付ける</label>
+      <label class="checkbox-label"><input id="dec-auto-start" type="checkbox" /> 最初の採用カードを自動開始する</label>
+    </div>
+    <div id="dec-error" class="dialog-error hidden"></div>
+    <div class="card-actions dialog-footer">
+      <button id="btn-dec-commit" type="button" class="primary">カンバンへ一括反映</button>
+      <div class="spacer"></div>
+      <button id="btn-dec-cancel" type="button">キャンセル (作成せず閉じる)</button>
+    </div>
+  </dialog>
+
+  <!-- Dialog 4: Diff Viewer Dialog -->
+  <dialog id="diff-viewer-dialog" class="wb-dialog wide-dialog">
+    <h3 id="diff-viewer-title">jj diff</h3>
+    <div id="diff-viewer-conflicts" class="dialog-error hidden"></div>
+    <pre id="diff-viewer-content" class="code-viewer diff-viewer-pre"></pre>
+    <div class="card-actions dialog-footer">
+      <button id="btn-diff-close" type="button" class="primary">閉じる</button>
+    </div>
+  </dialog>
+
+  <!-- Dialog 5: Workspace File Edit & Cascade Rebase Dialog -->
+  <dialog id="edit-dialog" class="wb-dialog">
+    <h3>ワークスペースファイル編集 (<span id="edit-task-id"></span>)</h3>
     <div class="form-row">
-      <label for="edit-path">Relative Path</label>
+      <label for="edit-path">相対パス (Relative Path)</label>
       <input id="edit-path" type="text" placeholder="lib/foo.dart" />
     </div>
     <div class="form-row">
-      <label for="edit-content">New Content</label>
+      <label for="edit-content">ファイル内容</label>
       <textarea id="edit-content" rows="8"></textarea>
     </div>
-    <div class="card-actions">
-      <button id="edit-save" class="primary">Save &amp; Cascade Rebase</button>
-      <button id="edit-cancel">Cancel</button>
+    <div class="card-actions dialog-footer">
+      <button id="edit-save" type="button" class="primary">保存＆自動リベース</button>
+      <button id="edit-cancel" type="button">キャンセル</button>
     </div>
   </dialog>
 
@@ -2765,28 +6906,77 @@ let state = {
   botHome: null,
   needsBootstrap: false,
   personas: [],
-  growthSummary: null
+  growthSummary: null,
+  recentWorkspaces: [],
+  activeGroupChat: false
 };
 
-let selectedCardId = '';
 let selectedPersonaId = 'default';
-let selectedPersonaFile = 'SOUL.md';
+let activeChatMode = 'single'; // 'single' | 'group'
+let activeRightTab = 'kanban'; // 'kanban' | 'shared-board' | 'profiles' | 'growth' | 'logs'
+let activePaneMode = 'all'; // 'all' | 'left' | 'center' | 'right'
+let activeWorkspaceFilter = 'all'; // 'current' | 'all'
+let activeExceptionFilter = 'all';
+
 let inspectedPersona = null;
 let loadedPersonaInspectorId = null;
 let personaInspectorStale = true;
 let growthTimelineStale = true;
+let growthStatusStale = true;
+let sharedBoardsStale = true;
+
 let growthData = { commits: [], conflictPendingJobs: [], sharedSkillProposals: [] };
-let activeChatSubtab = 'chat';
-let activeExceptionFilter = 'all';
-let activePaneMode = 'all';
+let growthStatusData = { personas: [], recentJobs: [] };
+
+let sharedBoardsList = [];
+let activeSharedBoardId = null;
+let activeSharedBoard = null;
+let sharedBoardViewMode = 'split'; // 'edit' | 'preview' | 'split'
+let sharedBoardDirty = false;
+let pendingExternalBoardUpdate = null;
+
+let profileEditorIsNew = false;
+let profileEditorIcon = '';
+let profileEditorActiveFile = 'SOUL.md';
+let profileEditorMdPreview = false;
+let profileFileDrafts = {
+  'SOUL.md': '',
+  'AGENTS.md': '',
+  'MEMORY.md': '',
+  'WORKSPACE.md': ''
+};
+
+let editingCardId = '';
+let cardEditorMode = 'create'; // 'create' | 'edit'
 let editingTaskId = '';
+let currentDecomposePreview = null;
+let wsBrowserTarget = 'cwd'; // 'cwd' | 'botHome'
+let wsBrowserCurrentPath = '';
+let wsBrowserParentPath = null;
+
+let groupTurnCurrent = 0;
+let groupTurnMax = 6;
+let groupChatRunning = false;
 
 let stateOnlyRefreshTimer = null;
 let stateOnlyRefreshPromise = null;
 
-const chatMessages = [];
-const activeStreamByKey = new Map();
-const teamRoomEvents = [];
+const timelinesByStreamKey = new Map();
+const streamingBubbleByKey = new Map();
+const activityByPersona = new Map();
+const unifiedEventLogs = [];
+const unreadRightTabs = new Set();
+
+const ICON_PRESETS = [
+  { value: 'preset:lead', label: 'Lead', glyph: 'LD' },
+  { value: 'preset:architect', label: 'Architect', glyph: 'AR' },
+  { value: 'preset:coder', label: 'Coder', glyph: 'CD' },
+  { value: 'preset:reviewer', label: 'Reviewer', glyph: 'RV' },
+  { value: 'preset:tester', label: 'Tester', glyph: 'TS' },
+  { value: 'preset:security', label: 'Security', glyph: 'SC' },
+  { value: 'preset:docs', label: 'Docs', glyph: 'DC' },
+  { value: 'preset:spark', label: 'Spark', glyph: 'SP' }
+];
 
 function escapeHtml(raw) {
   return String(raw == null ? '' : raw)
@@ -2826,7 +7016,9 @@ async function api(path, method = 'GET', body = null) {
     parsed = { error: text };
   }
   if (!res.ok) {
-    const msg = (parsed && (parsed.reason ? (parsed.reason + ': ' + (parsed.error || '')) : parsed.error)) || ('Status ' + res.status);
+    const msg =
+      (parsed && (parsed.reason ? (parsed.reason + ': ' + (parsed.error || '')) : parsed.error)) ||
+      ('Status ' + res.status);
     throw new Error(msg);
   }
   return parsed;
@@ -2837,47 +7029,278 @@ function cardIdOf(card) {
 }
 
 function canonicalLaneForCard(card, pendingPerms) {
-  const cid = cardIdOf(card);
   const rawState = String((card && card.state) || 'backlog').toLowerCase();
-  if (rawState === 'needs_input') return 'needs_input';
   if (rawState === 'done') return 'done';
-  if (rawState === 'review' || rawState === 'conflict' || (card && card.hasConflicts)) {
-    return 'review';
+  if (
+    rawState === 'needs_input' ||
+    rawState === 'blocked' ||
+    rawState === 'conflict' ||
+    rawState === 'failed' ||
+    Boolean(card && card.hasConflicts)
+  ) {
+    return 'blocked';
   }
-  const hasPerm = (pendingPerms || []).some(p => p.taskId === cid);
-  if (hasPerm) return 'review';
-  if (rawState === 'in_progress' || rawState === 'running' || (card && card.queued)) {
+  if (rawState === 'review') return 'review';
+  if (rawState === 'in_progress' || rawState === 'running' || Boolean(card && card.queued)) {
     return 'in_progress';
   }
-  if (rawState === 'ready') return 'ready';
-  if (rawState === 'paused' || rawState === 'stopped' || rawState === 'blocked' || rawState === 'failed') {
+  if (rawState === 'ready' || rawState === 'todo') return 'ready';
+  if (rawState === 'backlog' || rawState === 'paused' || rawState === 'stopped') {
     return 'backlog';
   }
-  if (rawState === 'todo') return 'ready';
+  const cid = cardIdOf(card);
+  if (cid && (pendingPerms || []).some(p => p.taskId === cid)) {
+    return 'review';
+  }
   return 'backlog';
+}
+
+function compareCardsByPriority(a, b) {
+  const sa = typeof a.sortOrder === 'number' ? a.sortOrder : Number.MAX_SAFE_INTEGER;
+  const sb = typeof b.sortOrder === 'number' ? b.sortOrder : Number.MAX_SAFE_INTEGER;
+  if (sa !== sb) return sa - sb;
+  const ca = String(a.createdAtUtc || '');
+  const cb = String(b.createdAtUtc || '');
+  if (ca !== cb) return ca < cb ? -1 : 1;
+  const ia = cardIdOf(a);
+  const ib = cardIdOf(b);
+  return ia < ib ? -1 : (ia > ib ? 1 : 0);
+}
+
+function normalizePathForCompare(p) {
+  return String(p || '').trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+}
+
+function matchesWorkspaceFilter(card) {
+  if (activeWorkspaceFilter !== 'current') return true;
+  const activeCwd = normalizePathForCompare(state && state.session && state.session.cwd);
+  if (!activeCwd) return true;
+  const cardDir = normalizePathForCompare(card && card.targetWorkspaceDir);
+  if (!cardDir) return true;
+  return cardDir === activeCwd;
 }
 
 function matchesExceptionFilter(card) {
   if (activeExceptionFilter === 'all') return true;
-  const st = String(card.state || '').toLowerCase();
+  const st = String((card && card.state) || '').toLowerCase();
+  if (activeExceptionFilter === 'blocked_group') {
+    return canonicalLaneForCard(card, state.pendingPermissions) === 'blocked';
+  }
   if (activeExceptionFilter === 'conflict') {
-    return st === 'conflict' || Boolean(card.hasConflicts);
+    return st === 'conflict' || Boolean(card && card.hasConflicts);
   }
   return st === activeExceptionFilter;
 }
 
+function isCompleteCardPayload(card) {
+  if (!card || typeof card !== 'object') return false;
+  const id = cardIdOf(card);
+  return Boolean(id) && typeof card.title === 'string' && typeof card.state === 'string';
+}
+
+function upsertCardInState(card) {
+  const id = cardIdOf(card);
+  if (!id) return;
+  if (!Array.isArray(state.cards)) state.cards = [];
+  const idx = state.cards.findIndex(c => cardIdOf(c) === id);
+  if (idx >= 0) {
+    state.cards[idx] = Object.assign({}, state.cards[idx], card);
+  } else {
+    state.cards.push(card);
+  }
+}
+
+function getPersonaActivity(personaId) {
+  const key = String(personaId || 'default');
+  let entry = activityByPersona.get(key);
+  if (!entry) {
+    entry = { speaking: false, checkingIntent: false, reflecting: false };
+    activityByPersona.set(key, entry);
+  }
+  return entry;
+}
+
+function countWorkingCardsForPersona(personaId) {
+  const pid = String(personaId || '');
+  if (!pid || !Array.isArray(state.cards)) return 0;
+  let count = 0;
+  for (const c of state.cards) {
+    const st = String(c.state || '').toLowerCase();
+    if (st === 'in_progress' || st === 'running' || c.queued) {
+      if (c.assigneePersonaId === pid || c.reviewerPersonaId === pid) {
+        count += 1;
+      }
+    }
+  }
+  return count;
+}
+
+function currentChatStreamKey() {
+  if (activeChatMode === 'group') return 'chat:group';
+  if (!state.botMode) return 'chat:direct:mode_a';
+  return 'chat:direct:' + (selectedPersonaId || 'default');
+}
+
+function renderAvatarInto(containerEl, persona) {
+  if (!containerEl) return;
+  containerEl.replaceChildren();
+  const icon = persona && typeof persona.icon === 'string' ? persona.icon.trim() : '';
+  if (icon && /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(icon)) {
+    const img = document.createElement('img');
+    img.src = icon;
+    img.alt = (persona && (persona.displayName || persona.personaId)) || 'icon';
+    containerEl.appendChild(img);
+    return;
+  }
+  const preset = ICON_PRESETS.find(p => p.value === icon);
+  if (preset) {
+    containerEl.textContent = preset.glyph;
+    return;
+  }
+  if (icon && icon.length <= 4 && !icon.includes(':')) {
+    containerEl.textContent = icon;
+    return;
+  }
+  const label = (persona && (persona.displayName || persona.personaId)) || 'A';
+  containerEl.textContent = label.slice(0, 2).toUpperCase();
+}
+
+function markTabUnread(tabKey) {
+  if (activeRightTab === tabKey) return;
+  unreadRightTabs.add(tabKey);
+  const dot = document.querySelector('.tab-unread-dot[data-dot="' + tabKey + '"]');
+  if (dot) dot.classList.add('visible');
+}
+
+function clearTabUnread(tabKey) {
+  unreadRightTabs.delete(tabKey);
+  const dot = document.querySelector('.tab-unread-dot[data-dot="' + tabKey + '"]');
+  if (dot) dot.classList.remove('visible');
+}
+
+function selectRightTab(tabKey) {
+  activeRightTab = tabKey;
+  clearTabUnread(tabKey);
+  document.querySelectorAll('.rtab').forEach(btn => {
+    const isAct = btn.getAttribute('data-rtab') === tabKey;
+    btn.classList.toggle('active', isAct);
+    btn.setAttribute('aria-selected', isAct ? 'true' : 'false');
+  });
+  document.querySelectorAll('.rtab-panel').forEach(panel => {
+    const isAct = panel.id === 'rtab-panel-' + tabKey;
+    panel.classList.toggle('hidden', !isAct);
+    panel.classList.toggle('active', isAct);
+  });
+
+  if (tabKey === 'shared-board' && state.botMode && sharedBoardsStale) {
+    refreshSharedBoards({ force: false });
+  } else if (tabKey === 'profiles' && state.botMode && personaInspectorStale) {
+    inspectSelectedPersona({ force: false });
+  } else if (tabKey === 'growth' && state.botMode) {
+    if (growthStatusStale) refreshGrowthStatus({ force: false });
+    if (growthTimelineStale) refreshGrowthTimeline({ force: false });
+    if (personaInspectorStale) inspectSelectedPersona({ force: false });
+  }
+}
+
+function applyPaneVisibility() {
+  const layout = document.getElementById('workbench-layout');
+  const pLeft = document.getElementById('pane-left-bots');
+  const pCenter = document.getElementById('pane-center-chat');
+  const pRight = document.getElementById('pane-right-workspace');
+  if (!layout || !pLeft || !pCenter || !pRight) return;
+
+  const isAll = activePaneMode === 'all';
+  layout.classList.toggle('single-pane', !isAll);
+  pLeft.classList.toggle('hidden', !isAll && activePaneMode !== 'left');
+  pCenter.classList.toggle('hidden', !isAll && activePaneMode !== 'center');
+  pRight.classList.toggle('hidden', !isAll && activePaneMode !== 'right');
+
+  document.querySelectorAll('#pane-tabs button').forEach(btn => {
+    btn.classList.toggle('active', btn.getAttribute('data-pane') === activePaneMode);
+  });
+}
+
+function getCacheState() {
+  return {
+    selectedPersonaId,
+    loadedPersonaInspectorId,
+    personaInspectorStale,
+    growthTimelineStale,
+    growthStatusStale,
+    sharedBoardsStale,
+    activeChatMode,
+    activeRightTab
+  };
+}
+
+function pushUnifiedLog(category, title, detail) {
+  unifiedEventLogs.push({
+    category,
+    title: String(title || ''),
+    detail: String(detail || ''),
+    timestamp: new Date().toLocaleTimeString()
+  });
+  if (unifiedEventLogs.length > 400) {
+    unifiedEventLogs.shift();
+  }
+  if (typeof renderLogsTab === 'function') {
+    renderLogsTab();
+  }
+}
+
+async function openDiffViewerDialog(cardId, title) {
+  const dlg = document.getElementById('diff-viewer-dialog');
+  const titleEl = document.getElementById('diff-viewer-title');
+  const conflictsEl = document.getElementById('diff-viewer-conflicts');
+  const contentEl = document.getElementById('diff-viewer-content');
+  if (!dlg || !contentEl) return;
+  if (titleEl) titleEl.textContent = 'jj diff — ' + (title || cardId || 'workspace');
+  if (conflictsEl) {
+    conflictsEl.textContent = '';
+    conflictsEl.classList.add('hidden');
+  }
+  contentEl.textContent = 'Loading diff...';
+  if (typeof dlg.showModal === 'function' && !dlg.open) {
+    dlg.showModal();
+  }
+  try {
+    const res = await api('/api/diff', 'POST', cardId ? { taskId: cardId } : {});
+    contentEl.textContent = (res && res.diff) ? res.diff : '(No diff changes)';
+    if (conflictsEl && res && Array.isArray(res.conflictedFiles) && res.conflictedFiles.length > 0) {
+      conflictsEl.textContent = 'Conflicted files: ' + res.conflictedFiles.join(', ');
+      conflictsEl.classList.remove('hidden');
+    }
+  } catch (err) {
+    contentEl.textContent = 'Error loading diff: ' + err.message;
+  }
+}
+
 function renderAll() {
-  renderHeader();
-  renderPermissions();
-  renderPane1Chat();
-  renderPane2Board();
-  renderPane3PersonaAndGrowth();
+  if (typeof renderHeader === 'function') renderHeader();
+  if (typeof renderPermissions === 'function') renderPermissions();
+  if (typeof renderLeftBotList === 'function') renderLeftBotList();
+  if (typeof renderCenterChat === 'function') renderCenterChat();
+  if (typeof renderKanbanBoard === 'function') renderKanbanBoard();
+  if (typeof renderSharedBoardTab === 'function') renderSharedBoardTab();
+  if (typeof renderProfilesTab === 'function') renderProfilesTab();
+  if (typeof renderGrowthTab === 'function') renderGrowthTab();
+  if (typeof renderLogsTab === 'function') renderLogsTab();
   applyPaneVisibility();
 }
 
 async function refreshStateOnly() {
   try {
     state = await api('/api/state', 'GET');
+    if (state.botMode && Array.isArray(state.personas) && state.personas.length > 0) {
+      const exists = state.personas.some(p => p.personaId === selectedPersonaId);
+      if (!exists) {
+        selectedPersonaId = state.personas[0].personaId || 'default';
+      }
+    } else if (!state.botMode) {
+      selectedPersonaId = 'mode_a';
+    }
+    groupChatRunning = Boolean(state.activeGroupChat);
     renderAll();
   } catch (err) {
     console.error(err);
@@ -2903,1434 +7326,3721 @@ function scheduleStateOnlyRefresh() {
 
 async function refresh() {
   await refreshStateOnly();
+  if (typeof refreshActiveChatHistory === 'function') {
+    await refreshActiveChatHistory();
+  }
   if (state.botMode) {
     personaInspectorStale = true;
     growthTimelineStale = true;
-    await Promise.all([
-      inspectSelectedPersona({ force: true }),
-      refreshGrowthTimeline({ force: true })
-    ]);
+    growthStatusStale = true;
+    sharedBoardsStale = true;
+    const tasks = [];
+    if (typeof inspectSelectedPersona === 'function') {
+      tasks.push(inspectSelectedPersona({ force: true }));
+    }
+    if (typeof refreshGrowthTimeline === 'function') {
+      tasks.push(refreshGrowthTimeline({ force: true }));
+    }
+    if (typeof refreshGrowthStatus === 'function') {
+      tasks.push(refreshGrowthStatus({ force: true }));
+    }
+    if (typeof refreshSharedBoards === 'function') {
+      tasks.push(refreshSharedBoards({ force: true }));
+    }
+    await Promise.all(tasks);
   }
+}
+
+// Safe built-in Markdown DOM renderer ([D-1421], A-01).
+// Uses exclusively document.createElement + textContent (zero HTML string parsing, zero URL scheme literals).
+
+function sanitizeLinkHref(rawHref) {
+  const trimmed = String(rawHref || '').trim();
+  if (!trimmed) return null;
+  if (
+    trimmed.startsWith('#') ||
+    trimmed.startsWith('/') ||
+    trimmed.startsWith('./') ||
+    trimmed.startsWith('../')
+  ) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    const proto = parsed.protocol.toLowerCase();
+    if (proto === 'http:' || proto === 'https:' || proto === 'mailto:') {
+      return parsed.href;
+    }
+  } catch (_) {
+    return null;
+  }
+  return null;
+}
+
+function appendInlineMarkdownNodes(parentEl, rawText) {
+  const text = String(rawText || '');
+  const tokenRe = /`([^`]+)`|\[([^\]]+)\]\(([^)]+)\)|\*\*([^*]+)\*\*|~~([^~]+)~~|\*([^*]+)\*/g;
+  let lastIndex = 0;
+  let match;
+  while ((match = tokenRe.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      parentEl.appendChild(document.createTextNode(text.slice(lastIndex, match.index)));
+    }
+    if (match[1] !== undefined) {
+      const codeEl = document.createElement('code');
+      codeEl.textContent = match[1];
+      parentEl.appendChild(codeEl);
+    } else if (match[2] !== undefined && match[3] !== undefined) {
+      const safeHref = sanitizeLinkHref(match[3]);
+      if (safeHref) {
+        const aEl = document.createElement('a');
+        aEl.setAttribute('href', safeHref);
+        aEl.setAttribute('rel', 'noopener noreferrer');
+        aEl.setAttribute('target', '_blank');
+        aEl.textContent = match[2];
+        parentEl.appendChild(aEl);
+      } else {
+        const spanEl = document.createElement('span');
+        spanEl.textContent = match[2];
+        parentEl.appendChild(spanEl);
+      }
+    } else if (match[4] !== undefined) {
+      const strongEl = document.createElement('strong');
+      appendInlineMarkdownNodes(strongEl, match[4]);
+      parentEl.appendChild(strongEl);
+    } else if (match[5] !== undefined) {
+      const delEl = document.createElement('del');
+      appendInlineMarkdownNodes(delEl, match[5]);
+      parentEl.appendChild(delEl);
+    } else if (match[6] !== undefined) {
+      const emEl = document.createElement('em');
+      appendInlineMarkdownNodes(emEl, match[6]);
+      parentEl.appendChild(emEl);
+    }
+    lastIndex = tokenRe.lastIndex;
+  }
+  if (lastIndex < text.length) {
+    parentEl.appendChild(document.createTextNode(text.slice(lastIndex)));
+  }
+}
+
+function parseTableRowCells(line) {
+  let trimmed = line.trim();
+  if (trimmed.startsWith('|')) trimmed = trimmed.slice(1);
+  if (trimmed.endsWith('|')) trimmed = trimmed.slice(0, -1);
+  return trimmed.split('|').map(c => c.trim());
+}
+
+function isTableSeparatorLine(line) {
+  const trimmed = String(line || '').trim();
+  if (!trimmed.includes('|') || !trimmed.includes('-')) return false;
+  const cells = parseTableRowCells(trimmed);
+  if (cells.length === 0) return false;
+  return cells.every(c => /^:?-{3,}:?$/.test(c));
+}
+
+function renderSafeMarkdown(containerEl, markdownSource) {
+  if (!containerEl) return;
+  containerEl.replaceChildren();
+  const normalized = String(markdownSource == null ? '' : markdownSource)
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n');
+  if (!normalized.trim()) {
+    const emptyEl = document.createElement('p');
+    emptyEl.className = 'muted-text';
+    emptyEl.textContent = '(空のドキュメント)';
+    containerEl.appendChild(emptyEl);
+    return;
+  }
+
+  const lines = normalized.split('\n');
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    if (!trimmed) {
+      i += 1;
+      continue;
+    }
+
+    // Fenced code block
+    const fenceMatch = /^```([a-zA-Z0-9_+-]*)\s*$/.exec(trimmed);
+    if (fenceMatch) {
+      const lang = fenceMatch[1] || '';
+      const codeLines = [];
+      i += 1;
+      while (i < lines.length && !/^```\s*$/.test(lines[i].trim())) {
+        codeLines.push(lines[i]);
+        i += 1;
+      }
+      if (i < lines.length) i += 1;
+      const preEl = document.createElement('pre');
+      preEl.className = 'md-code';
+      if (lang) {
+        const langBadge = document.createElement('div');
+        langBadge.className = 'md-code-lang';
+        langBadge.textContent = lang;
+        preEl.appendChild(langBadge);
+      }
+      const codeEl = document.createElement('code');
+      codeEl.textContent = codeLines.join('\n');
+      preEl.appendChild(codeEl);
+      containerEl.appendChild(preEl);
+      continue;
+    }
+
+    // Heading (# .. ######)
+    const headingMatch = /^(#{1,6})\s+(.*)$/.exec(trimmed);
+    if (headingMatch) {
+      const level = headingMatch[1].length;
+      const hEl = document.createElement('h' + level);
+      appendInlineMarkdownNodes(hEl, headingMatch[2]);
+      containerEl.appendChild(hEl);
+      i += 1;
+      continue;
+    }
+
+    // Horizontal rule
+    if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+      containerEl.appendChild(document.createElement('hr'));
+      i += 1;
+      continue;
+    }
+
+    // Blockquote
+    if (trimmed.startsWith('>')) {
+      const quoteLines = [];
+      while (i < lines.length && lines[i].trim().startsWith('>')) {
+        quoteLines.push(lines[i].trim().replace(/^>\s?/, ''));
+        i += 1;
+      }
+      const bq = document.createElement('blockquote');
+      bq.className = 'md-quote';
+      for (const ql of quoteLines) {
+        const p = document.createElement('p');
+        appendInlineMarkdownNodes(p, ql);
+        bq.appendChild(p);
+      }
+      containerEl.appendChild(bq);
+      continue;
+    }
+
+    // GFM Table
+    if (line.includes('|') && i + 1 < lines.length && isTableSeparatorLine(lines[i + 1])) {
+      const headers = parseTableRowCells(line);
+      i += 2;
+      const table = document.createElement('table');
+      table.className = 'md-table';
+      const thead = document.createElement('thead');
+      const headRow = document.createElement('tr');
+      for (const h of headers) {
+        const th = document.createElement('th');
+        appendInlineMarkdownNodes(th, h);
+        headRow.appendChild(th);
+      }
+      thead.appendChild(headRow);
+      table.appendChild(thead);
+
+      const tbody = document.createElement('tbody');
+      while (i < lines.length && lines[i].trim().includes('|') && lines[i].trim() !== '') {
+        const cells = parseTableRowCells(lines[i]);
+        const tr = document.createElement('tr');
+        for (let c = 0; c < headers.length; c += 1) {
+          const td = document.createElement('td');
+          appendInlineMarkdownNodes(td, cells[c] || '');
+          tr.appendChild(td);
+        }
+        tbody.appendChild(tr);
+        i += 1;
+      }
+      table.appendChild(tbody);
+      containerEl.appendChild(table);
+      continue;
+    }
+
+    // Unordered list / Checklist
+    if (/^[-*+]\s+/.test(trimmed)) {
+      const ul = document.createElement('ul');
+      while (i < lines.length && /^[-*+]\s+/.test(lines[i].trim())) {
+        const itemText = lines[i].trim().replace(/^[-*+]\s+/, '');
+        const li = document.createElement('li');
+        const checkMatch = /^\[(x|X| )\]\s+(.*)$/.exec(itemText);
+        if (checkMatch) {
+          const cb = document.createElement('input');
+          cb.type = 'checkbox';
+          cb.disabled = true;
+          cb.checked = checkMatch[1].toLowerCase() === 'x';
+          cb.className = 'md-check';
+          li.appendChild(cb);
+          appendInlineMarkdownNodes(li, checkMatch[2]);
+        } else {
+          appendInlineMarkdownNodes(li, itemText);
+        }
+        ul.appendChild(li);
+        i += 1;
+      }
+      containerEl.appendChild(ul);
+      continue;
+    }
+
+    // Ordered list
+    if (/^\d+\.\s+/.test(trimmed)) {
+      const ol = document.createElement('ol');
+      while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) {
+        const itemText = lines[i].trim().replace(/^\d+\.\s+/, '');
+        const li = document.createElement('li');
+        appendInlineMarkdownNodes(li, itemText);
+        ol.appendChild(li);
+        i += 1;
+      }
+      containerEl.appendChild(ol);
+      continue;
+    }
+
+    // Paragraph (coalesce contiguous plain lines)
+    const paraLines = [];
+    while (i < lines.length) {
+      const cur = lines[i].trim();
+      if (
+        !cur ||
+        /^```/.test(cur) ||
+        /^#{1,6}\s+/.test(cur) ||
+        /^(-{3,}|\*{3,}|_{3,})$/.test(cur) ||
+        cur.startsWith('>') ||
+        /^[-*+]\s+/.test(cur) ||
+        /^\d+\.\s+/.test(cur) ||
+        (cur.includes('|') && i + 1 < lines.length && isTableSeparatorLine(lines[i + 1]))
+      ) {
+        break;
+      }
+      paraLines.push(lines[i]);
+      i += 1;
+    }
+    const pEl = document.createElement('p');
+    appendInlineMarkdownNodes(pEl, paraLines.join('\n'));
+    containerEl.appendChild(pEl);
+  }
+}
+
+// Topbar, Workspace Switcher Dialog, Permissions Banner, and Left Pane Bot List ([D-1418]).
+
+function formatShortCwd(fullPath) {
+  const raw = String(fullPath || '').trim();
+  if (!raw) return '-';
+  const parts = raw.replace(/\\/g, '/').split('/').filter(Boolean);
+  if (parts.length <= 2) return raw;
+  return '.../' + parts.slice(-2).join('/');
 }
 
 function renderHeader() {
   const s = state.session || {};
   const modeBadge = document.getElementById('mode-badge');
-  const isBot = Boolean(state.botMode);
-  modeBadge.textContent = isBot ? 'Bot Workbench' : 'Mode A';
-  modeBadge.className = 'mode-badge' + (isBot ? ' bot' : '');
+  if (modeBadge) {
+    if (state.botMode) {
+      modeBadge.textContent = state.needsBootstrap ? 'Bootstrap' : 'Bot Workbench';
+      modeBadge.className = 'mode-badge ' + (state.needsBootstrap ? 'bootstrap' : 'bot');
+    } else {
+      modeBadge.textContent = 'Mode A';
+      modeBadge.className = 'mode-badge';
+    }
+  }
 
-  document.getElementById('workbench-layout').className =
-    'workbench' + (isBot ? '' : ' mode-a');
+  const cwdPill = document.getElementById('cwd-display-pill');
+  if (cwdPill) {
+    const cwdVal = s.cwd || '-';
+    cwdPill.textContent = 'cwd: ' + formatShortCwd(cwdVal);
+    cwdPill.setAttribute('title', cwdVal);
+  }
 
-  document.getElementById('repo-pill').textContent =
-    (isBot && state.botHome ? ('bot: ' + state.botHome + ' | ') : '') +
-    'cwd: ' + (s.cwd || '-');
-  document.getElementById('change-pill').textContent =
-    'change: ' + (s.jjChangeId || '-') +
-    (state.daemonPid ? (' | pid: ' + state.daemonPid) : '');
-  document.getElementById('ctx-pill').textContent =
-    'swap: ' + (s.swappedDirtyPagesTotal || 0);
+  const changePill = document.getElementById('change-pill');
+  if (changePill) {
+    changePill.textContent = 'change: ' + (s.jjChangeId || '-');
+  }
 
-  const models = s.availableModels || [];
+  const botHomePill = document.getElementById('bothome-pill');
+  if (botHomePill) {
+    if (state.botMode && state.botHome) {
+      botHomePill.textContent = 'Bot Home: ' + formatShortCwd(state.botHome);
+      botHomePill.setAttribute('title', state.botHome);
+    } else {
+      botHomePill.textContent = 'Bot Home: 未接続';
+      botHomePill.setAttribute('title', 'Bot Home 未接続 (Mode A)');
+    }
+  }
+
+  // Model selector
   const modelSel = document.getElementById('session-model');
-  const ncModelSel = document.getElementById('nc-model');
-  if (modelSel.options.length === 0 && models.length > 0) {
-    for (const m of models) {
-      const opt1 = document.createElement('option');
-      opt1.value = m.value;
-      opt1.textContent = m.name || m.value;
-      modelSel.appendChild(opt1);
-      const opt2 = document.createElement('option');
-      opt2.value = m.value;
-      opt2.textContent = m.name || m.value;
-      ncModelSel.appendChild(opt2);
+  if (modelSel) {
+    const models = Array.isArray(s.availableModels) ? s.availableModels : [];
+    const current = s.currentModel || '';
+    const prevVal = modelSel.value;
+    modelSel.replaceChildren();
+    if (models.length === 0 && current) {
+      const opt = document.createElement('option');
+      opt.value = current;
+      opt.textContent = current;
+      modelSel.appendChild(opt);
+    } else {
+      for (const m of models) {
+        const opt = document.createElement('option');
+        opt.value = m.value || m.id || '';
+        opt.textContent = m.name || m.value || m.id || '';
+        modelSel.appendChild(opt);
+      }
+    }
+    if (current) modelSel.value = current;
+    else if (prevVal) modelSel.value = prevVal;
+
+    // Sync profile datalist options
+    const dl = document.getElementById('pf-model-datalist');
+    if (dl) {
+      dl.replaceChildren();
+      for (const m of models) {
+        const opt = document.createElement('option');
+        opt.value = m.value || m.id || '';
+        dl.appendChild(opt);
+      }
     }
   }
-  if (s.currentModel) {
-    modelSel.value = s.currentModel;
-  }
 
-  const efforts = s.availableReasoningEfforts || [];
+  // Reasoning effort selector ([D-1012])
   const effortSel = document.getElementById('session-reasoning-effort');
-  const ncEffortSel = document.getElementById('nc-reasoning-effort');
-  if (effortSel && efforts.length > 0) {
-    effortSel.textContent = '';
+  if (effortSel) {
+    const efforts = Array.isArray(s.availableReasoningEfforts) && s.availableReasoningEfforts.length > 0
+      ? s.availableReasoningEfforts
+      : [
+          { value: 'default', name: 'Default' },
+          { value: 'off', name: 'Off' },
+          { value: 'low', name: 'Low' },
+          { value: 'medium', name: 'Medium' },
+          { value: 'high', name: 'High' },
+          { value: 'max', name: 'Max' }
+        ];
+    const currentEffort = s.currentReasoningEffort || 'default';
+    effortSel.replaceChildren();
     for (const ef of efforts) {
-      const opt1 = document.createElement('option');
-      opt1.value = ef.value;
-      opt1.textContent = ef.name || ef.value;
-      effortSel.appendChild(opt1);
+      const opt = document.createElement('option');
+      opt.value = ef.value || '';
+      opt.textContent = ef.name || ef.value || '';
+      effortSel.appendChild(opt);
     }
-    effortSel.value = s.currentReasoningEffort || 'default';
-  }
-  if (ncEffortSel && efforts.length > 0) {
-    const prevNcEffort = ncEffortSel.value;
-    ncEffortSel.textContent = '';
-    const defaultOpt = document.createElement('option');
-    defaultOpt.value = '';
-    defaultOpt.textContent = '(Persona / Session Default)';
-    ncEffortSel.appendChild(defaultOpt);
-    for (const ef of efforts) {
-      if (ef.value === 'default') continue;
-      const opt2 = document.createElement('option');
-      opt2.value = ef.value;
-      opt2.textContent = ef.name || ef.value;
-      ncEffortSel.appendChild(opt2);
-    }
-    ncEffortSel.value = prevNcEffort;
-  }
-}
-
-function renderPermissions() {
-  const banner = document.getElementById('permission-banner');
-  const globalEl = document.getElementById('global-permissions');
-  const perms = state.pendingPermissions || [];
-  banner.textContent = '';
-  globalEl.textContent = '';
-  if (perms.length > 0) {
-    banner.classList.add('visible');
-    for (const perm of perms) {
-      banner.appendChild(buildPermissionBox(perm));
-    }
-  } else {
-    banner.classList.remove('visible');
+    effortSel.value = currentEffort;
   }
 }
 
 function buildPermissionBox(perm) {
   const box = document.createElement('div');
   box.className = 'perm-box';
-  box.dataset.requestId = perm.requestId || '';
 
-  const titleEl = document.createElement('div');
-  titleEl.className = 'perm-title';
-  titleEl.textContent = (perm.toolCall && perm.toolCall.title) || 'Approval Required';
-  box.appendChild(titleEl);
-
-  const badgeRow = document.createElement('div');
-  badgeRow.className = 'badge-row';
-  if (perm.personaId) {
-    const pb = document.createElement('span');
-    pb.className = 'badge persona';
-    pb.textContent = '@' + perm.personaId;
-    badgeRow.appendChild(pb);
-  }
-  if (perm.taskId) {
-    const tb = document.createElement('span');
-    tb.className = 'badge';
-    tb.textContent = 'card: ' + perm.taskId;
-    badgeRow.appendChild(tb);
-  }
+  const title = document.createElement('div');
+  title.className = 'perm-title';
+  const tc = perm.toolCall || {};
   const meta = perm.approvalMeta || {};
-  if (meta.pid !== undefined && meta.pid !== null && meta.pid !== 1) {
-    const b = document.createElement('span');
-    b.className = 'badge subprocess';
-    b.textContent = 'Subprocess PID ' + meta.pid + (meta.profile ? ' (' + meta.profile + ')' : '');
-    badgeRow.appendChild(b);
-  }
-  if (badgeRow.childNodes.length > 0) {
-    box.appendChild(badgeRow);
-  }
+  const subPidPrefix = meta.childPid != null ? ('Subprocess PID ' + meta.childPid + ' — ') : '';
+  title.textContent = subPidPrefix + 'ツール実行承認待ち: ' + (tc.title || tc.name || perm.requestId);
+  box.appendChild(title);
 
-  if (meta.reason) {
-    const reasonEl = document.createElement('div');
-    reasonEl.className = 'perm-reason';
-    reasonEl.textContent = 'Reason: ' + meta.reason;
-    box.appendChild(reasonEl);
-  }
+  const reason = document.createElement('div');
+  reason.className = 'perm-reason';
+  const metaBits = [];
+  if (perm.personaId) metaBits.push('@' + perm.personaId);
+  if (perm.taskId) metaBits.push('card:' + perm.taskId);
+  if (perm.contextId) metaBits.push(perm.contextId);
+  reason.textContent = metaBits.join(' / ') || 'Approval required';
+  box.appendChild(reason);
 
-  const previewParts = [];
-  const rawContent = perm.toolCall && Array.isArray(perm.toolCall.content)
-    ? perm.toolCall.content
-    : [];
-  for (const item of rawContent) {
-    if (!item || typeof item !== 'object') continue;
-    if (item.type === 'content' && item.content && typeof item.content.text === 'string' && item.content.text.trim()) {
-      previewParts.push(item.content.text.trim());
-    } else if (item.type === 'diff') {
-      previewParts.push('diff: ' + (item.path || '(file)'));
-    }
-  }
-  if (previewParts.length > 0) {
-    const previewBox = document.createElement('div');
-    previewBox.className = 'stream-box';
-    previewBox.textContent = previewParts.join('\n');
-    box.appendChild(previewBox);
-  }
-
-  const btnRow = document.createElement('div');
-  btnRow.className = 'card-actions';
-  const opts = (Array.isArray(perm.options) && perm.options.length > 0)
+  const actions = document.createElement('div');
+  actions.className = 'card-actions';
+  const options = Array.isArray(perm.options) && perm.options.length > 0
     ? perm.options
     : [
         { optionId: 'allow_once', name: 'Allow Once' },
         { optionId: 'allow_always', name: 'Allow Always' },
         { optionId: 'reject_once', name: 'Reject' }
       ];
-  for (const opt of opts) {
+  for (const opt of options) {
     const btn = document.createElement('button');
-    if (opt.optionId === 'reject_once') {
-      btn.className = 'danger small';
-    } else if (opt.optionId === 'allow_always') {
-      btn.className = 'primary small';
-    } else {
-      btn.className = 'ok small';
-    }
+    btn.type = 'button';
+    btn.className = opt.optionId === 'reject_once' ? 'danger small' : 'ok small';
     btn.textContent = opt.name || opt.optionId;
-    btn.addEventListener('click', () => {
-      api('/api/permissions/respond', 'POST', {
-        requestId: perm.requestId,
-        optionId: opt.optionId
-      }).then(refreshStateOnly).catch(err => showToast(err.message, 'error'));
+    btn.addEventListener('click', async () => {
+      try {
+        await api('/api/permissions/respond', 'POST', {
+          requestId: perm.requestId,
+          optionId: opt.optionId
+        });
+        showToast('承認応答を送信しました: ' + opt.optionId, 'ok');
+        scheduleStateOnlyRefresh();
+      } catch (err) {
+        showToast('承認送信エラー: ' + err.message, 'error');
+      }
     });
-    btnRow.appendChild(btn);
+    actions.appendChild(btn);
   }
-  box.appendChild(btnRow);
+  box.appendChild(actions);
   return box;
 }
 
-function renderPane1Chat() {
-  const banner = document.getElementById('bootstrap-banner');
-  if (state.botMode && state.needsBootstrap) {
-    banner.classList.add('visible');
-  } else {
-    banner.classList.remove('visible');
-  }
+function renderPermissions() {
+  const banner = document.getElementById('permission-banner');
+  if (!banner) return;
+  const perms = Array.isArray(state.pendingPermissions) ? state.pendingPermissions : [];
+  banner.replaceChildren();
+  banner.classList.toggle('visible', perms.length > 0);
 
-  const targetSel = document.getElementById('chat-target-persona');
-  const prevVal = targetSel.value;
-  targetSel.textContent = '';
-  const personas = state.personas || [];
-  if (personas.length === 0) {
-    const opt = document.createElement('option');
-    opt.value = '';
-    opt.textContent = state.botMode ? 'default (Partner)' : 'Session Lead (Mode A)';
-    targetSel.appendChild(opt);
-  } else {
-    const autoOpt = document.createElement('option');
-    autoOpt.value = '';
-    autoOpt.textContent = 'Auto (@mention or default)';
-    targetSel.appendChild(autoOpt);
-    for (const p of personas) {
-      const opt = document.createElement('option');
-      opt.value = p.personaId;
-      opt.textContent = '@' + p.personaId + (p.displayName ? (' — ' + p.displayName) : '');
-      targetSel.appendChild(opt);
+  for (const p of perms) {
+    banner.appendChild(buildPermissionBox(p));
+  }
+}
+
+function getEffectivePersonasList() {
+  if (state.botMode && Array.isArray(state.personas) && state.personas.length > 0) {
+    return state.personas;
+  }
+  return [
+    {
+      personaId: 'mode_a',
+      displayName: 'Default Agent',
+      icon: 'preset:lead',
+      effectiveModel: (state.session && state.session.currentModel) || ''
     }
-  }
-  if (prevVal) targetSel.value = prevVal;
-
-  const chatStream = document.getElementById('chat-stream');
-  const teamStream = document.getElementById('team-room-stream');
-  const tabChat = document.getElementById('tab-chat');
-  const tabTeam = document.getElementById('tab-team-room');
-
-  tabChat.classList.toggle('active', activeChatSubtab === 'chat');
-  tabTeam.classList.toggle('active', activeChatSubtab === 'team');
-  chatStream.style.display = activeChatSubtab === 'chat' ? 'flex' : 'none';
-  teamStream.style.display = activeChatSubtab === 'team' ? 'flex' : 'none';
-
-  chatStream.textContent = '';
-  if (chatMessages.length === 0) {
-    const empty = document.createElement('div');
-    empty.className = 'card-sub';
-    empty.textContent = state.botMode
-      ? 'Send a message to default Partner or mention @architect / @implementer.'
-      : 'Mode A: single-repo Kanban session. You can still send a prompt or manage cards in Pane 2.';
-    chatStream.appendChild(empty);
-  } else {
-    for (const m of chatMessages) {
-      const item = document.createElement('div');
-      item.className = 'msg-item ' + (m.role === 'user' ? 'user' : 'bot');
-
-      const head = document.createElement('div');
-      head.className = 'msg-head';
-      const actorBadge = document.createElement('span');
-      actorBadge.className = 'badge persona';
-      actorBadge.textContent = m.role === 'user' ? 'You' : ('@' + (m.personaId || 'default'));
-      head.appendChild(actorBadge);
-
-      if (m.contextId) {
-        const ctxB = document.createElement('span');
-        ctxB.className = 'badge';
-        ctxB.textContent = m.contextId;
-        head.appendChild(ctxB);
-      }
-      if (m.runPhase && m.runPhase !== 'task') {
-        const phB = document.createElement('span');
-        phB.className = 'badge warn';
-        phB.textContent = '[' + m.runPhase + ']';
-        head.appendChild(phB);
-      }
-      item.appendChild(head);
-
-      const body = document.createElement('div');
-      body.className = 'msg-body';
-      body.textContent = m.text || '';
-      item.appendChild(body);
-      chatStream.appendChild(item);
-    }
-  }
-
-  teamStream.textContent = '';
-  if (teamRoomEvents.length === 0) {
-    const empty = document.createElement('div');
-    empty.className = 'card-sub';
-    empty.textContent = 'No team room activity yet.';
-    teamStream.appendChild(empty);
-  } else {
-    for (const ev of teamRoomEvents.slice(-80)) {
-      const item = document.createElement('div');
-      item.className = 'msg-item event';
-
-      const head = document.createElement('div');
-      head.className = 'msg-head';
-      const pb = document.createElement('span');
-      pb.className = 'badge persona';
-      pb.textContent = '@' + (ev.personaId || 'system');
-      head.appendChild(pb);
-
-      const kb = document.createElement('span');
-      kb.className = 'badge';
-      kb.textContent = ev.kind || 'event';
-      head.appendChild(kb);
-
-      if (ev.contextId) {
-        const cb = document.createElement('span');
-        cb.className = 'badge';
-        cb.textContent = ev.contextId;
-        head.appendChild(cb);
-      }
-      item.appendChild(head);
-
-      const body = document.createElement('div');
-      body.className = 'msg-body';
-      body.textContent = ev.summary || '';
-      item.appendChild(body);
-      teamStream.appendChild(item);
-    }
-  }
-}
-
-function applyPaneVisibility() {
-  const p1 = document.getElementById('pane-chat-team');
-  const p2 = document.getElementById('pane-kanban-board');
-  const p3 = document.getElementById('pane-persona-growth');
-  p1.classList.toggle('hidden', activePaneMode !== 'all' && activePaneMode !== 'chat');
-  p2.classList.toggle('hidden', activePaneMode !== 'all' && activePaneMode !== 'board');
-  p3.classList.toggle('hidden', activePaneMode !== 'all' && activePaneMode !== 'persona');
-  for (const btn of document.querySelectorAll('#pane-tabs button')) {
-    btn.classList.toggle('active', btn.dataset.pane === activePaneMode);
-  }
-}
-
-function isCompleteCardPayload(card) {
-  return Boolean(
-    card &&
-    typeof card === 'object' &&
-    cardIdOf(card) &&
-    typeof card.state === 'string' &&
-    typeof card.title === 'string'
-  );
-}
-
-function upsertCardInState(card) {
-  const cid = cardIdOf(card);
-  if (!cid) return false;
-  if (!Array.isArray(state.cards)) {
-    state.cards = [];
-  }
-  const idx = state.cards.findIndex(c => cardIdOf(c) === cid);
-  if (idx >= 0) {
-    state.cards[idx] = { ...state.cards[idx], ...card };
-  } else {
-    state.cards.push(card);
-  }
-  return true;
-}
-
-function renderPane2Board() {
-  const lanes = {
-    backlog: [],
-    ready: [],
-    in_progress: [],
-    needs_input: [],
-    review: [],
-    done: []
-  };
-  const cards = (state.cards || []).filter(matchesExceptionFilter);
-  for (const card of cards) {
-    const laneKey = canonicalLaneForCard(card, state.pendingPermissions || []);
-    lanes[laneKey].push(card);
-  }
-
-  for (const key of Object.keys(lanes)) {
-    const el = document.getElementById('lane-' + key);
-    const countEl = document.getElementById('count-' + key);
-    if (!el || !countEl) continue;
-    countEl.textContent = String(lanes[key].length);
-    el.textContent = '';
-    for (const card of lanes[key]) {
-      el.appendChild(buildCardElement(card));
-    }
-  }
-
-  const parentSel = document.getElementById('nc-parent');
-  const prevParent = parentSel.value;
-  parentSel.textContent = '';
-  const rootOpt = document.createElement('option');
-  rootOpt.value = '';
-  rootOpt.textContent = '(None — Root Card)';
-  parentSel.appendChild(rootOpt);
-  for (const c of (state.cards || [])) {
-    const cid = cardIdOf(c);
-    const opt = document.createElement('option');
-    opt.value = cid;
-    opt.textContent = cid + ': ' + (c.title || '');
-    parentSel.appendChild(opt);
-  }
-  parentSel.value = prevParent;
-
-  populatePersonaSelect(document.getElementById('nc-assignee'), '(Unassigned / Default)');
-  populatePersonaSelect(document.getElementById('nc-reviewer'), '(None — Human Review)');
-
-  renderCardDetailPanel();
-}
-
-function populatePersonaSelect(selectEl, emptyLabel) {
-  if (!selectEl) return;
-  const prev = selectEl.value;
-  selectEl.textContent = '';
-  const noneOpt = document.createElement('option');
-  noneOpt.value = '';
-  noneOpt.textContent = emptyLabel;
-  selectEl.appendChild(noneOpt);
-  for (const p of (state.personas || [])) {
-    const opt = document.createElement('option');
-    opt.value = p.personaId;
-    opt.textContent = '@' + p.personaId + (p.displayName ? (' — ' + p.displayName) : '');
-    selectEl.appendChild(opt);
-  }
-  selectEl.value = prev;
-}
-
-function buildCardElement(card) {
-  const cid = cardIdOf(card);
-  const div = document.createElement('div');
-  div.className = 'card' +
-    (cid === selectedCardId ? ' selected' : '') +
-    (card.state === 'needs_input' ? ' needs-input-card' : '');
-  div.dataset.cardId = cid;
-  div.addEventListener('click', () => {
-    selectedCardId = cid;
-    renderPane2Board();
-  });
-
-  const title = document.createElement('div');
-  title.className = 'card-title';
-  title.textContent = card.title || cid;
-  div.appendChild(title);
-
-  const sub = document.createElement('div');
-  sub.className = 'card-sub';
-  sub.textContent = cid + (card.workingChangeId ? (' | ' + card.workingChangeId.slice(0, 8)) : '');
-  div.appendChild(sub);
-
-  const badges = document.createElement('div');
-  badges.className = 'badge-row';
-
-  const stateB = document.createElement('span');
-  stateB.className = 'badge ' + (
-    card.state === 'needs_input' ? 'needs-input' :
-    card.state === 'conflict' || card.state === 'failed' ? 'conflict' :
-    card.state === 'paused' || card.state === 'blocked' ? 'paused' :
-    card.state === 'done' ? 'ok' : ''
-  );
-  stateB.textContent = card.state || 'backlog';
-  badges.appendChild(stateB);
-
-  if (card.assigneePersonaId) {
-    const ab = document.createElement('span');
-    ab.className = 'badge persona';
-    ab.textContent = '@' + card.assigneePersonaId;
-    badges.appendChild(ab);
-  }
-  if (card.parentTaskId) {
-    const pb = document.createElement('span');
-    pb.className = 'badge';
-    pb.textContent = 'stack:' + card.parentTaskId;
-    badges.appendChild(pb);
-  }
-  if (card.queued) {
-    const qb = document.createElement('span');
-    qb.className = 'badge queued';
-    qb.textContent = 'Queued #' + card.queuePosition;
-    badges.appendChild(qb);
-  }
-  if (card.hasConflicts) {
-    const cb = document.createElement('span');
-    cb.className = 'badge conflict';
-    cb.textContent = 'Conflicts: ' + ((card.conflictedFiles || []).length);
-    badges.appendChild(cb);
-  }
-  if (card.reworkCount && card.reworkCount > 0) {
-    const rb = document.createElement('span');
-    rb.className = 'badge warn';
-    rb.textContent = 'rework ' + card.reworkCount + '/' + (card.maxReworks ?? 3);
-    badges.appendChild(rb);
-  }
-  if (card.assignedReasoningEffort) {
-    const eb = document.createElement('span');
-    eb.className = 'badge';
-    eb.textContent = 'effort: ' + card.assignedReasoningEffort;
-    badges.appendChild(eb);
-  }
-  div.appendChild(badges);
-
-  return div;
-}
-
-function renderCardDetailPanel() {
-  const panel = document.getElementById('card-detail-panel');
-  const needsBox = document.getElementById('needs-input-box');
-  const diffViewer = document.getElementById('card-diff-viewer');
-  const cards = state.cards || [];
-  let card = cards.find(c => cardIdOf(c) === selectedCardId) || null;
-  if (!card && cards.length > 0) {
-    card = cards[0];
-    selectedCardId = cardIdOf(card);
-  }
-
-  const headerEl = document.getElementById('detail-card-title');
-  const metaEl = document.getElementById('detail-governance-meta');
-  const budgetEl = document.getElementById('detail-budget-meters');
-  const actionsEl = document.getElementById('detail-card-actions');
-  const reworkWrap = document.getElementById('detail-rework-wrap');
-
-  if (!card) {
-    headerEl.textContent = 'Select a card to inspect governance, budget, and actions.';
-    metaEl.textContent = '';
-    budgetEl.textContent = '';
-    actionsEl.textContent = '';
-    reworkWrap.style.display = 'none';
-    needsBox.classList.remove('visible');
-    diffViewer.textContent = '';
-    return;
-  }
-
-  const cid = cardIdOf(card);
-  headerEl.textContent = (card.title || cid) + ' (' + cid + ')';
-
-  metaEl.textContent = '';
-  const implList = Array.isArray(card.implementedByPersonaIds) ? card.implementedByPersonaIds : [];
-  const metaRows = [
-    ['State', card.state || '-'],
-    ['Assignee', card.assigneePersonaId ? ('@' + card.assigneePersonaId) : '-'],
-    ['Reviewer', card.reviewerPersonaId ? ('@' + card.reviewerPersonaId) : 'Human'],
-    ['Implemented By', implList.length > 0 ? implList.map(x => '@' + x).join(', ') : '(none)'],
-    ['Reworks', String(card.reworkCount ?? 0) + ' / ' + String(card.maxReworks ?? 3)],
-    ['Replans', String(card.replanCount ?? 0) + ' / ' + String(card.maxReplans ?? 2)]
   ];
-  for (const [label, val] of metaRows) {
-    const row = document.createElement('div');
-    const b = document.createElement('strong');
-    b.textContent = label + ': ';
-    const s = document.createElement('span');
-    s.textContent = val;
-    row.appendChild(b);
-    row.appendChild(s);
-    metaEl.appendChild(row);
-  }
-  if (card.description) {
-    const desc = document.createElement('div');
-    desc.className = 'card-sub';
-    desc.style.gridColumn = '1 / -1';
-    desc.textContent = 'Description: ' + card.description;
-    metaEl.appendChild(desc);
-  }
-  if (card.acceptanceCriteria) {
-    const ac = document.createElement('div');
-    ac.className = 'card-sub';
-    ac.style.gridColumn = '1 / -1';
-    ac.textContent = 'Acceptance: ' + card.acceptanceCriteria;
-    metaEl.appendChild(ac);
-  }
-
-  budgetEl.textContent = '';
-  const b = card.budget || {};
-  renderBudgetBar(budgetEl, 'Total Tokens', b.consumedTotalTokens ?? 0, b.maxTotalTokens);
-  renderBudgetBar(budgetEl, 'Uncached Prompt Tokens', b.consumedUncachedPromptTokens ?? 0, b.maxUncachedPromptTokens);
-  renderBudgetBar(budgetEl, 'Cost (micro-USD)', b.consumedCostMicroUsd ?? 0, b.maxCostMicroUsd);
-
-  if (card.state === 'needs_input') {
-    needsBox.classList.add('visible');
-    const pi = card.pendingInput || {};
-    document.getElementById('needs-input-reason').textContent =
-      pi.escalationReason || card.escalationReason || 'NEEDS_INPUT';
-    document.getElementById('needs-input-question').textContent =
-      pi.question || 'Input required to resume this card.';
-    document.getElementById('needs-input-summary').textContent =
-      pi.contextSummary || '';
-
-    const optsWrap = document.getElementById('needs-input-options');
-    optsWrap.textContent = '';
-    const options = Array.isArray(pi.options) ? pi.options : [];
-    for (const opt of options) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'subtle small';
-      btn.textContent = String(opt);
-      btn.addEventListener('click', () => {
-        document.getElementById('needs-input-answer').value = String(opt);
-      });
-      optsWrap.appendChild(btn);
-    }
-  } else {
-    needsBox.classList.remove('visible');
-  }
-
-  actionsEl.textContent = '';
-  if (card.state === 'backlog' || card.state === 'paused') {
-    const startBtn = document.createElement('button');
-    startBtn.className = 'primary small';
-    startBtn.textContent = card.state === 'paused' ? 'Resume Card' : 'Start Card';
-    startBtn.addEventListener('click', () => {
-      if (state.botMode) {
-        const target = card.state === 'paused' ? 'in_progress' : 'ready';
-        api('/api/board/transition', 'POST', { cardId: cid, toState: target })
-          .then(() => { showToast('Card transitioned to ' + target); return refreshStateOnly(); })
-          .catch(err => showToast(err.message, 'error'));
-      } else {
-        api('/api/cards/run', 'POST', {
-          taskId: cid,
-          prompt: card.description || card.title,
-          model: card.assignedModel || undefined,
-          reasoningEffort: card.assignedReasoningEffort || undefined
-        }).then(refreshStateOnly).catch(err => showToast(err.message, 'error'));
-      }
-    });
-    actionsEl.appendChild(startBtn);
-  }
-
-  if ((card.state === 'todo' || card.state === 'ready') && !card.queued && !state.botMode) {
-    const runBtn = document.createElement('button');
-    runBtn.className = 'primary small';
-    runBtn.textContent = 'Run';
-    runBtn.addEventListener('click', () => {
-      api('/api/cards/run', 'POST', {
-        taskId: cid,
-        prompt: card.description || card.title,
-        executionMode: card.executionMode || 'single',
-        model: card.assignedModel || undefined,
-        reasoningEffort: card.assignedReasoningEffort || undefined
-      }).then(refreshStateOnly).catch(err => showToast(err.message, 'error'));
-    });
-    actionsEl.appendChild(runBtn);
-  }
-
-  if (card.state === 'review') {
-    const approveBtn = document.createElement('button');
-    approveBtn.id = 'btn-approve-done';
-    approveBtn.className = 'ok small';
-    approveBtn.textContent = 'Approve -> Done';
-    approveBtn.addEventListener('click', () => {
-      api('/api/board/transition', 'POST', {
-        cardId: cid,
-        toState: 'done',
-        actorType: 'human'
-      }).then(() => { showToast('Approved: ' + cid); return refreshStateOnly(); })
-        .catch(err => showToast(err.message, 'error'));
-    });
-    actionsEl.appendChild(approveBtn);
-
-    const sqBtn = document.createElement('button');
-    sqBtn.className = 'subtle small';
-    sqBtn.textContent = 'Squash';
-    sqBtn.addEventListener('click', () => {
-      api('/api/squash', 'POST', { taskId: cid })
-        .then(refreshStateOnly).catch(err => showToast(err.message, 'error'));
-    });
-    actionsEl.appendChild(sqBtn);
-    reworkWrap.style.display = 'flex';
-  } else {
-    reworkWrap.style.display = 'none';
-  }
-
-  if (card.state === 'running' || card.state === 'in_progress' || card.queued) {
-    const pauseBtn = document.createElement('button');
-    pauseBtn.className = 'warn small';
-    pauseBtn.textContent = 'Pause (SIGSTOP)';
-    pauseBtn.addEventListener('click', () => {
-      api('/api/signal', 'POST', { signal: 'SIGSTOP', taskId: cid })
-        .then(refreshStateOnly).catch(err => showToast(err.message, 'error'));
-    });
-    actionsEl.appendChild(pauseBtn);
-
-    const killBtn = document.createElement('button');
-    killBtn.className = 'danger small';
-    killBtn.textContent = 'Kill (SIGKILL)';
-    killBtn.addEventListener('click', () => {
-      api('/api/signal', 'POST', { signal: 'SIGKILL', taskId: cid })
-        .then(refreshStateOnly).catch(err => showToast(err.message, 'error'));
-    });
-    actionsEl.appendChild(killBtn);
-  }
-
-  const diffBtn = document.createElement('button');
-  diffBtn.className = 'subtle small';
-  diffBtn.textContent = 'View jj diff';
-  diffBtn.addEventListener('click', () => loadCardDiff(cid));
-  actionsEl.appendChild(diffBtn);
-
-  const editBtn = document.createElement('button');
-  editBtn.className = 'subtle small';
-  editBtn.textContent = 'Edit File & Auto-Rebase';
-  editBtn.addEventListener('click', () => {
-    editingTaskId = cid;
-    document.getElementById('edit-task-id').textContent = cid;
-    document.getElementById('edit-dialog').showModal();
-  });
-  actionsEl.appendChild(editBtn);
-
-  if (panel) {
-    panel.dataset.selectedCardId = cid;
-  }
 }
 
-function renderBudgetBar(container, label, consumed, maxVal) {
-  const wrap = document.createElement('div');
-  wrap.className = 'budget-meter';
-  const row = document.createElement('div');
-  row.textContent = label + ': ' + consumed + (maxVal != null ? (' / ' + maxVal) : ' (unbounded)');
-  wrap.appendChild(row);
-  if (maxVal != null && maxVal > 0) {
-    const pct = Math.min(100, Math.round((consumed / maxVal) * 100));
-    const track = document.createElement('div');
-    track.className = 'meter-track';
-    const fill = document.createElement('div');
-    fill.className = 'meter-fill' + (pct >= 95 ? ' danger' : pct >= 75 ? ' warn' : '');
-    fill.style.width = pct + '%';
-    track.appendChild(fill);
-    wrap.appendChild(track);
-  }
-  container.appendChild(wrap);
-}
+function renderLeftBotList() {
+  const listEl = document.getElementById('bot-list');
+  if (!listEl) return;
+  listEl.replaceChildren();
 
-async function loadCardDiff(cid) {
-  try {
-    const res = await api('/api/diff', 'POST', { taskId: cid });
-    const viewer = document.getElementById('card-diff-viewer');
-    const conflicts = Array.isArray(res.conflictedFiles) ? res.conflictedFiles : [];
-    const prefix = conflicts.length > 0 ? ('CONFLICTS: ' + conflicts.join(', ') + '\n\n') : '';
-    viewer.textContent = prefix + (res.diff || '(no diff)');
-  } catch (err) {
-    showToast(err.message, 'error');
-  }
-}
-
-function renderPane3PersonaAndGrowth() {
-  const pillsEl = document.getElementById('persona-pills');
-  pillsEl.textContent = '';
-  const personas = state.personas || [];
-  if (!state.botMode) {
-    const note = document.createElement('div');
-    note.className = 'card-sub';
-    note.textContent = 'Start with --bot-home <repo> to inspect personas, skills, and growth timeline.';
-    pillsEl.appendChild(note);
-  } else {
-    for (const p of personas) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'pill-btn small' + (p.personaId === selectedPersonaId ? ' active' : '');
-      btn.textContent = '@' + p.personaId + ' (' + (p.personalSkillCount ?? 0) + ')';
-      btn.addEventListener('click', () => {
-        selectedPersonaId = p.personaId;
-        if (selectedPersonaId !== loadedPersonaInspectorId) {
-          personaInspectorStale = true;
-        }
-        inspectSelectedPersona();
-      });
-      pillsEl.appendChild(btn);
-    }
+  const personas = getEffectivePersonasList();
+  const newBtn = document.getElementById('btn-left-new-persona');
+  if (newBtn) {
+    newBtn.disabled = !state.botMode;
+    newBtn.title = state.botMode ? '新規プロファイルを追加' : 'Bot フォルダ接続後に利用可能';
   }
 
-  const modelEl = document.getElementById('persona-model-meta');
-  const manifestEl = document.getElementById('persona-manifest-meta');
-  const fileContentEl = document.getElementById('persona-file-content');
-  const fileMetaEl = document.getElementById('persona-file-meta');
-  const skillsEl = document.getElementById('persona-skills-list');
+  for (const p of personas) {
+    const pid = p.personaId || 'default';
+    const isSelected = pid === selectedPersonaId;
+    const act = getPersonaActivity(pid);
+    const workingCount = countWorkingCardsForPersona(pid);
 
-  if (inspectedPersona) {
-    modelEl.textContent = 'Effective Model: ' + (inspectedPersona.effectiveModel || '-') +
-      (inspectedPersona.modelResolutionReason ? (' (' + inspectedPersona.modelResolutionReason + ')') : '');
-    const manifest = inspectedPersona.manifest || {};
-    manifestEl.textContent = 'Writable: ' + JSON.stringify(manifest.writableSubpaths || []) +
-      ' | Disallowed: ' + JSON.stringify(manifest.disallowedTools || []);
-
-    const files = inspectedPersona.files || {};
-    const fileInfo = files[selectedPersonaFile] || null;
-    if (fileInfo && fileInfo.exists) {
-      fileMetaEl.textContent = selectedPersonaFile + ' | chars: ' + (fileInfo.charCount ?? 0) +
-        (fileInfo.sha256 ? (' | sha256: ' + String(fileInfo.sha256).slice(0, 12)) : '');
-      fileContentEl.textContent = fileInfo.content || '';
-    } else {
-      fileMetaEl.textContent = selectedPersonaFile + ' (not created yet)';
-      fileContentEl.textContent = '';
-    }
-
-    skillsEl.textContent = '';
-    const personalSkills = Array.isArray(inspectedPersona.personalSkills) ? inspectedPersona.personalSkills : [];
-    const sharedSkills = Array.isArray(inspectedPersona.sharedSkills) ? inspectedPersona.sharedSkills : [];
-    const proposals = Array.isArray(inspectedPersona.proposals) ? inspectedPersona.proposals : [];
-
-    if (personalSkills.length === 0 && sharedSkills.length === 0) {
-      const empty = document.createElement('div');
-      empty.className = 'card-sub';
-      empty.textContent = 'No skills registered yet.';
-      skillsEl.appendChild(empty);
-    }
-
-    for (const sk of personalSkills) {
-      skillsEl.appendChild(buildSkillItem(sk, false, inspectedPersona.personaId));
-    }
-    for (const sk of sharedSkills) {
-      skillsEl.appendChild(buildSkillItem(sk, true, 'shared'));
-    }
-    for (const prop of proposals) {
-      if ((prop.status || 'proposed') === 'proposed') {
-        const item = document.createElement('div');
-        item.className = 'skill-item';
-        const title = document.createElement('div');
-        title.className = 'card-title';
-        title.textContent = 'Proposal: ' + (prop.skillName || '');
-        item.appendChild(title);
-        const btn = document.createElement('button');
-        btn.className = 'ok small';
-        btn.textContent = 'Promote to Shared';
-        btn.addEventListener('click', () => {
-          promoteSkill(prop.personaId || inspectedPersona.personaId, prop.skillName);
-        });
-        item.appendChild(btn);
-        skillsEl.appendChild(item);
-      }
-    }
-  } else {
-    modelEl.textContent = 'Effective Model: -';
-    manifestEl.textContent = '';
-    fileMetaEl.textContent = selectedPersonaFile;
-    fileContentEl.textContent = '';
-    skillsEl.textContent = '';
-  }
-
-  renderGrowthTimeline();
-}
-
-function buildSkillItem(sk, isShared, ownerPersonaId) {
-  const item = document.createElement('div');
-  item.className = 'skill-item';
-
-  const head = document.createElement('div');
-  head.className = 'badge-row';
-  const nameEl = document.createElement('strong');
-  nameEl.textContent = sk.name || '(unnamed)';
-  head.appendChild(nameEl);
-
-  const mat = isShared ? 'shared' : String(sk.maturity || 'tentative');
-  const matBadge = document.createElement('span');
-  matBadge.className = 'badge ' + mat;
-  matBadge.textContent = mat;
-  head.appendChild(matBadge);
-
-  const stats = sk.stats || {};
-  const statsEl = document.createElement('span');
-  statsEl.className = 'card-sub';
-  statsEl.textContent =
-    'act:' + (stats.activatedCount ?? stats.activated_count ?? 0) +
-    ' ok:' + (stats.successCount ?? stats.success_count ?? 0) +
-    ' rw:' + (stats.reworkCount ?? stats.rework_count ?? 0);
-  head.appendChild(statsEl);
-  item.appendChild(head);
-
-  if (sk.description) {
-    const desc = document.createElement('div');
-    desc.className = 'card-sub';
-    desc.textContent = sk.description;
-    item.appendChild(desc);
-  }
-
-  if (sk.bodyMarkdown) {
-    const det = document.createElement('details');
-    const sum = document.createElement('summary');
-    sum.textContent = 'Inspect SKILL.md';
-    const pre = document.createElement('div');
-    pre.className = 'code-viewer';
-    pre.textContent = sk.bodyMarkdown;
-    det.appendChild(sum);
-    det.appendChild(pre);
-    item.appendChild(det);
-  }
-
-  if (!isShared && (mat === 'verified' || mat === 'core')) {
-    const btnRow = document.createElement('div');
-    btnRow.className = 'card-actions';
-    const btn = document.createElement('button');
-    btn.className = 'ok small';
-    btn.textContent = 'Promote to Shared';
-    btn.addEventListener('click', () => promoteSkill(ownerPersonaId, sk.name));
-    btnRow.appendChild(btn);
-    item.appendChild(btnRow);
-  }
-
-  return item;
-}
-
-function renderGrowthTimeline() {
-  const listEl = document.getElementById('growth-timeline-list');
-  listEl.textContent = '';
-
-  const conflicts = Array.isArray(growthData.conflictPendingJobs) ? growthData.conflictPendingJobs : [];
-  for (const job of conflicts) {
-    const box = document.createElement('div');
-    box.className = 'perm-box';
-    const title = document.createElement('div');
-    title.className = 'perm-title';
-    title.textContent = 'Conflict Pending Job: ' + (job.jobId || '');
-    box.appendChild(title);
-    const btn = document.createElement('button');
-    btn.className = 'danger small';
-    btn.textContent = 'Discard Conflicted Patch';
-    btn.addEventListener('click', () => revertGrowthItem({ jobId: job.jobId }));
-    box.appendChild(btn);
-    listEl.appendChild(box);
-  }
-
-  const commits = Array.isArray(growthData.commits) ? growthData.commits : [];
-  if (commits.length === 0 && conflicts.length === 0) {
-    const empty = document.createElement('div');
-    empty.className = 'card-sub';
-    empty.textContent = 'No growth or genesis commits yet.';
-    listEl.appendChild(empty);
-    return;
-  }
-
-  for (const c of commits) {
     const item = document.createElement('div');
-    item.className = 'growth-item';
+    item.className = 'bot-list-item' + (isSelected ? ' is-selected' : '');
+    item.setAttribute('data-persona-id', pid);
+    item.setAttribute('role', 'option');
+    item.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+    item.addEventListener('click', () => {
+      selectPersona(pid);
+    });
 
-    const head = document.createElement('div');
-    head.className = 'badge-row';
-    const cidBadge = document.createElement('span');
-    cidBadge.className = 'badge';
-    cidBadge.textContent = String(c.changeId || '').slice(0, 12);
-    head.appendChild(cidBadge);
+    const topRow = document.createElement('div');
+    topRow.className = 'bot-item-top';
 
-    if (c.personaId) {
-      const pb = document.createElement('span');
-      pb.className = 'badge persona';
-      pb.textContent = '@' + c.personaId;
-      head.appendChild(pb);
+    const avatar = document.createElement('span');
+    avatar.className = 'avatar-chip';
+    renderAvatarInto(avatar, p);
+    topRow.appendChild(avatar);
+
+    const metaWrap = document.createElement('div');
+    metaWrap.className = 'bot-item-meta';
+
+    const nameEl = document.createElement('div');
+    nameEl.className = 'bot-item-name';
+    nameEl.textContent = p.displayName || pid;
+    metaWrap.appendChild(nameEl);
+
+    const handleEl = document.createElement('div');
+    handleEl.className = 'bot-item-handle';
+    handleEl.textContent = '@' + pid;
+    metaWrap.appendChild(handleEl);
+
+    if (p.effectiveModel || p.preferredModel) {
+      const modelEl = document.createElement('div');
+      modelEl.className = 'bot-item-model';
+      modelEl.textContent = p.effectiveModel || p.preferredModel;
+      metaWrap.appendChild(modelEl);
     }
-    item.appendChild(head);
 
-    const desc = document.createElement('div');
-    desc.className = 'card-title';
-    desc.textContent = c.description || '';
-    item.appendChild(desc);
+    topRow.appendChild(metaWrap);
+    item.appendChild(topRow);
 
-    if (Array.isArray(c.changedFiles) && c.changedFiles.length > 0) {
-      const files = document.createElement('div');
-      files.className = 'card-sub';
-      files.textContent = 'Files: ' + c.changedFiles.join(', ');
-      item.appendChild(files);
+    // Dual independent indicator row: System 1 (Selected) + System 2 (Activity)
+    const indRow = document.createElement('div');
+    indRow.className = 'bot-indicators-row';
+
+    if (isSelected) {
+      const selBadge = document.createElement('span');
+      selBadge.className = 'selected-badge';
+      selBadge.textContent = '選択中';
+      indRow.appendChild(selBadge);
     }
 
-    if (String(c.description || '').includes('[growth:')) {
-      const act = document.createElement('div');
-      act.className = 'card-actions';
-      const btn = document.createElement('button');
-      btn.className = 'danger small';
-      btn.textContent = 'Revert Growth';
-      btn.addEventListener('click', () => revertGrowthItem({ changeId: c.changeId }));
-      act.appendChild(btn);
-      item.appendChild(act);
+    if (act.speaking) {
+      const sp = document.createElement('span');
+      sp.className = 'activity-pill activity-speaking';
+      const dot = document.createElement('span');
+      dot.className = 'pulse-dot';
+      sp.appendChild(dot);
+      sp.appendChild(document.createTextNode('発言中'));
+      indRow.appendChild(sp);
+    }
+
+    if (act.checkingIntent) {
+      const ch = document.createElement('span');
+      ch.className = 'activity-pill activity-checking';
+      const dot = document.createElement('span');
+      dot.className = 'pulse-dot';
+      ch.appendChild(dot);
+      ch.appendChild(document.createTextNode('確認中'));
+      indRow.appendChild(ch);
+    }
+
+    if (workingCount > 0) {
+      const wk = document.createElement('span');
+      wk.className = 'activity-pill activity-working';
+      wk.textContent = '作業中 (' + workingCount + ')';
+      indRow.appendChild(wk);
+    }
+
+    if (act.reflecting) {
+      const rf = document.createElement('span');
+      rf.className = 'activity-pill activity-reflecting';
+      rf.textContent = '内省中';
+      indRow.appendChild(rf);
+    }
+
+    if (indRow.childNodes.length > 0) {
+      item.appendChild(indRow);
     }
 
     listEl.appendChild(item);
   }
 }
 
+async function selectPersona(personaId) {
+  const nextId = String(personaId || (state.botMode ? 'default' : 'mode_a'));
+  const changed = nextId !== selectedPersonaId;
+  selectedPersonaId = nextId;
+  profileEditorIsNew = false;
+  if (changed && selectedPersonaId !== loadedPersonaInspectorId) {
+    personaInspectorStale = true;
+  }
+
+  renderLeftBotList();
+  if (typeof renderCenterChat === 'function') {
+    renderCenterChat();
+  }
+  if (activeChatMode === 'single' && typeof refreshActiveChatHistory === 'function') {
+    await refreshActiveChatHistory();
+  }
+  if (state.botMode && (activeRightTab === 'profiles' || activeRightTab === 'growth')) {
+    if (typeof inspectSelectedPersona === 'function') {
+      await inspectSelectedPersona({ force: false });
+    }
+  }
+}
+
+// Workspace & Bot Home Switcher Dialog ([D-1418])
+
+function setWsBrowserTarget(target) {
+  wsBrowserTarget = target === 'botHome' ? 'botHome' : 'cwd';
+  const label = document.getElementById('ws-browser-target-label');
+  if (label) {
+    label.textContent =
+      wsBrowserTarget === 'botHome'
+        ? 'フォルダブラウザ (botHome 選択中)'
+        : 'フォルダブラウザ (cwd 選択中)';
+  }
+}
+
+async function browseWorkspacePath(targetPath) {
+  const browserEl = document.getElementById('ws-dir-browser');
+  const pathEl = document.getElementById('ws-browser-path');
+  const errEl = document.getElementById('ws-dialog-error');
+  if (!browserEl) return;
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+  }
+  try {
+    const query = targetPath ? ('?path=' + encodeURIComponent(targetPath)) : '';
+    const res = await api('/api/workspace/browse' + query, 'GET');
+    wsBrowserCurrentPath = res.currentPath || '';
+    wsBrowserParentPath = res.parentPath || null;
+    if (pathEl) {
+      pathEl.textContent = wsBrowserCurrentPath || '(roots)';
+      pathEl.setAttribute('title', wsBrowserCurrentPath || '');
+    }
+    browserEl.replaceChildren();
+    const entries = Array.isArray(res.entries) ? res.entries : [];
+    if (entries.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'muted-text';
+      empty.textContent = '(サブフォルダがありません)';
+      browserEl.appendChild(empty);
+      return;
+    }
+    for (const entry of entries) {
+      const row = document.createElement('div');
+      row.className = 'dir-entry';
+
+      const nameSpan = document.createElement('span');
+      nameSpan.textContent = entry.name || entry.path;
+      row.appendChild(nameSpan);
+
+      const badges = document.createElement('span');
+      badges.className = 'badge-row';
+      if (entry.isJjRepo) {
+        const b = document.createElement('span');
+        b.className = 'badge ok';
+        b.textContent = '[.jj]';
+        badges.appendChild(b);
+      }
+      if (entry.hasBotSoul) {
+        const b = document.createElement('span');
+        b.className = 'badge purple';
+        b.textContent = '[SOUL.md]';
+        badges.appendChild(b);
+      }
+      if (entry.isGitRepo && !entry.isJjRepo) {
+        const b = document.createElement('span');
+        b.className = 'badge';
+        b.textContent = '[.git]';
+        badges.appendChild(b);
+      }
+      const pickBtn = document.createElement('button');
+      pickBtn.type = 'button';
+      pickBtn.className = 'subtle small';
+      pickBtn.textContent = '選択';
+      pickBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        if (wsBrowserTarget === 'botHome') {
+          const inp = document.getElementById('ws-bothome-input');
+          if (inp) inp.value = entry.path;
+        } else {
+          const inp = document.getElementById('ws-cwd-input');
+          if (inp) inp.value = entry.path;
+        }
+      });
+      badges.appendChild(pickBtn);
+      row.appendChild(badges);
+
+      row.addEventListener('click', () => {
+        browseWorkspacePath(entry.path);
+      });
+      browserEl.appendChild(row);
+    }
+  } catch (err) {
+    if (errEl) {
+      errEl.textContent = 'フォルダ参照エラー: ' + err.message;
+      errEl.classList.remove('hidden');
+    }
+  }
+}
+
+async function openWorkspaceSwitchDialog(initialTarget) {
+  const dlg = document.getElementById('workspace-switch-dialog');
+  if (!dlg) return;
+  const cwdInput = document.getElementById('ws-cwd-input');
+  const homeInput = document.getElementById('ws-bothome-input');
+  const initJj = document.getElementById('ws-init-jj');
+  const errEl = document.getElementById('ws-dialog-error');
+  const recentEl = document.getElementById('ws-recent-list');
+
+  if (cwdInput) cwdInput.value = (state.session && state.session.cwd) || '';
+  if (homeInput) homeInput.value = state.botHome || '';
+  if (initJj) initJj.checked = false;
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+  }
+
+  if (recentEl) {
+    recentEl.replaceChildren();
+    const recents = Array.isArray(state.recentWorkspaces) ? state.recentWorkspaces : [];
+    for (const r of recents) {
+      const pill = document.createElement('button');
+      pill.type = 'button';
+      pill.className = 'subtle small';
+      pill.textContent = formatShortCwd(r);
+      pill.setAttribute('title', r);
+      pill.addEventListener('click', () => {
+        if (cwdInput) cwdInput.value = r;
+        browseWorkspacePath(r);
+      });
+      recentEl.appendChild(pill);
+    }
+  }
+
+  setWsBrowserTarget(initialTarget || 'cwd');
+  if (typeof dlg.showModal === 'function' && !dlg.open) {
+    dlg.showModal();
+  }
+  const startPath = (initialTarget === 'botHome' && state.botHome)
+    ? state.botHome
+    : ((state.session && state.session.cwd) || '');
+  await browseWorkspacePath(startPath);
+}
+
+async function submitWorkspaceSwitch() {
+  const dlg = document.getElementById('workspace-switch-dialog');
+  const cwdVal = (document.getElementById('ws-cwd-input')?.value || '').trim();
+  const homeVal = (document.getElementById('ws-bothome-input')?.value || '').trim();
+  const initJj = Boolean(document.getElementById('ws-init-jj')?.checked);
+  const errEl = document.getElementById('ws-dialog-error');
+
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+  }
+
+  const payload = { initJjIfMissing: initJj };
+  if (cwdVal) payload.cwd = cwdVal;
+  if (homeVal) payload.botHome = homeVal;
+
+  try {
+    await api('/api/workspace/switch', 'POST', payload);
+    if (dlg && dlg.open) dlg.close();
+    showToast('プロジェクト / Bot フォルダを切り替えました', 'ok');
+    timelinesByStreamKey.clear();
+    streamingBubbleByKey.clear();
+    await refresh();
+  } catch (err) {
+    if (errEl) {
+      errEl.textContent = err.message;
+      errEl.classList.remove('hidden');
+    }
+  }
+}
+
+// Center Pane: Single / Group Chat with Distinct Theme, maxBotTurns, Stream Isolation,
+// and Inline Task Notification Cards ([D-1419]).
+
+function setChatMode(mode) {
+  activeChatMode = mode === 'group' ? 'group' : 'single';
+  const pane = document.getElementById('pane-center-chat');
+  if (pane) pane.setAttribute('data-chat-mode', activeChatMode);
+
+  const tabSingle = document.getElementById('tab-chat-single');
+  const tabGroup = document.getElementById('tab-chat-group');
+  if (tabSingle) {
+    tabSingle.classList.toggle('active', activeChatMode === 'single');
+    tabSingle.setAttribute('aria-selected', activeChatMode === 'single' ? 'true' : 'false');
+  }
+  if (tabGroup) {
+    tabGroup.classList.toggle('active', activeChatMode === 'group');
+    tabGroup.setAttribute('aria-selected', activeChatMode === 'group' ? 'true' : 'false');
+  }
+
+  renderCenterChat();
+  refreshActiveChatHistory();
+}
+
+function getOrCreateTimeline(streamKey) {
+  let list = timelinesByStreamKey.get(streamKey);
+  if (!list) {
+    list = [];
+    timelinesByStreamKey.set(streamKey, list);
+  }
+  return list;
+}
+
+async function refreshActiveChatHistory() {
+  if (activeChatMode === 'group' && !state.botMode) {
+    renderCenterChat();
+    return;
+  }
+  const streamKey = currentChatStreamKey();
+  try {
+    const query = activeChatMode === 'group'
+      ? '?mode=group&limit=200'
+      : ('?mode=single&personaId=' + encodeURIComponent(selectedPersonaId || 'default') + '&limit=200');
+    const res = await api('/api/chat/history' + query, 'GET');
+    const entries = Array.isArray(res.entries) ? res.entries : [];
+    timelinesByStreamKey.set(streamKey, entries);
+    if (typeof res.isGroupActive === 'boolean') {
+      groupChatRunning = res.isGroupActive;
+    }
+    renderCenterChat();
+  } catch (err) {
+    console.error('Failed to load chat history:', err);
+  }
+}
+
+function isNonChatContextId(contextId) {
+  const ctx = String(contextId || '');
+  return (
+    ctx.startsWith('card:') ||
+    ctx.startsWith('retro:') ||
+    ctx.startsWith('consult:') ||
+    ctx.startsWith('task:')
+  );
+}
+
+function resolveChatStreamKeyFromEvent(contextId, personaId) {
+  const ctx = String(contextId || '');
+  if (isNonChatContextId(ctx)) return null;
+  if (ctx === 'chat:group') return 'chat:group';
+  if (ctx.startsWith('chat:direct:')) return ctx;
+  if (!state.botMode) return 'chat:direct:mode_a';
+  const pid = String(personaId || selectedPersonaId || 'default');
+  return 'chat:direct:' + pid;
+}
+
+function appendSessionChatChunk(msg) {
+  const update = msg && msg.params && msg.params.update;
+  if (!update) return;
+  const actor = msg.actor || {};
+  const ctx = msg.contextId || actor.contextId || '';
+  const pid = msg.personaId || actor.personaId || (state.botMode ? 'default' : 'mode_a');
+
+  if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
+    const title = update.title || update.name || update.toolCallId || 'tool';
+    const status = update.status ? (' [' + update.status + ']') : '';
+    pushUnifiedLog('tool', '@' + pid + ' ' + title + status, ctx);
+    return;
+  }
+
+  if (update.sessionUpdate !== 'agent_message_chunk') return;
+  if (isNonChatContextId(ctx)) return;
+
+  const text = (update.content && update.content.text) || '';
+  if (!text) return;
+
+  const streamKey = resolveChatStreamKeyFromEvent(ctx, pid);
+  if (!streamKey) return;
+
+  const act = getPersonaActivity(pid);
+  act.speaking = true;
+  act.checkingIntent = false;
+  renderLeftBotList();
+
+  const list = getOrCreateTimeline(streamKey);
+  const bubbleKey = streamKey + '::' + pid;
+  let activeEntry = streamingBubbleByKey.get(bubbleKey);
+  if (!activeEntry) {
+    activeEntry = {
+      entryId: 'stream_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+      streamContextId: streamKey,
+      kind: 'bot_message',
+      personaId: pid,
+      displayName: pid,
+      text: '',
+      timestampUtc: new Date().toISOString(),
+      _streaming: true
+    };
+    list.push(activeEntry);
+    streamingBubbleByKey.set(bubbleKey, activeEntry);
+  }
+  activeEntry.text += text;
+
+  if (streamKey === currentChatStreamKey()) {
+    renderCenterChat();
+  }
+}
+
+function handleChatEvent(msg) {
+  const eventKind = msg.eventKind || (msg.params && msg.params.eventKind) || '';
+  const payload = msg.params || msg;
+
+  if (eventKind === 'speaking_state') {
+    const pid = payload.personaId || 'default';
+    const speakingState = String(payload.state || 'idle');
+    const act = getPersonaActivity(pid);
+    act.speaking = speakingState === 'speaking';
+    act.checkingIntent = speakingState === 'checking_intent';
+    if (typeof payload.botTurnsExecuted === 'number') {
+      groupTurnCurrent = payload.botTurnsExecuted;
+    }
+    if (typeof payload.maxBotTurns === 'number') {
+      groupTurnMax = payload.maxBotTurns;
+    }
+    if (payload.contextId === 'chat:group') {
+      groupChatRunning = speakingState !== 'idle';
+    }
+    renderLeftBotList();
+    renderCenterChat();
+    return;
+  }
+
+  if (eventKind === 'group_round_finished') {
+    groupChatRunning = false;
+    if (typeof payload.botTurnsExecuted === 'number') {
+      groupTurnCurrent = payload.botTurnsExecuted;
+    }
+    for (const act of activityByPersona.values()) {
+      act.speaking = false;
+      act.checkingIntent = false;
+    }
+    streamingBubbleByKey.clear();
+    renderLeftBotList();
+    renderCenterChat();
+    return;
+  }
+
+  if (eventKind === 'message_appended' || eventKind === 'task_notification') {
+    const entry = payload.entry || payload;
+    const streamKey = entry.streamContextId || payload.streamContextId;
+    if (!streamKey || isNonChatContextId(streamKey)) return;
+
+    const pid = entry.personaId || 'default';
+    const bubbleKey = streamKey + '::' + pid;
+    const list = getOrCreateTimeline(streamKey);
+
+    // Replace active streaming bubble if matching bot_message arrives
+    if (entry.kind === 'bot_message' && streamingBubbleByKey.has(bubbleKey)) {
+      const streamingEntry = streamingBubbleByKey.get(bubbleKey);
+      const idx = list.indexOf(streamingEntry);
+      streamingBubbleByKey.delete(bubbleKey);
+      if (idx >= 0) {
+        list[idx] = entry;
+      } else {
+        list.push(entry);
+      }
+      const act = getPersonaActivity(pid);
+      act.speaking = false;
+      act.checkingIntent = false;
+      renderLeftBotList();
+    } else {
+      const existsIdx = entry.entryId
+        ? list.findIndex(e => e.entryId === entry.entryId)
+        : -1;
+      if (existsIdx >= 0) {
+        list[existsIdx] = entry;
+      } else {
+        list.push(entry);
+      }
+    }
+
+    if (streamKey === currentChatStreamKey()) {
+      renderCenterChat();
+    }
+  }
+}
+
+function findNextReadyCard() {
+  const cards = Array.isArray(state.cards) ? state.cards.slice() : [];
+  cards.sort(compareCardsByPriority);
+  return cards.find(c => canonicalLaneForCard(c, state.pendingPermissions) === 'ready') || null;
+}
+
+function buildTaskNotificationCardEl(entry) {
+  const meta = entry.metadata || {};
+  const cardId = meta.cardId || '';
+  const toState = String(meta.toState || '').toLowerCase();
+  const title = meta.title || cardId || 'タスク通知';
+
+  const cardEl = document.createElement('div');
+  let stateCls = '';
+  if (toState === 'done') stateCls = ' state-done';
+  else if (toState === 'review') stateCls = ' state-review';
+  else if (toState === 'failed' || toState === 'conflict') stateCls = ' state-failed';
+  else if (toState === 'needs_input' || toState === 'blocked') stateCls = ' state-blocked';
+  cardEl.className = 'chat-task-notify-card' + stateCls;
+
+  const head = document.createElement('div');
+  head.className = 'notify-header';
+
+  const titleStrong = document.createElement('strong');
+  titleStrong.textContent = '[' + cardId + '] ' + title;
+  head.appendChild(titleStrong);
+
+  const badge = document.createElement('span');
+  badge.className = 'badge ' + (
+    toState === 'done' ? 'ok' :
+    toState === 'review' ? 'accent' :
+    toState === 'failed' ? 'failed' :
+    toState === 'conflict' ? 'conflict' : 'needs-input'
+  );
+  badge.textContent = toState.toUpperCase().replace('_', ' ') || 'UPDATE';
+  head.appendChild(badge);
+  cardEl.appendChild(head);
+
+  const body = document.createElement('div');
+  body.className = 'msg-body';
+  body.textContent = entry.text || '';
+  cardEl.appendChild(body);
+
+  const infoParts = [];
+  if (meta.assigneePersonaId) infoParts.push('担当: @' + meta.assigneePersonaId);
+  if (Array.isArray(meta.implementedByPersonaIds) && meta.implementedByPersonaIds.length > 0) {
+    infoParts.push('実装関与: ' + meta.implementedByPersonaIds.map(id => '@' + id).join(', '));
+  }
+  if (infoParts.length > 0) {
+    const infoEl = document.createElement('div');
+    infoEl.className = 'muted-text';
+    infoEl.textContent = infoParts.join(' / ');
+    cardEl.appendChild(infoEl);
+  }
+
+  // Inline needs_input form inside notification card
+  if (toState === 'needs_input') {
+    const liveCard = (state.cards || []).find(c => cardIdOf(c) === cardId);
+    const pendingInput = meta.pendingInput || (liveCard && liveCard.pendingInput) || {};
+    const formWrap = document.createElement('div');
+    formWrap.className = 'notify-inline-form';
+
+    if (pendingInput.question) {
+      const qEl = document.createElement('div');
+      qEl.className = 'card-title';
+      qEl.textContent = '質問: ' + pendingInput.question;
+      formWrap.appendChild(qEl);
+    }
+
+    const ansInput = document.createElement('input');
+    ansInput.type = 'text';
+    ansInput.placeholder = '回答を入力して再開...';
+    formWrap.appendChild(ansInput);
+
+    if (Array.isArray(pendingInput.options) && pendingInput.options.length > 0) {
+      const optRow = document.createElement('div');
+      optRow.className = 'card-actions';
+      for (const opt of pendingInput.options) {
+        const optBtn = document.createElement('button');
+        optBtn.type = 'button';
+        optBtn.className = 'subtle small';
+        optBtn.textContent = String(opt);
+        optBtn.addEventListener('click', () => {
+          ansInput.value = String(opt);
+        });
+        optRow.appendChild(optBtn);
+      }
+      formWrap.appendChild(optRow);
+    }
+
+    const ansBtn = document.createElement('button');
+    ansBtn.type = 'button';
+    ansBtn.className = 'ok small';
+    ansBtn.textContent = '回答して再開';
+    ansBtn.addEventListener('click', async () => {
+      const val = ansInput.value.trim();
+      if (!val) {
+        showToast('回答を入力してください', 'error');
+        return;
+      }
+      try {
+        await api('/api/board/answer', 'POST', { cardId, answerText: val });
+        showToast('回答を送信してタスクを再開しました', 'ok');
+        scheduleStateOnlyRefresh();
+      } catch (err) {
+        showToast('回答送信エラー: ' + err.message, 'error');
+      }
+    });
+    formWrap.appendChild(ansBtn);
+    cardEl.appendChild(formWrap);
+  }
+
+  // Action buttons row
+  const actions = document.createElement('div');
+  actions.className = 'card-actions';
+
+  if (cardId) {
+    const diffBtn = document.createElement('button');
+    diffBtn.type = 'button';
+    diffBtn.className = 'subtle small';
+    diffBtn.textContent = '差分 (jj diff) を確認';
+    diffBtn.addEventListener('click', () => openDiffViewerDialog(cardId, title));
+    actions.appendChild(diffBtn);
+  }
+
+  if (toState === 'review' && cardId) {
+    const approveBtn = document.createElement('button');
+    approveBtn.type = 'button';
+    approveBtn.className = 'ok small';
+    approveBtn.textContent = '承認して Done へ';
+    approveBtn.addEventListener('click', async () => {
+      try {
+        await api('/api/board/transition', 'POST', {
+          cardId,
+          toState: 'done',
+          actorType: 'human'
+        });
+        showToast('カードを Done へ承認しました', 'ok');
+        scheduleStateOnlyRefresh();
+      } catch (err) {
+        showToast('承認エラー: ' + err.message, 'error');
+      }
+    });
+    actions.appendChild(approveBtn);
+
+    const reworkWrap = document.createElement('div');
+    reworkWrap.className = 'chat-controls hidden';
+    const rwInput = document.createElement('input');
+    rwInput.type = 'text';
+    rwInput.placeholder = '差し戻し理由 (必須)...';
+    const rwSubmit = document.createElement('button');
+    rwSubmit.type = 'button';
+    rwSubmit.className = 'warn small';
+    rwSubmit.textContent = '差し戻し確定';
+    rwSubmit.addEventListener('click', async () => {
+      const comment = rwInput.value.trim();
+      if (!comment) {
+        showToast('差し戻し理由を入力してください', 'error');
+        return;
+      }
+      try {
+        await api('/api/board/transition', 'POST', {
+          cardId,
+          toState: 'in_progress',
+          comment,
+          actorType: 'human'
+        });
+        showToast('カードを Rework 差し戻ししました', 'ok');
+        reworkWrap.classList.add('hidden');
+        scheduleStateOnlyRefresh();
+      } catch (err) {
+        showToast('差し戻しエラー: ' + err.message, 'error');
+      }
+    });
+    reworkWrap.appendChild(rwInput);
+    reworkWrap.appendChild(rwSubmit);
+
+    const rwToggle = document.createElement('button');
+    rwToggle.type = 'button';
+    rwToggle.className = 'warn small';
+    rwToggle.textContent = '差し戻し (Rework)';
+    rwToggle.addEventListener('click', () => {
+      reworkWrap.classList.toggle('hidden');
+    });
+    actions.appendChild(rwToggle);
+    cardEl.appendChild(actions);
+    cardEl.appendChild(reworkWrap);
+    return cardEl;
+  }
+
+  if (toState === 'done') {
+    const nextReady = findNextReadyCard();
+    if (nextReady) {
+      const nextBtn = document.createElement('button');
+      nextBtn.type = 'button';
+      nextBtn.className = 'primary small';
+      nextBtn.textContent = '次の Ready タスクを開始 (' + nextReady.title + ')';
+      nextBtn.addEventListener('click', async () => {
+        try {
+          await api('/api/board/transition', 'POST', {
+            cardId: cardIdOf(nextReady),
+            toState: 'ready',
+            actorType: 'human',
+            originChatContextId: currentChatStreamKey(),
+            originPersonaId: selectedPersonaId
+          });
+          showToast('次の Ready タスクを開始しました', 'ok');
+          scheduleStateOnlyRefresh();
+        } catch (err) {
+          showToast('タスク開始エラー: ' + err.message, 'error');
+        }
+      });
+      actions.appendChild(nextBtn);
+    }
+  }
+
+  cardEl.appendChild(actions);
+  return cardEl;
+}
+
+function renderCenterChat() {
+  const pane = document.getElementById('pane-center-chat');
+  if (pane) pane.setAttribute('data-chat-mode', activeChatMode);
+
+  const badge = document.getElementById('chat-stream-badge');
+  if (badge) {
+    badge.textContent = activeChatMode === 'group' ? '全員参加ルーム' : '1対1 対話';
+  }
+
+  // Single header vs Group participants bar
+  const singleBar = document.getElementById('single-chat-header');
+  const groupBar = document.getElementById('group-participants-bar');
+  const groupControls = document.getElementById('group-controls-bar');
+  const modeANotice = document.getElementById('chat-mode-a-notice');
+  const bootBanner = document.getElementById('bootstrap-banner');
+
+  if (bootBanner) {
+    bootBanner.classList.toggle('visible', Boolean(state.botMode && state.needsBootstrap));
+  }
+
+  const personas = getEffectivePersonasList();
+  const selectedPersona = personas.find(p => p.personaId === selectedPersonaId) || personas[0];
+
+  if (singleBar) singleBar.classList.toggle('hidden', activeChatMode !== 'single');
+  if (groupBar) groupBar.classList.toggle('hidden', activeChatMode !== 'group');
+  if (groupControls) groupControls.classList.toggle('hidden', activeChatMode !== 'group' || !state.botMode);
+  if (modeANotice) modeANotice.classList.toggle('hidden', !(activeChatMode === 'group' && !state.botMode));
+
+  if (activeChatMode === 'single' && selectedPersona) {
+    renderAvatarInto(document.getElementById('single-chat-target-avatar'), selectedPersona);
+    const nameEl = document.getElementById('single-chat-target-name');
+    if (nameEl) nameEl.textContent = '1対1 対話相手: ' + (selectedPersona.displayName || selectedPersona.personaId);
+    const metaEl = document.getElementById('single-chat-target-meta');
+    if (metaEl) {
+      const modelTxt = selectedPersona.effectiveModel || (state.session && state.session.currentModel) || '-';
+      const effortTxt = (state.session && state.session.currentReasoningEffort) || 'default';
+      metaEl.textContent = '@' + selectedPersona.personaId + ' | Model: ' + modelTxt + ' | Effort: ' + effortTxt;
+    }
+  }
+
+  if (activeChatMode === 'group' && groupBar) {
+    groupBar.replaceChildren();
+    for (const p of personas) {
+      const chip = document.createElement('span');
+      const act = getPersonaActivity(p.personaId);
+      chip.className = 'group-participant-chip' + (act.speaking ? ' is-speaking' : '');
+      const av = document.createElement('span');
+      av.className = 'avatar-chip small';
+      renderAvatarInto(av, p);
+      chip.appendChild(av);
+      chip.appendChild(document.createTextNode('@' + p.personaId));
+      groupBar.appendChild(chip);
+    }
+  }
+
+  const counterEl = document.getElementById('group-turn-counter');
+  if (counterEl) {
+    const maxInput = document.getElementById('group-max-turns');
+    const maxVal = maxInput ? (parseInt(maxInput.value, 10) || groupTurnMax) : groupTurnMax;
+    counterEl.textContent = '発言 ' + groupTurnCurrent + ' / ' + maxVal + (groupChatRunning ? ' (議論中)' : '');
+  }
+
+  const streamEl = document.getElementById('chat-stream');
+  if (!streamEl) return;
+  streamEl.replaceChildren();
+
+  const entries = getOrCreateTimeline(currentChatStreamKey());
+  if (entries.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted-text';
+    empty.textContent = activeChatMode === 'group'
+      ? 'グループチャット履歴はまだありません。@personaId メンションまたは全体への議題を送信して議論を開始してください。'
+      : '会話履歴はまだありません。メッセージを送信してください。';
+    streamEl.appendChild(empty);
+    return;
+  }
+
+  for (const entry of entries) {
+    if (entry.kind === 'task_notification') {
+      streamEl.appendChild(buildTaskNotificationCardEl(entry));
+      continue;
+    }
+    const item = document.createElement('div');
+    const isUser = entry.kind === 'user_message';
+    const isSys = entry.kind === 'system_notice';
+    item.className = 'msg-item ' + (isUser ? 'user' : (isSys ? 'system' : 'bot'));
+
+    const head = document.createElement('div');
+    head.className = 'msg-head';
+    const who = document.createElement('strong');
+    who.textContent = isUser
+      ? 'You'
+      : (isSys ? 'System' : ((entry.displayName || entry.personaId || 'Bot') + (entry.personaId ? ' (@' + entry.personaId + ')' : '')));
+    head.appendChild(who);
+
+    if (entry.timestampUtc) {
+      const ts = document.createElement('span');
+      ts.textContent = String(entry.timestampUtc).slice(11, 19);
+      head.appendChild(ts);
+    }
+    item.appendChild(head);
+
+    const body = document.createElement('div');
+    body.className = 'msg-body';
+    body.textContent = entry.text || '';
+    item.appendChild(body);
+    streamEl.appendChild(item);
+  }
+  streamEl.scrollTop = streamEl.scrollHeight;
+}
+
+async function submitChatMessage() {
+  const input = document.getElementById('chat-input');
+  if (!input) return;
+  const message = input.value.trim();
+  if (!message) return;
+
+  if (activeChatMode === 'group') {
+    if (!state.botMode) {
+      showToast('グループチャットには Bot フォルダの接続が必要です', 'error');
+      openWorkspaceSwitchDialog('botHome');
+      return;
+    }
+    const maxInput = document.getElementById('group-max-turns');
+    const maxTurns = Math.min(30, Math.max(1, parseInt(maxInput?.value || '6', 10) || 6));
+    groupTurnMax = maxTurns;
+    groupTurnCurrent = 0;
+    const interrupt = groupChatRunning;
+    groupChatRunning = true;
+    input.value = '';
+    renderCenterChat();
+    try {
+      const res = await api('/api/chat/group/send', 'POST', {
+        message,
+        maxBotTurns: maxTurns,
+        defaultResponderPersonaId: selectedPersonaId || 'default',
+        interrupt
+      });
+      groupTurnCurrent = typeof res.botTurnsExecuted === 'number' ? res.botTurnsExecuted : groupTurnCurrent;
+      showToast('グループ議論終了: ' + (res.stopReason || 'done'), 'ok');
+    } catch (err) {
+      showToast('グループチャットエラー: ' + err.message, 'error');
+    } finally {
+      groupChatRunning = false;
+      await refreshActiveChatHistory();
+    }
+    return;
+  }
+
+  // Single chat
+  const targetPid = state.botMode ? (selectedPersonaId || 'default') : 'mode_a';
+  const ctxId = state.botMode ? ('chat:direct:' + targetPid) : 'chat:direct:mode_a';
+  const streamKey = currentChatStreamKey();
+  const list = getOrCreateTimeline(streamKey);
+  list.push({
+    entryId: 'local_u_' + Date.now(),
+    streamContextId: streamKey,
+    kind: 'user_message',
+    text: message,
+    timestampUtc: new Date().toISOString()
+  });
+  input.value = '';
+  const act = getPersonaActivity(targetPid);
+  act.speaking = true;
+  renderLeftBotList();
+  renderCenterChat();
+
+  try {
+    await api('/api/chat/send', 'POST', {
+      message,
+      targetPersonaId: state.botMode ? targetPid : undefined,
+      contextId: ctxId
+    });
+  } catch (err) {
+    showToast('チャット送信エラー: ' + err.message, 'error');
+  } finally {
+    act.speaking = false;
+    streamingBubbleByKey.delete(streamKey + '::' + targetPid);
+    renderLeftBotList();
+    await refreshActiveChatHistory();
+    scheduleStateOnlyRefresh();
+  }
+}
+
+// Right Pane Tab 1: Horizontal 6-Column Kanban Board, Card Editor Dialog,
+// and Task Decomposition Preview Dialog ([D-1420]).
+
+let draggedCardId = '';
+
+function populateCardEditorDropdowns() {
+  const personas = getEffectivePersonasList();
+  const s = state.session || {};
+  const models = Array.isArray(s.availableModels) ? s.availableModels : [];
+  const efforts = Array.isArray(s.availableReasoningEfforts) && s.availableReasoningEfforts.length > 0
+    ? s.availableReasoningEfforts
+    : [
+        { value: 'off', name: 'Off' },
+        { value: 'low', name: 'Low' },
+        { value: 'medium', name: 'Medium' },
+        { value: 'high', name: 'High' },
+        { value: 'max', name: 'Max' }
+      ];
+
+  const assigneeSel = document.getElementById('ce-assignee');
+  const reviewerSel = document.getElementById('ce-reviewer');
+  for (const sel of [assigneeSel, reviewerSel]) {
+    if (!sel) continue;
+    sel.replaceChildren();
+    const blank = document.createElement('option');
+    blank.value = '';
+    blank.textContent = '(未指定 / 自動)';
+    sel.appendChild(blank);
+    for (const p of personas) {
+      if (p.personaId === 'mode_a') continue;
+      const opt = document.createElement('option');
+      opt.value = p.personaId;
+      opt.textContent = (p.displayName || p.personaId) + ' (@' + p.personaId + ')';
+      sel.appendChild(opt);
+    }
+  }
+
+  const parentSel = document.getElementById('ce-parent');
+  if (parentSel) {
+    parentSel.replaceChildren();
+    const noneOpt = document.createElement('option');
+    noneOpt.value = '';
+    noneOpt.textContent = '(なし — ルートカード)';
+    parentSel.appendChild(noneOpt);
+    for (const c of (state.cards || [])) {
+      const cid = cardIdOf(c);
+      if (!cid || cid === editingCardId) continue;
+      const opt = document.createElement('option');
+      opt.value = cid;
+      opt.textContent = cid + ': ' + (c.title || '');
+      parentSel.appendChild(opt);
+    }
+  }
+
+  const modelSel = document.getElementById('ce-model');
+  if (modelSel) {
+    modelSel.replaceChildren();
+    const defOpt = document.createElement('option');
+    defOpt.value = '';
+    defOpt.textContent = '(プロファイル / セッション既定)';
+    modelSel.appendChild(defOpt);
+    for (const m of models) {
+      const opt = document.createElement('option');
+      opt.value = m.value || m.id || '';
+      opt.textContent = m.name || m.value || m.id || '';
+      modelSel.appendChild(opt);
+    }
+  }
+
+  const effortSel = document.getElementById('ce-reasoning-effort');
+  if (effortSel) {
+    effortSel.replaceChildren();
+    const defOpt = document.createElement('option');
+    defOpt.value = '';
+    defOpt.textContent = '(プロファイル / セッション既定)';
+    effortSel.appendChild(defOpt);
+    for (const ef of efforts) {
+      if (ef.value === 'default') continue;
+      const opt = document.createElement('option');
+      opt.value = ef.value || '';
+      opt.textContent = ef.name || ef.value || '';
+      effortSel.appendChild(opt);
+    }
+  }
+}
+
+function getBlockedReasonBadge(card) {
+  const st = String((card && card.state) || '').toLowerCase();
+  if (st === 'needs_input') return { label: 'NEEDS INPUT', cls: 'needs-input' };
+  if (st === 'conflict' || (card && card.hasConflicts)) return { label: 'CONFLICT', cls: 'conflict' };
+  if (st === 'failed') return { label: 'FAILED', cls: 'failed' };
+  if (st === 'blocked') return { label: 'BLOCKED', cls: 'blocked' };
+  return null;
+}
+
+async function reorderCardAction(cardId, position, laneKey) {
+  try {
+    await api('/api/board/reorder', 'POST', {
+      cardId,
+      position,
+      column: laneKey
+    });
+    scheduleStateOnlyRefresh();
+  } catch (err) {
+    showToast('順列変更エラー: ' + err.message, 'error');
+  }
+}
+
+async function startOrResumeCard(card) {
+  const cid = cardIdOf(card);
+  if (!cid) return;
+  try {
+    if (state.botMode) {
+      await api('/api/board/transition', 'POST', {
+        cardId: cid,
+        toState: 'ready',
+        actorType: 'human',
+        originChatContextId: currentChatStreamKey(),
+        originPersonaId: selectedPersonaId,
+        reasoningEffort: card.assignedReasoningEffort || undefined
+      });
+    } else {
+      await api('/api/cards/run', 'POST', {
+        taskId: cid,
+        prompt: card.description || card.title,
+        model: card.assignedModel || undefined,
+        reasoningEffort: card.assignedReasoningEffort || undefined
+      });
+    }
+    showToast('カードを開始しました: ' + cid, 'ok');
+    scheduleStateOnlyRefresh();
+  } catch (err) {
+    showToast('カード開始エラー: ' + err.message, 'error');
+  }
+}
+
+function renderKanbanBoard() {
+  const laneKeys = ['backlog', 'ready', 'in_progress', 'blocked', 'review', 'done'];
+  const grouped = {};
+  for (const k of laneKeys) grouped[k] = [];
+
+  const cards = (Array.isArray(state.cards) ? state.cards : [])
+    .filter(matchesWorkspaceFilter)
+    .filter(matchesExceptionFilter)
+    .slice()
+    .sort(compareCardsByPriority);
+
+  for (const c of cards) {
+    const lane = canonicalLaneForCard(c, state.pendingPermissions);
+    if (grouped[lane]) grouped[lane].push(c);
+    else grouped.backlog.push(c);
+  }
+
+  for (const laneKey of laneKeys) {
+    const bodyEl = document.getElementById('lane-' + laneKey);
+    const countEl = document.getElementById('count-' + laneKey);
+    const list = grouped[laneKey];
+    if (countEl) countEl.textContent = String(list.length);
+    if (!bodyEl) continue;
+    bodyEl.replaceChildren();
+
+    for (const card of list) {
+      const cid = cardIdOf(card);
+      const cardEl = document.createElement('article');
+      cardEl.className = 'kanban-card';
+      cardEl.setAttribute('data-card-id', cid);
+      cardEl.draggable = true;
+
+      cardEl.addEventListener('dragstart', (ev) => {
+        draggedCardId = cid;
+        if (ev.dataTransfer) {
+          ev.dataTransfer.effectAllowed = 'move';
+          ev.dataTransfer.setData('text/plain', cid);
+        }
+      });
+      cardEl.addEventListener('dragover', (ev) => {
+        ev.preventDefault();
+        cardEl.classList.add('drag-over');
+      });
+      cardEl.addEventListener('dragleave', () => {
+        cardEl.classList.remove('drag-over');
+      });
+      cardEl.addEventListener('drop', async (ev) => {
+        ev.preventDefault();
+        cardEl.classList.remove('drag-over');
+        const fromId = draggedCardId || (ev.dataTransfer && ev.dataTransfer.getData('text/plain'));
+        draggedCardId = '';
+        if (!fromId || fromId === cid) return;
+        const laneIds = list.map(item => cardIdOf(item)).filter(id => id !== fromId);
+        const targetIdx = laneIds.indexOf(cid);
+        laneIds.splice(targetIdx >= 0 ? targetIdx : laneIds.length, 0, fromId);
+        try {
+          await api('/api/board/reorder', 'POST', {
+            orderedCardIds: laneIds,
+            column: laneKey
+          });
+          scheduleStateOnlyRefresh();
+        } catch (err) {
+          showToast('並び替えエラー: ' + err.message, 'error');
+        }
+      });
+
+      cardEl.addEventListener('click', () => openCardEditorDialog('edit', card));
+
+      const badges = document.createElement('div');
+      badges.className = 'badge-row';
+
+      const blockedBadge = getBlockedReasonBadge(card);
+      if (blockedBadge) {
+        const b = document.createElement('span');
+        b.className = 'badge ' + blockedBadge.cls;
+        b.textContent = blockedBadge.label;
+        badges.appendChild(b);
+      }
+
+      const idBadge = document.createElement('span');
+      idBadge.className = 'badge';
+      idBadge.textContent = cid;
+      badges.appendChild(idBadge);
+
+      if (card.assigneePersonaId) {
+        const ab = document.createElement('span');
+        ab.className = 'badge accent';
+        ab.textContent = '@' + card.assigneePersonaId;
+        badges.appendChild(ab);
+      }
+      if (card.reviewerPersonaId) {
+        const rb = document.createElement('span');
+        rb.className = 'badge purple';
+        rb.textContent = 'rev:@' + card.reviewerPersonaId;
+        badges.appendChild(rb);
+      }
+      if (card.assignedReasoningEffort) {
+        const eb = document.createElement('span');
+        eb.className = 'badge';
+        eb.textContent = 'effort: ' + card.assignedReasoningEffort;
+        badges.appendChild(eb);
+      }
+      if (card.queued) {
+        const qb = document.createElement('span');
+        qb.className = 'badge accent';
+        qb.textContent = 'queued #' + (card.queuePosition || 1);
+        badges.appendChild(qb);
+      }
+      cardEl.appendChild(badges);
+
+      const titleEl = document.createElement('div');
+      titleEl.className = 'card-title';
+      titleEl.textContent = card.title || cid;
+      cardEl.appendChild(titleEl);
+
+      if (card.description) {
+        const sub = document.createElement('div');
+        sub.className = 'card-sub';
+        sub.textContent = String(card.description).slice(0, 90);
+        cardEl.appendChild(sub);
+      }
+
+      const reorderRow = document.createElement('div');
+      reorderRow.className = 'card-reorder-row';
+
+      const btnTop = document.createElement('button');
+      btnTop.type = 'button';
+      btnTop.className = 'subtle small';
+      btnTop.textContent = 'Top';
+      btnTop.title = '先頭へ移動';
+      btnTop.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        reorderCardAction(cid, 'top', laneKey);
+      });
+      reorderRow.appendChild(btnTop);
+
+      const btnUp = document.createElement('button');
+      btnUp.type = 'button';
+      btnUp.className = 'subtle small';
+      btnUp.textContent = 'Up';
+      btnUp.title = '上へ移動';
+      btnUp.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        reorderCardAction(cid, 'up', laneKey);
+      });
+      reorderRow.appendChild(btnUp);
+
+      const btnDown = document.createElement('button');
+      btnDown.type = 'button';
+      btnDown.className = 'subtle small';
+      btnDown.textContent = 'Dn';
+      btnDown.title = '下へ移動';
+      btnDown.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        reorderCardAction(cid, 'down', laneKey);
+      });
+      reorderRow.appendChild(btnDown);
+
+      const st = String(card.state || '').toLowerCase();
+      if (st === 'backlog' || st === 'ready' || st === 'paused' || st === 'todo') {
+        const sp = document.createElement('span');
+        sp.className = 'spacer';
+        reorderRow.appendChild(sp);
+
+        const startBtn = document.createElement('button');
+        startBtn.type = 'button';
+        startBtn.className = 'ok small';
+        startBtn.textContent = '開始';
+        startBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          startOrResumeCard(card);
+        });
+        reorderRow.appendChild(startBtn);
+      }
+
+      cardEl.appendChild(reorderRow);
+      bodyEl.appendChild(cardEl);
+    }
+  }
+}
+
+function validateCardEditorSegregation() {
+  const assignee = (document.getElementById('ce-assignee')?.value || '').trim();
+  const reviewer = (document.getElementById('ce-reviewer')?.value || '').trim();
+  const warnEl = document.getElementById('ce-validation-warn');
+  if (!warnEl) return true;
+  if (assignee && reviewer && assignee === reviewer) {
+    warnEl.textContent = '職務分掌エラー: 担当プロファイル (Assignee) と独立レビュアー (Reviewer) に同一プロファイルは指定できません。';
+    warnEl.classList.remove('hidden');
+    return false;
+  }
+  warnEl.textContent = '';
+  warnEl.classList.add('hidden');
+  return true;
+}
+
+function openCardEditorDialog(mode, card) {
+  const dlg = document.getElementById('card-editor-dialog');
+  if (!dlg) return;
+
+  cardEditorMode = mode === 'edit' && card ? 'edit' : 'create';
+  editingCardId = cardEditorMode === 'edit' ? cardIdOf(card) : '';
+  populateCardEditorDropdowns();
+
+  const heading = document.getElementById('card-editor-heading');
+  const submitBtn = document.getElementById('btn-ce-submit');
+  const decBtn = document.getElementById('btn-ce-decompose');
+  const govSec = document.getElementById('ce-governance-section');
+  const autoWrap = document.getElementById('ce-autostart-wrap');
+  const modeWrap = document.getElementById('ce-mode-wrap');
+
+  if (heading) {
+    heading.textContent = cardEditorMode === 'edit'
+      ? ('タスク詳細・常時編集: ' + editingCardId)
+      : '新規タスク作成';
+  }
+  if (submitBtn) submitBtn.textContent = cardEditorMode === 'edit' ? '保存 (Update)' : '作成 (Create)';
+  if (decBtn) decBtn.classList.toggle('hidden', cardEditorMode !== 'edit');
+  if (govSec) govSec.classList.toggle('hidden', cardEditorMode !== 'edit');
+  if (autoWrap) autoWrap.classList.toggle('hidden', cardEditorMode === 'edit');
+  if (modeWrap) modeWrap.classList.toggle('hidden', state.botMode || cardEditorMode === 'edit');
+
+  const c = card || {};
+  const b = c.budget || {};
+  const setVal = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.value = val == null ? '' : String(val);
+  };
+
+  setVal('ce-title', c.title || '');
+  setVal('ce-description', c.description || '');
+  setVal('ce-acceptance', c.acceptanceCriteria || '');
+  setVal('ce-assignee', c.assigneePersonaId || '');
+  setVal('ce-reviewer', c.reviewerPersonaId || '');
+  setVal('ce-target-workspace', c.targetWorkspaceDir || '');
+  setVal('ce-parent', c.parentTaskId || '');
+  setVal('ce-model', c.assignedModel || '');
+  setVal('ce-reasoning-effort', c.assignedReasoningEffort || '');
+  setVal('ce-max-reworks', c.maxReworks != null ? c.maxReworks : '');
+  setVal('ce-max-replans', c.maxReplans != null ? c.maxReplans : '');
+  setVal('ce-budget-total', b.maxTotalTokens != null ? b.maxTotalTokens : '');
+  setVal('ce-budget-uncached', b.maxUncachedPromptTokens != null ? b.maxUncachedPromptTokens : '');
+  setVal('ce-budget-cost', b.maxCostMicroUsd != null ? b.maxCostMicroUsd : '');
+
+  validateCardEditorSegregation();
+
+  if (cardEditorMode === 'edit') {
+    renderCardEditorGovernance(c);
+  }
+
+  if (typeof dlg.showModal === 'function' && !dlg.open) {
+    dlg.showModal();
+  }
+}
+
+function renderCardEditorGovernance(card) {
+  const cid = cardIdOf(card);
+  const metaEl = document.getElementById('ce-governance-meta');
+  const budgetEl = document.getElementById('ce-budget-meters');
+  const niBox = document.getElementById('ce-needs-input-box');
+  const rwWrap = document.getElementById('ce-rework-wrap');
+  const actionBar = document.getElementById('ce-action-bar');
+
+  if (metaEl) {
+    metaEl.replaceChildren();
+    const rows = [
+      ['State', card.state || '-'],
+      ['workingChangeId', card.workingChangeId || '-'],
+      ['implementedByPersonaIds', Array.isArray(card.implementedByPersonaIds) && card.implementedByPersonaIds.length > 0 ? card.implementedByPersonaIds.join(', ') : '(none)'],
+      ['reworkCount', String(card.reworkCount || 0) + ' / ' + String(card.maxReworks != null ? card.maxReworks : 3)],
+      ['sortOrder', card.sortOrder != null ? String(card.sortOrder) : '-'],
+      ['originChatContextId', card.originChatContextId || '-']
+    ];
+    for (const [k, v] of rows) {
+      const div = document.createElement('div');
+      const strong = document.createElement('strong');
+      strong.textContent = k + ': ';
+      div.appendChild(strong);
+      div.appendChild(document.createTextNode(v));
+      metaEl.appendChild(div);
+    }
+  }
+
+  if (budgetEl) {
+    budgetEl.replaceChildren();
+    const b = card.budget || {};
+    const tUsed = b.consumedTotalTokens || 0;
+    const tMax = b.maxTotalTokens || '-';
+    const uUsed = b.consumedUncachedPromptTokens || 0;
+    const uMax = b.maxUncachedPromptTokens || '-';
+    const line = document.createElement('div');
+    line.textContent =
+      'Tokens: ' + tUsed + ' / ' + tMax +
+      ' | consumedUncachedPromptTokens: ' + uUsed + ' / ' + uMax;
+    budgetEl.appendChild(line);
+  }
+
+  const st = String(card.state || '').toLowerCase();
+  if (niBox) {
+    const hasNi = st === 'needs_input';
+    niBox.classList.toggle('hidden', !hasNi);
+    if (hasNi) {
+      const pi = card.pendingInput || {};
+      const qEl = document.getElementById('ce-needs-input-question');
+      const sEl = document.getElementById('ce-needs-input-summary');
+      const oEl = document.getElementById('ce-needs-input-options');
+      const ansEl = document.getElementById('ce-needs-input-answer');
+      if (qEl) qEl.textContent = pi.question || '回答を入力してください';
+      if (sEl) sEl.textContent = pi.contextSummary || '';
+      if (ansEl) ansEl.value = '';
+      if (oEl) {
+        oEl.replaceChildren();
+        for (const opt of (Array.isArray(pi.options) ? pi.options : [])) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'subtle small';
+          btn.textContent = String(opt);
+          btn.addEventListener('click', () => {
+            if (ansEl) ansEl.value = String(opt);
+          });
+          oEl.appendChild(btn);
+        }
+      }
+    }
+  }
+
+  if (rwWrap) {
+    rwWrap.classList.toggle('hidden', st !== 'review');
+  }
+
+  if (actionBar) {
+    actionBar.replaceChildren();
+
+    if (st === 'backlog' || st === 'ready' || st === 'paused' || st === 'todo') {
+      const startBtn = document.createElement('button');
+      startBtn.type = 'button';
+      startBtn.className = 'ok small';
+      startBtn.textContent = '実行開始';
+      startBtn.addEventListener('click', async () => {
+        await startOrResumeCard(card);
+        const dlg = document.getElementById('card-editor-dialog');
+        if (dlg && dlg.open) dlg.close();
+      });
+      actionBar.appendChild(startBtn);
+    }
+
+    const diffBtn = document.createElement('button');
+    diffBtn.type = 'button';
+    diffBtn.className = 'subtle small';
+    diffBtn.textContent = '差分 (jj diff)';
+    diffBtn.addEventListener('click', () => openDiffViewerDialog(cid, card.title));
+    actionBar.appendChild(diffBtn);
+
+    if (st === 'review') {
+      const approveBtn = document.createElement('button');
+      approveBtn.type = 'button';
+      approveBtn.className = 'ok small';
+      approveBtn.textContent = 'Approve -> Done';
+      approveBtn.addEventListener('click', async () => {
+        try {
+          await api('/api/board/transition', 'POST', {
+            cardId: cid,
+            toState: 'done',
+            actorType: 'human'
+          });
+          showToast('Approve -> Done 完了', 'ok');
+          const dlg = document.getElementById('card-editor-dialog');
+          if (dlg && dlg.open) dlg.close();
+          scheduleStateOnlyRefresh();
+        } catch (err) {
+          showToast('Approve エラー: ' + err.message, 'error');
+        }
+      });
+      actionBar.appendChild(approveBtn);
+    }
+
+    const editWsBtn = document.createElement('button');
+    editWsBtn.type = 'button';
+    editWsBtn.className = 'subtle small';
+    editWsBtn.textContent = 'ワークスペースファイル編集';
+    editWsBtn.addEventListener('click', () => {
+      editingTaskId = cid;
+      const tidEl = document.getElementById('edit-task-id');
+      if (tidEl) tidEl.textContent = cid;
+      const editDlg = document.getElementById('edit-dialog');
+      if (editDlg && typeof editDlg.showModal === 'function') editDlg.showModal();
+    });
+    actionBar.appendChild(editWsBtn);
+  }
+}
+
+async function submitCardEditorForm() {
+  if (!validateCardEditorSegregation()) return;
+
+  const title = (document.getElementById('ce-title')?.value || '').trim();
+  if (!title) {
+    showToast('タイトルは必須です', 'error');
+    return;
+  }
+
+  const numOrUndef = (id) => {
+    const raw = (document.getElementById(id)?.value || '').trim();
+    if (!raw) return undefined;
+    const n = parseInt(raw, 10);
+    return Number.isFinite(n) ? n : undefined;
+  };
+  const strOrUndef = (id) => {
+    const raw = (document.getElementById(id)?.value || '').trim();
+    return raw ? raw : undefined;
+  };
+
+  const budget = {};
+  const bTotal = numOrUndef('ce-budget-total');
+  const bUncached = numOrUndef('ce-budget-uncached');
+  const bCost = numOrUndef('ce-budget-cost');
+  if (bTotal !== undefined) budget.maxTotalTokens = bTotal;
+  if (bUncached !== undefined) budget.maxUncachedPromptTokens = bUncached;
+  if (bCost !== undefined) budget.maxCostMicroUsd = bCost;
+
+  const dlg = document.getElementById('card-editor-dialog');
+
+  try {
+    if (cardEditorMode === 'edit' && editingCardId) {
+      const patch = {
+        cardId: editingCardId,
+        title,
+        description: document.getElementById('ce-description')?.value || '',
+        acceptanceCriteria: document.getElementById('ce-acceptance')?.value || '',
+        assigneePersonaId: strOrUndef('ce-assignee') || null,
+        reviewerPersonaId: strOrUndef('ce-reviewer') || null,
+        targetWorkspaceDir: strOrUndef('ce-target-workspace'),
+        parentTaskId: strOrUndef('ce-parent') || null,
+        assignedModel: strOrUndef('ce-model') || null,
+        assignedReasoningEffort: strOrUndef('ce-reasoning-effort') || null,
+        maxReworks: numOrUndef('ce-max-reworks'),
+        maxReplans: numOrUndef('ce-max-replans'),
+        budget: Object.keys(budget).length > 0 ? budget : undefined
+      };
+      await api('/api/board/update', 'POST', patch);
+      showToast('タスクを更新しました: ' + editingCardId, 'ok');
+    } else if (state.botMode) {
+      await api('/api/board/create', 'POST', {
+        title,
+        description: document.getElementById('ce-description')?.value || '',
+        acceptanceCriteria: document.getElementById('ce-acceptance')?.value || '',
+        assigneePersonaId: strOrUndef('ce-assignee'),
+        reviewerPersonaId: strOrUndef('ce-reviewer'),
+        targetWorkspaceDir: strOrUndef('ce-target-workspace'),
+        parentTaskId: strOrUndef('ce-parent'),
+        assignedModel: strOrUndef('ce-model'),
+        assignedReasoningEffort: strOrUndef('ce-reasoning-effort'),
+        maxReworks: numOrUndef('ce-max-reworks'),
+        maxReplans: numOrUndef('ce-max-replans'),
+        budget: Object.keys(budget).length > 0 ? budget : undefined,
+        autoStart: Boolean(document.getElementById('ce-autostart')?.checked),
+        originChatContextId: currentChatStreamKey(),
+        originPersonaId: selectedPersonaId
+      });
+      showToast('タスクを作成しました', 'ok');
+    } else {
+      await api('/api/cards', 'POST', {
+        title,
+        description: document.getElementById('ce-description')?.value || '',
+        parentTaskId: strOrUndef('ce-parent'),
+        model: strOrUndef('ce-model'),
+        reasoningEffort: strOrUndef('ce-reasoning-effort'),
+        executionMode: document.getElementById('ce-mode')?.value || 'single',
+        autoStart: Boolean(document.getElementById('ce-autostart')?.checked)
+      });
+      showToast('カードを作成しました', 'ok');
+    }
+    if (dlg && dlg.open) dlg.close();
+    scheduleStateOnlyRefresh();
+  } catch (err) {
+    const warnEl = document.getElementById('ce-validation-warn');
+    if (warnEl) {
+      warnEl.textContent = err.message;
+      warnEl.classList.remove('hidden');
+    }
+    showToast('カード保存エラー: ' + err.message, 'error');
+  }
+}
+
+// Task Decomposition Preview Dialog (U-02, [D-1420])
+
+async function openDecomposePreview({ sourceCardId, requirementText }) {
+  if (!state.botMode) {
+    showToast('要件分析＆タスク分解には Bot フォルダの接続が必要です', 'error');
+    openWorkspaceSwitchDialog('botHome');
+    return;
+  }
+  const dlg = document.getElementById('decompose-preview-dialog');
+  const sumEl = document.getElementById('dec-summary');
+  const listEl = document.getElementById('dec-items-list');
+  const errEl = document.getElementById('dec-error');
+  if (!dlg || !listEl) return;
+
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+  }
+  if (sumEl) sumEl.textContent = 'コードベースを Read-Only 調査し、サブタスク分解案を生成しています...';
+  listEl.replaceChildren();
+  currentDecomposePreview = null;
+  if (typeof dlg.showModal === 'function' && !dlg.open) {
+    dlg.showModal();
+  }
+
+  try {
+    const res = await api('/api/board/decompose', 'POST', {
+      sourceCardId: sourceCardId || undefined,
+      requirementText: requirementText || undefined,
+      analyzerPersonaId: selectedPersonaId || 'default',
+      originChatContextId: currentChatStreamKey()
+    });
+    const preview = res.preview || res;
+    currentDecomposePreview = {
+      sourceCardId: preview.sourceCardId || sourceCardId || null,
+      analysisSummary: preview.analysisSummary || '',
+      subtasks: (Array.isArray(preview.subtasks) ? preview.subtasks : []).map((st, idx) => ({
+        included: true,
+        tempId: st.tempId || ('sub_' + (idx + 1)),
+        title: st.title || ('Subtask ' + (idx + 1)),
+        description: st.description || '',
+        acceptanceCriteria: st.acceptanceCriteria || '',
+        assigneePersonaId: st.assigneePersonaId || '',
+        reviewerPersonaId: st.reviewerPersonaId || '',
+        stackOnTempId: st.stackOnTempId || null
+      }))
+    };
+    renderDecomposePreviewItems();
+  } catch (err) {
+    if (sumEl) sumEl.textContent = '分解プレビュー生成に失敗しました。';
+    if (errEl) {
+      errEl.textContent = err.message;
+      errEl.classList.remove('hidden');
+    }
+  }
+}
+
+function renderDecomposePreviewItems() {
+  const sumEl = document.getElementById('dec-summary');
+  const listEl = document.getElementById('dec-items-list');
+  if (!currentDecomposePreview || !listEl) return;
+
+  if (sumEl) {
+    sumEl.textContent = currentDecomposePreview.analysisSummary || '(分析サマリなし)';
+  }
+  listEl.replaceChildren();
+
+  const personas = getEffectivePersonasList().filter(p => p.personaId !== 'mode_a');
+  const items = currentDecomposePreview.subtasks;
+
+  items.forEach((item, idx) => {
+    const card = document.createElement('div');
+    card.className = 'dec-item-card';
+
+    const top = document.createElement('div');
+    top.className = 'chat-controls';
+
+    const incLabel = document.createElement('label');
+    incLabel.className = 'checkbox-label';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = item.included;
+    cb.addEventListener('change', () => {
+      item.included = cb.checked;
+    });
+    incLabel.appendChild(cb);
+    incLabel.appendChild(document.createTextNode('採用 #' + (idx + 1)));
+    top.appendChild(incLabel);
+
+    const sp = document.createElement('span');
+    sp.className = 'spacer';
+    top.appendChild(sp);
+
+    const upBtn = document.createElement('button');
+    upBtn.type = 'button';
+    upBtn.className = 'subtle small';
+    upBtn.textContent = 'Up';
+    upBtn.disabled = idx === 0;
+    upBtn.addEventListener('click', () => {
+      const tmp = items[idx - 1];
+      items[idx - 1] = items[idx];
+      items[idx] = tmp;
+      renderDecomposePreviewItems();
+    });
+    top.appendChild(upBtn);
+
+    const dnBtn = document.createElement('button');
+    dnBtn.type = 'button';
+    dnBtn.className = 'subtle small';
+    dnBtn.textContent = 'Dn';
+    dnBtn.disabled = idx === items.length - 1;
+    dnBtn.addEventListener('click', () => {
+      const tmp = items[idx + 1];
+      items[idx + 1] = items[idx];
+      items[idx] = tmp;
+      renderDecomposePreviewItems();
+    });
+    top.appendChild(dnBtn);
+    card.appendChild(top);
+
+    const titleInp = document.createElement('input');
+    titleInp.type = 'text';
+    titleInp.value = item.title;
+    titleInp.placeholder = 'サブタスクタイトル';
+    titleInp.addEventListener('input', () => { item.title = titleInp.value; });
+    card.appendChild(titleInp);
+
+    const descInp = document.createElement('textarea');
+    descInp.rows = 2;
+    descInp.value = item.description;
+    descInp.placeholder = '説明';
+    descInp.addEventListener('input', () => { item.description = descInp.value; });
+    card.appendChild(descInp);
+
+    const acInp = document.createElement('input');
+    acInp.type = 'text';
+    acInp.value = item.acceptanceCriteria;
+    acInp.placeholder = '受入条件';
+    acInp.addEventListener('input', () => { item.acceptanceCriteria = acInp.value; });
+    card.appendChild(acInp);
+
+    const metaRow = document.createElement('div');
+    metaRow.className = 'form-grid';
+
+    const makePersonaSelect = (labelText, currentVal, onChange) => {
+      const wrap = document.createElement('div');
+      wrap.className = 'form-row';
+      const lbl = document.createElement('label');
+      lbl.textContent = labelText;
+      const sel = document.createElement('select');
+      const blank = document.createElement('option');
+      blank.value = '';
+      blank.textContent = '(自動)';
+      sel.appendChild(blank);
+      for (const p of personas) {
+        const opt = document.createElement('option');
+        opt.value = p.personaId;
+        opt.textContent = '@' + p.personaId;
+        sel.appendChild(opt);
+      }
+      sel.value = currentVal || '';
+      sel.addEventListener('change', () => onChange(sel.value));
+      wrap.appendChild(lbl);
+      wrap.appendChild(sel);
+      return wrap;
+    };
+
+    metaRow.appendChild(makePersonaSelect('Assignee', item.assigneePersonaId, v => { item.assigneePersonaId = v; }));
+    metaRow.appendChild(makePersonaSelect('Reviewer', item.reviewerPersonaId, v => { item.reviewerPersonaId = v; }));
+    card.appendChild(metaRow);
+
+    listEl.appendChild(card);
+  });
+}
+
+async function commitDecomposePreview() {
+  const errEl = document.getElementById('dec-error');
+  const dlg = document.getElementById('decompose-preview-dialog');
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+  }
+  if (!currentDecomposePreview) return;
+  const selectedItems = currentDecomposePreview.subtasks
+    .filter(st => st.included && st.title.trim().length > 0)
+    .map(st => ({
+      tempId: st.tempId,
+      title: st.title.trim(),
+      description: st.description,
+      acceptanceCriteria: st.acceptanceCriteria,
+      assigneePersonaId: st.assigneePersonaId || undefined,
+      reviewerPersonaId: st.reviewerPersonaId || undefined,
+      stackOnTempId: st.stackOnTempId || undefined
+    }));
+
+  if (selectedItems.length === 0) {
+    if (errEl) {
+      errEl.textContent = '採用するサブタスクを 1 件以上選択してください。';
+      errEl.classList.remove('hidden');
+    }
+    return;
+  }
+
+  try {
+    const res = await api('/api/board/batch_create', 'POST', {
+      sourceCardId: currentDecomposePreview.sourceCardId || undefined,
+      linkSourceAsParent: Boolean(document.getElementById('dec-link-parent')?.checked),
+      autoStartFirst: Boolean(document.getElementById('dec-auto-start')?.checked),
+      originChatContextId: currentChatStreamKey(),
+      originPersonaId: selectedPersonaId,
+      items: selectedItems
+    });
+    const createdCount = Array.isArray(res.cards) ? res.cards.length : selectedItems.length;
+    showToast('サブタスクを ' + createdCount + ' 件カンバンへ反映しました', 'ok');
+    currentDecomposePreview = null;
+    if (dlg && dlg.open) dlg.close();
+    selectRightTab('kanban');
+    scheduleStateOnlyRefresh();
+  } catch (err) {
+    if (errEl) {
+      errEl.textContent = err.message;
+      errEl.classList.remove('hidden');
+    }
+  }
+}
+
+// Right Pane Tab 2 (Shared Text Board) & Tab 3 (Profile Settings CRUD) ([D-1421], [D-1422]).
+
+// --- Tab 2: Shared Text Board ---
+
+function setSharedBoardViewMode(mode) {
+  sharedBoardViewMode = mode === 'edit' || mode === 'preview' ? mode : 'split';
+  const ws = document.getElementById('shared-board-workspace');
+  if (ws) {
+    ws.className = 'sb-workspace mode-' + sharedBoardViewMode;
+  }
+  const map = {
+    edit: 'btn-sb-mode-edit',
+    preview: 'btn-sb-mode-preview',
+    split: 'btn-sb-mode-split'
+  };
+  for (const [k, id] of Object.entries(map)) {
+    const btn = document.getElementById(id);
+    if (btn) btn.classList.toggle('active', k === sharedBoardViewMode);
+  }
+  updateSharedBoardPreview();
+}
+
+function updateSharedBoardPreview() {
+  const editor = document.getElementById('shared-board-editor');
+  const preview = document.getElementById('shared-board-preview');
+  if (!preview) return;
+  renderSafeMarkdown(preview, editor ? editor.value : '');
+}
+
+function renderSharedBoardTab() {
+  const notice = document.getElementById('shared-board-mode-a-notice');
+  const wrap = document.getElementById('shared-board-content-wrap');
+  if (notice) notice.classList.toggle('hidden', state.botMode);
+  if (wrap) wrap.classList.toggle('hidden', !state.botMode);
+  if (!state.botMode) return;
+
+  const sel = document.getElementById('shared-board-selector');
+  if (sel) {
+    sel.replaceChildren();
+    if (sharedBoardsList.length === 0) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = '(保存済みボードなし)';
+      sel.appendChild(opt);
+    } else {
+      for (const b of sharedBoardsList) {
+        const opt = document.createElement('option');
+        opt.value = b.boardId;
+        opt.textContent = (b.title || b.boardId) + ' (' + b.boardId + ')';
+        sel.appendChild(opt);
+      }
+      if (activeSharedBoardId) sel.value = activeSharedBoardId;
+    }
+  }
+
+  const titleEl = document.getElementById('shared-board-title');
+  const metaEl = document.getElementById('shared-board-meta');
+  const editorEl = document.getElementById('shared-board-editor');
+  if (activeSharedBoard) {
+    if (titleEl && !sharedBoardDirty) titleEl.value = activeSharedBoard.title || '';
+    if (editorEl && !sharedBoardDirty) editorEl.value = activeSharedBoard.contentMarkdown || '';
+    if (metaEl) {
+      const by = activeSharedBoard.lastEditedById
+        ? ('@' + activeSharedBoard.lastEditedById)
+        : (activeSharedBoard.lastEditedByActorType || '-');
+      const at = activeSharedBoard.updatedAtUtc
+        ? String(activeSharedBoard.updatedAtUtc).replace('T', ' ').slice(0, 19)
+        : '-';
+      metaEl.textContent = '最終更新: ' + by + ' (' + at + ')';
+    }
+  } else if (metaEl) {
+    metaEl.textContent = '最終更新: -';
+  }
+
+  const extBanner = document.getElementById('shared-board-external-banner');
+  const extMsg = document.getElementById('shared-board-external-msg');
+  if (extBanner) {
+    extBanner.classList.toggle('hidden', !pendingExternalBoardUpdate);
+    if (pendingExternalBoardUpdate && extMsg) {
+      const who = pendingExternalBoardUpdate.actorId || 'Bot';
+      extMsg.textContent = '@' + who + ' がボードを更新しました。';
+    }
+  }
+
+  updateSharedBoardPreview();
+}
+
+async function refreshSharedBoards({ force = false } = {}) {
+  if (!state.botMode) return;
+  if (!force && !sharedBoardsStale) return;
+  try {
+    const listRes = await api('/api/shared_boards', 'GET');
+    sharedBoardsList = Array.isArray(listRes.boards) ? listRes.boards : [];
+    activeSharedBoardId = listRes.activeBoardId || (sharedBoardsList[0] && sharedBoardsList[0].boardId) || null;
+    sharedBoardsStale = false;
+    if (activeSharedBoardId) {
+      await loadSharedBoard(activeSharedBoardId, { activate: false });
+    } else {
+      activeSharedBoard = null;
+      sharedBoardDirty = false;
+      renderSharedBoardTab();
+    }
+  } catch (err) {
+    console.error('Failed to refresh shared boards:', err);
+  }
+}
+
+async function loadSharedBoard(boardId, { activate = true } = {}) {
+  if (!state.botMode || !boardId) return;
+  try {
+    const res = activate
+      ? await api('/api/shared_boards/activate', 'POST', { boardId })
+      : await api('/api/shared_boards/get?boardId=' + encodeURIComponent(boardId), 'GET');
+    activeSharedBoardId = res.activeBoardId || boardId;
+    activeSharedBoard = res.board || null;
+    sharedBoardDirty = false;
+    pendingExternalBoardUpdate = null;
+    renderSharedBoardTab();
+  } catch (err) {
+    showToast('共有ボード読込エラー: ' + err.message, 'error');
+  }
+}
+
+async function saveSharedBoard(mode = 'overwrite') {
+  if (!state.botMode) return;
+  const title = (document.getElementById('shared-board-title')?.value || '').trim();
+  const contentMarkdown = document.getElementById('shared-board-editor')?.value || '';
+  try {
+    const res = await api('/api/shared_boards/save', 'POST', {
+      boardId: activeSharedBoardId || undefined,
+      title: title || 'Shared Notes',
+      contentMarkdown: mode === 'clear' ? '' : contentMarkdown,
+      mode,
+      setActive: true
+    });
+    activeSharedBoardId = res.activeBoardId || (res.board && res.board.boardId) || activeSharedBoardId;
+    activeSharedBoard = res.board || activeSharedBoard;
+    sharedBoardDirty = false;
+    pendingExternalBoardUpdate = null;
+    sharedBoardsStale = true;
+    await refreshSharedBoards({ force: true });
+    showToast(mode === 'clear' ? '共有ボード本文をクリアしました' : '共有ボードを保存しました', 'ok');
+  } catch (err) {
+    showToast('共有ボード保存エラー: ' + err.message, 'error');
+  }
+}
+
+async function createNewSharedBoard() {
+  if (!state.botMode) return;
+  const title = 'Notes ' + new Date().toISOString().slice(0, 10);
+  const boardId = 'board_' + Date.now();
+  try {
+    const res = await api('/api/shared_boards/save', 'POST', {
+      boardId,
+      title,
+      contentMarkdown: '# ' + title + '\n\n',
+      mode: 'overwrite',
+      setActive: true
+    });
+    activeSharedBoardId = res.activeBoardId || boardId;
+    activeSharedBoard = res.board || null;
+    sharedBoardDirty = false;
+    pendingExternalBoardUpdate = null;
+    sharedBoardsStale = true;
+    await refreshSharedBoards({ force: true });
+    showToast('新規共有ボードを作成しました', 'ok');
+  } catch (err) {
+    showToast('新規ボード作成エラー: ' + err.message, 'error');
+  }
+}
+
+async function deleteCurrentSharedBoard() {
+  if (!state.botMode || !activeSharedBoardId) return;
+  try {
+    await api('/api/shared_boards/delete', 'POST', { boardId: activeSharedBoardId });
+    activeSharedBoardId = null;
+    activeSharedBoard = null;
+    sharedBoardDirty = false;
+    pendingExternalBoardUpdate = null;
+    sharedBoardsStale = true;
+    await refreshSharedBoards({ force: true });
+    showToast('共有ボードを削除しました', 'ok');
+  } catch (err) {
+    showToast('共有ボード削除エラー: ' + err.message, 'error');
+  }
+}
+
+function handleSharedBoardEvent(msg) {
+  const payload = msg.params || msg;
+  const board = payload.board || null;
+  const eventKind = payload.eventKind || '';
+  const actorId = payload.actorId || (board && board.lastEditedById) || 'bot';
+
+  if (board && board.boardId) {
+    const idx = sharedBoardsList.findIndex(b => b.boardId === board.boardId);
+    const summary = {
+      boardId: board.boardId,
+      title: board.title,
+      createdAtUtc: board.createdAtUtc,
+      updatedAtUtc: board.updatedAtUtc,
+      lastEditedByActorType: board.lastEditedByActorType,
+      lastEditedById: board.lastEditedById
+    };
+    if (idx >= 0) sharedBoardsList[idx] = summary;
+    else sharedBoardsList.unshift(summary);
+
+    if (!activeSharedBoardId || activeSharedBoardId === board.boardId || eventKind === 'board_activated') {
+      if (sharedBoardDirty && activeSharedBoardId === board.boardId) {
+        pendingExternalBoardUpdate = { actorId, board };
+      } else {
+        activeSharedBoardId = board.boardId;
+        activeSharedBoard = board;
+        pendingExternalBoardUpdate = null;
+      }
+    }
+  } else if (eventKind === 'board_deleted' && payload.boardId) {
+    sharedBoardsList = sharedBoardsList.filter(b => b.boardId !== payload.boardId);
+    if (activeSharedBoardId === payload.boardId) {
+      activeSharedBoardId = payload.activeBoardId || null;
+      activeSharedBoard = null;
+    }
+  }
+
+  markTabUnread('shared-board');
+  pushUnifiedLog('shared_board', eventKind || 'shared_board_event', (board && board.boardId) || payload.boardId || '');
+  renderSharedBoardTab();
+}
+
+// --- Tab 3: Profile Settings CRUD ([D-1422]) ---
+
+function renderProfileIconPresets() {
+  const grid = document.getElementById('pf-icon-presets');
+  const prev = document.getElementById('pf-icon-preview');
+  if (prev) {
+    renderAvatarInto(prev, {
+      personaId: document.getElementById('pf-persona-id')?.value || 'new',
+      displayName: document.getElementById('pf-display-name')?.value || 'Bot',
+      icon: profileEditorIcon
+    });
+  }
+  if (!grid) return;
+  grid.replaceChildren();
+  for (const preset of ICON_PRESETS) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'icon-preset-btn' + (profileEditorIcon === preset.value ? ' active' : '');
+    btn.textContent = preset.glyph + ' ' + preset.label;
+    btn.addEventListener('click', () => {
+      profileEditorIcon = preset.value;
+      renderProfileIconPresets();
+    });
+    grid.appendChild(btn);
+  }
+}
+
+function renderProfileMdArea() {
+  const editor = document.getElementById('pf-md-editor');
+  const preview = document.getElementById('pf-md-preview');
+  const editBtn = document.getElementById('btn-pf-md-edit');
+  const prevBtn = document.getElementById('btn-pf-md-preview');
+
+  if (editor) {
+    editor.value = profileFileDrafts[profileEditorActiveFile] || '';
+    editor.classList.toggle('hidden', profileEditorMdPreview);
+  }
+  if (preview) {
+    preview.classList.toggle('hidden', !profileEditorMdPreview);
+    if (profileEditorMdPreview) {
+      renderSafeMarkdown(preview, profileFileDrafts[profileEditorActiveFile] || '');
+    }
+  }
+  if (editBtn) editBtn.classList.toggle('active', !profileEditorMdPreview);
+  if (prevBtn) prevBtn.classList.toggle('active', profileEditorMdPreview);
+
+  document.querySelectorAll('#pf-md-tabs button').forEach(btn => {
+    btn.classList.toggle('active', btn.getAttribute('data-file') === profileEditorActiveFile);
+  });
+}
+
+function enterProfileNewMode() {
+  profileEditorIsNew = true;
+  profileEditorIcon = 'preset:coder';
+  profileFileDrafts = {
+    'SOUL.md': '# New Persona\n\n役割と性格を記述してください。\n',
+    'AGENTS.md': '専門領域の行動ルールを記述してください。\n',
+    'MEMORY.md': '',
+    'WORKSPACE.md': (inspectedPersona && inspectedPersona.files && inspectedPersona.files['WORKSPACE.md'] && inspectedPersona.files['WORKSPACE.md'].content) || ''
+  };
+  const setVal = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.value = val == null ? '' : String(val);
+  };
+  setVal('pf-persona-id', '');
+  setVal('pf-display-name', '');
+  setVal('pf-preferred-model', '');
+  setVal('pf-fallback-model', '');
+  setVal('pf-reasoning-effort', '');
+  setVal('pf-temperature', '');
+  setVal('pf-allowed-tools', '');
+  setVal('pf-writable-subpaths', '');
+  renderProfilesTab();
+}
+
+function populateProfileFormFromInspected(data) {
+  if (!data) return;
+  const manifest = data.manifest || {};
+  const setVal = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.value = val == null ? '' : String(val);
+  };
+  setVal('pf-persona-id', data.personaId || selectedPersonaId || 'default');
+  setVal('pf-display-name', data.displayName || manifest.displayName || '');
+  setVal('pf-preferred-model', manifest.preferredModel || data.preferredModel || '');
+  setVal('pf-fallback-model', manifest.fallbackModel || '');
+  setVal('pf-reasoning-effort', manifest.preferredReasoningEffort || '');
+  setVal('pf-temperature', manifest.temperature != null ? manifest.temperature : '');
+  setVal('pf-allowed-tools', Array.isArray(manifest.allowedTools) ? manifest.allowedTools.join('\n') : '');
+  setVal('pf-writable-subpaths', Array.isArray(manifest.writableSubpaths) ? manifest.writableSubpaths.join('\n') : '');
+
+  profileEditorIcon = data.icon || manifest.icon || '';
+  const files = data.files || {};
+  profileFileDrafts = {
+    'SOUL.md': (files['SOUL.md'] && files['SOUL.md'].content) || '',
+    'AGENTS.md': (files['AGENTS.md'] && files['AGENTS.md'].content) || '',
+    'MEMORY.md': (files['MEMORY.md'] && files['MEMORY.md'].content) || '',
+    'WORKSPACE.md': (files['WORKSPACE.md'] && files['WORKSPACE.md'].content) || ''
+  };
+}
+
+function renderProfilesTab() {
+  const notice = document.getElementById('profiles-mode-a-notice');
+  const wrap = document.getElementById('profiles-content-wrap');
+  if (notice) notice.classList.toggle('hidden', state.botMode);
+  if (wrap) wrap.classList.toggle('hidden', !state.botMode);
+  if (!state.botMode) return;
+
+  const modeLabel = document.getElementById('profile-editor-mode-label');
+  const idInput = document.getElementById('pf-persona-id');
+  const delBtn = document.getElementById('btn-profile-delete');
+
+  if (modeLabel) {
+    modeLabel.textContent = profileEditorIsNew
+      ? '新規プロファイル作成'
+      : ('プロファイル編集: ' + (selectedPersonaId || 'default'));
+  }
+  if (idInput) {
+    idInput.readOnly = !profileEditorIsNew;
+  }
+  if (delBtn) {
+    const canDelete = !profileEditorIsNew && selectedPersonaId && selectedPersonaId !== 'default';
+    delBtn.classList.toggle('hidden', !canDelete);
+  }
+
+  renderProfileIconPresets();
+  renderProfileMdArea();
+}
+
+async function inspectSelectedPersona({ force = false } = {}) {
+  if (!state.botMode) return;
+  if (!force && !personaInspectorStale && loadedPersonaInspectorId === selectedPersonaId && inspectedPersona !== null) {
+    return;
+  }
+  const targetId = selectedPersonaId || 'default';
+  try {
+    const res = await api('/api/personas/inspect?personaId=' + encodeURIComponent(targetId), 'GET');
+    inspectedPersona = res;
+    loadedPersonaInspectorId = targetId;
+    personaInspectorStale = false;
+    if (!profileEditorIsNew) {
+      populateProfileFormFromInspected(res);
+    }
+    renderProfilesTab();
+    if (typeof renderGrowthTab === 'function') renderGrowthTab();
+  } catch (err) {
+    console.error('Failed to inspect persona:', err);
+  }
+}
+
+async function submitProfileForm() {
+  if (!state.botMode) return;
+  const pid = (document.getElementById('pf-persona-id')?.value || '').trim();
+  if (!pid) {
+    showToast('Persona ID を入力してください', 'error');
+    return;
+  }
+  const parseList = (raw) => {
+    const items = String(raw || '').split(/[\n,]/).map(s => s.trim()).filter(Boolean);
+    return items.length > 0 ? items : null;
+  };
+  const tempRaw = (document.getElementById('pf-temperature')?.value || '').trim();
+  const temperature = tempRaw !== '' ? parseFloat(tempRaw) : null;
+
+  const payload = {
+    personaId: pid,
+    displayName: (document.getElementById('pf-display-name')?.value || '').trim() || undefined,
+    icon: profileEditorIcon || null,
+    preferredModel: (document.getElementById('pf-preferred-model')?.value || '').trim() || null,
+    fallbackModel: (document.getElementById('pf-fallback-model')?.value || '').trim() || null,
+    preferredReasoningEffort: (document.getElementById('pf-reasoning-effort')?.value || '').trim() || null,
+    temperature: Number.isFinite(temperature) ? temperature : null,
+    allowedTools: parseList(document.getElementById('pf-allowed-tools')?.value),
+    writableSubpaths: parseList(document.getElementById('pf-writable-subpaths')?.value),
+    soulMd: profileFileDrafts['SOUL.md'],
+    agentsMd: profileFileDrafts['AGENTS.md'],
+    memoryMd: profileFileDrafts['MEMORY.md'],
+    workspaceMd: profileFileDrafts['WORKSPACE.md']
+  };
+
+  try {
+    if (profileEditorIsNew) {
+      await api('/api/personas/create', 'POST', payload);
+      selectedPersonaId = pid;
+      profileEditorIsNew = false;
+      showToast('プロファイルを作成し即時反映しました: @' + pid, 'ok');
+    } else {
+      await api('/api/personas/update', 'POST', payload);
+      showToast('プロファイルを保存し即時反映しました: @' + pid, 'ok');
+    }
+    personaInspectorStale = true;
+    await refreshStateOnly();
+    await inspectSelectedPersona({ force: true });
+  } catch (err) {
+    showToast('プロファイル保存エラー: ' + err.message, 'error');
+  }
+}
+
+async function deleteSelectedPersona() {
+  if (!state.botMode || !selectedPersonaId || selectedPersonaId === 'default') return;
+  try {
+    await api('/api/personas/delete', 'POST', { personaId: selectedPersonaId });
+    showToast('プロファイルをアーカイブ削除しました: @' + selectedPersonaId, 'ok');
+    selectedPersonaId = 'default';
+    personaInspectorStale = true;
+    await refreshStateOnly();
+    await inspectSelectedPersona({ force: true });
+  } catch (err) {
+    showToast('プロファイル削除エラー: ' + err.message, 'error');
+  }
+}
+
+// Right Pane Tab 4 (Self-Improvement & Skills) & Tab 5 (Logs & Processes) ([D-1423]).
+
+async function refreshGrowthStatus({ force = false } = {}) {
+  if (!state.botMode) return;
+  if (!force && !growthStatusStale) return;
+  try {
+    const res = await api('/api/growth/status?limit=30', 'GET');
+    growthStatusData = {
+      personas: Array.isArray(res.personas) ? res.personas : [],
+      recentJobs: Array.isArray(res.recentJobs) ? res.recentJobs : []
+    };
+    growthStatusStale = false;
+
+    for (const p of growthStatusData.personas) {
+      const act = getPersonaActivity(p.personaId);
+      act.reflecting = Boolean(p.isReflecting);
+    }
+    renderLeftBotList();
+    renderGrowthTab();
+  } catch (err) {
+    console.error('Failed to refresh growth status:', err);
+  }
+}
+
+async function refreshGrowthTimeline({ force = false } = {}) {
+  if (!state.botMode) return;
+  if (!force && !growthTimelineStale) return;
+  try {
+    const res = await api('/api/growth/timeline', 'GET');
+    growthData = {
+      commits: Array.isArray(res.commits) ? res.commits : [],
+      conflictPendingJobs: Array.isArray(res.conflictPendingJobs) ? res.conflictPendingJobs : [],
+      sharedSkillProposals: Array.isArray(res.sharedSkillProposals) ? res.sharedSkillProposals : []
+    };
+    growthTimelineStale = false;
+    renderGrowthTab();
+  } catch (err) {
+    console.error('Failed to refresh growth timeline:', err);
+  }
+}
+
+async function triggerReflectNow() {
+  if (!state.botMode) return;
+  const sel = document.getElementById('growth-reflect-persona');
+  const personaId = (sel && sel.value) || selectedPersonaId || 'default';
+  try {
+    await api('/api/growth/reflect', 'POST', { personaId, wait: false });
+    showToast('内省ジョブを起動しました: @' + personaId, 'ok');
+    growthStatusStale = true;
+    await refreshGrowthStatus({ force: true });
+  } catch (err) {
+    showToast('内省実行エラー: ' + err.message, 'error');
+  }
+}
+
 async function promoteSkill(personaId, skillName) {
   try {
     await api('/api/skills/promote', 'POST', { personaId, skillName });
-    showToast('Promoted ' + skillName + ' to shared skills.');
+    showToast('共有スキルへ昇格しました: ' + skillName, 'ok');
     personaInspectorStale = true;
     growthTimelineStale = true;
     await Promise.all([
       inspectSelectedPersona({ force: true }),
-      refreshGrowthTimeline({ force: true }),
-      refreshStateOnly()
+      refreshGrowthTimeline({ force: true })
     ]);
   } catch (err) {
-    showToast(err.message, 'error');
+    showToast('スキル昇格エラー: ' + err.message, 'error');
   }
 }
 
-async function revertGrowthItem(payload) {
+async function revertGrowthItem({ changeId, jobId }) {
   try {
-    await api('/api/growth/revert', 'POST', payload);
-    showToast('Growth reverted cleanly.');
+    await api('/api/growth/revert', 'POST', {
+      changeId: changeId || undefined,
+      jobId: jobId || undefined
+    });
+    showToast('成長変更を Revert しました', 'ok');
     personaInspectorStale = true;
     growthTimelineStale = true;
+    growthStatusStale = true;
     await Promise.all([
-      refreshGrowthTimeline({ force: true }),
       inspectSelectedPersona({ force: true }),
-      refreshStateOnly()
+      refreshGrowthTimeline({ force: true }),
+      refreshGrowthStatus({ force: true })
     ]);
   } catch (err) {
-    showToast(err.message, 'error');
+    showToast('Revert エラー: ' + err.message, 'error');
   }
 }
 
-async function inspectSelectedPersona(opts = {}) {
-  if (!state.botMode) {
-    inspectedPersona = null;
-    loadedPersonaInspectorId = null;
-    personaInspectorStale = false;
-    renderPane3PersonaAndGrowth();
-    return;
+function renderGrowthTab() {
+  const notice = document.getElementById('growth-mode-a-notice');
+  const wrap = document.getElementById('growth-content-wrap');
+  if (notice) notice.classList.toggle('hidden', state.botMode);
+  if (wrap) wrap.classList.toggle('hidden', !state.botMode);
+  if (!state.botMode) return;
+
+  // Reflect target persona select
+  const sel = document.getElementById('growth-reflect-persona');
+  if (sel) {
+    const prev = sel.value;
+    sel.replaceChildren();
+    for (const p of getEffectivePersonasList()) {
+      if (p.personaId === 'mode_a') continue;
+      const opt = document.createElement('option');
+      opt.value = p.personaId;
+      opt.textContent = '@' + p.personaId;
+      sel.appendChild(opt);
+    }
+    if (prev && Array.from(sel.options).some(o => o.value === prev)) {
+      sel.value = prev;
+    } else if (selectedPersonaId) {
+      sel.value = selectedPersonaId;
+    }
   }
-  const force = Boolean(opts && opts.force);
-  if (!force && !personaInspectorStale && loadedPersonaInspectorId === selectedPersonaId && inspectedPersona !== null) {
-    renderPane3PersonaAndGrowth();
-    return;
+
+  // Section A1: Buffers & Timers Table
+  const tableWrap = document.getElementById('growth-buffers-table');
+  if (tableWrap) {
+    tableWrap.replaceChildren();
+    const pList = growthStatusData.personas || [];
+    if (pList.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'muted-text';
+      empty.textContent = '内省ステータスデータがありません。「状態更新」を押して取得してください。';
+      tableWrap.appendChild(empty);
+    } else {
+      const table = document.createElement('table');
+      table.className = 'growth-table';
+      const thead = document.createElement('thead');
+      const hr = document.createElement('tr');
+      for (const col of ['Persona', '状態', '未蒸留ターン', '摩擦', 'タイマー残', '直近結果']) {
+        const th = document.createElement('th');
+        th.textContent = col;
+        hr.appendChild(th);
+      }
+      thead.appendChild(hr);
+      table.appendChild(thead);
+
+      const tbody = document.createElement('tbody');
+      for (const p of pList) {
+        const tr = document.createElement('tr');
+        const buf = p.pendingBuffer || {};
+        const timer = p.idleTimer || {};
+        const last = p.lastCompletedOrTerminalJob || null;
+
+        const statusLabel = p.isReflecting
+          ? 'REFLECTING'
+          : (timer.active ? 'TIMER WAITING' : 'IDLE');
+        const remSec = timer.active ? (Math.ceil((timer.remainingMs || 0) / 1000) + 's') : '-';
+        const lastSummary = last
+          ? (last.status + (last.noopReason ? (' (' + last.noopReason + ')') : (last.errorMessage ? (' (' + last.errorMessage + ')') : '')))
+          : '-';
+
+        for (const val of [
+          '@' + p.personaId,
+          statusLabel,
+          String(buf.bufferedTurnCount || 0),
+          String(buf.bufferedFrictionCount || 0),
+          remSec,
+          lastSummary
+        ]) {
+          const td = document.createElement('td');
+          td.textContent = val;
+          tr.appendChild(td);
+        }
+        tbody.appendChild(tr);
+      }
+      table.appendChild(tbody);
+      tableWrap.appendChild(table);
+    }
   }
-  try {
-    const requestedPersonaId = selectedPersonaId;
-    inspectedPersona = await api(
-      '/api/personas/inspect?personaId=' + encodeURIComponent(requestedPersonaId),
-      'GET'
-    );
-    loadedPersonaInspectorId = requestedPersonaId;
-    personaInspectorStale = false;
-    renderPane3PersonaAndGrowth();
-  } catch (err) {
-    showToast(err.message, 'error');
+
+  // Section A2: Recent Jobs List
+  const jobsEl = document.getElementById('growth-jobs-list');
+  if (jobsEl) {
+    jobsEl.replaceChildren();
+    const jobs = growthStatusData.recentJobs || [];
+    if (jobs.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'muted-text';
+      empty.textContent = '内省ジョブ履歴はまだありません。';
+      jobsEl.appendChild(empty);
+    } else {
+      for (const job of jobs) {
+        const item = document.createElement('div');
+        item.className = 'msg-item event';
+
+        const head = document.createElement('div');
+        head.className = 'badge-row';
+        const stBadge = document.createElement('span');
+        const st = String(job.status || '');
+        stBadge.className = 'badge ' + (
+          st === 'running' ? 'purple' :
+          st === 'completed' ? 'ok' :
+          st === 'conflict_pending' ? 'conflict' :
+          st === 'failed' ? 'failed' : 'accent'
+        );
+        stBadge.textContent = st.toUpperCase();
+        head.appendChild(stBadge);
+
+        const idSpan = document.createElement('strong');
+        idSpan.textContent = job.jobId + ' (@' + job.personaId + ')';
+        head.appendChild(idSpan);
+
+        if (job.triggerReason) {
+          const trBadge = document.createElement('span');
+          trBadge.className = 'badge';
+          trBadge.textContent = job.triggerReason;
+          head.appendChild(trBadge);
+        }
+        if (st === 'running') {
+          const wsBadge = document.createElement('span');
+          wsBadge.className = 'badge purple';
+          wsBadge.textContent = 'ws-retro-' + job.jobId;
+          head.appendChild(wsBadge);
+        }
+        item.appendChild(head);
+
+        const details = [];
+        if (Array.isArray(job.mutatedSkills) && job.mutatedSkills.length > 0) {
+          details.push('更新スキル: ' + job.mutatedSkills.join(', '));
+        }
+        if (job.noopReason) details.push('noopReason: ' + job.noopReason);
+        if (job.errorMessage) details.push('error: ' + job.errorMessage);
+        if (Array.isArray(job.conflictedFiles) && job.conflictedFiles.length > 0) {
+          details.push('conflictedFiles: ' + job.conflictedFiles.join(', '));
+        }
+        if (details.length > 0) {
+          const body = document.createElement('div');
+          body.className = 'card-sub';
+          body.textContent = details.join(' | ');
+          item.appendChild(body);
+        }
+
+        if (st === 'conflict_pending') {
+          const actions = document.createElement('div');
+          actions.className = 'card-actions';
+          const discardBtn = document.createElement('button');
+          discardBtn.type = 'button';
+          discardBtn.className = 'danger small';
+          discardBtn.textContent = '競合ジョブを破棄 (Revert Growth)';
+          discardBtn.addEventListener('click', () => revertGrowthItem({ jobId: job.jobId }));
+          actions.appendChild(discardBtn);
+          item.appendChild(actions);
+        }
+
+        jobsEl.appendChild(item);
+      }
+    }
+  }
+
+  // Section B: Skills & Shared Promotion
+  const skillsEl = document.getElementById('persona-skills-list');
+  if (skillsEl) {
+    skillsEl.replaceChildren();
+    const personal = (inspectedPersona && Array.isArray(inspectedPersona.personalSkills)) ? inspectedPersona.personalSkills : [];
+    const shared = (inspectedPersona && Array.isArray(inspectedPersona.sharedSkills)) ? inspectedPersona.sharedSkills : [];
+    const allSkills = [
+      ...personal.map(s => Object.assign({}, s, { _scope: 'personal' })),
+      ...shared.map(s => Object.assign({}, s, { _scope: 'shared' }))
+    ];
+    if (allSkills.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'muted-text';
+      empty.textContent = '登録済みスキルはまだありません。';
+      skillsEl.appendChild(empty);
+    } else {
+      for (const sk of allSkills) {
+        const card = document.createElement('div');
+        card.className = 'msg-item';
+
+        const head = document.createElement('div');
+        head.className = 'badge-row';
+        const nameEl = document.createElement('strong');
+        nameEl.textContent = sk.name || '(unnamed)';
+        head.appendChild(nameEl);
+
+        const matBadge = document.createElement('span');
+        matBadge.className = 'badge ' + (sk._scope === 'shared' ? 'ok' : 'accent');
+        matBadge.textContent = sk._scope === 'shared' ? 'SHARED' : String(sk.maturity || 'tentative').toUpperCase();
+        head.appendChild(matBadge);
+
+        const stats = sk.stats || {};
+        const statSpan = document.createElement('span');
+        statSpan.className = 'muted-text';
+        statSpan.textContent =
+          'act:' + (stats.activated_count || 0) +
+          ' ok:' + (stats.success_count || 0) +
+          ' rw:' + (stats.rework_count || 0);
+        head.appendChild(statSpan);
+        card.appendChild(head);
+
+        if (sk.description) {
+          const desc = document.createElement('div');
+          desc.className = 'card-sub';
+          desc.textContent = sk.description;
+          card.appendChild(desc);
+        }
+
+        if (sk.bodyMarkdown) {
+          const det = document.createElement('details');
+          const sum = document.createElement('summary');
+          sum.className = 'muted-text';
+          sum.textContent = 'SKILL.md プレビュー';
+          det.appendChild(sum);
+          const mdDiv = document.createElement('div');
+          mdDiv.className = 'md-body';
+          renderSafeMarkdown(mdDiv, sk.bodyMarkdown);
+          det.appendChild(mdDiv);
+          card.appendChild(det);
+        }
+
+        if (sk._scope === 'personal' && (sk.maturity === 'verified' || sk.maturity === 'core')) {
+          const actions = document.createElement('div');
+          actions.className = 'card-actions';
+          const promBtn = document.createElement('button');
+          promBtn.type = 'button';
+          promBtn.className = 'ok small';
+          promBtn.textContent = 'Promote to Shared';
+          promBtn.addEventListener('click', () => {
+            promoteSkill(selectedPersonaId || 'default', sk.name);
+          });
+          actions.appendChild(promBtn);
+          card.appendChild(actions);
+        }
+
+        skillsEl.appendChild(card);
+      }
+    }
+  }
+
+  // Section C: Growth Timeline & Safe Revert
+  const tlEl = document.getElementById('growth-timeline-list');
+  if (tlEl) {
+    tlEl.replaceChildren();
+    const commits = growthData.commits || [];
+    if (commits.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'muted-text';
+      empty.textContent = '[growth:*] / [genesis:*] コミット履歴はまだありません。';
+      tlEl.appendChild(empty);
+    } else {
+      for (const c of commits) {
+        const item = document.createElement('div');
+        item.className = 'msg-item';
+
+        const head = document.createElement('div');
+        head.className = 'badge-row';
+        const cid = document.createElement('span');
+        cid.className = 'badge purple';
+        cid.textContent = c.changeId || '-';
+        head.appendChild(cid);
+        const pid = document.createElement('strong');
+        pid.textContent = '@' + (c.personaId || 'default');
+        head.appendChild(pid);
+        const ts = document.createElement('span');
+        ts.className = 'muted-text';
+        ts.textContent = c.timestamp || '';
+        head.appendChild(ts);
+        item.appendChild(head);
+
+        const desc = document.createElement('div');
+        desc.className = 'msg-body';
+        desc.textContent = c.description || '';
+        item.appendChild(desc);
+
+        if (Array.isArray(c.changedFiles) && c.changedFiles.length > 0) {
+          const files = document.createElement('div');
+          files.className = 'card-sub';
+          files.textContent = 'Files: ' + c.changedFiles.join(', ');
+          item.appendChild(files);
+        }
+
+        if (c.changeId) {
+          const actions = document.createElement('div');
+          actions.className = 'card-actions';
+          const revBtn = document.createElement('button');
+          revBtn.type = 'button';
+          revBtn.className = 'danger small';
+          revBtn.textContent = 'Revert Growth';
+          revBtn.addEventListener('click', () => revertGrowthItem({ changeId: c.changeId }));
+          actions.appendChild(revBtn);
+          item.appendChild(actions);
+        }
+
+        tlEl.appendChild(item);
+      }
+    }
   }
 }
 
-async function refreshGrowthTimeline(opts = {}) {
-  if (!state.botMode) {
-    growthData = { commits: [], conflictPendingJobs: [], sharedSkillProposals: [] };
-    growthTimelineStale = false;
-    renderGrowthTimeline();
-    return;
+// --- Tab 5: Logs & Processes ---
+
+function renderLogsTab() {
+  const procEl = document.getElementById('processes-list');
+  if (procEl) {
+    procEl.replaceChildren();
+    const procs = Array.isArray(state.processes) ? state.processes : [];
+    if (procs.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'muted-text';
+      empty.textContent = 'アクティブな子プロセスはありません (Lead PID 1 待機中)。';
+      procEl.appendChild(empty);
+    } else {
+      for (const pr of procs) {
+        const item = document.createElement('div');
+        item.className = 'msg-item';
+
+        const head = document.createElement('div');
+        head.className = 'badge-row';
+        const pidBadge = document.createElement('span');
+        pidBadge.className = 'badge accent';
+        pidBadge.textContent = 'PID ' + (pr.pid != null ? pr.pid : '-');
+        head.appendChild(pidBadge);
+        const nameEl = document.createElement('strong');
+        nameEl.textContent = (pr.profile || pr.name || 'process') + ' [' + (pr.state || 'unknown') + ']';
+        head.appendChild(nameEl);
+        if (pr.step != null) {
+          const stepSpan = document.createElement('span');
+          stepSpan.className = 'muted-text';
+          stepSpan.textContent = 'step ' + pr.step;
+          head.appendChild(stepSpan);
+        }
+        item.appendChild(head);
+
+        const actions = document.createElement('div');
+        actions.className = 'card-actions';
+        for (const [sig, cls] of [['SIGSTOP', 'warn'], ['SIGCONT', 'ok'], ['SIGKILL', 'danger']]) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = cls + ' small';
+          btn.textContent = sig;
+          btn.addEventListener('click', async () => {
+            try {
+              await api('/api/signal', 'POST', { signal: sig, pid: pr.pid });
+              showToast('シグナル送信: ' + sig + ' (PID ' + pr.pid + ')', 'ok');
+              scheduleStateOnlyRefresh();
+            } catch (err) {
+              showToast('シグナルエラー: ' + err.message, 'error');
+            }
+          });
+          actions.appendChild(btn);
+        }
+        item.appendChild(actions);
+        procEl.appendChild(item);
+      }
+    }
   }
-  const force = Boolean(opts && opts.force);
-  if (!force && !growthTimelineStale) {
-    renderGrowthTimeline();
-    return;
+
+  const logEl = document.getElementById('event-log-list');
+  if (logEl) {
+    const filter = document.getElementById('log-type-filter')?.value || 'all';
+    logEl.replaceChildren();
+    const filtered = filter === 'all'
+      ? unifiedEventLogs
+      : unifiedEventLogs.filter(e => e.category === filter);
+    if (filtered.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'muted-text';
+      empty.textContent = 'イベントログはまだありません。';
+      logEl.appendChild(empty);
+    } else {
+      for (let i = filtered.length - 1; i >= 0; i -= 1) {
+        const ev = filtered[i];
+        const row = document.createElement('div');
+        row.className = 'msg-item event';
+        const head = document.createElement('div');
+        head.className = 'msg-head';
+        const cat = document.createElement('span');
+        cat.className = 'badge';
+        cat.textContent = ev.category;
+        head.appendChild(cat);
+        const title = document.createElement('strong');
+        title.textContent = ev.title;
+        head.appendChild(title);
+        const ts = document.createElement('span');
+        ts.textContent = ev.timestamp;
+        head.appendChild(ts);
+        row.appendChild(head);
+        if (ev.detail) {
+          const det = document.createElement('div');
+          det.className = 'card-sub';
+          det.textContent = ev.detail;
+          row.appendChild(det);
+        }
+        logEl.appendChild(row);
+      }
+    }
   }
-  try {
-    growthData = await api('/api/growth/timeline', 'GET');
-    growthTimelineStale = false;
-    renderGrowthTimeline();
-  } catch (_) {}
 }
+
+// WebSocket Event-Scoped Refresh, DOM Event Wiring, Initialization, and Test Helpers ([D-1424]).
 
 function handleWsMessage(msg) {
   if (!msg || typeof msg !== 'object') return;
 
+  // 1. snapshot (initial connect / WS reconnect)
   if (msg.type === 'snapshot') {
     state = msg;
+    if (state.botMode && Array.isArray(state.personas) && state.personas.length > 0) {
+      if (!state.personas.some(p => p.personaId === selectedPersonaId)) {
+        selectedPersonaId = state.personas[0].personaId || 'default';
+      }
+    } else if (!state.botMode) {
+      selectedPersonaId = 'mode_a';
+    }
+    groupChatRunning = Boolean(state.activeGroupChat);
     renderAll();
-    personaInspectorStale = true;
-    growthTimelineStale = true;
+    refreshActiveChatHistory();
     if (state.botMode) {
+      personaInspectorStale = true;
+      growthTimelineStale = true;
+      growthStatusStale = true;
+      sharedBoardsStale = true;
       inspectSelectedPersona({ force: true });
       refreshGrowthTimeline({ force: true });
+      refreshGrowthStatus({ force: true });
+      refreshSharedBoards({ force: true });
     }
     return;
   }
 
+  // 2. session_update (ZERO HTTP API calls)
   if (msg.type === 'session_update') {
-    const params = msg.params || {};
-    const update = params.update || {};
-    const meta = update._meta || {};
-    const actor = msg.actor || meta['fm_agent_os/actor'] || {
-      personaId: msg.personaId || 'default',
-      contextId: msg.contextId || 'chat:main',
-      runPhase: msg.runPhase || 'task'
-    };
-    const uType = update.sessionUpdate;
-    if (uType === 'agent_message_chunk' && update.content && typeof update.content.text === 'string') {
-      const key = (actor.personaId || 'default') + '::' + (actor.contextId || 'chat:main');
-      let entry = activeStreamByKey.get(key);
-      if (!entry) {
-        entry = {
-          role: 'bot',
-          personaId: actor.personaId || 'default',
-          contextId: actor.contextId || 'chat:main',
-          runPhase: actor.runPhase || 'task',
-          text: ''
-        };
-        activeStreamByKey.set(key, entry);
-        chatMessages.push(entry);
-      }
-      entry.text += update.content.text;
-      renderPane1Chat();
-    } else if (uType === 'tool_call' || uType === 'tool_call_update') {
-      teamRoomEvents.push({
-        personaId: actor.personaId || 'default',
-        contextId: actor.contextId || '',
-        kind: uType,
-        summary: (update.title || update.kind || 'tool') + (update.status ? (' [' + update.status + ']') : '')
-      });
-      renderPane1Chat();
-    }
+    appendSessionChatChunk(msg);
     return;
   }
 
+  // 3. chat_event (ZERO HTTP API calls)
+  if (msg.type === 'chat_event') {
+    handleChatEvent(msg);
+    return;
+  }
+
+  // 4. team_event (ZERO HTTP API calls)
   if (msg.type === 'team_event') {
-    teamRoomEvents.push({
-      personaId: msg.personaId || 'default',
-      contextId: msg.contextId || '',
-      kind: msg.eventKind || 'team_event',
-      summary: msg.summary || (msg.targetPersonaId ? ('@' + msg.targetPersonaId) : '')
-    });
-    renderPane1Chat();
+    const payload = msg.params || msg;
+    pushUnifiedLog('team', payload.eventKind || 'team_event', JSON.stringify(payload).slice(0, 180));
+    markTabUnread('logs');
     return;
   }
 
+  // 5. board_event (in-place upsert; NEVER calls inspectSelectedPersona or refreshGrowthTimeline)
   if (msg.type === 'board_event') {
-    const card = msg.card || {};
-    teamRoomEvents.push({
-      personaId: msg.personaId || card.assigneePersonaId || 'board',
-      contextId: msg.contextId || ('card:' + cardIdOf(card)),
-      kind: 'board:' + (msg.eventKind || 'updated'),
-      summary: cardIdOf(card) + ' -> ' + (card.state || '')
-    });
-    renderPane1Chat();
+    const card = msg.card || (msg.params && msg.params.card);
+    const kind = msg.eventKind || msg.kind || (msg.params && msg.params.eventKind) || '';
+    pushUnifiedLog('board', kind || 'board_event', card ? cardIdOf(card) : '');
     if (isCompleteCardPayload(card)) {
       upsertCardInState(card);
-      renderPane2Board();
-      const needsHeaderOrPermSync =
-        msg.refreshState === true ||
-        (Array.isArray(state.pendingPermissions) && state.pendingPermissions.length > 0) ||
-        card.state === 'review' ||
-        card.state === 'conflict' ||
-        card.state === 'done';
-      if (needsHeaderOrPermSync) {
-        scheduleStateOnlyRefresh();
-      }
-    } else {
+      renderLeftBotList();
+      renderKanbanBoard();
+      markTabUnread('kanban');
+    }
+    if (kind === 'cards_reordered' || !isCompleteCardPayload(card)) {
       scheduleStateOnlyRefresh();
     }
     return;
   }
 
+  // 6. shared_board_event (ZERO HTTP API calls)
+  if (msg.type === 'shared_board_event') {
+    handleSharedBoardEvent(msg);
+    return;
+  }
+
+  // 7. persona_event
+  if (msg.type === 'persona_event') {
+    personaInspectorStale = true;
+    scheduleStateOnlyRefresh();
+    const evPid = msg.personaId || (msg.params && msg.params.personaId);
+    if (!evPid || evPid === selectedPersonaId) {
+      inspectSelectedPersona({ force: true });
+    }
+    return;
+  }
+
+  // 8. growth_event
   if (msg.type === 'growth_event') {
-    teamRoomEvents.push({
-      personaId: msg.personaId || 'growth',
-      contextId: msg.contextId || 'growth',
-      kind: msg.kind || 'growth_event',
-      summary: Array.isArray(msg.skills) ? msg.skills.join(', ') : (msg.jjChangeId || '')
-    });
-    renderPane1Chat();
-    growthTimelineStale = true;
-    const isBootstrap = msg.kind === 'persona_bootstrapped';
-    const affectsSelectedPersona =
-      isBootstrap ||
-      msg.personaId === 'shared' ||
-      (Boolean(msg.personaId) && msg.personaId === selectedPersonaId);
-    if (affectsSelectedPersona) {
-      personaInspectorStale = true;
-    }
-    if (state.botMode) {
-      refreshGrowthTimeline({ force: true });
-      if (affectsSelectedPersona) {
-        inspectSelectedPersona({ force: true });
+    const kind = msg.kind || (msg.params && msg.params.kind) || '';
+    const pid = msg.personaId || (msg.params && msg.params.personaId) || '';
+    pushUnifiedLog('growth', kind || 'growth_event', pid ? ('@' + pid) : '');
+
+    if (kind === 'job_started') {
+      if (pid) {
+        getPersonaActivity(pid).reflecting = true;
+        renderLeftBotList();
       }
+      growthStatusStale = true;
+      refreshGrowthStatus({ force: true });
+      return;
     }
-    if (isBootstrap) {
-      scheduleStateOnlyRefresh();
+
+    if (pid) {
+      getPersonaActivity(pid).reflecting = false;
+      renderLeftBotList();
     }
+    growthStatusStale = true;
+    growthTimelineStale = true;
+    refreshGrowthStatus({ force: true });
+    refreshGrowthTimeline({ force: true });
+    if (
+      kind === 'persona_bootstrapped' ||
+      pid === 'shared' ||
+      pid === selectedPersonaId
+    ) {
+      personaInspectorStale = true;
+      inspectSelectedPersona({ force: true });
+    }
+    scheduleStateOnlyRefresh();
+    markTabUnread('growth');
     return;
   }
 
-  // permission_requested / permission_request / permission_cancelled / queue_changed / other control notices:
-  // refresh ONLY /api/state (never Pane 3 persona inspector or growth timeline).
+  // 9. workspace_event / workspace_switched
+  if (msg.type === 'workspace_event' || msg.type === 'workspace_switched') {
+    pushUnifiedLog('workspace', msg.type, msg.cwd || '');
+    timelinesByStreamKey.clear();
+    streamingBubbleByKey.clear();
+    refresh();
+    return;
+  }
+
+  // permission_requested / permission_resolved / queue_changed / signal_sent
   scheduleStateOnlyRefresh();
 }
 
 function connectWs() {
-  const wsProto = location.protocol === 'https:' ? 'wss://' : 'ws://';
-  const ws = new WebSocket(wsProto + location.host + '/ws?token=' + encodeURIComponent(csrfToken));
-  ws.onmessage = (ev) => {
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const ws = new WebSocket(proto + '//' + location.host + '/ws?token=' + encodeURIComponent(csrfToken));
+  ws.addEventListener('message', (ev) => {
     try {
-      handleWsMessage(JSON.parse(ev.data));
-    } catch (_) {}
-  };
-  ws.onclose = () => setTimeout(connectWs, 1500);
+      const parsed = JSON.parse(ev.data);
+      handleWsMessage(parsed);
+    } catch (err) {
+      console.error('WS parse error:', err);
+    }
+  });
+  ws.addEventListener('close', () => {
+    setTimeout(connectWs, 1500);
+  });
 }
 
-// Wire DOM event listeners (CSP compliant — zero inline handlers).
-document.getElementById('pane-tabs').addEventListener('click', (e) => {
-  const btn = e.target.closest('button[data-pane]');
-  if (!btn) return;
-  activePaneMode = btn.dataset.pane;
-  applyPaneVisibility();
-});
-
-document.getElementById('tab-chat').addEventListener('click', () => {
-  activeChatSubtab = 'chat';
-  renderPane1Chat();
-});
-document.getElementById('tab-team-room').addEventListener('click', () => {
-  activeChatSubtab = 'team';
-  renderPane1Chat();
-});
-
-document.getElementById('chat-form').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const inputEl = document.getElementById('chat-input');
-  const message = inputEl.value.trim();
-  if (!message) return;
-  const targetPersonaId = document.getElementById('chat-target-persona').value || undefined;
-  const wasBootstrapping = Boolean(state.needsBootstrap);
-  chatMessages.push({
-    role: 'user',
-    personaId: targetPersonaId || 'default',
-    contextId: 'chat:main',
-    runPhase: 'task',
-    text: message
+function bindWorkbenchEvents() {
+  // Copy cwd
+  document.getElementById('btn-copy-cwd')?.addEventListener('click', async () => {
+    const cwd = (state.session && state.session.cwd) || '';
+    if (!cwd) return;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(cwd);
+        showToast('cwd パスをコピーしました', 'ok');
+      }
+    } catch (_) {
+      showToast(cwd, 'ok');
+    }
   });
-  activeStreamByKey.clear();
-  inputEl.value = '';
-  renderPane1Chat();
-  try {
-    const res = await api('/api/chat/send', 'POST', { message, targetPersonaId });
-    if (res && typeof res.needsBootstrap === 'boolean') {
-      state.needsBootstrap = res.needsBootstrap;
+
+  // Workspace switcher triggers
+  document.getElementById('btn-open-workspace-dialog')?.addEventListener('click', () => openWorkspaceSwitchDialog('cwd'));
+  document.getElementById('btn-connect-bothome')?.addEventListener('click', () => openWorkspaceSwitchDialog('botHome'));
+  document.getElementById('btn-chat-connect-bothome')?.addEventListener('click', () => openWorkspaceSwitchDialog('botHome'));
+  document.getElementById('btn-sb-connect-bothome')?.addEventListener('click', () => openWorkspaceSwitchDialog('botHome'));
+  document.getElementById('btn-pf-connect-bothome')?.addEventListener('click', () => openWorkspaceSwitchDialog('botHome'));
+  document.getElementById('btn-growth-connect-bothome')?.addEventListener('click', () => openWorkspaceSwitchDialog('botHome'));
+
+  document.getElementById('btn-ws-browse-cwd')?.addEventListener('click', () => setWsBrowserTarget('cwd'));
+  document.getElementById('btn-ws-browse-bothome')?.addEventListener('click', () => setWsBrowserTarget('botHome'));
+  document.getElementById('btn-ws-browse-up')?.addEventListener('click', () => {
+    if (wsBrowserParentPath) browseWorkspacePath(wsBrowserParentPath);
+  });
+  document.getElementById('btn-ws-browse-roots')?.addEventListener('click', () => browseWorkspacePath('__roots__'));
+  document.getElementById('btn-ws-switch-submit')?.addEventListener('click', submitWorkspaceSwitch);
+  document.getElementById('btn-ws-switch-cancel')?.addEventListener('click', () => {
+    const dlg = document.getElementById('workspace-switch-dialog');
+    if (dlg && dlg.open) dlg.close();
+  });
+
+  // Model & Reasoning Effort
+  document.getElementById('session-model')?.addEventListener('change', async (ev) => {
+    const model = ev.target.value;
+    if (!model) return;
+    try {
+      await api('/api/model', 'POST', { model });
+      showToast('モデルを変更しました: ' + model, 'ok');
+      scheduleStateOnlyRefresh();
+    } catch (err) {
+      showToast('モデル変更エラー: ' + err.message, 'error');
     }
-    if (wasBootstrapping && !state.needsBootstrap) {
-      await refresh();
-    } else {
-      await refreshStateOnly();
+  });
+
+  document.getElementById('session-reasoning-effort')?.addEventListener('change', async (ev) => {
+    const reasoningEffort = ev.target.value;
+    if (!reasoningEffort) return;
+    try {
+      await api('/api/reasoning_effort', 'POST', { reasoningEffort });
+      showToast('推論強度を変更しました: ' + reasoningEffort, 'ok');
+      scheduleStateOnlyRefresh();
+    } catch (err) {
+      showToast('推論強度変更エラー: ' + err.message, 'error');
     }
-  } catch (err) {
-    showToast(err.message, 'error');
-  }
-});
+  });
 
-document.getElementById('chat-cancel-btn').addEventListener('click', () => {
-  const personaId = document.getElementById('chat-target-persona').value || undefined;
-  api('/api/chat/cancel', 'POST', { personaId })
-    .then(() => showToast('Chat turn cancelled.'))
-    .catch(err => showToast(err.message, 'error'));
-});
-
-document.getElementById('board-exception-filter').addEventListener('change', (e) => {
-  activeExceptionFilter = e.target.value;
-  renderPane2Board();
-});
-
-document.getElementById('btn-answer-resume').addEventListener('click', async () => {
-  if (!selectedCardId) return;
-  const answerText = document.getElementById('needs-input-answer').value.trim();
-  if (!answerText) {
-    showToast('Please enter an answer before resuming.', 'error');
-    return;
-  }
-  const extraTotal = parseInt(document.getElementById('needs-input-budget-tokens').value, 10);
-  const extraUncached = parseInt(document.getElementById('needs-input-budget-uncached').value, 10);
-  const updatedBudget = {};
-  if (!Number.isNaN(extraTotal) && extraTotal > 0) updatedBudget.maxTotalTokens = extraTotal;
-  if (!Number.isNaN(extraUncached) && extraUncached > 0) updatedBudget.maxUncachedPromptTokens = extraUncached;
-
-  try {
-    await api('/api/board/answer', 'POST', {
-      cardId: selectedCardId,
-      answerText,
-      updatedBudget: Object.keys(updatedBudget).length > 0 ? updatedBudget : undefined
+  // Pane visibility tabs
+  document.querySelectorAll('#pane-tabs button').forEach(btn => {
+    btn.addEventListener('click', () => {
+      activePaneMode = btn.getAttribute('data-pane') || 'all';
+      applyPaneVisibility();
     });
-    document.getElementById('needs-input-answer').value = '';
-    showToast('Answer submitted; card resumed.');
-    await refreshStateOnly();
-  } catch (err) {
-    showToast(err.message, 'error');
-  }
-});
+  });
 
-document.getElementById('btn-request-rework').addEventListener('click', async () => {
-  if (!selectedCardId) return;
-  const comment = document.getElementById('rework-comment-input').value.trim();
-  if (!comment) {
-    showToast('Rework comment is required.', 'error');
-    return;
-  }
-  try {
-    await api('/api/board/transition', 'POST', {
-      cardId: selectedCardId,
-      toState: 'in_progress',
-      comment,
-      actorType: 'human'
-    });
-    document.getElementById('rework-comment-input').value = '';
-    showToast('Rework requested.');
-    await refreshStateOnly();
-  } catch (err) {
-    showToast(err.message, 'error');
-  }
-});
-
-document.getElementById('persona-file-tabs').addEventListener('click', (e) => {
-  const btn = e.target.closest('button[data-file]');
-  if (!btn) return;
-  selectedPersonaFile = btn.dataset.file;
-  for (const b of document.querySelectorAll('#persona-file-tabs button')) {
-    b.classList.toggle('active', b.dataset.file === selectedPersonaFile);
-  }
-  renderPane3PersonaAndGrowth();
-});
-
-document.getElementById('btn-persona-reload').addEventListener('click', async () => {
-  try {
-    await api('/api/personas/reload', 'POST', { personaId: selectedPersonaId });
-    showToast('Context reloaded for @' + selectedPersonaId);
-    personaInspectorStale = true;
-    await inspectSelectedPersona({ force: true });
-  } catch (err) {
-    showToast(err.message, 'error');
-  }
-});
-
-document.getElementById('session-model').addEventListener('change', (e) => {
-  api('/api/model', 'POST', { model: e.target.value })
-    .then(refreshStateOnly).catch(err => showToast(err.message, 'error'));
-});
-
-document.getElementById('session-reasoning-effort').addEventListener('change', (e) => {
-  api('/api/reasoning_effort', 'POST', { reasoningEffort: e.target.value })
-    .then(refreshStateOnly).catch(err => showToast(err.message, 'error'));
-});
-
-document.getElementById('btn-new-card').addEventListener('click', () => {
-  document.getElementById('new-card-dialog').showModal();
-});
-document.getElementById('nc-cancel').addEventListener('click', () => {
-  document.getElementById('new-card-dialog').close();
-});
-
-document.getElementById('board-create-form').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const title = document.getElementById('nc-title').value.trim();
-  if (!title) return;
-  const description = document.getElementById('nc-description').value.trim();
-  const acceptanceCriteria = document.getElementById('nc-acceptance').value.trim();
-  const assigneePersonaId = document.getElementById('nc-assignee').value || undefined;
-  const reviewerPersonaId = document.getElementById('nc-reviewer').value || undefined;
-  const targetWorkspaceDir = document.getElementById('nc-target-workspace').value.trim() || undefined;
-  const parentTaskId = document.getElementById('nc-parent').value || undefined;
-  const assignedModel = document.getElementById('nc-model').value || undefined;
-  const assignedReasoningEffort = document.getElementById('nc-reasoning-effort').value || undefined;
-  const executionMode = document.getElementById('nc-mode').value || 'single';
-  const autoStart = document.getElementById('nc-autostart').checked;
-
-  const maxTotal = parseInt(document.getElementById('nc-budget-total').value, 10);
-  const maxUncached = parseInt(document.getElementById('nc-budget-uncached').value, 10);
-  const maxCost = parseInt(document.getElementById('nc-budget-cost').value, 10);
-  const budget = {};
-  if (!Number.isNaN(maxTotal) && maxTotal > 0) budget.maxTotalTokens = maxTotal;
-  if (!Number.isNaN(maxUncached) && maxUncached > 0) budget.maxUncachedPromptTokens = maxUncached;
-  if (!Number.isNaN(maxCost) && maxCost > 0) budget.maxCostMicroUsd = maxCost;
-
-  try {
-    if (state.botMode) {
-      await api('/api/board/create', 'POST', {
-        title,
-        description: description || title,
-        acceptanceCriteria: acceptanceCriteria || description || title,
-        assigneePersonaId,
-        reviewerPersonaId,
-        targetWorkspaceDir,
-        parentTaskId,
-        assignedModel,
-        assignedReasoningEffort,
-        autoStart,
-        budget: Object.keys(budget).length > 0 ? budget : undefined
-      });
-    } else {
-      await api('/api/cards', 'POST', {
-        title,
-        description: description || title,
-        prompt: description || title,
-        executionMode,
-        parentTaskId,
-        model: assignedModel,
-        reasoningEffort: assignedReasoningEffort,
-        autoStart
-      });
+  // Global signals & shutdown
+  document.getElementById('btn-global-stop')?.addEventListener('click', async () => {
+    try {
+      await api('/api/signal', 'POST', { signal: 'SIGSTOP' });
+      showToast('全プロセスを一時停止しました (SIGSTOP)', 'ok');
+      scheduleStateOnlyRefresh();
+    } catch (err) {
+      showToast('SIGSTOP エラー: ' + err.message, 'error');
     }
-    document.getElementById('new-card-dialog').close();
-    document.getElementById('board-create-form').reset();
-    showToast('Card created.');
-    await refreshStateOnly();
-  } catch (err) {
-    showToast(err.message, 'error');
-  }
-});
+  });
+  document.getElementById('btn-global-cont')?.addEventListener('click', async () => {
+    try {
+      await api('/api/signal', 'POST', { signal: 'SIGCONT' });
+      showToast('全プロセスを再開しました (SIGCONT)', 'ok');
+      scheduleStateOnlyRefresh();
+    } catch (err) {
+      showToast('SIGCONT エラー: ' + err.message, 'error');
+    }
+  });
+  document.getElementById('btn-shutdown')?.addEventListener('click', async () => {
+    try {
+      await api('/api/shutdown', 'POST', {});
+      showToast('ワークベンチを終了しています...', 'ok');
+    } catch (err) {
+      showToast('終了エラー: ' + err.message, 'error');
+    }
+  });
 
-document.getElementById('edit-cancel').addEventListener('click', () => {
-  document.getElementById('edit-dialog').close();
-});
-document.getElementById('edit-save').addEventListener('click', async () => {
-  const relativePath = document.getElementById('edit-path').value.trim();
-  const content = document.getElementById('edit-content').value;
-  if (!editingTaskId || !relativePath) return;
-  try {
-    await api('/api/cards/edit', 'POST', { taskId: editingTaskId, relativePath, content });
-    document.getElementById('edit-dialog').close();
-    showToast('Saved & cascaded rebase.');
-    await refreshStateOnly();
-  } catch (err) {
-    showToast(err.message, 'error');
-  }
-});
+  // Left pane new persona button
+  document.getElementById('btn-left-new-persona')?.addEventListener('click', () => {
+    selectRightTab('profiles');
+    enterProfileNewMode();
+  });
 
-document.getElementById('btn-global-stop').addEventListener('click', () => {
-  api('/api/signal', 'POST', { signal: 'SIGSTOP', pid: 1 })
-    .then(refreshStateOnly).catch(err => showToast(err.message, 'error'));
-});
-document.getElementById('btn-global-cont').addEventListener('click', () => {
-  api('/api/signal', 'POST', { signal: 'SIGCONT', pid: 1 })
-    .then(refreshStateOnly).catch(err => showToast(err.message, 'error'));
-});
-document.getElementById('btn-shutdown').addEventListener('click', () => {
-  api('/api/shutdown', 'POST', {}).catch(() => {});
-});
+  // Center pane chat mode & controls
+  document.getElementById('tab-chat-single')?.addEventListener('click', () => setChatMode('single'));
+  document.getElementById('tab-chat-group')?.addEventListener('click', () => setChatMode('group'));
+  document.getElementById('chat-form')?.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    submitChatMessage();
+  });
+  document.getElementById('chat-input')?.addEventListener('keydown', (ev) => {
+    if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') {
+      ev.preventDefault();
+      submitChatMessage();
+    }
+  });
+  document.getElementById('chat-cancel-btn')?.addEventListener('click', async () => {
+    try {
+      if (activeChatMode === 'group') {
+        await api('/api/chat/group/cancel', 'POST', {});
+      } else {
+        await api('/api/chat/cancel', 'POST', {
+          personaId: state.botMode ? selectedPersonaId : undefined,
+          contextId: currentChatStreamKey()
+        });
+      }
+      showToast('キャンセル要求を送信しました', 'ok');
+    } catch (err) {
+      showToast('キャンセルエラー: ' + err.message, 'error');
+    }
+  });
+  document.getElementById('btn-group-stop')?.addEventListener('click', async () => {
+    try {
+      await api('/api/chat/group/cancel', 'POST', {});
+      groupChatRunning = false;
+      showToast('グループ議論を停止しました', 'ok');
+      renderCenterChat();
+    } catch (err) {
+      showToast('グループ議論停止エラー: ' + err.message, 'error');
+    }
+  });
+  document.getElementById('btn-chat-decompose')?.addEventListener('click', () => {
+    const reqText = (document.getElementById('chat-input')?.value || '').trim();
+    openDecomposePreview({ requirementText: reqText || '現在の会話・要件をサブタスクへ分解してください' });
+  });
 
+  // Right pane 5 tabs
+  document.querySelectorAll('.rtab').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const tabKey = btn.getAttribute('data-rtab') || 'kanban';
+      selectRightTab(tabKey);
+    });
+  });
+
+  // Kanban toolbar & dialogs
+  document.getElementById('btn-new-card')?.addEventListener('click', () => openCardEditorDialog('create', null));
+  document.getElementById('btn-board-decompose')?.addEventListener('click', () => {
+    openDecomposePreview({ requirementText: 'プロジェクトの要件を調査してサブタスクへ分解してください' });
+  });
+  document.getElementById('board-workspace-filter')?.addEventListener('change', (ev) => {
+    activeWorkspaceFilter = ev.target.value || 'all';
+    renderKanbanBoard();
+  });
+  document.getElementById('board-exception-filter')?.addEventListener('change', (ev) => {
+    activeExceptionFilter = ev.target.value || 'all';
+    renderKanbanBoard();
+  });
+
+  document.getElementById('ce-assignee')?.addEventListener('change', validateCardEditorSegregation);
+  document.getElementById('ce-reviewer')?.addEventListener('change', validateCardEditorSegregation);
+  document.getElementById('card-editor-form')?.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    submitCardEditorForm();
+  });
+  document.getElementById('btn-ce-cancel')?.addEventListener('click', () => {
+    const dlg = document.getElementById('card-editor-dialog');
+    if (dlg && dlg.open) dlg.close();
+  });
+  document.getElementById('btn-ce-decompose')?.addEventListener('click', () => {
+    const dlg = document.getElementById('card-editor-dialog');
+    if (dlg && dlg.open) dlg.close();
+    openDecomposePreview({ sourceCardId: editingCardId });
+  });
+  document.getElementById('btn-ce-answer-resume')?.addEventListener('click', async () => {
+    const ans = (document.getElementById('ce-needs-input-answer')?.value || '').trim();
+    if (!ans || !editingCardId) {
+      showToast('回答を入力してください', 'error');
+      return;
+    }
+    const updBudget = {};
+    const tVal = parseInt(document.getElementById('ce-needs-input-budget-tokens')?.value || '', 10);
+    const uVal = parseInt(document.getElementById('ce-needs-input-budget-uncached')?.value || '', 10);
+    if (Number.isFinite(tVal) && tVal > 0) updBudget.maxTotalTokens = tVal;
+    if (Number.isFinite(uVal) && uVal > 0) updBudget.maxUncachedPromptTokens = uVal;
+    try {
+      await api('/api/board/answer', 'POST', {
+        cardId: editingCardId,
+        answerText: ans,
+        updatedBudget: Object.keys(updBudget).length > 0 ? updBudget : undefined
+      });
+      showToast('回答を送信してタスクを再開しました', 'ok');
+      const dlg = document.getElementById('card-editor-dialog');
+      if (dlg && dlg.open) dlg.close();
+      scheduleStateOnlyRefresh();
+    } catch (err) {
+      showToast('回答エラー: ' + err.message, 'error');
+    }
+  });
+  document.getElementById('btn-ce-request-rework')?.addEventListener('click', async () => {
+    const comment = (document.getElementById('ce-rework-comment')?.value || '').trim();
+    if (!comment || !editingCardId) {
+      showToast('差し戻し理由を入力してください', 'error');
+      return;
+    }
+    try {
+      await api('/api/board/transition', 'POST', {
+        cardId: editingCardId,
+        toState: 'in_progress',
+        comment,
+        actorType: 'human'
+      });
+      showToast('カードを Rework 差し戻ししました', 'ok');
+      const dlg = document.getElementById('card-editor-dialog');
+      if (dlg && dlg.open) dlg.close();
+      scheduleStateOnlyRefresh();
+    } catch (err) {
+      showToast('差し戻しエラー: ' + err.message, 'error');
+    }
+  });
+
+  // Decompose preview dialog
+  document.getElementById('btn-dec-commit')?.addEventListener('click', commitDecomposePreview);
+  document.getElementById('btn-dec-cancel')?.addEventListener('click', () => {
+    currentDecomposePreview = null;
+    const dlg = document.getElementById('decompose-preview-dialog');
+    if (dlg && dlg.open) dlg.close();
+  });
+
+  // Diff viewer & Edit dialog
+  document.getElementById('btn-diff-close')?.addEventListener('click', () => {
+    const dlg = document.getElementById('diff-viewer-dialog');
+    if (dlg && dlg.open) dlg.close();
+  });
+  document.getElementById('edit-cancel')?.addEventListener('click', () => {
+    const dlg = document.getElementById('edit-dialog');
+    if (dlg && dlg.open) dlg.close();
+  });
+  document.getElementById('edit-save')?.addEventListener('click', async () => {
+    const relPath = (document.getElementById('edit-path')?.value || '').trim();
+    const content = document.getElementById('edit-content')?.value || '';
+    if (!editingTaskId || !relPath) {
+      showToast('相対パスを入力してください', 'error');
+      return;
+    }
+    try {
+      await api('/api/cards/edit', 'POST', {
+        taskId: editingTaskId,
+        relativePath: relPath,
+        content
+      });
+      showToast('ファイルを保存しスタックをリベースしました', 'ok');
+      const dlg = document.getElementById('edit-dialog');
+      if (dlg && dlg.open) dlg.close();
+      scheduleStateOnlyRefresh();
+    } catch (err) {
+      showToast('ファイル編集エラー: ' + err.message, 'error');
+    }
+  });
+
+  // Shared board tab controls
+  document.getElementById('shared-board-selector')?.addEventListener('change', (ev) => {
+    if (ev.target.value) loadSharedBoard(ev.target.value, { activate: true });
+  });
+  document.getElementById('btn-shared-board-new')?.addEventListener('click', createNewSharedBoard);
+  document.getElementById('btn-sb-mode-edit')?.addEventListener('click', () => setSharedBoardViewMode('edit'));
+  document.getElementById('btn-sb-mode-preview')?.addEventListener('click', () => setSharedBoardViewMode('preview'));
+  document.getElementById('btn-sb-mode-split')?.addEventListener('click', () => setSharedBoardViewMode('split'));
+  document.getElementById('shared-board-editor')?.addEventListener('input', () => {
+    sharedBoardDirty = true;
+    updateSharedBoardPreview();
+  });
+  document.getElementById('shared-board-title')?.addEventListener('input', () => {
+    sharedBoardDirty = true;
+  });
+  document.getElementById('btn-sb-save')?.addEventListener('click', () => saveSharedBoard('overwrite'));
+  document.getElementById('btn-sb-clear')?.addEventListener('click', () => saveSharedBoard('clear'));
+  document.getElementById('btn-sb-delete')?.addEventListener('click', deleteCurrentSharedBoard);
+  document.getElementById('btn-sb-reload-latest')?.addEventListener('click', () => {
+    if (pendingExternalBoardUpdate && pendingExternalBoardUpdate.board) {
+      activeSharedBoard = pendingExternalBoardUpdate.board;
+      sharedBoardDirty = false;
+      pendingExternalBoardUpdate = null;
+      renderSharedBoardTab();
+    } else if (activeSharedBoardId) {
+      loadSharedBoard(activeSharedBoardId, { activate: false });
+    }
+  });
+
+  // Profile Settings tab controls
+  document.getElementById('btn-profile-new-mode')?.addEventListener('click', enterProfileNewMode);
+  document.getElementById('btn-persona-reload')?.addEventListener('click', async () => {
+    try {
+      await api('/api/personas/reload', 'POST', { personaId: selectedPersonaId || 'default' });
+      personaInspectorStale = true;
+      await inspectSelectedPersona({ force: true });
+      showToast('コンテキストを再読み込みしました', 'ok');
+    } catch (err) {
+      showToast('Reload Context エラー: ' + err.message, 'error');
+    }
+  });
+  document.getElementById('btn-profile-delete')?.addEventListener('click', deleteSelectedPersona);
+  document.getElementById('profile-editor-form')?.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    submitProfileForm();
+  });
+  document.getElementById('btn-pf-icon-clear')?.addEventListener('click', () => {
+    profileEditorIcon = '';
+    renderProfileIconPresets();
+  });
+  document.getElementById('pf-icon-file')?.addEventListener('change', (ev) => {
+    const file = ev.target.files && ev.target.files[0];
+    if (!file) return;
+    if (file.size > 65536) {
+      showToast('アイコン画像は 64 KiB 以下にしてください', 'error');
+      ev.target.value = '';
+      return;
+    }
+    const reader = new FileReader();
+    reader.addEventListener('load', () => {
+      if (typeof reader.result === 'string') {
+        profileEditorIcon = reader.result;
+        renderProfileIconPresets();
+      }
+    });
+    reader.readAsDataURL(file);
+  });
+  document.querySelectorAll('#pf-md-tabs button').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const editor = document.getElementById('pf-md-editor');
+      if (editor) profileFileDrafts[profileEditorActiveFile] = editor.value;
+      profileEditorActiveFile = btn.getAttribute('data-file') || 'SOUL.md';
+      renderProfileMdArea();
+    });
+  });
+  document.getElementById('pf-md-editor')?.addEventListener('input', (ev) => {
+    profileFileDrafts[profileEditorActiveFile] = ev.target.value;
+  });
+  document.getElementById('btn-pf-md-edit')?.addEventListener('click', () => {
+    profileEditorMdPreview = false;
+    renderProfileMdArea();
+  });
+  document.getElementById('btn-pf-md-preview')?.addEventListener('click', () => {
+    const editor = document.getElementById('pf-md-editor');
+    if (editor) profileFileDrafts[profileEditorActiveFile] = editor.value;
+    profileEditorMdPreview = true;
+    renderProfileMdArea();
+  });
+
+  // Growth & Logs tab controls
+  document.getElementById('btn-reflect-now')?.addEventListener('click', triggerReflectNow);
+  document.getElementById('btn-growth-refresh')?.addEventListener('click', async () => {
+    growthStatusStale = true;
+    growthTimelineStale = true;
+    await Promise.all([
+      refreshGrowthStatus({ force: true }),
+      refreshGrowthTimeline({ force: true })
+    ]);
+  });
+  document.getElementById('log-type-filter')?.addEventListener('change', renderLogsTab);
+  document.getElementById('btn-log-clear')?.addEventListener('click', () => {
+    unifiedEventLogs.length = 0;
+    renderLogsTab();
+  });
+}
+
+// Expose deterministic helpers for automated UI & purity tests ([D-1424]).
 window.__fmWorkbenchHelpers = {
   escapeHtml,
+  renderSafeMarkdown,
+  sanitizeLinkHref,
+  canonicalLaneForCard,
   handleWsMessage,
-  selectPersona: (personaId) => {
-    selectedPersonaId = personaId;
-    if (selectedPersonaId !== loadedPersonaInspectorId) {
-      personaInspectorStale = true;
-    }
-    return inspectSelectedPersona();
-  },
-  getCacheState: () => ({
-    selectedPersonaId,
-    loadedPersonaInspectorId,
-    personaInspectorStale,
-    growthTimelineStale,
-    cards: state.cards
-  })
+  selectPersona,
+  getCacheState
 };
 
-refresh();
+bindWorkbenchEvents();
 connectWs();
+refresh();
 })();
   </script>
 </body>

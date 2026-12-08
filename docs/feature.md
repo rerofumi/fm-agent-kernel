@@ -103,15 +103,18 @@ LLM エージェントに「自由な開発力」を与えつつ、OS カーネ�
 
 ## 7. 永続カンバンボード・職務分掌・二階層実行予算・ペルソナ間連携
 
-- **永続カンバンボードと再起動整合復元**:
+- **永続カンバンボード・6 カラム構成・常時編集＆タスク分解**:
+  - 横 1 列 6 カラム（`Backlog` / `Ready` / `In Progress` / `Blocked`［`needs_input`・`blocked`・`conflict`・`failed` を独立集約］ / `Review` / `Done`）で進行状況を可視化。
+  - 登録済みカードの常時編集、UI・チャット双方からの順列（`sortOrder`）変更、要件分析によるサブタスク分解プレビュー一括起票に対応。
   - モード B/C は `<botHome>/board/cards/<cardId>/card.md`、モード A は `<cwd>/.agent_os/kanban/cards/<cardId>.json` へ永続化。
   - デーモン再起動時は未完了カードのワークスペースを保持したまま `in_progress -> paused` へ安全降格して復元。
 - **カーネル強制の職務分掌ガード**:
   - 実装に関与したペルソナ（`implementedByPersonaIds`）を自動記録し、実装者自身による `review -> done` 自己承認を `EPERM: SEGREGATION_OF_DUTIES_VIOLATION` で拒否。
   - 差し戻し回数上限（`maxReworks`）や再計画上限到達時は `needs_input` へ自動エスカレーション。
-- **二階層実行予算 & ペルソナ間連携**:
+- **二階層実行予算・ハイブリッドグループチャット・共有テキストボード**:
   - 代表 Bot の調整予算とカード予算（`CardBudget`）／相談ミニバケットを分離管理。
-  - 同期 Read-Only 相談（`sys_ask_persona`）、非同期カード投入（`sys_dispatch_card`）、職務分掌付き状態遷移（`sys_board_transition`）によるチーム協調。
+  - 同期 Read-Only 相談（`sys_ask_persona`）、非同期カード投入（`sys_dispatch_card`）、職務分掌付き状態遷移（`sys_board_transition`）、カード一覧／編集／順列変更（`sys_board_list` / `sys_board_update` / `sys_board_reorder`）、共有テキストボード共同読み書き（`sys_shared_board_list` / `sys_shared_board_read` / `sys_shared_board_write`）によるチーム協調。
+  - プロファイル別シングルチャット分離と、全プロファイル参加のハイブリッド進行グループチャット（`@mention` 連鎖＋会話停止時ラウンドロビン口挟み／無言 `PASS` 収束＋回数上限強制）に対応。
 
 ---
 
@@ -124,4 +127,4 @@ LLM エージェントに「自由な開発力」を与えつつ、OS カーネ�
 - **3 つの公式実行バイナリ**:
   - `agent_os_daemon.exe`: ACP v1 `stdio` サーバー（Zed 等の外部 ACP クライアントからも接続可能）。
   - `acp_cli_client.exe`: 対話 REPL・バッチ実行・オフライン診断 CLI。
-  - `acp_kanban_app.exe`: `127.0.0.1` 限定・CSRF 保護付きの 3 ペイン統合ローカル Web ワークベンチ（Bot Chat / Kanban Board / Persona & Growth Timeline）。
+  - `acp_kanban_app.exe`: `127.0.0.1` 限定・CSRF 保護・外部 URL ゼロの 3 ペイン統合ローカル Web ワークベンチ（左: Bot/プロファイル一覧、中央: シングル／グループチャット、右: カンバン・共有テキスト・プロファイル設定・自己改善・ログ／プロセスの 5 タブ、無再起動 `cwd`/Bot ホーム切替対応）。

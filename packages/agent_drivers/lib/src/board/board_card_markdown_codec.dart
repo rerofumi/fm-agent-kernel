@@ -84,6 +84,18 @@ final class BoardCardMarkdownCodec {
         card.acceptanceCriteria,
       ),
       discussionLog: redactedLog,
+      originChatContextId: card.originChatContextId == null
+          ? null
+          : effectiveRedactor.redactString(card.originChatContextId!),
+      clearOriginChatContextId: card.originChatContextId == null,
+      originPersonaId: card.originPersonaId == null
+          ? null
+          : effectiveRedactor.redactString(card.originPersonaId!),
+      clearOriginPersonaId: card.originPersonaId == null,
+      decomposedFromCardId: card.decomposedFromCardId == null
+          ? null
+          : effectiveRedactor.redactString(card.decomposedFromCardId!),
+      clearDecomposedFromCardId: card.decomposedFromCardId == null,
     );
   }
 
@@ -99,6 +111,16 @@ final class BoardCardMarkdownCodec {
       ..writeln('cardId: ${_yamlScalar(safe.cardId)}')
       ..writeln('title: ${_yamlScalar(safe.title)}')
       ..writeln('state: ${safe.state.wireValue}')
+      ..writeln('sortOrder: ${safe.sortOrder}')
+      ..writeln(
+        'originChatContextId: ${_yamlNullableScalar(safe.originChatContextId)}',
+      )
+      ..writeln(
+        'originPersonaId: ${_yamlNullableScalar(safe.originPersonaId)}',
+      )
+      ..writeln(
+        'decomposedFromCardId: ${_yamlNullableScalar(safe.decomposedFromCardId)}',
+      )
       ..writeln('parentTaskId: ${_yamlNullableScalar(safe.parentTaskId)}')
       ..writeln(
         'targetWorkspaceDir: ${_yamlScalar(safe.targetWorkspaceDir)}',

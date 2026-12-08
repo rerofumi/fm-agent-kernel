@@ -139,6 +139,7 @@ class AgentTurnResult {
     this.stopReason = StopReason.endTurn,
     this.pendingInput,
     this.blockReport,
+    this.suppressedPass = false,
   });
 
   const AgentTurnResult.success({
@@ -154,6 +155,7 @@ class AgentTurnResult {
     StopReason stopReason = StopReason.endTurn,
     PendingInputRequest? pendingInput,
     BlockReport? blockReport,
+    bool suppressedPass = false,
   }) : this._(
           ok: true,
           turnIndex: turnIndex,
@@ -168,6 +170,7 @@ class AgentTurnResult {
           stopReason: stopReason,
           pendingInput: pendingInput,
           blockReport: blockReport,
+          suppressedPass: suppressedPass,
         );
 
   const AgentTurnResult.failure({
@@ -205,6 +208,11 @@ class AgentTurnResult {
   final StopReason stopReason;
   final PendingInputRequest? pendingInput;
   final BlockReport? blockReport;
+
+  /// True when a `suppressLeadingPassStream` round-robin intent check resolved
+  /// to `[PASS]` / `PASS` without mutating board/shared-board tools, suppressing
+  /// all downstream delta chunks and rolling back `pcb.memory` ([D-1407]).
+  final bool suppressedPass;
 
   /// True when the turn suspended cleanly via `sys_request_input` or `sys_report_blocked` ([D-817]).
   bool get isSuspended => stopReason.isSuspended;
@@ -261,6 +269,53 @@ class LeadAgent {
   ModelIdentifier? _activeTurnModel;
   ReasoningEffort? _activeTurnReasoningEffort;
 
+  // Single-layer `[PASS]` leading-stream suppression gate state ([D-1407]).
+  bool _passGateActive = false;
+  bool _passGateReleased = false;
+  bool _passGateMutatingToolCalled = false;
+  final StringBuffer _passGateAccumulatedText = StringBuffer();
+  final List<
+      ({
+        int turnIndex,
+        LlmStreamEvent event,
+        void Function(LlmStreamEvent event)? externalSink,
+      })> _leadingPassStreamBuffer = <({
+        int turnIndex,
+        LlmStreamEvent event,
+        void Function(LlmStreamEvent event)? externalSink,
+      })>[];
+
+  /// Mutating board / shared-board syscalls whose invocation immediately opens
+  /// the `[PASS]` suppression gate and prevents a turn from being treated as `[PASS]` ([D-1407]).
+  static const Set<String> passGateMutatingBoardTools = <String>{
+    'sys_shared_board_write',
+    'sys_dispatch_card',
+    'sys_board_transition',
+    'sys_board_update',
+    'sys_board_reorder',
+  };
+
+  /// Returns `true` when [text] (after trimming and uppercasing) is strictly
+  /// `[PASS]` or `PASS` ([D-1407]).
+  static bool isPassToken(String text) {
+    final normalized = text.trim().toUpperCase();
+    return normalized == '[PASS]' || normalized == 'PASS';
+  }
+
+  /// Returns `true` while [accumulatedText] could still end up being `[PASS]` or `PASS` ([D-1407]).
+  static bool couldStillBePassPrefix(String accumulatedText) {
+    final trimmedLeft = accumulatedText.trimLeft();
+    if (trimmedLeft.isEmpty) {
+      return true;
+    }
+    final trimmedRight = trimmedLeft.trimRight();
+    if (trimmedRight.length > 8) {
+      return false;
+    }
+    final upper = trimmedRight.toUpperCase();
+    return '[PASS]'.startsWith(upper) || 'PASS'.startsWith(upper);
+  }
+
   /// Current monotonic turn counter ([D-817]).
   int get turnCounter => _turnCounter;
 
@@ -295,32 +350,85 @@ class LeadAgent {
   /// Broadcast stream of real-time agent loop events.
   Stream<AgentLoopEvent> get events => _eventController.stream;
 
-  /// Forwards incremental [LlmStreamEvent] deltas emitted by `sys_llm_chat` into [events].
-  void forwardLlmStreamEvent(int turnIndex, LlmStreamEvent event) {
-    if (_eventController.isClosed) {
+  /// Forwards incremental [LlmStreamEvent] deltas emitted by `sys_llm_chat` into [events]
+  /// (and optional [onExternalStreamEvent]), applying the single-layer `[PASS]` leading-stream
+  /// suppression gate when active ([D-1407]).
+  void forwardLlmStreamEvent(
+    int turnIndex,
+    LlmStreamEvent event, {
+    void Function(LlmStreamEvent event)? onExternalStreamEvent,
+  }) {
+    if (_passGateActive && !_passGateReleased) {
+      if (event is LlmToolCallEvent &&
+          passGateMutatingBoardTools.contains(event.toolCall.name)) {
+        _passGateMutatingToolCalled = true;
+        _releaseLeadingPassStreamGate();
+        _dispatchLlmStreamEvent(turnIndex, event, onExternalStreamEvent);
+        return;
+      }
+
+      _leadingPassStreamBuffer.add((
+        turnIndex: turnIndex,
+        event: event,
+        externalSink: onExternalStreamEvent,
+      ));
+
+      if (event is LlmTextDelta) {
+        _passGateAccumulatedText.write(event.text);
+        if (!couldStillBePassPrefix(_passGateAccumulatedText.toString())) {
+          _releaseLeadingPassStreamGate();
+        }
+      }
       return;
     }
-    switch (event) {
-      case LlmThoughtDelta(:final text):
-        _eventController.add(
-          AgentThoughtDeltaEvent(
-            sessionId: pcb.memory.sessionId,
-            turnIndex: turnIndex,
-            text: text,
-          ),
-        );
-      case LlmTextDelta(:final text):
-        _eventController.add(
-          AgentTextDeltaEvent(
-            sessionId: pcb.memory.sessionId,
-            turnIndex: turnIndex,
-            text: text,
-          ),
-        );
-      case LlmToolCallEvent():
-      case LlmDoneEvent():
-        break;
+
+    _dispatchLlmStreamEvent(turnIndex, event, onExternalStreamEvent);
+  }
+
+  void _releaseLeadingPassStreamGate() {
+    if (_passGateReleased) {
+      return;
     }
+    _passGateReleased = true;
+    if (_leadingPassStreamBuffer.isEmpty) {
+      return;
+    }
+    final buffered = List.of(_leadingPassStreamBuffer);
+    _leadingPassStreamBuffer.clear();
+    for (final item in buffered) {
+      _dispatchLlmStreamEvent(item.turnIndex, item.event, item.externalSink);
+    }
+  }
+
+  void _dispatchLlmStreamEvent(
+    int turnIndex,
+    LlmStreamEvent event,
+    void Function(LlmStreamEvent event)? onExternalStreamEvent,
+  ) {
+    if (!_eventController.isClosed) {
+      switch (event) {
+        case LlmThoughtDelta(:final text):
+          _eventController.add(
+            AgentThoughtDeltaEvent(
+              sessionId: pcb.memory.sessionId,
+              turnIndex: turnIndex,
+              text: text,
+            ),
+          );
+        case LlmTextDelta(:final text):
+          _eventController.add(
+            AgentTextDeltaEvent(
+              sessionId: pcb.memory.sessionId,
+              turnIndex: turnIndex,
+              text: text,
+            ),
+          );
+        case LlmToolCallEvent():
+        case LlmDoneEvent():
+          break;
+      }
+    }
+    onExternalStreamEvent?.call(event);
   }
 
   /// Executes one complete user input turn (fixing model and reasoning effort at turn boundary across all ReAct steps).
@@ -334,7 +442,24 @@ class LeadAgent {
     double? temperature,
     int? maxTokens,
     ExecutionPriority? executionPriority,
+    bool suppressLeadingPassStream = false,
   }) async {
+    final prevTurnCounter = _turnCounter;
+    final prevCanonicalCallSeq = _canonicalCallSeq;
+    final prevMemoryTurnNumber = pcb.memory.currentTurnNumber;
+    final prevTurns = suppressLeadingPassStream
+        ? List<CanonicalTurn>.from(pcb.memory.historySegment.turns)
+        : const <CanonicalTurn>[];
+    final prevPages = suppressLeadingPassStream
+        ? pcb.memory.pageTable.pages
+            .map((p) => ContextPage.fromJson(p.toJson()))
+            .toList(growable: false)
+        : const <ContextPage>[];
+    final prevNextHistorySeq = pcb.memory.pageTable.nextHistorySeq;
+    final prevNextSwapSeq = pcb.memory.pageTable.nextSwapSeq;
+    final prevSwappedDirtyPagesTotal =
+        pcb.memory.pageTable.swappedDirtyPagesTotal;
+
     final turnIndex = ++_turnCounter;
     final sessionId = pcb.memory.sessionId;
 
@@ -461,6 +586,12 @@ class LeadAgent {
     int? lastTtftMs;
     var durationAgg = 0;
     Map<String, dynamic>? lastPagingSummary;
+
+    _passGateActive = suppressLeadingPassStream;
+    _passGateReleased = !suppressLeadingPassStream;
+    _passGateMutatingToolCalled = false;
+    _passGateAccumulatedText.clear();
+    _leadingPassStreamBuffer.clear();
 
     try {
       while (steps < maxStepsPerTurn) {
@@ -654,6 +785,41 @@ class LeadAgent {
             ttftMs: lastTtftMs,
             durationMs: durationAgg,
           );
+
+          final isSuppressedPass = suppressLeadingPassStream &&
+              !_passGateMutatingToolCalled &&
+              isPassToken(content);
+          if (isSuppressedPass) {
+            // Discard all buffered stream deltas (0 downstream chunks) and roll back
+            // ephemeral intent-check turns from pcb.memory ([D-1407]).
+            _leadingPassStreamBuffer.clear();
+            pcb.memory.restoreFromSnapshot(
+              currentTurnNumber: prevMemoryTurnNumber,
+              turns: prevTurns,
+              historyPages: prevPages,
+              nextHistorySeq: prevNextHistorySeq,
+              nextSwapSeq: prevNextSwapSeq,
+              swappedDirtyPagesTotal: prevSwappedDirtyPagesTotal,
+            );
+            _turnCounter = prevTurnCounter;
+            _canonicalCallSeq = prevCanonicalCallSeq;
+            final passResult = AgentTurnResult.success(
+              turnIndex: turnIndex,
+              model: resolvedModel,
+              reasoningEffort: resolvedEffort,
+              finalText: content,
+              thoughtText: thoughtText,
+              steps: steps,
+              toolCallsExecuted: toolCallsExecuted,
+              usage: telemetry,
+              pagingSummary: lastPagingSummary,
+              suppressedPass: true,
+            );
+            onTurnCompleted?.call(passResult);
+            return passResult;
+          }
+
+          _releaseLeadingPassStreamGate();
           _emit(
             AgentTurnCompletedEvent(
               sessionId: sessionId,
@@ -679,6 +845,14 @@ class LeadAgent {
           );
           onTurnCompleted?.call(turnResult);
           return turnResult;
+        }
+
+        if (_passGateActive &&
+            canonicalCalls.any(
+              (tc) => passGateMutatingBoardTools.contains(tc.name),
+            )) {
+          _passGateMutatingToolCalled = true;
+          _releaseLeadingPassStreamGate();
         }
 
         // Execute each requested tool syscall sequentially through SyscallGate.
@@ -881,6 +1055,11 @@ class LeadAgent {
         toolCallsExecuted: toolCallsExecuted,
       );
     } finally {
+      _passGateActive = false;
+      _passGateReleased = false;
+      _passGateMutatingToolCalled = false;
+      _passGateAccumulatedText.clear();
+      _leadingPassStreamBuffer.clear();
       _activeTurnModel = null;
       _activeTurnReasoningEffort = null;
       pcb.memory.ephemeralSegment.dynamicContextSummary = null;

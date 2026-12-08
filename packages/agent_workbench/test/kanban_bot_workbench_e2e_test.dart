@@ -363,9 +363,9 @@ void main() {
       expect(htmlResp.statusCode, HttpStatus.ok);
       final html = await utf8.decoder.bind(htmlResp).join();
       expect(RegExp(r'https?://', caseSensitive: false).allMatches(html), isEmpty);
-      expect(html, contains('id="pane-chat-team"'));
-      expect(html, contains('id="pane-kanban-board"'));
-      expect(html, contains('id="pane-persona-growth"'));
+      expect(html, contains('id="pane-left-bots"'));
+      expect(html, contains('id="pane-center-chat"'));
+      expect(html, contains('id="pane-right-workspace"'));
       final csrf1 = _extractCsrfFromHtml(html);
 
       // Connect WS #1 to observe actor-tagged updates, board_events, and permission_requested.

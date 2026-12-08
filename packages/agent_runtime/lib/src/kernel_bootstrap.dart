@@ -8,6 +8,8 @@ import 'package:path/path.dart' as p;
 
 import 'board/board_coordinator.dart';
 import 'board/persona_board_syscalls.dart';
+import 'board/shared_board_coordinator.dart';
+import 'board/shared_board_syscalls.dart';
 import 'bootstrap/bootstrap_config.dart';
 import 'bootstrap/llm_runtime_factory.dart';
 import 'bootstrap/session_context_compiler.dart';
@@ -88,7 +90,9 @@ class KernelBootstrap {
     this.mcpServerManager,
     this.stackedTaskManager,
     this.boardCoordinator,
+    this.sharedBoardCoordinator,
     bool isConsultSession = false,
+    bool isGroupChatSession = false,
     bool ownsStackedTaskManager = true,
     List<McpServerSpec> initialMcpServers = const <McpServerSpec>[],
     required List<FutureOr<void> Function()> ownedClosers,
@@ -104,6 +108,7 @@ class KernelBootstrap {
         _rawEnableStructuredStopSyscalls = rawEnableStructuredStopSyscalls,
         _effectiveEnableStructuredStop = effectiveEnableStructuredStop,
         _isConsultSession = isConsultSession,
+        _isGroupChatSession = isGroupChatSession,
         _extraToolSchemas =
             List<SyscallToolSchema>.unmodifiable(extraToolSchemas),
         _ownsStackedTaskManager = ownsStackedTaskManager,
@@ -160,6 +165,7 @@ class KernelBootstrap {
   final McpServerManager? mcpServerManager;
   final StackedTaskManager? stackedTaskManager;
   final BoardCoordinator? boardCoordinator;
+  final SharedBoardCoordinator? sharedBoardCoordinator;
 
   final int _stage;
   final List<String> _skillsDirs;
@@ -168,6 +174,7 @@ class KernelBootstrap {
   final bool _rawEnableStructuredStopSyscalls;
   bool _effectiveEnableStructuredStop;
   final bool _isConsultSession;
+  final bool _isGroupChatSession;
   final List<SyscallToolSchema> _extraToolSchemas;
   final bool _ownsStackedTaskManager;
   final List<McpServerSpec> _initialMcpServers;
@@ -175,6 +182,9 @@ class KernelBootstrap {
 
   /// Whether this bootstrap represents a short-lived read-only `sys_ask_persona` session.
   bool get isConsultSession => _isConsultSession;
+
+  /// Whether this bootstrap represents a group-chat discussion session (`chat:group`; [D-1407]).
+  bool get isGroupChatSession => _isGroupChatSession;
 
   /// Whether `sys_request_input` / `sys_report_blocked` structured stop syscalls are enabled.
   bool get enableStructuredStopSyscalls => _effectiveEnableStructuredStop;
@@ -328,6 +338,7 @@ class KernelBootstrap {
       hasStackedTaskManager: config.stackedTaskManager != null,
       enableStructuredStopSyscalls: config.enableStructuredStopSyscalls,
       isConsultSession: config.isConsultSession,
+      isGroupChatSession: config.isGroupChatSession,
       extraToolSchemas: config.extraToolSchemas,
       generation: 1,
       onSkillWarning: (msg) => stderr.writeln('[agent_os_skills] $msg'),
@@ -620,6 +631,7 @@ class KernelBootstrap {
           hasMcpManager: effectiveMcpManager != null,
           hasStackedTaskManager: config.stackedTaskManager != null,
           isConsultSession: config.isConsultSession,
+          isGroupChatSession: config.isGroupChatSession,
           extraToolSchemas: config.extraToolSchemas,
           pcb: childPcb,
         ),
@@ -687,18 +699,33 @@ class KernelBootstrap {
     );
     const skillSyscallDriver = SkillSyscallDriver();
 
-    // Register Step 1-1..3 + Phase 1..3 syscalls.
-    hostFsDriver.registerAllSyscalls(syscallGate);
-    jjDriver.registerAllSyscalls(syscallGate);
-    win32JobExecDriver.registerSyscalls(syscallGate);
+    // Register Step 1-1..3 + Phase 1..3 + Renewal syscalls, strictly excluding
+    // `groupChatDeniedSyscalls` when `config.isGroupChatSession` is true ([D-1407]).
+    void registerIfAllowed(SyscallDefinition def) {
+      if (config.isGroupChatSession &&
+          groupChatDeniedSyscalls.contains(def.name)) {
+        return;
+      }
+      syscallGate.registerSyscall(def);
+    }
+
+    for (final def in hostFsDriver.buildAllSyscallDefinitions()) {
+      registerIfAllowed(def);
+    }
+    for (final def in jjDriver.buildAllSyscallDefinitions()) {
+      registerIfAllowed(def);
+    }
+    if (!config.isGroupChatSession) {
+      win32JobExecDriver.registerSyscalls(syscallGate);
+    }
     skillSyscallDriver.registerSyscalls(syscallGate);
-    syscallGate.registerSyscall(
+    registerIfAllowed(
       buildWebSearchSyscallDefinition(backend: effectiveWebSearchBackend),
     );
-    syscallGate.registerSyscall(
+    registerIfAllowed(
       buildWebFetchSyscallDefinition(driver: webFetchDriver),
     );
-    syscallGate.registerSyscall(
+    registerIfAllowed(
       buildMemPageinSyscallDefinition(
         hostFsDriver: hostFsDriver,
         jjDriver: jjDriver,
@@ -712,12 +739,12 @@ class KernelBootstrap {
       for (final def in buildStructuredStopSyscallDefinitions(
         clock: effectiveClock,
       )) {
-        syscallGate.registerSyscall(def);
+        registerIfAllowed(def);
       }
     }
 
     BootstrapCommitDriver? bootstrapCommitDriver;
-    if (roots.isBotMode) {
+    if (roots.isBotMode && !config.isGroupChatSession) {
       bootstrapCommitDriver = BootstrapCommitDriver(
         agentHomeDir: roots.agentHomeDir!,
         personaId: roots.personaId ?? 'default',
@@ -734,11 +761,11 @@ class KernelBootstrap {
         manager: effectiveMcpManager,
         redactor: effectiveRedactor,
       )) {
-        syscallGate.registerSyscall(def);
+        registerIfAllowed(def);
       }
     }
-    if (effectiveStackedManager != null) {
-      syscallGate.registerSyscall(
+    if (effectiveStackedManager != null && !config.isGroupChatSession) {
+      registerIfAllowed(
         effectiveStackedManager.buildSyscallDefinition(
           defaultActorPersonaId:
               roots.isBotMode ? (roots.personaId ?? 'default') : null,
@@ -750,11 +777,11 @@ class KernelBootstrap {
         host: workerHost,
         processTable: processTable,
       )) {
-        syscallGate.registerSyscall(def);
+        registerIfAllowed(def);
       }
     }
 
-    syscallGate.registerSyscall(
+    registerIfAllowed(
       buildLlmChatSyscallDefinition(
         router: effectiveRouter,
         auditLogger: auditLogger,
@@ -773,10 +800,27 @@ class KernelBootstrap {
           config.onPagingReport?.call(report, pid: pid);
         },
         onProcessStreamEvent: (sid, turnIndex, event, {Pid pid = 1}) {
-          config.onProcessLlmStreamEvent?.call(sid, turnIndex, event, pid: pid);
           if (pid == 1) {
-            leadAgent.forwardLlmStreamEvent(turnIndex, event);
-            config.onLlmStreamEvent?.call(sid, turnIndex, event);
+            leadAgent.forwardLlmStreamEvent(
+              turnIndex,
+              event,
+              onExternalStreamEvent: (forwarded) {
+                config.onProcessLlmStreamEvent?.call(
+                  sid,
+                  turnIndex,
+                  forwarded,
+                  pid: pid,
+                );
+                config.onLlmStreamEvent?.call(sid, turnIndex, forwarded);
+              },
+            );
+          } else {
+            config.onProcessLlmStreamEvent?.call(
+              sid,
+              turnIndex,
+              event,
+              pid: pid,
+            );
           }
         },
       ),
@@ -787,6 +831,7 @@ class KernelBootstrap {
       runPhaseProvider: () => bootstrap.runPhase,
       workspaceHostRootProvider: () => bootstrap.workspaceHostRoot,
       isConsultSession: config.isConsultSession,
+      sessionContextIdProvider: config.sessionContextIdProvider,
       consultBudget: config.consultBudget ?? const PersonaConsultBudget(),
       boardCoordinatorProvider: () => bootstrap.boardCoordinator,
       onTeamEvent: config.onTeamEvent,
@@ -801,6 +846,7 @@ class KernelBootstrap {
         enableStructuredStopSyscalls: false,
         executionPriority: ExecutionPriority.high,
         isConsultSession: true,
+        isGroupChatSession: false,
         llmRouter: effectiveRouter,
         envLoader: effectiveEnvLoader,
         redactor: effectiveRedactor,
@@ -826,14 +872,25 @@ class KernelBootstrap {
         skillsDirEnv: config.skillsDirEnv,
         onTeamEvent: config.onTeamEvent,
         boardCoordinator: config.boardCoordinator,
+        sharedBoardCoordinator: config.sharedBoardCoordinator,
       ),
       clock: effectiveClock,
     )) {
-      syscallGate.registerSyscall(def);
+      registerIfAllowed(def);
+    }
+
+    for (final def in buildSharedBoardSyscallDefinitions(
+      executionRoots: roots,
+      runPhaseProvider: () => bootstrap.runPhase,
+      isConsultSession: config.isConsultSession,
+      sharedBoardCoordinatorProvider: () => bootstrap.sharedBoardCoordinator,
+      clock: effectiveClock,
+    )) {
+      registerIfAllowed(def);
     }
 
     for (final extra in config.extraSyscalls) {
-      syscallGate.registerSyscall(extra);
+      registerIfAllowed(extra);
     }
 
     final processRunner = GreenTaskProcessRunner(
@@ -894,7 +951,9 @@ class KernelBootstrap {
       mcpServerManager: effectiveMcpManager,
       stackedTaskManager: effectiveStackedManager,
       boardCoordinator: config.boardCoordinator,
+      sharedBoardCoordinator: config.sharedBoardCoordinator,
       isConsultSession: config.isConsultSession,
+      isGroupChatSession: config.isGroupChatSession,
       ownsStackedTaskManager:
           config.stackedTaskManager == null && config.boardCoordinator == null,
       initialMcpServers: config.mcpServers,
@@ -940,6 +999,7 @@ class KernelBootstrap {
       hasStackedTaskManager: stackedTaskManager != null,
       enableStructuredStopSyscalls: _rawEnableStructuredStopSyscalls,
       isConsultSession: _isConsultSession,
+      isGroupChatSession: _isGroupChatSession,
       extraToolSchemas: _extraToolSchemas,
       generation: _contextSnapshot.generation + 1,
       onSkillWarning: (msg) => stderr.writeln('[agent_os_skills] $msg'),

@@ -5,6 +5,7 @@ final class PersonaManifest {
   PersonaManifest({
     required this.personaId,
     this.displayName,
+    this.icon,
     this.preferredModel,
     this.fallbackModel,
     this.preferredReasoningEffort,
@@ -70,6 +71,7 @@ final class PersonaManifest {
     return PersonaManifest(
       personaId: rawPersonaId,
       displayName: json['displayName'] as String?,
+      icon: json['icon'] as String?,
       preferredModel: json['preferredModel'] as String?,
       fallbackModel: json['fallbackModel'] as String?,
       preferredReasoningEffort: parsedEffortResult.value!.effort,
@@ -89,6 +91,7 @@ final class PersonaManifest {
 
   final String personaId;
   final String? displayName;
+  final String? icon;
   final String? preferredModel;
   final String? fallbackModel;
   final ReasoningEffort? preferredReasoningEffort;
@@ -102,6 +105,7 @@ final class PersonaManifest {
   Map<String, dynamic> toJson() => <String, dynamic>{
         'personaId': personaId,
         'displayName': displayName,
+        'icon': icon,
         'preferredModel': preferredModel,
         'fallbackModel': fallbackModel,
         if (preferredReasoningEffort != null)

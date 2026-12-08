@@ -1,0 +1,220 @@
+import 'dart:math';
+
+import 'package:agent_drivers/agent_drivers.dart';
+import 'package:agent_kernel/agent_kernel.dart';
+import 'package:agent_runtime/agent_runtime.dart';
+
+import '../json_rpc_peer.dart';
+import 'acp_rpc_params.dart';
+
+/// Handles persistent chat history retrieval and `U-01` group chat orchestration RPCs ([D-1415]).
+///
+/// Covers: `_fm_agent_os/chat_history`, `_fm_agent_os/group_chat_send`,
+/// and `_fm_agent_os/group_chat_cancel`.
+class ChatRpcHandlers {
+  const ChatRpcHandlers(this.host);
+
+  final AcpServerHost host;
+
+  /// Loads persistent chat timeline entries for single (`chat:direct:<personaId>` or
+  /// Mode A `chat:direct:mode_a`) or group (`chat:group`) streams ([D-1406], [D-1415]).
+  Future<Map<String, dynamic>> onChatHistory(
+    Map<String, dynamic> params,
+  ) async {
+    final reader = AcpRpcParams(params);
+    final mode = (reader.optionalNonEmptyString('mode') ?? 'single')
+        .toLowerCase();
+    if (mode != 'single' && mode != 'group') {
+      throw JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'Invalid params: unsupported mode "$mode". Expected "single" or "group".',
+      );
+    }
+    final limit = reader.optionalInt(
+      'limit',
+      min: 1,
+      max: 1000,
+      defaultValue: ChatTimelineStore.defaultLimit,
+    )!;
+
+    final homeDir = await host.resolveOptionalAgentHomeDir(params);
+    final explicitCwd = reader.optionalNonEmptyString('cwd');
+
+    if (mode == 'group') {
+      if (homeDir == null || homeDir.trim().isEmpty) {
+        throw const JsonRpcException(
+          JsonRpcErrorCodes.invalidParams,
+          'EINVAL: GROUP_CHAT_REQUIRES_BOT_HOME: Group chat history requires Bot Mode (--bot-home).',
+          data: <String, dynamic>{
+            'code': 'EINVAL',
+            'reason': 'GROUP_CHAT_REQUIRES_BOT_HOME',
+          },
+        );
+      }
+      final store = ChatTimelineStore(stateRootDir: homeDir);
+      final entries = await store.loadRecent(
+        GroupChatOrchestrator.groupStreamContextId,
+        limit: limit,
+      );
+      return <String, dynamic>{
+        'streamContextId': GroupChatOrchestrator.groupStreamContextId,
+        'mode': 'group',
+        'personaId': null,
+        'isGroupActive': host.groupChatOrchestrator.isDiscussionActive(homeDir),
+        'entries': entries.map((e) => e.toJson()).toList(growable: false),
+      };
+    }
+
+    // Single chat mode (Mode B/C or Mode A).
+    if (homeDir != null && homeDir.trim().isNotEmpty) {
+      final rawPersona =
+          reader.optionalNonEmptyString('personaId') ?? 'default';
+      final canonicalPersona =
+          resolveExistingPersonaIdInBotHome(homeDir, rawPersona) ?? rawPersona;
+      final streamContextId = ChatTimelineStore.resolveStreamContextId(
+        isBotMode: true,
+        personaId: canonicalPersona,
+        contextId: 'chat:direct:$canonicalPersona',
+      )!;
+      final store = ChatTimelineStore(stateRootDir: homeDir);
+      final entries = await store.loadRecent(streamContextId, limit: limit);
+      return <String, dynamic>{
+        'streamContextId': streamContextId,
+        'mode': 'single',
+        'personaId': canonicalPersona,
+        'isGroupActive': host.groupChatOrchestrator.isDiscussionActive(homeDir),
+        'entries': entries.map((e) => e.toJson()).toList(growable: false),
+      };
+    }
+
+    // Mode A single chat (`chat:direct:mode_a` under `<cwd>/.agent_os/chat_timelines/`).
+    final effectiveCwd = explicitCwd ?? host.activeWorkspaceCwd;
+    if (effectiveCwd == null || effectiveCwd.trim().isEmpty) {
+      throw const JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'Invalid params: cwd or agentHomeDir is required to load chat history.',
+      );
+    }
+    const modeAStreamId = 'chat:direct:mode_a';
+    final store = ChatTimelineStore(stateRootDir: effectiveCwd);
+    final entries = await store.loadRecent(modeAStreamId, limit: limit);
+    return <String, dynamic>{
+      'streamContextId': modeAStreamId,
+      'mode': 'single',
+      'personaId': 'mode_a',
+      'isGroupActive': false,
+      'entries': entries.map((e) => e.toJson()).toList(growable: false),
+    };
+  }
+
+  /// Runs a `U-01` hybrid multi-persona group chat discussion round ([D-1407], [D-1415]).
+  Future<Map<String, dynamic>> onGroupChatSend(
+    Map<String, dynamic> params,
+  ) async {
+    final homeDir = await host.resolveRequiredAgentHomeDir(
+      params,
+      missingReason: 'GROUP_CHAT_REQUIRES_BOT_HOME',
+    );
+    final reader = AcpRpcParams(params);
+    final cwd =
+        reader.optionalNonEmptyString('cwd') ?? host.activeWorkspaceCwd ?? homeDir;
+    final message = reader.requireString('message');
+    final maxBotTurns = reader.optionalInt(
+      'maxBotTurns',
+      defaultValue: GroupChatOrchestrator.defaultMaxBotTurns,
+    )!;
+    final defaultResponderPersonaId =
+        reader.optionalNonEmptyString('defaultResponderPersonaId');
+    final interrupt = reader.optionalBool('interrupt', defaultValue: false);
+    final modelOverride = reader.optionalModelId(
+      'modelOverride',
+      rejectEmpty: true,
+    );
+    final parsedEffort = reader.optionalReasoningEffort(
+      'reasoningEffortOverride',
+      emptyAsNull: true,
+      fieldName: 'reasoningEffortOverride',
+    );
+    final hasReasoningEffortOverride = parsedEffort != null;
+    final reasoningEffortOverride = parsedEffort == null
+        ? null
+        : (parsedEffort.isExplicitDefault
+            ? ReasoningEffort.defaultToken
+            : parsedEffort.effort?.wireValue);
+
+    final res = await host.groupChatOrchestrator.sendGroupMessage(
+      cwd: cwd,
+      agentHomeDir: homeDir,
+      userText: message,
+      maxBotTurns: maxBotTurns,
+      defaultResponderPersonaId: defaultResponderPersonaId,
+      interrupt: interrupt,
+      modelOverride: modelOverride,
+      reasoningEffortOverride: reasoningEffortOverride,
+      hasReasoningEffortOverride: hasReasoningEffortOverride,
+    );
+    if (!res.ok) {
+      throwSyscallRpcError(res.error!, mapEnoentToInvalidParams: true);
+    }
+
+    final result = res.value!;
+    final now = (host.config.clock ?? DateTime.now)().toUtc();
+    final rand = Random.secure()
+        .nextInt(0xFFFF)
+        .toRadixString(16)
+        .padLeft(4, '0');
+    final groupRunId = 'grp_${now.millisecondsSinceEpoch}_$rand';
+
+    final speakers = result.appendedEntries
+        .where(
+          (e) =>
+              e.kind == ChatTimelineEntryKind.botMessage &&
+              e.personaId != null &&
+              e.personaId!.isNotEmpty,
+        )
+        .map((e) => e.personaId!)
+        .toList(growable: false);
+
+    host.emitChatEventNotification(<String, dynamic>{
+      'eventKind': 'group_round_finished',
+      'agentHomeDir': homeDir,
+      'streamContextId': GroupChatOrchestrator.groupStreamContextId,
+      'groupRunId': groupRunId,
+      'botTurnsExecuted': result.botTurnCount,
+      'maxBotTurns': result.maxBotTurns,
+      'stopReason': result.stopReason,
+      'passCount': result.passCount,
+      'speakers': speakers,
+      'timestampUtc': now.toIso8601String(),
+    });
+
+    return <String, dynamic>{
+      'ok': true,
+      'groupRunId': groupRunId,
+      'botTurnsExecuted': result.botTurnCount,
+      'maxBotTurns': result.maxBotTurns,
+      'stopReason': result.stopReason,
+      'passCount': result.passCount,
+      'speakers': speakers,
+      'appendedEntries': result.appendedEntries
+          .map((e) => e.toJson())
+          .toList(growable: false),
+    };
+  }
+
+  /// Cooperatively cancels any active group chat discussion for the active Bot Home ([D-1415]).
+  Future<Map<String, dynamic>> onGroupChatCancel(
+    Map<String, dynamic> params,
+  ) async {
+    final homeDir = await host.resolveRequiredAgentHomeDir(
+      params,
+      missingReason: 'GROUP_CHAT_REQUIRES_BOT_HOME',
+    );
+    final cancelled =
+        host.groupChatOrchestrator.cancelActiveDiscussion(homeDir);
+    return <String, dynamic>{
+      'ok': true,
+      'cancelled': cancelled,
+    };
+  }
+}

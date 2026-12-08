@@ -1,0 +1,844 @@
+// Right Pane Tab 1: Horizontal 6-Column Kanban Board, Card Editor Dialog,
+// and Task Decomposition Preview Dialog ([D-1420]).
+
+let draggedCardId = '';
+
+function populateCardEditorDropdowns() {
+  const personas = getEffectivePersonasList();
+  const s = state.session || {};
+  const models = Array.isArray(s.availableModels) ? s.availableModels : [];
+  const efforts = Array.isArray(s.availableReasoningEfforts) && s.availableReasoningEfforts.length > 0
+    ? s.availableReasoningEfforts
+    : [
+        { value: 'off', name: 'Off' },
+        { value: 'low', name: 'Low' },
+        { value: 'medium', name: 'Medium' },
+        { value: 'high', name: 'High' },
+        { value: 'max', name: 'Max' }
+      ];
+
+  const assigneeSel = document.getElementById('ce-assignee');
+  const reviewerSel = document.getElementById('ce-reviewer');
+  for (const sel of [assigneeSel, reviewerSel]) {
+    if (!sel) continue;
+    sel.replaceChildren();
+    const blank = document.createElement('option');
+    blank.value = '';
+    blank.textContent = '(未指定 / 自動)';
+    sel.appendChild(blank);
+    for (const p of personas) {
+      if (p.personaId === 'mode_a') continue;
+      const opt = document.createElement('option');
+      opt.value = p.personaId;
+      opt.textContent = (p.displayName || p.personaId) + ' (@' + p.personaId + ')';
+      sel.appendChild(opt);
+    }
+  }
+
+  const parentSel = document.getElementById('ce-parent');
+  if (parentSel) {
+    parentSel.replaceChildren();
+    const noneOpt = document.createElement('option');
+    noneOpt.value = '';
+    noneOpt.textContent = '(なし — ルートカード)';
+    parentSel.appendChild(noneOpt);
+    for (const c of (state.cards || [])) {
+      const cid = cardIdOf(c);
+      if (!cid || cid === editingCardId) continue;
+      const opt = document.createElement('option');
+      opt.value = cid;
+      opt.textContent = cid + ': ' + (c.title || '');
+      parentSel.appendChild(opt);
+    }
+  }
+
+  const modelSel = document.getElementById('ce-model');
+  if (modelSel) {
+    modelSel.replaceChildren();
+    const defOpt = document.createElement('option');
+    defOpt.value = '';
+    defOpt.textContent = '(プロファイル / セッション既定)';
+    modelSel.appendChild(defOpt);
+    for (const m of models) {
+      const opt = document.createElement('option');
+      opt.value = m.value || m.id || '';
+      opt.textContent = m.name || m.value || m.id || '';
+      modelSel.appendChild(opt);
+    }
+  }
+
+  const effortSel = document.getElementById('ce-reasoning-effort');
+  if (effortSel) {
+    effortSel.replaceChildren();
+    const defOpt = document.createElement('option');
+    defOpt.value = '';
+    defOpt.textContent = '(プロファイル / セッション既定)';
+    effortSel.appendChild(defOpt);
+    for (const ef of efforts) {
+      if (ef.value === 'default') continue;
+      const opt = document.createElement('option');
+      opt.value = ef.value || '';
+      opt.textContent = ef.name || ef.value || '';
+      effortSel.appendChild(opt);
+    }
+  }
+}
+
+function getBlockedReasonBadge(card) {
+  const st = String((card && card.state) || '').toLowerCase();
+  if (st === 'needs_input') return { label: 'NEEDS INPUT', cls: 'needs-input' };
+  if (st === 'conflict' || (card && card.hasConflicts)) return { label: 'CONFLICT', cls: 'conflict' };
+  if (st === 'failed') return { label: 'FAILED', cls: 'failed' };
+  if (st === 'blocked') return { label: 'BLOCKED', cls: 'blocked' };
+  return null;
+}
+
+async function reorderCardAction(cardId, position, laneKey) {
+  try {
+    await api('/api/board/reorder', 'POST', {
+      cardId,
+      position,
+      column: laneKey
+    });
+    scheduleStateOnlyRefresh();
+  } catch (err) {
+    showToast('順列変更エラー: ' + err.message, 'error');
+  }
+}
+
+async function startOrResumeCard(card) {
+  const cid = cardIdOf(card);
+  if (!cid) return;
+  try {
+    if (state.botMode) {
+      await api('/api/board/transition', 'POST', {
+        cardId: cid,
+        toState: 'ready',
+        actorType: 'human',
+        originChatContextId: currentChatStreamKey(),
+        originPersonaId: selectedPersonaId,
+        reasoningEffort: card.assignedReasoningEffort || undefined
+      });
+    } else {
+      await api('/api/cards/run', 'POST', {
+        taskId: cid,
+        prompt: card.description || card.title,
+        model: card.assignedModel || undefined,
+        reasoningEffort: card.assignedReasoningEffort || undefined
+      });
+    }
+    showToast('カードを開始しました: ' + cid, 'ok');
+    scheduleStateOnlyRefresh();
+  } catch (err) {
+    showToast('カード開始エラー: ' + err.message, 'error');
+  }
+}
+
+function renderKanbanBoard() {
+  const laneKeys = ['backlog', 'ready', 'in_progress', 'blocked', 'review', 'done'];
+  const grouped = {};
+  for (const k of laneKeys) grouped[k] = [];
+
+  const cards = (Array.isArray(state.cards) ? state.cards : [])
+    .filter(matchesWorkspaceFilter)
+    .filter(matchesExceptionFilter)
+    .slice()
+    .sort(compareCardsByPriority);
+
+  for (const c of cards) {
+    const lane = canonicalLaneForCard(c, state.pendingPermissions);
+    if (grouped[lane]) grouped[lane].push(c);
+    else grouped.backlog.push(c);
+  }
+
+  for (const laneKey of laneKeys) {
+    const bodyEl = document.getElementById('lane-' + laneKey);
+    const countEl = document.getElementById('count-' + laneKey);
+    const list = grouped[laneKey];
+    if (countEl) countEl.textContent = String(list.length);
+    if (!bodyEl) continue;
+    bodyEl.replaceChildren();
+
+    for (const card of list) {
+      const cid = cardIdOf(card);
+      const cardEl = document.createElement('article');
+      cardEl.className = 'kanban-card';
+      cardEl.setAttribute('data-card-id', cid);
+      cardEl.draggable = true;
+
+      cardEl.addEventListener('dragstart', (ev) => {
+        draggedCardId = cid;
+        if (ev.dataTransfer) {
+          ev.dataTransfer.effectAllowed = 'move';
+          ev.dataTransfer.setData('text/plain', cid);
+        }
+      });
+      cardEl.addEventListener('dragover', (ev) => {
+        ev.preventDefault();
+        cardEl.classList.add('drag-over');
+      });
+      cardEl.addEventListener('dragleave', () => {
+        cardEl.classList.remove('drag-over');
+      });
+      cardEl.addEventListener('drop', async (ev) => {
+        ev.preventDefault();
+        cardEl.classList.remove('drag-over');
+        const fromId = draggedCardId || (ev.dataTransfer && ev.dataTransfer.getData('text/plain'));
+        draggedCardId = '';
+        if (!fromId || fromId === cid) return;
+        const laneIds = list.map(item => cardIdOf(item)).filter(id => id !== fromId);
+        const targetIdx = laneIds.indexOf(cid);
+        laneIds.splice(targetIdx >= 0 ? targetIdx : laneIds.length, 0, fromId);
+        try {
+          await api('/api/board/reorder', 'POST', {
+            orderedCardIds: laneIds,
+            column: laneKey
+          });
+          scheduleStateOnlyRefresh();
+        } catch (err) {
+          showToast('並び替えエラー: ' + err.message, 'error');
+        }
+      });
+
+      cardEl.addEventListener('click', () => openCardEditorDialog('edit', card));
+
+      const badges = document.createElement('div');
+      badges.className = 'badge-row';
+
+      const blockedBadge = getBlockedReasonBadge(card);
+      if (blockedBadge) {
+        const b = document.createElement('span');
+        b.className = 'badge ' + blockedBadge.cls;
+        b.textContent = blockedBadge.label;
+        badges.appendChild(b);
+      }
+
+      const idBadge = document.createElement('span');
+      idBadge.className = 'badge';
+      idBadge.textContent = cid;
+      badges.appendChild(idBadge);
+
+      if (card.assigneePersonaId) {
+        const ab = document.createElement('span');
+        ab.className = 'badge accent';
+        ab.textContent = '@' + card.assigneePersonaId;
+        badges.appendChild(ab);
+      }
+      if (card.reviewerPersonaId) {
+        const rb = document.createElement('span');
+        rb.className = 'badge purple';
+        rb.textContent = 'rev:@' + card.reviewerPersonaId;
+        badges.appendChild(rb);
+      }
+      if (card.assignedReasoningEffort) {
+        const eb = document.createElement('span');
+        eb.className = 'badge';
+        eb.textContent = 'effort: ' + card.assignedReasoningEffort;
+        badges.appendChild(eb);
+      }
+      if (card.queued) {
+        const qb = document.createElement('span');
+        qb.className = 'badge accent';
+        qb.textContent = 'queued #' + (card.queuePosition || 1);
+        badges.appendChild(qb);
+      }
+      cardEl.appendChild(badges);
+
+      const titleEl = document.createElement('div');
+      titleEl.className = 'card-title';
+      titleEl.textContent = card.title || cid;
+      cardEl.appendChild(titleEl);
+
+      if (card.description) {
+        const sub = document.createElement('div');
+        sub.className = 'card-sub';
+        sub.textContent = String(card.description).slice(0, 90);
+        cardEl.appendChild(sub);
+      }
+
+      const reorderRow = document.createElement('div');
+      reorderRow.className = 'card-reorder-row';
+
+      const btnTop = document.createElement('button');
+      btnTop.type = 'button';
+      btnTop.className = 'subtle small';
+      btnTop.textContent = 'Top';
+      btnTop.title = '先頭へ移動';
+      btnTop.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        reorderCardAction(cid, 'top', laneKey);
+      });
+      reorderRow.appendChild(btnTop);
+
+      const btnUp = document.createElement('button');
+      btnUp.type = 'button';
+      btnUp.className = 'subtle small';
+      btnUp.textContent = 'Up';
+      btnUp.title = '上へ移動';
+      btnUp.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        reorderCardAction(cid, 'up', laneKey);
+      });
+      reorderRow.appendChild(btnUp);
+
+      const btnDown = document.createElement('button');
+      btnDown.type = 'button';
+      btnDown.className = 'subtle small';
+      btnDown.textContent = 'Dn';
+      btnDown.title = '下へ移動';
+      btnDown.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        reorderCardAction(cid, 'down', laneKey);
+      });
+      reorderRow.appendChild(btnDown);
+
+      const st = String(card.state || '').toLowerCase();
+      if (st === 'backlog' || st === 'ready' || st === 'paused' || st === 'todo') {
+        const sp = document.createElement('span');
+        sp.className = 'spacer';
+        reorderRow.appendChild(sp);
+
+        const startBtn = document.createElement('button');
+        startBtn.type = 'button';
+        startBtn.className = 'ok small';
+        startBtn.textContent = '開始';
+        startBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          startOrResumeCard(card);
+        });
+        reorderRow.appendChild(startBtn);
+      }
+
+      cardEl.appendChild(reorderRow);
+      bodyEl.appendChild(cardEl);
+    }
+  }
+}
+
+function validateCardEditorSegregation() {
+  const assignee = (document.getElementById('ce-assignee')?.value || '').trim();
+  const reviewer = (document.getElementById('ce-reviewer')?.value || '').trim();
+  const warnEl = document.getElementById('ce-validation-warn');
+  if (!warnEl) return true;
+  if (assignee && reviewer && assignee === reviewer) {
+    warnEl.textContent = '職務分掌エラー: 担当プロファイル (Assignee) と独立レビュアー (Reviewer) に同一プロファイルは指定できません。';
+    warnEl.classList.remove('hidden');
+    return false;
+  }
+  warnEl.textContent = '';
+  warnEl.classList.add('hidden');
+  return true;
+}
+
+function openCardEditorDialog(mode, card) {
+  const dlg = document.getElementById('card-editor-dialog');
+  if (!dlg) return;
+
+  cardEditorMode = mode === 'edit' && card ? 'edit' : 'create';
+  editingCardId = cardEditorMode === 'edit' ? cardIdOf(card) : '';
+  populateCardEditorDropdowns();
+
+  const heading = document.getElementById('card-editor-heading');
+  const submitBtn = document.getElementById('btn-ce-submit');
+  const decBtn = document.getElementById('btn-ce-decompose');
+  const govSec = document.getElementById('ce-governance-section');
+  const autoWrap = document.getElementById('ce-autostart-wrap');
+  const modeWrap = document.getElementById('ce-mode-wrap');
+
+  if (heading) {
+    heading.textContent = cardEditorMode === 'edit'
+      ? ('タスク詳細・常時編集: ' + editingCardId)
+      : '新規タスク作成';
+  }
+  if (submitBtn) submitBtn.textContent = cardEditorMode === 'edit' ? '保存 (Update)' : '作成 (Create)';
+  if (decBtn) decBtn.classList.toggle('hidden', cardEditorMode !== 'edit');
+  if (govSec) govSec.classList.toggle('hidden', cardEditorMode !== 'edit');
+  if (autoWrap) autoWrap.classList.toggle('hidden', cardEditorMode === 'edit');
+  if (modeWrap) modeWrap.classList.toggle('hidden', state.botMode || cardEditorMode === 'edit');
+
+  const c = card || {};
+  const b = c.budget || {};
+  const setVal = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.value = val == null ? '' : String(val);
+  };
+
+  setVal('ce-title', c.title || '');
+  setVal('ce-description', c.description || '');
+  setVal('ce-acceptance', c.acceptanceCriteria || '');
+  setVal('ce-assignee', c.assigneePersonaId || '');
+  setVal('ce-reviewer', c.reviewerPersonaId || '');
+  setVal('ce-target-workspace', c.targetWorkspaceDir || '');
+  setVal('ce-parent', c.parentTaskId || '');
+  setVal('ce-model', c.assignedModel || '');
+  setVal('ce-reasoning-effort', c.assignedReasoningEffort || '');
+  setVal('ce-max-reworks', c.maxReworks != null ? c.maxReworks : '');
+  setVal('ce-max-replans', c.maxReplans != null ? c.maxReplans : '');
+  setVal('ce-budget-total', b.maxTotalTokens != null ? b.maxTotalTokens : '');
+  setVal('ce-budget-uncached', b.maxUncachedPromptTokens != null ? b.maxUncachedPromptTokens : '');
+  setVal('ce-budget-cost', b.maxCostMicroUsd != null ? b.maxCostMicroUsd : '');
+
+  validateCardEditorSegregation();
+
+  if (cardEditorMode === 'edit') {
+    renderCardEditorGovernance(c);
+  }
+
+  if (typeof dlg.showModal === 'function' && !dlg.open) {
+    dlg.showModal();
+  }
+}
+
+function renderCardEditorGovernance(card) {
+  const cid = cardIdOf(card);
+  const metaEl = document.getElementById('ce-governance-meta');
+  const budgetEl = document.getElementById('ce-budget-meters');
+  const niBox = document.getElementById('ce-needs-input-box');
+  const rwWrap = document.getElementById('ce-rework-wrap');
+  const actionBar = document.getElementById('ce-action-bar');
+
+  if (metaEl) {
+    metaEl.replaceChildren();
+    const rows = [
+      ['State', card.state || '-'],
+      ['workingChangeId', card.workingChangeId || '-'],
+      ['implementedByPersonaIds', Array.isArray(card.implementedByPersonaIds) && card.implementedByPersonaIds.length > 0 ? card.implementedByPersonaIds.join(', ') : '(none)'],
+      ['reworkCount', String(card.reworkCount || 0) + ' / ' + String(card.maxReworks != null ? card.maxReworks : 3)],
+      ['sortOrder', card.sortOrder != null ? String(card.sortOrder) : '-'],
+      ['originChatContextId', card.originChatContextId || '-']
+    ];
+    for (const [k, v] of rows) {
+      const div = document.createElement('div');
+      const strong = document.createElement('strong');
+      strong.textContent = k + ': ';
+      div.appendChild(strong);
+      div.appendChild(document.createTextNode(v));
+      metaEl.appendChild(div);
+    }
+  }
+
+  if (budgetEl) {
+    budgetEl.replaceChildren();
+    const b = card.budget || {};
+    const tUsed = b.consumedTotalTokens || 0;
+    const tMax = b.maxTotalTokens || '-';
+    const uUsed = b.consumedUncachedPromptTokens || 0;
+    const uMax = b.maxUncachedPromptTokens || '-';
+    const line = document.createElement('div');
+    line.textContent =
+      'Tokens: ' + tUsed + ' / ' + tMax +
+      ' | consumedUncachedPromptTokens: ' + uUsed + ' / ' + uMax;
+    budgetEl.appendChild(line);
+  }
+
+  const st = String(card.state || '').toLowerCase();
+  if (niBox) {
+    const hasNi = st === 'needs_input';
+    niBox.classList.toggle('hidden', !hasNi);
+    if (hasNi) {
+      const pi = card.pendingInput || {};
+      const qEl = document.getElementById('ce-needs-input-question');
+      const sEl = document.getElementById('ce-needs-input-summary');
+      const oEl = document.getElementById('ce-needs-input-options');
+      const ansEl = document.getElementById('ce-needs-input-answer');
+      if (qEl) qEl.textContent = pi.question || '回答を入力してください';
+      if (sEl) sEl.textContent = pi.contextSummary || '';
+      if (ansEl) ansEl.value = '';
+      if (oEl) {
+        oEl.replaceChildren();
+        for (const opt of (Array.isArray(pi.options) ? pi.options : [])) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'subtle small';
+          btn.textContent = String(opt);
+          btn.addEventListener('click', () => {
+            if (ansEl) ansEl.value = String(opt);
+          });
+          oEl.appendChild(btn);
+        }
+      }
+    }
+  }
+
+  if (rwWrap) {
+    rwWrap.classList.toggle('hidden', st !== 'review');
+  }
+
+  if (actionBar) {
+    actionBar.replaceChildren();
+
+    if (st === 'backlog' || st === 'ready' || st === 'paused' || st === 'todo') {
+      const startBtn = document.createElement('button');
+      startBtn.type = 'button';
+      startBtn.className = 'ok small';
+      startBtn.textContent = '実行開始';
+      startBtn.addEventListener('click', async () => {
+        await startOrResumeCard(card);
+        const dlg = document.getElementById('card-editor-dialog');
+        if (dlg && dlg.open) dlg.close();
+      });
+      actionBar.appendChild(startBtn);
+    }
+
+    const diffBtn = document.createElement('button');
+    diffBtn.type = 'button';
+    diffBtn.className = 'subtle small';
+    diffBtn.textContent = '差分 (jj diff)';
+    diffBtn.addEventListener('click', () => openDiffViewerDialog(cid, card.title));
+    actionBar.appendChild(diffBtn);
+
+    if (st === 'review') {
+      const approveBtn = document.createElement('button');
+      approveBtn.type = 'button';
+      approveBtn.className = 'ok small';
+      approveBtn.textContent = 'Approve -> Done';
+      approveBtn.addEventListener('click', async () => {
+        try {
+          await api('/api/board/transition', 'POST', {
+            cardId: cid,
+            toState: 'done',
+            actorType: 'human'
+          });
+          showToast('Approve -> Done 完了', 'ok');
+          const dlg = document.getElementById('card-editor-dialog');
+          if (dlg && dlg.open) dlg.close();
+          scheduleStateOnlyRefresh();
+        } catch (err) {
+          showToast('Approve エラー: ' + err.message, 'error');
+        }
+      });
+      actionBar.appendChild(approveBtn);
+    }
+
+    const editWsBtn = document.createElement('button');
+    editWsBtn.type = 'button';
+    editWsBtn.className = 'subtle small';
+    editWsBtn.textContent = 'ワークスペースファイル編集';
+    editWsBtn.addEventListener('click', () => {
+      editingTaskId = cid;
+      const tidEl = document.getElementById('edit-task-id');
+      if (tidEl) tidEl.textContent = cid;
+      const editDlg = document.getElementById('edit-dialog');
+      if (editDlg && typeof editDlg.showModal === 'function') editDlg.showModal();
+    });
+    actionBar.appendChild(editWsBtn);
+  }
+}
+
+async function submitCardEditorForm() {
+  if (!validateCardEditorSegregation()) return;
+
+  const title = (document.getElementById('ce-title')?.value || '').trim();
+  if (!title) {
+    showToast('タイトルは必須です', 'error');
+    return;
+  }
+
+  const numOrUndef = (id) => {
+    const raw = (document.getElementById(id)?.value || '').trim();
+    if (!raw) return undefined;
+    const n = parseInt(raw, 10);
+    return Number.isFinite(n) ? n : undefined;
+  };
+  const strOrUndef = (id) => {
+    const raw = (document.getElementById(id)?.value || '').trim();
+    return raw ? raw : undefined;
+  };
+
+  const budget = {};
+  const bTotal = numOrUndef('ce-budget-total');
+  const bUncached = numOrUndef('ce-budget-uncached');
+  const bCost = numOrUndef('ce-budget-cost');
+  if (bTotal !== undefined) budget.maxTotalTokens = bTotal;
+  if (bUncached !== undefined) budget.maxUncachedPromptTokens = bUncached;
+  if (bCost !== undefined) budget.maxCostMicroUsd = bCost;
+
+  const dlg = document.getElementById('card-editor-dialog');
+
+  try {
+    if (cardEditorMode === 'edit' && editingCardId) {
+      const patch = {
+        cardId: editingCardId,
+        title,
+        description: document.getElementById('ce-description')?.value || '',
+        acceptanceCriteria: document.getElementById('ce-acceptance')?.value || '',
+        assigneePersonaId: strOrUndef('ce-assignee') || null,
+        reviewerPersonaId: strOrUndef('ce-reviewer') || null,
+        targetWorkspaceDir: strOrUndef('ce-target-workspace'),
+        parentTaskId: strOrUndef('ce-parent') || null,
+        assignedModel: strOrUndef('ce-model') || null,
+        assignedReasoningEffort: strOrUndef('ce-reasoning-effort') || null,
+        maxReworks: numOrUndef('ce-max-reworks'),
+        maxReplans: numOrUndef('ce-max-replans'),
+        budget: Object.keys(budget).length > 0 ? budget : undefined
+      };
+      await api('/api/board/update', 'POST', patch);
+      showToast('タスクを更新しました: ' + editingCardId, 'ok');
+    } else if (state.botMode) {
+      await api('/api/board/create', 'POST', {
+        title,
+        description: document.getElementById('ce-description')?.value || '',
+        acceptanceCriteria: document.getElementById('ce-acceptance')?.value || '',
+        assigneePersonaId: strOrUndef('ce-assignee'),
+        reviewerPersonaId: strOrUndef('ce-reviewer'),
+        targetWorkspaceDir: strOrUndef('ce-target-workspace'),
+        parentTaskId: strOrUndef('ce-parent'),
+        assignedModel: strOrUndef('ce-model'),
+        assignedReasoningEffort: strOrUndef('ce-reasoning-effort'),
+        maxReworks: numOrUndef('ce-max-reworks'),
+        maxReplans: numOrUndef('ce-max-replans'),
+        budget: Object.keys(budget).length > 0 ? budget : undefined,
+        autoStart: Boolean(document.getElementById('ce-autostart')?.checked),
+        originChatContextId: currentChatStreamKey(),
+        originPersonaId: selectedPersonaId
+      });
+      showToast('タスクを作成しました', 'ok');
+    } else {
+      await api('/api/cards', 'POST', {
+        title,
+        description: document.getElementById('ce-description')?.value || '',
+        parentTaskId: strOrUndef('ce-parent'),
+        model: strOrUndef('ce-model'),
+        reasoningEffort: strOrUndef('ce-reasoning-effort'),
+        executionMode: document.getElementById('ce-mode')?.value || 'single',
+        autoStart: Boolean(document.getElementById('ce-autostart')?.checked)
+      });
+      showToast('カードを作成しました', 'ok');
+    }
+    if (dlg && dlg.open) dlg.close();
+    scheduleStateOnlyRefresh();
+  } catch (err) {
+    const warnEl = document.getElementById('ce-validation-warn');
+    if (warnEl) {
+      warnEl.textContent = err.message;
+      warnEl.classList.remove('hidden');
+    }
+    showToast('カード保存エラー: ' + err.message, 'error');
+  }
+}
+
+// Task Decomposition Preview Dialog (U-02, [D-1420])
+
+async function openDecomposePreview({ sourceCardId, requirementText }) {
+  if (!state.botMode) {
+    showToast('要件分析＆タスク分解には Bot フォルダの接続が必要です', 'error');
+    openWorkspaceSwitchDialog('botHome');
+    return;
+  }
+  const dlg = document.getElementById('decompose-preview-dialog');
+  const sumEl = document.getElementById('dec-summary');
+  const listEl = document.getElementById('dec-items-list');
+  const errEl = document.getElementById('dec-error');
+  if (!dlg || !listEl) return;
+
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+  }
+  if (sumEl) sumEl.textContent = 'コードベースを Read-Only 調査し、サブタスク分解案を生成しています...';
+  listEl.replaceChildren();
+  currentDecomposePreview = null;
+  if (typeof dlg.showModal === 'function' && !dlg.open) {
+    dlg.showModal();
+  }
+
+  try {
+    const res = await api('/api/board/decompose', 'POST', {
+      sourceCardId: sourceCardId || undefined,
+      requirementText: requirementText || undefined,
+      analyzerPersonaId: selectedPersonaId || 'default',
+      originChatContextId: currentChatStreamKey()
+    });
+    const preview = res.preview || res;
+    currentDecomposePreview = {
+      sourceCardId: preview.sourceCardId || sourceCardId || null,
+      analysisSummary: preview.analysisSummary || '',
+      subtasks: (Array.isArray(preview.subtasks) ? preview.subtasks : []).map((st, idx) => ({
+        included: true,
+        tempId: st.tempId || ('sub_' + (idx + 1)),
+        title: st.title || ('Subtask ' + (idx + 1)),
+        description: st.description || '',
+        acceptanceCriteria: st.acceptanceCriteria || '',
+        assigneePersonaId: st.assigneePersonaId || '',
+        reviewerPersonaId: st.reviewerPersonaId || '',
+        stackOnTempId: st.stackOnTempId || null
+      }))
+    };
+    renderDecomposePreviewItems();
+  } catch (err) {
+    if (sumEl) sumEl.textContent = '分解プレビュー生成に失敗しました。';
+    if (errEl) {
+      errEl.textContent = err.message;
+      errEl.classList.remove('hidden');
+    }
+  }
+}
+
+function renderDecomposePreviewItems() {
+  const sumEl = document.getElementById('dec-summary');
+  const listEl = document.getElementById('dec-items-list');
+  if (!currentDecomposePreview || !listEl) return;
+
+  if (sumEl) {
+    sumEl.textContent = currentDecomposePreview.analysisSummary || '(分析サマリなし)';
+  }
+  listEl.replaceChildren();
+
+  const personas = getEffectivePersonasList().filter(p => p.personaId !== 'mode_a');
+  const items = currentDecomposePreview.subtasks;
+
+  items.forEach((item, idx) => {
+    const card = document.createElement('div');
+    card.className = 'dec-item-card';
+
+    const top = document.createElement('div');
+    top.className = 'chat-controls';
+
+    const incLabel = document.createElement('label');
+    incLabel.className = 'checkbox-label';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = item.included;
+    cb.addEventListener('change', () => {
+      item.included = cb.checked;
+    });
+    incLabel.appendChild(cb);
+    incLabel.appendChild(document.createTextNode('採用 #' + (idx + 1)));
+    top.appendChild(incLabel);
+
+    const sp = document.createElement('span');
+    sp.className = 'spacer';
+    top.appendChild(sp);
+
+    const upBtn = document.createElement('button');
+    upBtn.type = 'button';
+    upBtn.className = 'subtle small';
+    upBtn.textContent = 'Up';
+    upBtn.disabled = idx === 0;
+    upBtn.addEventListener('click', () => {
+      const tmp = items[idx - 1];
+      items[idx - 1] = items[idx];
+      items[idx] = tmp;
+      renderDecomposePreviewItems();
+    });
+    top.appendChild(upBtn);
+
+    const dnBtn = document.createElement('button');
+    dnBtn.type = 'button';
+    dnBtn.className = 'subtle small';
+    dnBtn.textContent = 'Dn';
+    dnBtn.disabled = idx === items.length - 1;
+    dnBtn.addEventListener('click', () => {
+      const tmp = items[idx + 1];
+      items[idx + 1] = items[idx];
+      items[idx] = tmp;
+      renderDecomposePreviewItems();
+    });
+    top.appendChild(dnBtn);
+    card.appendChild(top);
+
+    const titleInp = document.createElement('input');
+    titleInp.type = 'text';
+    titleInp.value = item.title;
+    titleInp.placeholder = 'サブタスクタイトル';
+    titleInp.addEventListener('input', () => { item.title = titleInp.value; });
+    card.appendChild(titleInp);
+
+    const descInp = document.createElement('textarea');
+    descInp.rows = 2;
+    descInp.value = item.description;
+    descInp.placeholder = '説明';
+    descInp.addEventListener('input', () => { item.description = descInp.value; });
+    card.appendChild(descInp);
+
+    const acInp = document.createElement('input');
+    acInp.type = 'text';
+    acInp.value = item.acceptanceCriteria;
+    acInp.placeholder = '受入条件';
+    acInp.addEventListener('input', () => { item.acceptanceCriteria = acInp.value; });
+    card.appendChild(acInp);
+
+    const metaRow = document.createElement('div');
+    metaRow.className = 'form-grid';
+
+    const makePersonaSelect = (labelText, currentVal, onChange) => {
+      const wrap = document.createElement('div');
+      wrap.className = 'form-row';
+      const lbl = document.createElement('label');
+      lbl.textContent = labelText;
+      const sel = document.createElement('select');
+      const blank = document.createElement('option');
+      blank.value = '';
+      blank.textContent = '(自動)';
+      sel.appendChild(blank);
+      for (const p of personas) {
+        const opt = document.createElement('option');
+        opt.value = p.personaId;
+        opt.textContent = '@' + p.personaId;
+        sel.appendChild(opt);
+      }
+      sel.value = currentVal || '';
+      sel.addEventListener('change', () => onChange(sel.value));
+      wrap.appendChild(lbl);
+      wrap.appendChild(sel);
+      return wrap;
+    };
+
+    metaRow.appendChild(makePersonaSelect('Assignee', item.assigneePersonaId, v => { item.assigneePersonaId = v; }));
+    metaRow.appendChild(makePersonaSelect('Reviewer', item.reviewerPersonaId, v => { item.reviewerPersonaId = v; }));
+    card.appendChild(metaRow);
+
+    listEl.appendChild(card);
+  });
+}
+
+async function commitDecomposePreview() {
+  const errEl = document.getElementById('dec-error');
+  const dlg = document.getElementById('decompose-preview-dialog');
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+  }
+  if (!currentDecomposePreview) return;
+  const selectedItems = currentDecomposePreview.subtasks
+    .filter(st => st.included && st.title.trim().length > 0)
+    .map(st => ({
+      tempId: st.tempId,
+      title: st.title.trim(),
+      description: st.description,
+      acceptanceCriteria: st.acceptanceCriteria,
+      assigneePersonaId: st.assigneePersonaId || undefined,
+      reviewerPersonaId: st.reviewerPersonaId || undefined,
+      stackOnTempId: st.stackOnTempId || undefined
+    }));
+
+  if (selectedItems.length === 0) {
+    if (errEl) {
+      errEl.textContent = '採用するサブタスクを 1 件以上選択してください。';
+      errEl.classList.remove('hidden');
+    }
+    return;
+  }
+
+  try {
+    const res = await api('/api/board/batch_create', 'POST', {
+      sourceCardId: currentDecomposePreview.sourceCardId || undefined,
+      linkSourceAsParent: Boolean(document.getElementById('dec-link-parent')?.checked),
+      autoStartFirst: Boolean(document.getElementById('dec-auto-start')?.checked),
+      originChatContextId: currentChatStreamKey(),
+      originPersonaId: selectedPersonaId,
+      items: selectedItems
+    });
+    const createdCount = Array.isArray(res.cards) ? res.cards.length : selectedItems.length;
+    showToast('サブタスクを ' + createdCount + ' 件カンバンへ反映しました', 'ok');
+    currentDecomposePreview = null;
+    if (dlg && dlg.open) dlg.close();
+    selectRightTab('kanban');
+    scheduleStateOnlyRefresh();
+  } catch (err) {
+    if (errEl) {
+      errEl.textContent = err.message;
+      errEl.classList.remove('hidden');
+    }
+  }
+}

@@ -1,0 +1,539 @@
+// WebSocket Event-Scoped Refresh, DOM Event Wiring, Initialization, and Test Helpers ([D-1424]).
+
+function handleWsMessage(msg) {
+  if (!msg || typeof msg !== 'object') return;
+
+  // 1. snapshot (initial connect / WS reconnect)
+  if (msg.type === 'snapshot') {
+    state = msg;
+    if (state.botMode && Array.isArray(state.personas) && state.personas.length > 0) {
+      if (!state.personas.some(p => p.personaId === selectedPersonaId)) {
+        selectedPersonaId = state.personas[0].personaId || 'default';
+      }
+    } else if (!state.botMode) {
+      selectedPersonaId = 'mode_a';
+    }
+    groupChatRunning = Boolean(state.activeGroupChat);
+    renderAll();
+    refreshActiveChatHistory();
+    if (state.botMode) {
+      personaInspectorStale = true;
+      growthTimelineStale = true;
+      growthStatusStale = true;
+      sharedBoardsStale = true;
+      inspectSelectedPersona({ force: true });
+      refreshGrowthTimeline({ force: true });
+      refreshGrowthStatus({ force: true });
+      refreshSharedBoards({ force: true });
+    }
+    return;
+  }
+
+  // 2. session_update (ZERO HTTP API calls)
+  if (msg.type === 'session_update') {
+    appendSessionChatChunk(msg);
+    return;
+  }
+
+  // 3. chat_event (ZERO HTTP API calls)
+  if (msg.type === 'chat_event') {
+    handleChatEvent(msg);
+    return;
+  }
+
+  // 4. team_event (ZERO HTTP API calls)
+  if (msg.type === 'team_event') {
+    const payload = msg.params || msg;
+    pushUnifiedLog('team', payload.eventKind || 'team_event', JSON.stringify(payload).slice(0, 180));
+    markTabUnread('logs');
+    return;
+  }
+
+  // 5. board_event (in-place upsert; NEVER calls inspectSelectedPersona or refreshGrowthTimeline)
+  if (msg.type === 'board_event') {
+    const card = msg.card || (msg.params && msg.params.card);
+    const kind = msg.eventKind || msg.kind || (msg.params && msg.params.eventKind) || '';
+    pushUnifiedLog('board', kind || 'board_event', card ? cardIdOf(card) : '');
+    if (isCompleteCardPayload(card)) {
+      upsertCardInState(card);
+      renderLeftBotList();
+      renderKanbanBoard();
+      markTabUnread('kanban');
+    }
+    if (kind === 'cards_reordered' || !isCompleteCardPayload(card)) {
+      scheduleStateOnlyRefresh();
+    }
+    return;
+  }
+
+  // 6. shared_board_event (ZERO HTTP API calls)
+  if (msg.type === 'shared_board_event') {
+    handleSharedBoardEvent(msg);
+    return;
+  }
+
+  // 7. persona_event
+  if (msg.type === 'persona_event') {
+    personaInspectorStale = true;
+    scheduleStateOnlyRefresh();
+    const evPid = msg.personaId || (msg.params && msg.params.personaId);
+    if (!evPid || evPid === selectedPersonaId) {
+      inspectSelectedPersona({ force: true });
+    }
+    return;
+  }
+
+  // 8. growth_event
+  if (msg.type === 'growth_event') {
+    const kind = msg.kind || (msg.params && msg.params.kind) || '';
+    const pid = msg.personaId || (msg.params && msg.params.personaId) || '';
+    pushUnifiedLog('growth', kind || 'growth_event', pid ? ('@' + pid) : '');
+
+    if (kind === 'job_started') {
+      if (pid) {
+        getPersonaActivity(pid).reflecting = true;
+        renderLeftBotList();
+      }
+      growthStatusStale = true;
+      refreshGrowthStatus({ force: true });
+      return;
+    }
+
+    if (pid) {
+      getPersonaActivity(pid).reflecting = false;
+      renderLeftBotList();
+    }
+    growthStatusStale = true;
+    growthTimelineStale = true;
+    refreshGrowthStatus({ force: true });
+    refreshGrowthTimeline({ force: true });
+    if (
+      kind === 'persona_bootstrapped' ||
+      pid === 'shared' ||
+      pid === selectedPersonaId
+    ) {
+      personaInspectorStale = true;
+      inspectSelectedPersona({ force: true });
+    }
+    scheduleStateOnlyRefresh();
+    markTabUnread('growth');
+    return;
+  }
+
+  // 9. workspace_event / workspace_switched
+  if (msg.type === 'workspace_event' || msg.type === 'workspace_switched') {
+    pushUnifiedLog('workspace', msg.type, msg.cwd || '');
+    timelinesByStreamKey.clear();
+    streamingBubbleByKey.clear();
+    refresh();
+    return;
+  }
+
+  // permission_requested / permission_resolved / queue_changed / signal_sent
+  scheduleStateOnlyRefresh();
+}
+
+function connectWs() {
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const ws = new WebSocket(proto + '//' + location.host + '/ws?token=' + encodeURIComponent(csrfToken));
+  ws.addEventListener('message', (ev) => {
+    try {
+      const parsed = JSON.parse(ev.data);
+      handleWsMessage(parsed);
+    } catch (err) {
+      console.error('WS parse error:', err);
+    }
+  });
+  ws.addEventListener('close', () => {
+    setTimeout(connectWs, 1500);
+  });
+}
+
+function bindWorkbenchEvents() {
+  // Copy cwd
+  document.getElementById('btn-copy-cwd')?.addEventListener('click', async () => {
+    const cwd = (state.session && state.session.cwd) || '';
+    if (!cwd) return;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(cwd);
+        showToast('cwd パスをコピーしました', 'ok');
+      }
+    } catch (_) {
+      showToast(cwd, 'ok');
+    }
+  });
+
+  // Workspace switcher triggers
+  document.getElementById('btn-open-workspace-dialog')?.addEventListener('click', () => openWorkspaceSwitchDialog('cwd'));
+  document.getElementById('btn-connect-bothome')?.addEventListener('click', () => openWorkspaceSwitchDialog('botHome'));
+  document.getElementById('btn-chat-connect-bothome')?.addEventListener('click', () => openWorkspaceSwitchDialog('botHome'));
+  document.getElementById('btn-sb-connect-bothome')?.addEventListener('click', () => openWorkspaceSwitchDialog('botHome'));
+  document.getElementById('btn-pf-connect-bothome')?.addEventListener('click', () => openWorkspaceSwitchDialog('botHome'));
+  document.getElementById('btn-growth-connect-bothome')?.addEventListener('click', () => openWorkspaceSwitchDialog('botHome'));
+
+  document.getElementById('btn-ws-browse-cwd')?.addEventListener('click', () => setWsBrowserTarget('cwd'));
+  document.getElementById('btn-ws-browse-bothome')?.addEventListener('click', () => setWsBrowserTarget('botHome'));
+  document.getElementById('btn-ws-browse-up')?.addEventListener('click', () => {
+    if (wsBrowserParentPath) browseWorkspacePath(wsBrowserParentPath);
+  });
+  document.getElementById('btn-ws-browse-roots')?.addEventListener('click', () => browseWorkspacePath('__roots__'));
+  document.getElementById('btn-ws-switch-submit')?.addEventListener('click', submitWorkspaceSwitch);
+  document.getElementById('btn-ws-switch-cancel')?.addEventListener('click', () => {
+    const dlg = document.getElementById('workspace-switch-dialog');
+    if (dlg && dlg.open) dlg.close();
+  });
+
+  // Model & Reasoning Effort
+  document.getElementById('session-model')?.addEventListener('change', async (ev) => {
+    const model = ev.target.value;
+    if (!model) return;
+    try {
+      await api('/api/model', 'POST', { model });
+      showToast('モデルを変更しました: ' + model, 'ok');
+      scheduleStateOnlyRefresh();
+    } catch (err) {
+      showToast('モデル変更エラー: ' + err.message, 'error');
+    }
+  });
+
+  document.getElementById('session-reasoning-effort')?.addEventListener('change', async (ev) => {
+    const reasoningEffort = ev.target.value;
+    if (!reasoningEffort) return;
+    try {
+      await api('/api/reasoning_effort', 'POST', { reasoningEffort });
+      showToast('推論強度を変更しました: ' + reasoningEffort, 'ok');
+      scheduleStateOnlyRefresh();
+    } catch (err) {
+      showToast('推論強度変更エラー: ' + err.message, 'error');
+    }
+  });
+
+  // Pane visibility tabs
+  document.querySelectorAll('#pane-tabs button').forEach(btn => {
+    btn.addEventListener('click', () => {
+      activePaneMode = btn.getAttribute('data-pane') || 'all';
+      applyPaneVisibility();
+    });
+  });
+
+  // Global signals & shutdown
+  document.getElementById('btn-global-stop')?.addEventListener('click', async () => {
+    try {
+      await api('/api/signal', 'POST', { signal: 'SIGSTOP' });
+      showToast('全プロセスを一時停止しました (SIGSTOP)', 'ok');
+      scheduleStateOnlyRefresh();
+    } catch (err) {
+      showToast('SIGSTOP エラー: ' + err.message, 'error');
+    }
+  });
+  document.getElementById('btn-global-cont')?.addEventListener('click', async () => {
+    try {
+      await api('/api/signal', 'POST', { signal: 'SIGCONT' });
+      showToast('全プロセスを再開しました (SIGCONT)', 'ok');
+      scheduleStateOnlyRefresh();
+    } catch (err) {
+      showToast('SIGCONT エラー: ' + err.message, 'error');
+    }
+  });
+  document.getElementById('btn-shutdown')?.addEventListener('click', async () => {
+    try {
+      await api('/api/shutdown', 'POST', {});
+      showToast('ワークベンチを終了しています...', 'ok');
+    } catch (err) {
+      showToast('終了エラー: ' + err.message, 'error');
+    }
+  });
+
+  // Left pane new persona button
+  document.getElementById('btn-left-new-persona')?.addEventListener('click', () => {
+    selectRightTab('profiles');
+    enterProfileNewMode();
+  });
+
+  // Center pane chat mode & controls
+  document.getElementById('tab-chat-single')?.addEventListener('click', () => setChatMode('single'));
+  document.getElementById('tab-chat-group')?.addEventListener('click', () => setChatMode('group'));
+  document.getElementById('chat-form')?.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    submitChatMessage();
+  });
+  document.getElementById('chat-input')?.addEventListener('keydown', (ev) => {
+    if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') {
+      ev.preventDefault();
+      submitChatMessage();
+    }
+  });
+  document.getElementById('chat-cancel-btn')?.addEventListener('click', async () => {
+    try {
+      if (activeChatMode === 'group') {
+        await api('/api/chat/group/cancel', 'POST', {});
+      } else {
+        await api('/api/chat/cancel', 'POST', {
+          personaId: state.botMode ? selectedPersonaId : undefined,
+          contextId: currentChatStreamKey()
+        });
+      }
+      showToast('キャンセル要求を送信しました', 'ok');
+    } catch (err) {
+      showToast('キャンセルエラー: ' + err.message, 'error');
+    }
+  });
+  document.getElementById('btn-group-stop')?.addEventListener('click', async () => {
+    try {
+      await api('/api/chat/group/cancel', 'POST', {});
+      groupChatRunning = false;
+      showToast('グループ議論を停止しました', 'ok');
+      renderCenterChat();
+    } catch (err) {
+      showToast('グループ議論停止エラー: ' + err.message, 'error');
+    }
+  });
+  document.getElementById('btn-chat-decompose')?.addEventListener('click', () => {
+    const reqText = (document.getElementById('chat-input')?.value || '').trim();
+    openDecomposePreview({ requirementText: reqText || '現在の会話・要件をサブタスクへ分解してください' });
+  });
+
+  // Right pane 5 tabs
+  document.querySelectorAll('.rtab').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const tabKey = btn.getAttribute('data-rtab') || 'kanban';
+      selectRightTab(tabKey);
+    });
+  });
+
+  // Kanban toolbar & dialogs
+  document.getElementById('btn-new-card')?.addEventListener('click', () => openCardEditorDialog('create', null));
+  document.getElementById('btn-board-decompose')?.addEventListener('click', () => {
+    openDecomposePreview({ requirementText: 'プロジェクトの要件を調査してサブタスクへ分解してください' });
+  });
+  document.getElementById('board-workspace-filter')?.addEventListener('change', (ev) => {
+    activeWorkspaceFilter = ev.target.value || 'all';
+    renderKanbanBoard();
+  });
+  document.getElementById('board-exception-filter')?.addEventListener('change', (ev) => {
+    activeExceptionFilter = ev.target.value || 'all';
+    renderKanbanBoard();
+  });
+
+  document.getElementById('ce-assignee')?.addEventListener('change', validateCardEditorSegregation);
+  document.getElementById('ce-reviewer')?.addEventListener('change', validateCardEditorSegregation);
+  document.getElementById('card-editor-form')?.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    submitCardEditorForm();
+  });
+  document.getElementById('btn-ce-cancel')?.addEventListener('click', () => {
+    const dlg = document.getElementById('card-editor-dialog');
+    if (dlg && dlg.open) dlg.close();
+  });
+  document.getElementById('btn-ce-decompose')?.addEventListener('click', () => {
+    const dlg = document.getElementById('card-editor-dialog');
+    if (dlg && dlg.open) dlg.close();
+    openDecomposePreview({ sourceCardId: editingCardId });
+  });
+  document.getElementById('btn-ce-answer-resume')?.addEventListener('click', async () => {
+    const ans = (document.getElementById('ce-needs-input-answer')?.value || '').trim();
+    if (!ans || !editingCardId) {
+      showToast('回答を入力してください', 'error');
+      return;
+    }
+    const updBudget = {};
+    const tVal = parseInt(document.getElementById('ce-needs-input-budget-tokens')?.value || '', 10);
+    const uVal = parseInt(document.getElementById('ce-needs-input-budget-uncached')?.value || '', 10);
+    if (Number.isFinite(tVal) && tVal > 0) updBudget.maxTotalTokens = tVal;
+    if (Number.isFinite(uVal) && uVal > 0) updBudget.maxUncachedPromptTokens = uVal;
+    try {
+      await api('/api/board/answer', 'POST', {
+        cardId: editingCardId,
+        answerText: ans,
+        updatedBudget: Object.keys(updBudget).length > 0 ? updBudget : undefined
+      });
+      showToast('回答を送信してタスクを再開しました', 'ok');
+      const dlg = document.getElementById('card-editor-dialog');
+      if (dlg && dlg.open) dlg.close();
+      scheduleStateOnlyRefresh();
+    } catch (err) {
+      showToast('回答エラー: ' + err.message, 'error');
+    }
+  });
+  document.getElementById('btn-ce-request-rework')?.addEventListener('click', async () => {
+    const comment = (document.getElementById('ce-rework-comment')?.value || '').trim();
+    if (!comment || !editingCardId) {
+      showToast('差し戻し理由を入力してください', 'error');
+      return;
+    }
+    try {
+      await api('/api/board/transition', 'POST', {
+        cardId: editingCardId,
+        toState: 'in_progress',
+        comment,
+        actorType: 'human'
+      });
+      showToast('カードを Rework 差し戻ししました', 'ok');
+      const dlg = document.getElementById('card-editor-dialog');
+      if (dlg && dlg.open) dlg.close();
+      scheduleStateOnlyRefresh();
+    } catch (err) {
+      showToast('差し戻しエラー: ' + err.message, 'error');
+    }
+  });
+
+  // Decompose preview dialog
+  document.getElementById('btn-dec-commit')?.addEventListener('click', commitDecomposePreview);
+  document.getElementById('btn-dec-cancel')?.addEventListener('click', () => {
+    currentDecomposePreview = null;
+    const dlg = document.getElementById('decompose-preview-dialog');
+    if (dlg && dlg.open) dlg.close();
+  });
+
+  // Diff viewer & Edit dialog
+  document.getElementById('btn-diff-close')?.addEventListener('click', () => {
+    const dlg = document.getElementById('diff-viewer-dialog');
+    if (dlg && dlg.open) dlg.close();
+  });
+  document.getElementById('edit-cancel')?.addEventListener('click', () => {
+    const dlg = document.getElementById('edit-dialog');
+    if (dlg && dlg.open) dlg.close();
+  });
+  document.getElementById('edit-save')?.addEventListener('click', async () => {
+    const relPath = (document.getElementById('edit-path')?.value || '').trim();
+    const content = document.getElementById('edit-content')?.value || '';
+    if (!editingTaskId || !relPath) {
+      showToast('相対パスを入力してください', 'error');
+      return;
+    }
+    try {
+      await api('/api/cards/edit', 'POST', {
+        taskId: editingTaskId,
+        relativePath: relPath,
+        content
+      });
+      showToast('ファイルを保存しスタックをリベースしました', 'ok');
+      const dlg = document.getElementById('edit-dialog');
+      if (dlg && dlg.open) dlg.close();
+      scheduleStateOnlyRefresh();
+    } catch (err) {
+      showToast('ファイル編集エラー: ' + err.message, 'error');
+    }
+  });
+
+  // Shared board tab controls
+  document.getElementById('shared-board-selector')?.addEventListener('change', (ev) => {
+    if (ev.target.value) loadSharedBoard(ev.target.value, { activate: true });
+  });
+  document.getElementById('btn-shared-board-new')?.addEventListener('click', createNewSharedBoard);
+  document.getElementById('btn-sb-mode-edit')?.addEventListener('click', () => setSharedBoardViewMode('edit'));
+  document.getElementById('btn-sb-mode-preview')?.addEventListener('click', () => setSharedBoardViewMode('preview'));
+  document.getElementById('btn-sb-mode-split')?.addEventListener('click', () => setSharedBoardViewMode('split'));
+  document.getElementById('shared-board-editor')?.addEventListener('input', () => {
+    sharedBoardDirty = true;
+    updateSharedBoardPreview();
+  });
+  document.getElementById('shared-board-title')?.addEventListener('input', () => {
+    sharedBoardDirty = true;
+  });
+  document.getElementById('btn-sb-save')?.addEventListener('click', () => saveSharedBoard('overwrite'));
+  document.getElementById('btn-sb-clear')?.addEventListener('click', () => saveSharedBoard('clear'));
+  document.getElementById('btn-sb-delete')?.addEventListener('click', deleteCurrentSharedBoard);
+  document.getElementById('btn-sb-reload-latest')?.addEventListener('click', () => {
+    if (pendingExternalBoardUpdate && pendingExternalBoardUpdate.board) {
+      activeSharedBoard = pendingExternalBoardUpdate.board;
+      sharedBoardDirty = false;
+      pendingExternalBoardUpdate = null;
+      renderSharedBoardTab();
+    } else if (activeSharedBoardId) {
+      loadSharedBoard(activeSharedBoardId, { activate: false });
+    }
+  });
+
+  // Profile Settings tab controls
+  document.getElementById('btn-profile-new-mode')?.addEventListener('click', enterProfileNewMode);
+  document.getElementById('btn-persona-reload')?.addEventListener('click', async () => {
+    try {
+      await api('/api/personas/reload', 'POST', { personaId: selectedPersonaId || 'default' });
+      personaInspectorStale = true;
+      await inspectSelectedPersona({ force: true });
+      showToast('コンテキストを再読み込みしました', 'ok');
+    } catch (err) {
+      showToast('Reload Context エラー: ' + err.message, 'error');
+    }
+  });
+  document.getElementById('btn-profile-delete')?.addEventListener('click', deleteSelectedPersona);
+  document.getElementById('profile-editor-form')?.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    submitProfileForm();
+  });
+  document.getElementById('btn-pf-icon-clear')?.addEventListener('click', () => {
+    profileEditorIcon = '';
+    renderProfileIconPresets();
+  });
+  document.getElementById('pf-icon-file')?.addEventListener('change', (ev) => {
+    const file = ev.target.files && ev.target.files[0];
+    if (!file) return;
+    if (file.size > 65536) {
+      showToast('アイコン画像は 64 KiB 以下にしてください', 'error');
+      ev.target.value = '';
+      return;
+    }
+    const reader = new FileReader();
+    reader.addEventListener('load', () => {
+      if (typeof reader.result === 'string') {
+        profileEditorIcon = reader.result;
+        renderProfileIconPresets();
+      }
+    });
+    reader.readAsDataURL(file);
+  });
+  document.querySelectorAll('#pf-md-tabs button').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const editor = document.getElementById('pf-md-editor');
+      if (editor) profileFileDrafts[profileEditorActiveFile] = editor.value;
+      profileEditorActiveFile = btn.getAttribute('data-file') || 'SOUL.md';
+      renderProfileMdArea();
+    });
+  });
+  document.getElementById('pf-md-editor')?.addEventListener('input', (ev) => {
+    profileFileDrafts[profileEditorActiveFile] = ev.target.value;
+  });
+  document.getElementById('btn-pf-md-edit')?.addEventListener('click', () => {
+    profileEditorMdPreview = false;
+    renderProfileMdArea();
+  });
+  document.getElementById('btn-pf-md-preview')?.addEventListener('click', () => {
+    const editor = document.getElementById('pf-md-editor');
+    if (editor) profileFileDrafts[profileEditorActiveFile] = editor.value;
+    profileEditorMdPreview = true;
+    renderProfileMdArea();
+  });
+
+  // Growth & Logs tab controls
+  document.getElementById('btn-reflect-now')?.addEventListener('click', triggerReflectNow);
+  document.getElementById('btn-growth-refresh')?.addEventListener('click', async () => {
+    growthStatusStale = true;
+    growthTimelineStale = true;
+    await Promise.all([
+      refreshGrowthStatus({ force: true }),
+      refreshGrowthTimeline({ force: true })
+    ]);
+  });
+  document.getElementById('log-type-filter')?.addEventListener('change', renderLogsTab);
+  document.getElementById('btn-log-clear')?.addEventListener('click', () => {
+    unifiedEventLogs.length = 0;
+    renderLogsTab();
+  });
+}
+
+// Expose deterministic helpers for automated UI & purity tests ([D-1424]).
+window.__fmWorkbenchHelpers = {
+  escapeHtml,
+  renderSafeMarkdown,
+  sanitizeLinkHref,
+  canonicalLaneForCard,
+  handleWsMessage,
+  selectPersona,
+  getCacheState
+};
+
+bindWorkbenchEvents();
+connectWs();
+refresh();

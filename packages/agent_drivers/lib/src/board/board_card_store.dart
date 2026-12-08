@@ -236,10 +236,7 @@ class BoardCardStore {
       }
     }
 
-    cards.sort((a, b) {
-      final cmp = a.createdAtUtc.compareTo(b.createdAtUtc);
-      return cmp != 0 ? cmp : a.cardId.compareTo(b.cardId);
-    });
+    cards.sort(BoardCard.comparePriority);
     return cards;
   }
 

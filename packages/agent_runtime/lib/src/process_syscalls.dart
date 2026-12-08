@@ -47,6 +47,50 @@ const Map<String, CapRight> defaultSyscallRequiredRights = <String, CapRight>{
   'sys_ask_persona': CapRight.llmInfer,
   'sys_dispatch_card': CapRight.vcsTx,
   'sys_board_transition': CapRight.vcsTx,
+  'sys_board_list': CapRight.llmInfer,
+  'sys_board_update': CapRight.vcsTx,
+  'sys_board_reorder': CapRight.vcsTx,
+  'sys_shared_board_list': CapRight.llmInfer,
+  'sys_shared_board_read': CapRight.llmInfer,
+  'sys_shared_board_write': CapRight.vcsTx,
+};
+
+/// Syscalls strictly excluded from group-chat discussion sessions (`contextId == 'chat:group'`)
+/// across tool schemas, PCB filtering, and `SyscallGate` registration ([D-1407]).
+///
+/// Group-chat sessions retain `CapRight.vcsTx` for board and shared-board syscalls while
+/// excluding workspace writes, shell execution, raw VCS transactions, child spawning,
+/// structured stops, and bootstrap commit.
+const Set<String> groupChatDeniedSyscalls = <String>{
+  'sys_write_file',
+  'sys_edit_block',
+  'sys_exec',
+  'sys_tx_begin',
+  'sys_tx_describe',
+  'sys_tx_squash',
+  'sys_tx_rollback',
+  'sys_jj_merge',
+  'sys_jj_integrate',
+  'sys_task_stack',
+  'sys_spawn',
+  'sys_wait',
+  'sys_kill',
+  'sys_request_input',
+  'sys_report_blocked',
+  'sys_persona_bootstrap_commit',
+};
+
+/// Extended board and shared-board syscalls excluded from read-only consult and Ring 3 sessions ([D-1403], [D-1404]).
+const Set<String> _consultAndRing3ExcludedBoardSyscalls = <String>{
+  'sys_ask_persona',
+  'sys_dispatch_card',
+  'sys_board_transition',
+  'sys_board_list',
+  'sys_board_update',
+  'sys_board_reorder',
+  'sys_shared_board_list',
+  'sys_shared_board_read',
+  'sys_shared_board_write',
 };
 
 /// Exact 5-tool allowlist permitted for the sterile Ring 3 `WebResearcher` profile ([D-218]).
@@ -74,6 +118,7 @@ List<SyscallToolSchema> filterToolSchemasForPcb({
   Map<String, CapRight>? requiredRightsBySyscall,
   bool alwaysExposeSkillReadTools = false,
   bool isConsultSession = false,
+  bool isGroupChatSession = false,
 }) {
   final rightsMap = requiredRightsBySyscall ?? defaultSyscallRequiredRights;
   final cspaceRights = pcb.cspace.allRights;
@@ -94,11 +139,14 @@ List<SyscallToolSchema> filterToolSchemasForPcb({
       continue;
     }
 
-    // Short-lived read-only persona consultation session exclusions ([D-909], RV-002).
+    // Short-lived read-only persona consultation session exclusions ([D-909], [D-1403], [D-1404]).
     if (isConsultSession &&
-        (name == 'sys_ask_persona' ||
-            name == 'sys_dispatch_card' ||
-            name == 'sys_board_transition')) {
+        _consultAndRing3ExcludedBoardSyscalls.contains(name)) {
+      continue;
+    }
+
+    // Group-chat discussion session exclusions ([D-1407]).
+    if (isGroupChatSession && groupChatDeniedSyscalls.contains(name)) {
       continue;
     }
 
@@ -135,9 +183,7 @@ List<SyscallToolSchema> filterToolSchemasForPcb({
           name == 'sys_persona_bootstrap_commit' ||
           name == 'sys_request_input' ||
           name == 'sys_report_blocked' ||
-          name == 'sys_ask_persona' ||
-          name == 'sys_dispatch_card' ||
-          name == 'sys_board_transition') {
+          _consultAndRing3ExcludedBoardSyscalls.contains(name)) {
         continue;
       }
       if (pcb.profile == ProcessProfileId.webResearcher &&

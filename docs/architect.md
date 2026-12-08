@@ -47,7 +47,7 @@ graph TD
 
 ---
 
-## 2. システムコール体系（全 45 種）
+## 2. システムコール体系（全 51 種）
 
 エージェントのすべての外界操作は Ring 0 の `SyscallGate` を通過し、Capability・Path ACL・Quota・Pre/Post Hook・承認ゲートの検証を受けます。
 
@@ -61,7 +61,8 @@ graph TD
 | **マルチプロセス・IPC・シグナル** | 6 | `sys_spawn`, `sys_wait`, `sys_exit`, `sys_send`, `sys_recv`, `sys_kill` | Ring 2 による Ring 3 制御・有界 IPC |
 | **ユーザー承認要求** | 1 | `sys_request_approval` | `CapRight.requestApproval` 保持プロセス専用 |
 | **構造化停止** | 2 | `sys_request_input`, `sys_report_blocked` | 永続 Suspend / Resume 対応 |
-| **ペルソナ間連携・カンバン制御** | 3 | `sys_ask_persona`, `sys_dispatch_card`, `sys_board_transition` | Read-Only 相談・非同期起票・職務分掌遷移 |
+| **ペルソナ間連携・カンバン制御** | 6 | `sys_ask_persona`, `sys_dispatch_card`, `sys_board_transition`, `sys_board_list`, `sys_board_update`, `sys_board_reorder` | Read-Only 相談・非同期起票・職務分掌遷移・カード参照／常時編集／順列変更 |
+| **共有テキストボード** | 3 | `sys_shared_board_list`, `sys_shared_board_read`, `sys_shared_board_write` | Bot ホーム共有 Markdown ボードの共同読み書き・消去 |
 | **外部 Web 読取** | 2 | `sys_web_search`, `sys_web_fetch` | 無菌室 `WebResearcher` 専用（Workspace ⊕ Net 隔離） |
 | **外部スキル参照** | 2 | `sys_skill_list`, `sys_skill_read` | Read-Only `/skills` マウント |
 | **スキル・記憶成長** | 7 | `sys_skill_noop`, `sys_skill_create`, `sys_skill_patch`, `sys_skill_consolidate`, `sys_skill_propose_shared`, `sys_memory_journal_append`, `sys_memory_consolidate` | `CapRight.skillGrow` 保持の内省フェーズ専用 |
@@ -110,17 +111,20 @@ LLM へ送信するプロンプトは以下の 3 セグメントで構成し、P
     ├── swap/<sessionId>/          # Dirty Page Swap 退避（秘密マスク済み）
     ├── ws/                        # 一時 jj workspace
     ├── kanban/cards/<cardId>.json # モード A 永続カンバンカード
+    ├── chat_timelines/            # モード A 永続チャットタイムライン
     └── sessions/                  # 再起動またぎ永続 Suspend / Resume スナップショット
 
 <bot_home>/                        # モード B / C の Bot ホーム（.jj リポジトリ）
 ├── SOUL.md / AGENTS.md / MEMORY.md / WORKSPACE.md
 ├── skills/                        # 代表 Bot 固有スキル
 ├── shared/skills/                 # 共有昇格済みスキル（[growth:shared]）
-├── profiles/<personaId>/          # サブペルソナ定義・固有スキル・記憶・日誌
+├── shared_boards/<boardId>.md     # 共有テキストボード（複数 Markdown 保存・VFS Read-Only 保護）
+├── profiles/<personaId>/          # サブペルソナ定義・アイコン・固有スキル・記憶・日誌
 ├── board/cards/<cardId>/
 │   ├── card.md                    # 永続カンバンカード（VFS Read-Only 保護）
 │   └── artifacts/                 # エージェント書込例外許可ディレクトリ
 └── .agent_os/
+    ├── chat_timelines/            # プロファイル別シングル／グループチャット永続履歴
     ├── jobs/                      # 永続バックグラウンド内省ジョブキュー
     └── sessions/                  # 永続セッションスナップショット
 ```
@@ -139,7 +143,7 @@ LLM へ送信するプロンプトは以下の 3 セグメントで構成し、P
   - `sys_web_fetch` に SSRF バイパスオプションはなく、公開 IP のテキスト系 MIME（上限 `2 MiB`）のみ取得（JS 描画専用 SPA は対象外）。
 - **マルチペルソナ・内省・Bootstrap・カンバン境界**:
   - 通常タスク実行中のプロセスには `CapRight.skillGrow` は付与されない（隔離 `ws-retro-<jobId>` 上の `RetrospectiveRunner` のみ）。
-  - Bot ホーム内では他ペルソナの記憶・日誌が `deniedSubpaths`、人格・記憶・スキル資産・`/workspace/board`（`artifacts/` 除く）が `readOnlySubpaths` として強制される。
+  - Bot ホーム内では他ペルソナの記憶・日誌が `deniedSubpaths`、人格・記憶・スキル資産・`/workspace/profiles`・`/workspace/shared_boards`・`/workspace/board`（`artifacts/` 除く）が `readOnlySubpaths` として強制される。グループチャットセッション（`chat:group`）では `/workspace` 全体が Read-Only 保護され、共有ボードおよびカンバン専用システムコール経由の操作のみ許可される。
   - Bootstrap モード（`sys_persona_bootstrap_commit`）は未初期化 Bot ホーム初回限定。
   - 同一ペルソナの事後内省は直列化され、ユーザー手編集と競合時は `conflict_pending` で安全保留。
   - `review -> done` での実装者自己承認は `EPERM: SEGREGATION_OF_DUTIES_VIOLATION` で拒否。

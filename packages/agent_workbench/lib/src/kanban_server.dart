@@ -259,6 +259,70 @@ class KanbanServer {
         await _sendJson(request.response, HttpStatus.ok, res);
         return;
 
+      // --- Renewal Workbench GET API routes ([D-1417]) ---
+
+      case '/api/workspace/browse':
+        final res = await _bridge.browseWorkspace(
+          path: request.uri.queryParameters['path'],
+        );
+        await _sendJson(request.response, HttpStatus.ok, res);
+        return;
+
+      case '/api/chat/history':
+        final rawMode = (request.uri.queryParameters['mode'] ?? 'single').trim();
+        if (rawMode != 'single' && rawMode != 'group') {
+          throw FormatException(
+            'Invalid query "mode": "$rawMode". Expected "single" or "group".',
+          );
+        }
+        final limitRaw = request.uri.queryParameters['limit'];
+        var limit = 200;
+        if (limitRaw != null && limitRaw.trim().isNotEmpty) {
+          final parsed = int.tryParse(limitRaw.trim());
+          if (parsed == null || parsed <= 0) {
+            throw FormatException(
+              'Invalid query "limit": "$limitRaw". Expected a positive integer.',
+            );
+          }
+          limit = parsed;
+        }
+        final res = await _bridge.getChatHistory(
+          mode: rawMode,
+          personaId: request.uri.queryParameters['personaId'],
+          limit: limit,
+        );
+        await _sendJson(request.response, HttpStatus.ok, res);
+        return;
+
+      case '/api/shared_boards':
+        final res = await _bridge.listSharedBoards();
+        await _sendJson(request.response, HttpStatus.ok, res);
+        return;
+
+      case '/api/shared_boards/get':
+        final res = await _bridge.getSharedBoard(
+          boardId: request.uri.queryParameters['boardId'],
+        );
+        await _sendJson(request.response, HttpStatus.ok, res);
+        return;
+
+      case '/api/growth/status':
+        final limitRaw = request.uri.queryParameters['limit'] ??
+            request.uri.queryParameters['recentJobLimit'];
+        var limit = 30;
+        if (limitRaw != null && limitRaw.trim().isNotEmpty) {
+          final parsed = int.tryParse(limitRaw.trim());
+          if (parsed == null || parsed <= 0) {
+            throw FormatException(
+              'Invalid query "limit": "$limitRaw". Expected a positive integer.',
+            );
+          }
+          limit = parsed;
+        }
+        final res = await _bridge.getGrowthStatus(recentJobLimit: limit);
+        await _sendJson(request.response, HttpStatus.ok, res);
+        return;
+
       default:
         await _sendJson(request.response, HttpStatus.notFound, <String, dynamic>{
           'error': 'Not found: GET $path',
@@ -486,6 +550,10 @@ class KanbanServer {
           maxReworks: (body['maxReworks'] as num?)?.toInt(),
           maxReplans: (body['maxReplans'] as num?)?.toInt(),
           budget: budget,
+          sortOrder: (body['sortOrder'] as num?)?.toInt(),
+          position: _optionalString(body, 'position'),
+          originChatContextId: _optionalString(body, 'originChatContextId'),
+          originPersonaId: _optionalString(body, 'originPersonaId'),
         );
         await _sendJson(response, HttpStatus.ok, res);
         return;
@@ -507,6 +575,11 @@ class KanbanServer {
               ? (body['actorType'] as String).trim()
               : 'human',
           actorPersonaId: body['actorPersonaId'] as String?,
+          originChatContextId: _optionalString(body, 'originChatContextId'),
+          originPersonaId: _optionalString(body, 'originPersonaId'),
+          dispatchNextReady: body['dispatchNextReady'] is bool
+              ? body['dispatchNextReady'] as bool
+              : null,
         );
         await _sendJson(response, HttpStatus.ok, res);
         return;
@@ -565,6 +638,154 @@ class KanbanServer {
         await _sendJson(response, HttpStatus.ok, res);
         return;
 
+      // --- Renewal Workbench POST API routes ([D-1417]) ---
+
+      case '/api/workspace/switch':
+        final botHomeArg = body.containsKey('botHome')
+            ? _optionalString(body, 'botHome')
+            : _optionalString(body, 'agentHomeDir');
+        final res = await _bridge.switchWorkspace(
+          cwd: _optionalString(body, 'cwd'),
+          botHome: botHomeArg,
+          initJjIfMissing: body['initJjIfMissing'] == true,
+          detachBotHome: body['detachBotHome'] == true,
+          cancelActiveChat: body['cancelActiveChat'] != false,
+        );
+        await _sendJson(response, HttpStatus.ok, res);
+        return;
+
+      case '/api/chat/group/send':
+        final message = (_optionalString(body, 'message') ?? '').trim();
+        if (message.isEmpty) {
+          throw const FormatException('Missing required "message".');
+        }
+        var maxBotTurns = 6;
+        if (body.containsKey('maxBotTurns') && body['maxBotTurns'] != null) {
+          final rawTurns = body['maxBotTurns'];
+          if (rawTurns is! num) {
+            throw const FormatException('Field "maxBotTurns" must be an integer.');
+          }
+          maxBotTurns = rawTurns.toInt();
+          if (maxBotTurns < 1 || maxBotTurns > 30) {
+            throw const FormatException(
+              'Field "maxBotTurns" must be between 1 and 30.',
+            );
+          }
+        }
+        final res = await _bridge.sendGroupChat(
+          message: message,
+          maxBotTurns: maxBotTurns,
+          defaultResponderPersonaId:
+              _optionalString(body, 'defaultResponderPersonaId'),
+          interrupt: body['interrupt'] == true,
+        );
+        await _sendJson(response, HttpStatus.ok, res);
+        return;
+
+      case '/api/chat/group/cancel':
+        final res = await _bridge.cancelGroupChat();
+        await _sendJson(response, HttpStatus.ok, res);
+        return;
+
+      case '/api/board/update':
+        final cardId = (_optionalString(body, 'cardId') ??
+                _optionalString(body, 'taskId') ??
+                '')
+            .trim();
+        if (cardId.isEmpty) {
+          throw const FormatException('Missing required "cardId".');
+        }
+        final patch = Map<String, dynamic>.from(body);
+        patch['cardId'] = cardId;
+        final res = await _bridge.updateBoardCard(patch);
+        await _sendJson(response, HttpStatus.ok, res);
+        return;
+
+      case '/api/board/reorder':
+        final res = await _bridge.reorderBoardCards(body);
+        await _sendJson(response, HttpStatus.ok, res);
+        return;
+
+      case '/api/board/decompose':
+        final res = await _bridge.decomposeBoardPreview(body);
+        await _sendJson(response, HttpStatus.ok, res);
+        return;
+
+      case '/api/board/batch_create':
+        final rawItems = body['items'];
+        if (rawItems is! List || rawItems.isEmpty) {
+          throw const FormatException(
+            'Field "items" must be a non-empty array.',
+          );
+        }
+        final res = await _bridge.batchCreateBoardCards(body);
+        await _sendJson(response, HttpStatus.ok, res);
+        return;
+
+      case '/api/shared_boards/save':
+        final mode = (_optionalString(body, 'mode') ?? 'overwrite').trim();
+        if (mode != 'clear' && body['contentMarkdown'] is! String) {
+          throw const FormatException(
+            'Requires string "contentMarkdown" unless mode is "clear".',
+          );
+        }
+        final res = await _bridge.saveSharedBoard(body);
+        await _sendJson(response, HttpStatus.ok, res);
+        return;
+
+      case '/api/shared_boards/activate':
+        final boardId = (_optionalString(body, 'boardId') ?? '').trim();
+        if (boardId.isEmpty) {
+          throw const FormatException('Missing required "boardId".');
+        }
+        final res = await _bridge.activateSharedBoard(boardId: boardId);
+        await _sendJson(response, HttpStatus.ok, res);
+        return;
+
+      case '/api/shared_boards/delete':
+        final boardId = (_optionalString(body, 'boardId') ?? '').trim();
+        if (boardId.isEmpty) {
+          throw const FormatException('Missing required "boardId".');
+        }
+        final res = await _bridge.deleteSharedBoard(boardId: boardId);
+        await _sendJson(response, HttpStatus.ok, res);
+        return;
+
+      case '/api/personas/create':
+        final personaId = (_optionalString(body, 'personaId') ?? '').trim();
+        if (personaId.isEmpty) {
+          throw const FormatException('Missing required "personaId".');
+        }
+        final res = await _bridge.createPersona(body);
+        await _sendJson(response, HttpStatus.ok, res);
+        return;
+
+      case '/api/personas/update':
+        final personaId = (_optionalString(body, 'personaId') ?? '').trim();
+        if (personaId.isEmpty) {
+          throw const FormatException('Missing required "personaId".');
+        }
+        final res = await _bridge.updatePersona(body);
+        await _sendJson(response, HttpStatus.ok, res);
+        return;
+
+      case '/api/personas/delete':
+        final personaId = (_optionalString(body, 'personaId') ?? '').trim();
+        if (personaId.isEmpty) {
+          throw const FormatException('Missing required "personaId".');
+        }
+        final res = await _bridge.deletePersona(personaId: personaId);
+        await _sendJson(response, HttpStatus.ok, res);
+        return;
+
+      case '/api/growth/reflect':
+        final res = await _bridge.triggerReflect(
+          personaId: _optionalString(body, 'personaId'),
+          wait: body['wait'] == true,
+        );
+        await _sendJson(response, HttpStatus.ok, res);
+        return;
+
       default:
         await _sendJson(response, HttpStatus.notFound, <String, dynamic>{
           'error': 'Not found: $path',
@@ -583,7 +804,8 @@ class KanbanServer {
       final rawReason = dataMap['reason'] ?? dataMap['errorCode'];
       if (rawReason is String && rawReason.isNotEmpty) {
         reason = rawReason;
-        if (reason == 'SEGREGATION_OF_DUTIES_VIOLATION') {
+        if (reason == 'SEGREGATION_OF_DUTIES_VIOLATION' ||
+            reason == 'BOT_MODE_REQUIRED') {
           statusCode = HttpStatus.forbidden;
         } else if (reason == 'CARD_HAS_CONFLICTS' ||
             reason == 'INVALID_BOARD_TRANSITION' ||
@@ -591,8 +813,23 @@ class KanbanServer {
             reason == 'TASK_HAS_DESCENDANTS' ||
             reason == 'GROWTH_REVERT_CONFLICT' ||
             reason == 'JOB_NOT_CONFLICT_PENDING' ||
-            reason == 'PROMPT_ALREADY_ACTIVE') {
+            reason == 'PROMPT_ALREADY_ACTIVE' ||
+            reason == 'PERSONA_ALREADY_EXISTS' ||
+            reason == 'CARD_ALREADY_EXISTS' ||
+            reason == 'PERSONA_IN_USE' ||
+            reason == 'GROUP_CHAT_ALREADY_ACTIVE' ||
+            reason == 'CANNOT_RETARGET_ACTIVE_CARD' ||
+            reason == 'WORKSPACE_HAS_CHANGES' ||
+            reason == 'SHARED_BOARD_TEXT_NOT_FOUND' ||
+            reason == 'BOT_JOBS_ACTIVE') {
           statusCode = HttpStatus.conflict;
+        } else if (reason == 'CARD_NOT_FOUND' ||
+            reason == 'PERSONA_NOT_FOUND' ||
+            reason == 'SHARED_BOARD_NOT_FOUND' ||
+            reason == 'WORKSPACE_NOT_FOUND' ||
+            reason == 'DIRECTORY_NOT_FOUND' ||
+            reason == 'NO_READY_CARDS') {
+          statusCode = HttpStatus.notFound;
         }
       }
     }

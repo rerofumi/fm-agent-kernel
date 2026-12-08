@@ -376,4 +376,174 @@ Inspect only the relevant files or skills needed to give a concise, structured, 
     );
     return buf.toString().trimRight();
   }
+
+  /// Builds the user-turn prompt delivered to a directly addressed or initial speaker
+  /// in a `chat:group` multi-persona discussion room ([D-1407]).
+  static String buildGroupMentionTurnPrompt({
+    required String speakerPersonaId,
+    required List<String> participants,
+    required String recentTranscript,
+    required bool addressedByMention,
+  }) {
+    final others = participants
+        .where((id) => id.toLowerCase() != speakerPersonaId.toLowerCase())
+        .map((id) => '@$id')
+        .join(', ');
+    final buf = StringBuffer()
+      ..writeln('[Group Chat Room: chat:group]')
+      ..writeln('Your personaId: @$speakerPersonaId')
+      ..writeln(
+        others.isEmpty
+            ? 'Other participants: (none)'
+            : 'Other participants: $others',
+      )
+      ..writeln()
+      ..writeln('## New messages since your last turn')
+      ..writeln(
+        recentTranscript.trim().isEmpty
+            ? '(no new messages)'
+            : recentTranscript.trim(),
+      )
+      ..writeln()
+      ..writeln(
+        addressedByMention
+            ? 'You were explicitly addressed in the group discussion. Respond concisely from your specialist perspective. '
+                'You may inspect `/workspace` read-only, update shared notes via `sys_shared_board_*`, or manage Kanban cards via `sys_board_*` / `sys_dispatch_card`. '
+                'To hand off directly to another teammate, mention them with `@<personaId>`.'
+            : 'Respond concisely from your specialist perspective to move the group discussion forward. '
+                'You may inspect `/workspace` read-only, update shared notes via `sys_shared_board_*`, or manage Kanban cards via `sys_board_*` / `sys_dispatch_card`. '
+                'To ask a specific teammate to weigh in next, mention them with `@<personaId>`.',
+      );
+    return buf.toString().trimRight();
+  }
+
+  /// Builds the round-robin intent-check prompt used when a group-chat mention chain pauses ([D-1407]).
+  static String buildGroupRoundRobinIntentPrompt(
+    String recentTranscript, {
+    String? candidatePersonaId,
+    List<String> participants = const <String>[],
+  }) {
+    final buf = StringBuffer()
+      ..writeln('[Group Chat Round-Robin Check: chat:group]');
+    if (candidatePersonaId != null && candidatePersonaId.trim().isNotEmpty) {
+      buf.writeln('Your personaId: @${candidatePersonaId.trim()}');
+    }
+    if (participants.isNotEmpty) {
+      final others = candidatePersonaId == null
+          ? participants
+          : participants.where(
+              (id) => id.toLowerCase() != candidatePersonaId.toLowerCase(),
+            );
+      final formatted = others.map((id) => '@$id').join(', ');
+      if (formatted.isNotEmpty) {
+        buf.writeln('Other participants: $formatted');
+      }
+    }
+    buf
+      ..writeln()
+      ..writeln('## Recent group discussion')
+      ..writeln(
+        recentTranscript.trim().isEmpty
+            ? '(no recent messages)'
+            : recentTranscript.trim(),
+      )
+      ..writeln()
+      ..writeln(
+        '直前の議論に対し、あなたの専門役割から補足・異論・リスク指摘・共有ボード更新・タスク整理など口を挟むべき実質的貢献があればそのまま発言してください。'
+        '追加すべき点がない場合は、他の語を一切付けず `[PASS]` とだけ返してください。',
+      );
+    return buf.toString().trimRight();
+  }
+
+  /// Immutable Segment 0 instruction for short-lived read-only task decomposition sessions ([D-1408]).
+  static const String taskDecompositionSystemInstruction = '''
+You are performing a short-lived, strictly read-only requirement analysis and task decomposition inside FM Agent OS.
+You have read-only access to `/workspace` (`sys_glob`, `sys_grep`, `sys_read_lines`, `sys_jj_status`, `sys_jj_log`, `sys_jj_diff`).
+You CANNOT modify files, run shell commands, spawn sub-agents, or create/mutate Kanban cards directly.
+Inspect only the relevant files needed to understand the codebase architecture, then output ONLY a valid JSON object matching the requested schema (no prose outside the JSON block).
+''';
+
+  /// Builds the structured user prompt for [TaskDecompositionService.generateDecompositionPreview] ([D-1408]).
+  static String buildTaskDecompositionPrompt({
+    String? requirementText,
+    BoardCard? sourceCard,
+    required List<Map<String, dynamic>> availablePersonas,
+    required bool isBotMode,
+  }) {
+    final buf = StringBuffer()
+      ..writeln('# Task Decomposition Analysis Request')
+      ..writeln();
+
+    if (sourceCard != null) {
+      buf
+        ..writeln('## Source Card (${sourceCard.cardId})')
+        ..writeln('Title: ${sourceCard.title}');
+      if (sourceCard.description.trim().isNotEmpty) {
+        buf
+          ..writeln('Description:')
+          ..writeln(sourceCard.description.trim());
+      }
+      if (sourceCard.acceptanceCriteria.trim().isNotEmpty) {
+        buf
+          ..writeln('Acceptance Criteria:')
+          ..writeln(sourceCard.acceptanceCriteria.trim());
+      }
+      buf.writeln();
+    }
+
+    if (requirementText != null && requirementText.trim().isNotEmpty) {
+      buf
+        ..writeln('## Requirement / Goal')
+        ..writeln(requirementText.trim())
+        ..writeln();
+    }
+
+    if (isBotMode && availablePersonas.isNotEmpty) {
+      buf.writeln('## Available Team Personas');
+      for (final persona in availablePersonas) {
+        final id = persona['personaId'] ?? 'default';
+        final name = persona['displayName'] ?? id;
+        final role = (persona['roleDescription'] as String?)?.trim() ?? '';
+        buf.writeln('- `$id` ($name)${role.isEmpty ? '' : ': $role'}');
+      }
+      buf
+        ..writeln(
+          'Assign `assigneePersonaId` and an independent `reviewerPersonaId` (MUST differ from `assigneePersonaId`, or `null` for human review).',
+        )
+        ..writeln();
+    } else {
+      buf
+        ..writeln(
+          'Mode A (single-agent mode): set `assigneePersonaId` and `reviewerPersonaId` to `null`.',
+        )
+        ..writeln();
+    }
+
+    buf.writeln('''
+## Required Output Format
+Inspect the relevant `/workspace` files first using read-only syscalls, then respond with a single JSON object matching this exact schema:
+```json
+{
+  "analysisSummary": "Concise summary of codebase findings and decomposition rationale.",
+  "subtasks": [
+    {
+      "tempId": "sub_1",
+      "title": "Concise actionable subtask title",
+      "description": "Concrete implementation details grounded in observed files",
+      "acceptanceCriteria": "Verifiable completion criteria",
+      "assigneePersonaId": "implementer",
+      "reviewerPersonaId": "reviewer",
+      "stackOnTempId": null
+    }
+  ]
+}
+```
+Rules:
+1. `subtasks` must be a non-empty ordered list (execution order from first to last).
+2. `tempId` must be unique within `subtasks`; `stackOnTempId` must either be `null` or reference an earlier `tempId` (no cycles).
+3. `reviewerPersonaId` MUST NOT equal `assigneePersonaId`.
+4. Return valid JSON only.
+''');
+    return buf.toString().trimRight();
+  }
 }

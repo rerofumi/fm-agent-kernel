@@ -10,7 +10,7 @@ FM Agent OS に同梱される 3 つのツールの使い分け、環境セッ�
 | :--- | :--- | :--- | :--- |
 | **`agent_os_daemon.exe`** | ACP v1 `stdio` デーモン（カーネル本体） | Zed 等の外部 ACP クライアントから直接起動する、または CLI / Web アプリのバックエンドとして稼働させる | [docs/ref_kernel.md](./ref_kernel.md) |
 | **`acp_cli_client.exe`** | 対話 REPL・バッチ実行・オフライン診断 CLI | ターミナルから対話操作する、バッチ検証する、`context inspect` で起動前診断する | [docs/ref_cli.md](./ref_cli.md) |
-| **`acp_kanban_app.exe`** | 3 ペイン統合ローカル Web ワークベンチ | ブラウザから Bot 対話・カンバンボード・ペルソナ＆成長履歴を視覚的に操作する | [docs/ref_app.md](./ref_app.md) |
+| **`acp_kanban_app.exe`** | 3 ペイン統合ローカル Web ワークベンチ | ブラウザからシングル／グループチャット・6 カラムカンバン・共有テキストボード・プロファイル CRUD・自己改善モニター・ログ／プロセスを操作する | [docs/ref_app.md](./ref_app.md) |
 
 ---
 
@@ -133,6 +133,8 @@ FM Agent OS に同梱される 3 つのツールの使い分け、環境セッ�
 | `<cwd>/.agent_os/io_spill/<sessionId>/` | `IoPayloadCapper`（既定 200 行 / 16,384 bytes）超過時の全文退避ファイル |
 | `<cwd>/.agent_os/swap/<sessionId>/` | Dirty Page Swap の退避ファイル（秘密マスク済み全文） |
 | `<botHome>/.agent_os/jobs/` | 永続バックグラウンド内省ジョブキュー |
+| `<botHome>/shared_boards/<boardId>.md` | 共有テキストボード（複数 Markdown 保存・全 Bot 共同編集、VFS Read-Only 保護） |
 | `<botHome>/board/cards/<cardId>/card.md` | モード B/C の永続カンバンカード（`artifacts/` 以外は VFS Read-Only 保護） |
 | `<cwd>/.agent_os/kanban/cards/<cardId>.json` | モード A の永続カンバンカード |
+| `<root>/.agent_os/chat_timelines/` | シングル／グループチャットの永続タイムライン履歴（JSONL） |
 | `<root>/.agent_os/sessions/` | 再起動またぎ永続 Suspend / Resume セッションスナップショット（JSONL） |

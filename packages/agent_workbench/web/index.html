@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="ja">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="csrf-token" content="__CSRF_TOKEN__" />
-  <title>FM Agent OS — Bot &amp; Kanban Workbench</title>
+  <title>FM Agent OS — Integrated 3-Pane Workbench</title>
   <style>
 /*__INLINE_CSS__*/
   </style>
@@ -12,34 +12,45 @@
 <body>
   <header class="topbar">
     <span class="brand">
-      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-        <rect x="3" y="4" width="7" height="16" rx="1"></rect>
-        <rect x="14" y="4" width="7" height="7" rx="1"></rect>
-        <rect x="14" y="13" width="7" height="7" rx="1"></rect>
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <rect x="3" y="4" width="5" height="16" rx="1"></rect>
+        <rect x="10" y="4" width="5" height="16" rx="1"></rect>
+        <rect x="17" y="4" width="4" height="7" rx="1"></rect>
+        <rect x="17" y="13" width="4" height="7" rx="1"></rect>
       </svg>
-      FM Agent OS Workbench
+      FM Agent OS
     </span>
     <span id="mode-badge" class="mode-badge">Mode A</span>
-    <span id="repo-pill" class="meta-pill">cwd: -</span>
-    <span id="change-pill" class="meta-pill">change: -</span>
-    <span id="ctx-pill" class="meta-pill">swap: 0</span>
-    <label>Model:
-      <select id="session-model"></select>
-    </label>
-    <label>Effort:
-      <select id="session-reasoning-effort"></select>
-    </label>
-    <div id="pane-tabs" class="pane-tabs" role="tablist" aria-label="Workspace Panes">
-      <button type="button" data-pane="all" class="active">3-Pane</button>
-      <button type="button" data-pane="chat">Chat &amp; Team</button>
-      <button type="button" data-pane="board">Kanban</button>
-      <button type="button" data-pane="persona">Persona &amp; Growth</button>
+
+    <div class="cwd-bar">
+      <span id="cwd-display-pill" class="meta-pill cwd-pill" title="-">cwd: -</span>
+      <button id="btn-copy-cwd" type="button" class="subtle small" title="カレントディレクトリパスをコピー">Copy</button>
+      <span id="change-pill" class="meta-pill" title="jj Change ID">change: -</span>
+      <span id="bothome-pill" class="meta-pill bothome-pill" title="Bot Home">Bot Home: 未接続</span>
+      <button id="btn-open-workspace-dialog" type="button" class="primary small">プロジェクト切替 / Bot 接続</button>
     </div>
+
+    <div class="topbar-controls">
+      <label class="ctrl-label">Model:
+        <select id="session-model"></select>
+      </label>
+      <label class="ctrl-label">Effort:
+        <select id="session-reasoning-effort"></select>
+      </label>
+      <div id="pane-tabs" class="pane-tabs" role="tablist" aria-label="Layout View">
+        <button type="button" data-pane="all" class="active">3-Pane</button>
+        <button type="button" data-pane="left">Bots</button>
+        <button type="button" data-pane="center">Chat</button>
+        <button type="button" data-pane="right">Workspace</button>
+      </div>
+    </div>
+
     <div class="spacer"></div>
-    <button id="btn-new-card" class="primary">+ New Card</button>
-    <button id="btn-global-stop" class="warn">Pause All</button>
-    <button id="btn-global-cont" class="ok">Resume All</button>
-    <button id="btn-shutdown" class="danger">Shutdown</button>
+    <div class="topbar-actions">
+      <button id="btn-global-stop" type="button" class="warn small">Pause All</button>
+      <button id="btn-global-cont" type="button" class="ok small">Resume All</button>
+      <button id="btn-shutdown" type="button" class="danger small">Shutdown</button>
+    </div>
   </header>
 
   <div id="toast-bar" class="toast-bar" role="status" aria-live="polite"></div>
@@ -47,232 +58,547 @@
   <section id="global-permissions" class="perm-banner"></section>
 
   <main id="workbench-layout" class="workbench">
-    <!-- Pane 1: Bot Chat & Team Room -->
-    <section id="pane-chat-team" class="pane" aria-label="Bot Chat and Team Room">
+    <!-- Left Pane: Bot / Profile List with Dual Indicators (Selected / Activity) -->
+    <aside id="pane-left-bots" class="pane pane-left" aria-label="Bot Profiles">
       <div class="pane-header">
-        <span class="pane-title">1. Bot Chat &amp; Team Room</span>
-        <div class="subtab-row">
-          <button id="tab-chat" type="button" class="small active">Chat</button>
-          <button id="tab-team-room" type="button" class="small">Team Room</button>
+        <span class="pane-title">Bots / Profiles</span>
+        <button id="btn-left-new-persona" type="button" class="subtle small" title="新規プロファイルを追加">+ 追加</button>
+      </div>
+      <div class="pane-body left-body">
+        <div id="bot-list" class="bot-list" role="listbox" aria-label="Bot Profile List"></div>
+        <div class="left-footer">
+          <button id="btn-connect-bothome" type="button" class="subtle small full-width">Bot フォルダを選択／初期化</button>
         </div>
       </div>
-      <div class="pane-body">
-        <div id="bootstrap-banner" class="bootstrap-banner" role="alert">
-          <strong>Bootstrap Mode:</strong> SOUL.md has not been created yet. Describe your desired partner name, personality, tone, and focus areas in chat below to initialize this Bot home.
+    </aside>
+
+    <!-- Center Pane: Single / Group Chat with Distinct Theme & Inline Task Notifications -->
+    <section id="pane-center-chat" class="pane pane-center" data-chat-mode="single" aria-label="Chat Area">
+      <div class="pane-header chat-mode-header">
+        <div class="chat-mode-tabs" role="tablist" aria-label="Chat Mode">
+          <button id="tab-chat-single" type="button" class="mode-tab active" role="tab" aria-selected="true">シングルチャット</button>
+          <button id="tab-chat-group" type="button" class="mode-tab" role="tab" aria-selected="false">グループチャット (全員参加)</button>
         </div>
+        <span id="chat-stream-badge" class="meta-pill">1対1</span>
+      </div>
+
+      <div id="single-chat-header" class="chat-subbar single-subbar">
+        <span id="single-chat-target-avatar" class="avatar-chip"></span>
+        <div class="single-target-info">
+          <strong id="single-chat-target-name">Default Agent</strong>
+          <span id="single-chat-target-meta" class="muted-text">@mode_a</span>
+        </div>
+      </div>
+
+      <div id="group-participants-bar" class="chat-subbar group-subbar hidden" aria-label="Group Participants"></div>
+
+      <div class="pane-body chat-body">
+        <div id="bootstrap-banner" class="bootstrap-banner" role="alert">
+          <strong>Bootstrap Mode:</strong> SOUL.md が未作成です。この Bot の名前・性格・口調・役割をチャットで伝えると初期設定が完了します。
+        </div>
+        <div id="chat-mode-a-notice" class="mode-a-notice hidden">
+          <span>Bot フォルダ（<code>--bot-home</code>）を接続するとマルチプロファイルのグループ議論機能が有効になります。</span>
+          <button id="btn-chat-connect-bothome" type="button" class="primary small">Bot フォルダを接続</button>
+        </div>
+
         <div id="chat-stream" class="stream-list" aria-live="polite"></div>
-        <div id="team-room-stream" class="stream-list" style="display:none;" aria-live="polite"></div>
+
+        <div id="group-controls-bar" class="group-controls-bar hidden">
+          <label class="ctrl-label" for="group-max-turns">Bot 最大発言回数:
+            <input id="group-max-turns" type="number" min="1" max="30" value="6" class="num-narrow" />
+          </label>
+          <span id="group-turn-counter" class="meta-pill">発言 0 / 6</span>
+          <div class="spacer"></div>
+          <button id="btn-group-stop" type="button" class="warn small">議論を一時停止／打ち切り</button>
+        </div>
+
         <form id="chat-form" class="chat-form">
+          <textarea id="chat-input" rows="3" placeholder="メッセージを入力... (Ctrl+Enter で送信)"></textarea>
           <div class="chat-controls">
-            <label for="chat-target-persona">Target:</label>
-            <select id="chat-target-persona"></select>
-          </div>
-          <textarea id="chat-input" rows="3" placeholder="Ask Partner or mention @architect / @implementer..."></textarea>
-          <div class="chat-controls">
-            <button id="chat-send-btn" type="submit" class="primary">Send</button>
-            <button id="chat-cancel-btn" type="button" class="warn">Cancel Turn</button>
+            <button id="chat-send-btn" type="submit" class="primary">送信</button>
+            <button id="chat-cancel-btn" type="button" class="warn small">キャンセル</button>
+            <div class="spacer"></div>
+            <button id="btn-chat-decompose" type="button" class="subtle small" title="要件を分析してサブタスク分解プレビューを開く">要件を分析してタスク分解</button>
           </div>
         </form>
       </div>
     </section>
 
-    <!-- Pane 2: Kanban Task Board -->
-    <section id="pane-kanban-board" class="pane" aria-label="Kanban Task Board">
-      <div class="pane-header">
-        <span class="pane-title">2. Kanban Task Board</span>
-        <div class="filter-bar">
-          <label for="board-exception-filter">Filter:</label>
-          <select id="board-exception-filter">
-            <option value="all">All Cards</option>
-            <option value="needs_input">needs_input</option>
-            <option value="paused">paused</option>
-            <option value="blocked">blocked</option>
-            <option value="conflict">conflict</option>
-            <option value="failed">failed</option>
-          </select>
+    <!-- Right Pane: 5-Tab Dynamic Workspace -->
+    <section id="pane-right-workspace" class="pane pane-right" aria-label="Right Workspace">
+      <div class="pane-header right-tab-header">
+        <div class="right-tabs" role="tablist" aria-label="Workspace Tabs">
+          <button id="rtab-kanban" type="button" class="rtab active" data-rtab="kanban" role="tab" aria-selected="true">
+            カンバン<span class="tab-unread-dot" data-dot="kanban"></span>
+          </button>
+          <button id="rtab-shared-board" type="button" class="rtab" data-rtab="shared-board" role="tab" aria-selected="false">
+            共有テキスト<span class="tab-unread-dot" data-dot="shared-board"></span>
+          </button>
+          <button id="rtab-profiles" type="button" class="rtab" data-rtab="profiles" role="tab" aria-selected="false">
+            プロファイル設定<span class="tab-unread-dot" data-dot="profiles"></span>
+          </button>
+          <button id="rtab-growth" type="button" class="rtab" data-rtab="growth" role="tab" aria-selected="false">
+            自己改善・スキル<span class="tab-unread-dot" data-dot="growth"></span>
+          </button>
+          <button id="rtab-logs" type="button" class="rtab" data-rtab="logs" role="tab" aria-selected="false">
+            ログ / プロセス<span class="tab-unread-dot" data-dot="logs"></span>
+          </button>
         </div>
       </div>
-      <div class="pane-body">
-        <div id="kanban-lanes" class="kanban-lanes">
-          <section class="lane" data-lane="backlog">
-            <div class="lane-header"><span>Backlog / Paused</span><span id="count-backlog">0</span></div>
-            <div class="lane-body" id="lane-backlog"></div>
-          </section>
-          <section class="lane" data-lane="ready">
-            <div class="lane-header"><span>Ready / Todo</span><span id="count-ready">0</span></div>
-            <div class="lane-body" id="lane-ready"></div>
-          </section>
-          <section class="lane" data-lane="in_progress">
-            <div class="lane-header"><span>In Progress</span><span id="count-in_progress">0</span></div>
-            <div class="lane-body" id="lane-in_progress"></div>
-          </section>
-          <section class="lane" data-lane="needs_input">
-            <div class="lane-header"><span>Needs Input</span><span id="count-needs_input">0</span></div>
-            <div class="lane-body" id="lane-needs_input"></div>
-          </section>
-          <section class="lane" data-lane="review">
-            <div class="lane-header"><span>Review / Conflict</span><span id="count-review">0</span></div>
-            <div class="lane-body" id="lane-review"></div>
-          </section>
-          <section class="lane" data-lane="done">
-            <div class="lane-header"><span>Done</span><span id="count-done">0</span></div>
-            <div class="lane-body" id="lane-done"></div>
-          </section>
+
+      <div class="pane-body right-body">
+        <!-- Tab 1: Kanban (Horizontal 6-Column Non-Wrapping Lanes with Dedicated Blocked) -->
+        <div id="rtab-panel-kanban" class="rtab-panel active" role="tabpanel">
+          <div class="kanban-toolbar">
+            <button id="btn-new-card" type="button" class="primary small">+ タスク追加</button>
+            <button id="btn-board-decompose" type="button" class="subtle small">要件分析＆タスク分解</button>
+            <label class="ctrl-label" for="board-workspace-filter">範囲:
+              <select id="board-workspace-filter">
+                <option value="current">現在のプロジェクト (cwd) のみ</option>
+                <option value="all" selected>全プロジェクトのカード</option>
+              </select>
+            </label>
+            <label class="ctrl-label" for="board-exception-filter">状態:
+              <select id="board-exception-filter">
+                <option value="all">すべて</option>
+                <option value="blocked_group">Blocked 系統すべて</option>
+                <option value="needs_input">needs_input</option>
+                <option value="blocked">blocked</option>
+                <option value="conflict">conflict</option>
+                <option value="failed">failed</option>
+                <option value="paused">paused</option>
+              </select>
+            </label>
+          </div>
+          <div id="kanban-lanes" class="kanban-lanes">
+            <section class="lane" data-lane="backlog">
+              <div class="lane-header"><span>Backlog</span><span id="count-backlog" class="lane-count">0</span></div>
+              <div class="lane-body" id="lane-backlog"></div>
+            </section>
+            <section class="lane" data-lane="ready">
+              <div class="lane-header"><span>Ready</span><span id="count-ready" class="lane-count">0</span></div>
+              <div class="lane-body" id="lane-ready"></div>
+            </section>
+            <section class="lane" data-lane="in_progress">
+              <div class="lane-header"><span>In Progress</span><span id="count-in_progress" class="lane-count">0</span></div>
+              <div class="lane-body" id="lane-in_progress"></div>
+            </section>
+            <section class="lane lane-blocked" data-lane="blocked">
+              <div class="lane-header"><span>Blocked</span><span id="count-blocked" class="lane-count">0</span></div>
+              <div class="lane-body" id="lane-blocked"></div>
+            </section>
+            <section class="lane" data-lane="review">
+              <div class="lane-header"><span>Review</span><span id="count-review" class="lane-count">0</span></div>
+              <div class="lane-body" id="lane-review"></div>
+            </section>
+            <section class="lane" data-lane="done">
+              <div class="lane-header"><span>Done</span><span id="count-done" class="lane-count">0</span></div>
+              <div class="lane-body" id="lane-done"></div>
+            </section>
+          </div>
         </div>
 
-        <section id="card-detail-panel" class="detail-panel" aria-label="Card Detail and Governance">
-          <div id="detail-card-title" class="card-title">Select a card to inspect governance, budget, and actions.</div>
-          <div id="detail-governance-meta" class="detail-grid"></div>
-          <div id="detail-budget-meters" class="budget-meter"></div>
-
-          <div id="needs-input-box" class="needs-input-box">
-            <div class="badge-row">
-              <strong>Awaiting Human Input</strong>
-              <span id="needs-input-reason" class="badge needs-input">NEEDS_INPUT</span>
+        <!-- Tab 2: Shared Text Board & Safe Markdown Preview -->
+        <div id="rtab-panel-shared-board" class="rtab-panel hidden" role="tabpanel">
+          <div id="shared-board-mode-a-notice" class="mode-a-notice hidden">
+            <span>Bot フォルダ（<code>--bot-home</code>）を接続すると共有テキストボードの保存・共同編集機能が有効になります。</span>
+            <button id="btn-sb-connect-bothome" type="button" class="primary small">Bot フォルダを接続</button>
+          </div>
+          <div id="shared-board-content-wrap" class="shared-board-wrap">
+            <div class="sb-toolbar">
+              <label class="ctrl-label" for="shared-board-selector">ボード:
+                <select id="shared-board-selector"></select>
+              </label>
+              <button id="btn-shared-board-new" type="button" class="subtle small">+ 新規ボード</button>
+              <input id="shared-board-title" type="text" placeholder="ボードタイトル..." class="sb-title-input" />
+              <span id="shared-board-meta" class="meta-pill">最終更新: -</span>
             </div>
-            <div id="needs-input-question" class="card-title"></div>
-            <div id="needs-input-summary" class="card-sub"></div>
-            <div id="needs-input-options" class="card-actions"></div>
-            <textarea id="needs-input-answer" rows="2" placeholder="Enter your answer or decision to resume..."></textarea>
-            <div class="form-grid">
-              <input id="needs-input-budget-tokens" type="number" min="1" placeholder="Optional new maxTotalTokens" />
-              <input id="needs-input-budget-uncached" type="number" min="1" placeholder="Optional new maxUncachedPromptTokens" />
+            <div class="sb-toolbar">
+              <div class="subtab-row" role="group" aria-label="View Mode">
+                <button id="btn-sb-mode-edit" type="button" class="small">編集</button>
+                <button id="btn-sb-mode-preview" type="button" class="small">Markdown プレビュー</button>
+                <button id="btn-sb-mode-split" type="button" class="small active">左右分割</button>
+              </div>
+              <div class="spacer"></div>
+              <button id="btn-sb-save" type="button" class="primary small">保存</button>
+              <button id="btn-sb-clear" type="button" class="warn small">本文をクリア</button>
+              <button id="btn-sb-delete" type="button" class="danger small">ボード削除</button>
             </div>
-            <div class="card-actions">
-              <button id="btn-answer-resume" type="button" class="ok small">Answer &amp; Resume</button>
+            <div id="shared-board-external-banner" class="external-update-banner hidden">
+              <span id="shared-board-external-msg">Bot がボードを更新しました。</span>
+              <button id="btn-sb-reload-latest" type="button" class="primary small">最新を読み込む</button>
+            </div>
+            <div id="shared-board-workspace" class="sb-workspace mode-split">
+              <textarea id="shared-board-editor" class="sb-editor" placeholder="# 共有メモ / 仕様ドラフト&#10;人間と Bot が共同編集する Markdown テキスト..."></textarea>
+              <div id="shared-board-preview" class="sb-preview md-body" aria-label="Markdown Preview"></div>
             </div>
           </div>
-
-          <div id="detail-card-actions" class="card-actions"></div>
-
-          <div id="detail-rework-wrap" class="chat-controls" style="display:none;">
-            <input id="rework-comment-input" type="text" placeholder="Rework comment (required)..." style="flex:1;" />
-            <button id="btn-request-rework" type="button" class="warn small">Request Rework</button>
-          </div>
-
-          <pre id="card-diff-viewer" class="code-viewer"></pre>
-        </section>
-      </div>
-    </section>
-
-    <!-- Pane 3: Persona & Growth Timeline -->
-    <section id="pane-persona-growth" class="pane" aria-label="Persona and Growth Timeline">
-      <div class="pane-header">
-        <span class="pane-title">3. Persona &amp; Growth Timeline</span>
-        <button id="btn-persona-reload" type="button" class="subtle small">Reload Context</button>
-      </div>
-      <div class="pane-body">
-        <div id="persona-inspector" class="section-box">
-          <div class="section-title"><span>Personas &amp; Definition Files</span></div>
-          <div id="persona-pills" class="pill-row"></div>
-          <div id="persona-model-meta" class="card-sub">Effective Model: -</div>
-          <div id="persona-manifest-meta" class="card-sub"></div>
-          <div id="persona-file-tabs" class="subtab-row">
-            <button type="button" class="small" data-file="WORKSPACE.md">WORKSPACE.md</button>
-            <button type="button" class="small active" data-file="SOUL.md">SOUL.md</button>
-            <button type="button" class="small" data-file="AGENTS.md">AGENTS.md</button>
-            <button type="button" class="small" data-file="MEMORY.md">MEMORY.md</button>
-          </div>
-          <div id="persona-file-meta" class="card-sub">SOUL.md</div>
-          <pre id="persona-file-content" class="code-viewer"></pre>
         </div>
 
-        <div class="section-box">
-          <div class="section-title"><span>Skills &amp; Shared Promotion</span></div>
-          <div id="persona-skills-list" class="stream-list" style="max-height:220px;"></div>
+        <!-- Tab 3: Profile Settings CRUD UI -->
+        <div id="rtab-panel-profiles" class="rtab-panel hidden" role="tabpanel">
+          <div id="profiles-mode-a-notice" class="mode-a-notice hidden">
+            <span>Bot フォルダ（<code>--bot-home</code>）を接続するとマルチプロファイルの追加・編集機能が有効になります。</span>
+            <button id="btn-pf-connect-bothome" type="button" class="primary small">Bot フォルダを接続</button>
+          </div>
+          <div id="profiles-content-wrap" class="profiles-wrap">
+            <div class="sb-toolbar">
+              <strong id="profile-editor-mode-label">プロファイル編集: default</strong>
+              <div class="spacer"></div>
+              <button id="btn-profile-new-mode" type="button" class="subtle small">+ 新規作成モード</button>
+              <button id="btn-persona-reload" type="button" class="subtle small">Reload Context</button>
+              <button id="btn-profile-delete" type="button" class="danger small hidden">アーカイブ削除</button>
+            </div>
+
+            <form id="profile-editor-form" class="profile-form">
+              <div class="form-grid">
+                <div class="form-row">
+                  <label for="pf-persona-id">Persona ID (<code>[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}</code>)</label>
+                  <input id="pf-persona-id" type="text" required placeholder="e.g. architect" />
+                </div>
+                <div class="form-row">
+                  <label for="pf-display-name">表示名 (displayName)</label>
+                  <input id="pf-display-name" type="text" placeholder="e.g. Architect" />
+                </div>
+
+                <div class="form-row full">
+                  <label>アイコン設定（プリセット または 64 KiB 以下 PNG/JPEG/WEBP/GIF）</label>
+                  <div class="icon-picker-row">
+                    <span id="pf-icon-preview" class="avatar-chip large"></span>
+                    <div id="pf-icon-presets" class="icon-preset-grid"></div>
+                    <label class="file-upload-btn small">
+                      画像選択
+                      <input id="pf-icon-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif" class="hidden" />
+                    </label>
+                    <button id="btn-pf-icon-clear" type="button" class="subtle small">クリア</button>
+                  </div>
+                </div>
+
+                <div class="form-row">
+                  <label for="pf-preferred-model">Preferred Model</label>
+                  <input id="pf-preferred-model" type="text" list="pf-model-datalist" placeholder="(デフォルト)" />
+                  <datalist id="pf-model-datalist"></datalist>
+                </div>
+                <div class="form-row">
+                  <label for="pf-fallback-model">Fallback Model</label>
+                  <input id="pf-fallback-model" type="text" list="pf-model-datalist" placeholder="(なし)" />
+                </div>
+                <div class="form-row">
+                  <label for="pf-reasoning-effort">Preferred Reasoning Effort</label>
+                  <select id="pf-reasoning-effort">
+                    <option value="">(デフォルト)</option>
+                    <option value="default">default</option>
+                    <option value="off">off</option>
+                    <option value="low">low</option>
+                    <option value="medium">medium</option>
+                    <option value="high">high</option>
+                    <option value="max">max</option>
+                  </select>
+                </div>
+                <div class="form-row">
+                  <label for="pf-temperature">Temperature (0.0 〜 2.0)</label>
+                  <input id="pf-temperature" type="number" min="0" max="2" step="0.05" placeholder="e.g. 0.3" />
+                </div>
+                <div class="form-row">
+                  <label for="pf-allowed-tools">Allowed Tools (カンマ/改行区切り、空欄=無制限)</label>
+                  <textarea id="pf-allowed-tools" rows="2" placeholder="空欄は制限なし"></textarea>
+                </div>
+                <div class="form-row">
+                  <label for="pf-writable-subpaths">Writable Subpaths (改行区切り、空欄=無制限)</label>
+                  <textarea id="pf-writable-subpaths" rows="2" placeholder="空欄は制限なし"></textarea>
+                </div>
+              </div>
+
+              <div class="pf-md-section">
+                <div class="sb-toolbar">
+                  <div id="pf-md-tabs" class="subtab-row">
+                    <button type="button" class="small active" data-file="SOUL.md">SOUL.md</button>
+                    <button type="button" class="small" data-file="AGENTS.md">AGENTS.md</button>
+                    <button type="button" class="small" data-file="MEMORY.md">MEMORY.md</button>
+                    <button type="button" class="small" data-file="WORKSPACE.md">共通 WORKSPACE.md</button>
+                  </div>
+                  <div class="spacer"></div>
+                  <div class="subtab-row">
+                    <button id="btn-pf-md-edit" type="button" class="small active">編集</button>
+                    <button id="btn-pf-md-preview" type="button" class="small">Markdown プレビュー</button>
+                  </div>
+                </div>
+                <textarea id="pf-md-editor" rows="8" placeholder="Markdown 定義..."></textarea>
+                <div id="pf-md-preview" class="md-body pf-md-preview hidden"></div>
+              </div>
+
+              <div class="card-actions">
+                <button id="btn-profile-save" type="submit" class="primary">保存して即時反映</button>
+              </div>
+            </form>
+          </div>
         </div>
 
-        <div class="section-box">
-          <div class="section-title"><span>Growth Timeline &amp; Safe Revert</span></div>
-          <div id="growth-timeline-list" class="stream-list" style="max-height:240px;"></div>
+        <!-- Tab 4: Self-Improvement & Skills (Real-time Reflection Monitor + Skills + Timeline) -->
+        <div id="rtab-panel-growth" class="rtab-panel hidden" role="tabpanel">
+          <div id="growth-mode-a-notice" class="mode-a-notice hidden">
+            <span>Bot フォルダ（<code>--bot-home</code>）を接続すると自己改善・スキル進行モニターが有効になります。</span>
+            <button id="btn-growth-connect-bothome" type="button" class="primary small">Bot フォルダを接続</button>
+          </div>
+          <div id="growth-content-wrap" class="growth-wrap">
+            <div class="section-box">
+              <div class="section-title">
+                <span>A. 内省パイプライン進行モニター (デバッグ)</span>
+                <div class="chat-controls">
+                  <select id="growth-reflect-persona"></select>
+                  <button id="btn-reflect-now" type="button" class="primary small">今すぐ内省を実行 (Reflect Now)</button>
+                  <button id="btn-growth-refresh" type="button" class="subtle small">状態更新</button>
+                </div>
+              </div>
+              <div id="growth-buffers-table" class="growth-table-wrap"></div>
+              <div class="section-subtitle">内省ジョブキュー＆結果履歴 (noopReason / エラー / 競合)</div>
+              <div id="growth-jobs-list" class="stream-list compact-list"></div>
+            </div>
+
+            <div class="section-box">
+              <div class="section-title"><span>B. スキル成熟度・統計・共有昇格</span></div>
+              <div id="persona-skills-list" class="stream-list compact-list"></div>
+            </div>
+
+            <div class="section-box">
+              <div class="section-title"><span>C. 成長タイムライン＆ 2 段階安全 Revert</span></div>
+              <div id="growth-timeline-list" class="stream-list compact-list"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 5: Logs & Processes (Isolated Monitoring Tab) -->
+        <div id="rtab-panel-logs" class="rtab-panel hidden" role="tabpanel">
+          <div class="section-box">
+            <div class="section-title"><span>稼働プロセス監視＆シグナル制御</span></div>
+            <div id="processes-list" class="stream-list compact-list"></div>
+          </div>
+          <div class="section-box flex-grow-box">
+            <div class="section-title">
+              <span>統合イベントログ</span>
+              <div class="chat-controls">
+                <select id="log-type-filter">
+                  <option value="all">すべて</option>
+                  <option value="tool">ツール・Syscall</option>
+                  <option value="team">チーム連携</option>
+                  <option value="board">カンバン</option>
+                  <option value="growth">自己改善</option>
+                  <option value="shared_board">共有テキスト</option>
+                  <option value="workspace">ワークスペース</option>
+                </select>
+                <button id="btn-log-clear" type="button" class="subtle small">クリア</button>
+              </div>
+            </div>
+            <div id="event-log-list" class="stream-list"></div>
+          </div>
         </div>
       </div>
     </section>
   </main>
 
-  <dialog id="new-card-dialog">
-    <h3>Create Workbench Card</h3>
-    <form id="board-create-form">
+  <!-- Dialog 1: Workspace & Bot Home Switcher -->
+  <dialog id="workspace-switch-dialog" class="wb-dialog wide-dialog">
+    <h3>プロジェクト切替 / Bot フォルダ接続</h3>
+    <div class="form-grid">
+      <div class="form-row full">
+        <label for="ws-cwd-input">作業対象プロジェクト (cwd)</label>
+        <div class="input-with-btn">
+          <input id="ws-cwd-input" type="text" placeholder="プロジェクトの絶対パス..." />
+          <button id="btn-ws-browse-cwd" type="button" class="subtle small">参照先にする</button>
+        </div>
+      </div>
+      <div class="form-row full">
+        <label for="ws-bothome-input">Bot ホームフォルダ (botHome、空欄は変更なし)</label>
+        <div class="input-with-btn">
+          <input id="ws-bothome-input" type="text" placeholder="Bot ホームの絶対パス (任意)" />
+          <button id="btn-ws-browse-bothome" type="button" class="subtle small">参照先にする</button>
+        </div>
+      </div>
+      <div class="form-row full">
+        <label>最近使ったプロジェクト</label>
+        <div id="ws-recent-list" class="pill-row"></div>
+      </div>
+      <div class="form-row full">
+        <div class="sb-toolbar">
+          <strong id="ws-browser-target-label">フォルダブラウザ (cwd 選択中)</strong>
+          <span id="ws-browser-path" class="meta-pill">-</span>
+          <div class="spacer"></div>
+          <button id="btn-ws-browse-up" type="button" class="subtle small">親フォルダへ</button>
+          <button id="btn-ws-browse-roots" type="button" class="subtle small">ドライブ一覧</button>
+        </div>
+        <div id="ws-dir-browser" class="dir-browser"></div>
+      </div>
+      <div class="form-row full">
+        <label class="checkbox-label">
+          <input id="ws-init-jj" type="checkbox" />
+          .jj が未作成のフォルダを <code>jj git init --colocate</code> で初期化して接続する
+        </label>
+      </div>
+    </div>
+    <div id="ws-dialog-error" class="dialog-error hidden"></div>
+    <div class="card-actions">
+      <button id="btn-ws-switch-submit" type="button" class="primary">切り替えて接続</button>
+      <button id="btn-ws-switch-cancel" type="button">キャンセル</button>
+    </div>
+  </dialog>
+
+  <!-- Dialog 2: Card Create / Edit / Detail Integrated Dialog -->
+  <dialog id="card-editor-dialog" class="wb-dialog wide-dialog">
+    <h3 id="card-editor-heading">新規タスク作成</h3>
+    <form id="card-editor-form">
       <div class="form-grid">
         <div class="form-row full">
-          <label for="nc-title">Title</label>
-          <input id="nc-title" type="text" required placeholder="Card title" />
+          <label for="ce-title">タイトル</label>
+          <input id="ce-title" type="text" required placeholder="タスクタイトル" />
         </div>
         <div class="form-row full">
-          <label for="nc-description">Description / Instruction</label>
-          <textarea id="nc-description" rows="2" placeholder="Task details and background"></textarea>
+          <label for="ce-description">説明 / 指示</label>
+          <textarea id="ce-description" rows="3" placeholder="詳細なタスク背景・実装指示"></textarea>
         </div>
         <div class="form-row full">
-          <label for="nc-acceptance">Acceptance Criteria</label>
-          <textarea id="nc-acceptance" rows="2" placeholder="Verifiable acceptance criteria"></textarea>
+          <label for="ce-acceptance">受入条件 (Acceptance Criteria)</label>
+          <textarea id="ce-acceptance" rows="2" placeholder="検証可能な完了条件"></textarea>
         </div>
         <div class="form-row">
-          <label for="nc-assignee">Assignee Persona</label>
-          <select id="nc-assignee"></select>
+          <label for="ce-assignee">担当プロファイル (Assignee)</label>
+          <select id="ce-assignee"></select>
         </div>
         <div class="form-row">
-          <label for="nc-reviewer">Independent Reviewer Persona</label>
-          <select id="nc-reviewer"></select>
+          <label for="ce-reviewer">独立レビュアー (Reviewer)</label>
+          <select id="ce-reviewer"></select>
         </div>
         <div class="form-row">
-          <label for="nc-target-workspace">Target Workspace Dir (optional)</label>
-          <input id="nc-target-workspace" type="text" placeholder="Defaults to bot-home or cwd" />
+          <label for="ce-target-workspace">対象リポジトリ (targetWorkspaceDir)</label>
+          <input id="ce-target-workspace" type="text" placeholder="省略時はアクティブ cwd" />
         </div>
         <div class="form-row">
-          <label for="nc-parent">Stacked Parent Card (optional)</label>
-          <select id="nc-parent"><option value="">(None — Root Card)</option></select>
+          <label for="ce-parent">親カード (Stacked Parent)</label>
+          <select id="ce-parent"><option value="">(なし — ルートカード)</option></select>
         </div>
         <div class="form-row">
-          <label for="nc-model">Assigned Model (optional)</label>
-          <select id="nc-model"><option value="">(Persona / Session Default)</option></select>
+          <label for="ce-model">Assigned Model</label>
+          <select id="ce-model"><option value="">(プロファイル / セッション既定)</option></select>
         </div>
         <div class="form-row">
-          <label for="nc-reasoning-effort">Reasoning Effort (optional)</label>
-          <select id="nc-reasoning-effort"><option value="">(Persona / Session Default)</option></select>
+          <label for="ce-reasoning-effort">Reasoning Effort</label>
+          <select id="ce-reasoning-effort"><option value="">(プロファイル / セッション既定)</option></select>
         </div>
         <div class="form-row">
-          <label for="nc-mode">Mode A Execution Mode</label>
-          <select id="nc-mode">
+          <label for="ce-max-reworks">maxReworks</label>
+          <input id="ce-max-reworks" type="number" min="0" max="20" placeholder="3" />
+        </div>
+        <div class="form-row">
+          <label for="ce-max-replans">maxReplans</label>
+          <input id="ce-max-replans" type="number" min="0" max="20" placeholder="2" />
+        </div>
+        <div class="form-row">
+          <label for="ce-budget-total">CardBudget maxTotalTokens</label>
+          <input id="ce-budget-total" type="number" min="1" placeholder="e.g. 64000" />
+        </div>
+        <div class="form-row">
+          <label for="ce-budget-uncached">CardBudget maxUncachedPromptTokens</label>
+          <input id="ce-budget-uncached" type="number" min="1" placeholder="e.g. 16000" />
+        </div>
+        <div class="form-row">
+          <label for="ce-budget-cost">CardBudget maxCostMicroUsd</label>
+          <input id="ce-budget-cost" type="number" min="1" placeholder="e.g. 500000" />
+        </div>
+        <div class="form-row" id="ce-mode-wrap">
+          <label for="ce-mode">Mode A 実行モード</label>
+          <select id="ce-mode">
             <option value="single">Single Agent</option>
             <option value="parallel_team">Parallel WorkspaceWorker Team</option>
           </select>
         </div>
-        <div class="form-row">
-          <label for="nc-budget-total">CardBudget maxTotalTokens</label>
-          <input id="nc-budget-total" type="number" min="1" placeholder="e.g. 64000" />
-        </div>
-        <div class="form-row">
-          <label for="nc-budget-uncached">CardBudget maxUncachedPromptTokens</label>
-          <input id="nc-budget-uncached" type="number" min="1" placeholder="e.g. 16000" />
-        </div>
-        <div class="form-row">
-          <label for="nc-budget-cost">CardBudget maxCostMicroUsd</label>
-          <input id="nc-budget-cost" type="number" min="1" placeholder="e.g. 500000" />
-        </div>
-        <div class="form-row">
-          <label><input id="nc-autostart" type="checkbox" checked /> Auto-start on creation</label>
+        <div class="form-row" id="ce-autostart-wrap">
+          <label class="checkbox-label"><input id="ce-autostart" type="checkbox" checked /> 作成と同時に実行開始 (autoStart)</label>
         </div>
       </div>
-      <div class="card-actions">
-        <button id="nc-submit" type="submit" class="primary">Create Card</button>
-        <button id="nc-cancel" type="button">Cancel</button>
+
+      <div id="ce-validation-warn" class="dialog-error hidden"></div>
+
+      <!-- Read-Only Governance & Actions (Edit Mode Only) -->
+      <div id="ce-governance-section" class="governance-section hidden">
+        <div class="section-subtitle">ガバナンス記録 (Read-Only)</div>
+        <div id="ce-governance-meta" class="detail-grid"></div>
+        <div id="ce-budget-meters" class="budget-meter"></div>
+
+        <div id="ce-needs-input-box" class="needs-input-box hidden">
+          <div class="badge-row">
+            <strong>人間の回答待ち (needs_input)</strong>
+            <span id="ce-needs-input-reason" class="badge needs-input">NEEDS INPUT</span>
+          </div>
+          <div id="ce-needs-input-question" class="card-title"></div>
+          <div id="ce-needs-input-summary" class="muted-text"></div>
+          <div id="ce-needs-input-options" class="card-actions"></div>
+          <textarea id="ce-needs-input-answer" rows="2" placeholder="回答または再開指示を入力..."></textarea>
+          <div class="form-grid">
+            <input id="ce-needs-input-budget-tokens" type="number" min="1" placeholder="任意: 新 maxTotalTokens" />
+            <input id="ce-needs-input-budget-uncached" type="number" min="1" placeholder="任意: 新 maxUncachedPromptTokens" />
+          </div>
+          <div class="card-actions">
+            <button id="btn-ce-answer-resume" type="button" class="ok small">回答して再開 (Answer &amp; Resume)</button>
+          </div>
+        </div>
+
+        <div id="ce-rework-wrap" class="chat-controls hidden">
+          <input id="ce-rework-comment" type="text" placeholder="差し戻し理由 (必須)..." class="flex-1" />
+          <button id="btn-ce-request-rework" type="button" class="warn small">差し戻し (Rework)</button>
+        </div>
+
+        <div id="ce-action-bar" class="card-actions"></div>
+      </div>
+
+      <div class="card-actions dialog-footer">
+        <button id="btn-ce-submit" type="submit" class="primary">作成</button>
+        <button id="btn-ce-decompose" type="button" class="subtle hidden">要件分析＆タスク分解</button>
+        <div class="spacer"></div>
+        <button id="btn-ce-cancel" type="button">閉じる</button>
       </div>
     </form>
   </dialog>
 
-  <dialog id="edit-dialog">
-    <h3>Edit File &amp; Auto-Rebase Stack (<span id="edit-task-id"></span>)</h3>
+  <!-- Dialog 3: Task Decomposition Preview Dialog (U-02) -->
+  <dialog id="decompose-preview-dialog" class="wb-dialog wide-dialog">
+    <h3>要件分析＆タスク分解プレビュー</h3>
+    <div id="dec-summary" class="dec-summary"></div>
+    <div id="dec-items-list" class="dec-items-list"></div>
+    <div class="chat-controls">
+      <label class="checkbox-label"><input id="dec-link-parent" type="checkbox" /> 元カードを親カードとして関連付ける</label>
+      <label class="checkbox-label"><input id="dec-auto-start" type="checkbox" /> 最初の採用カードを自動開始する</label>
+    </div>
+    <div id="dec-error" class="dialog-error hidden"></div>
+    <div class="card-actions dialog-footer">
+      <button id="btn-dec-commit" type="button" class="primary">カンバンへ一括反映</button>
+      <div class="spacer"></div>
+      <button id="btn-dec-cancel" type="button">キャンセル (作成せず閉じる)</button>
+    </div>
+  </dialog>
+
+  <!-- Dialog 4: Diff Viewer Dialog -->
+  <dialog id="diff-viewer-dialog" class="wb-dialog wide-dialog">
+    <h3 id="diff-viewer-title">jj diff</h3>
+    <div id="diff-viewer-conflicts" class="dialog-error hidden"></div>
+    <pre id="diff-viewer-content" class="code-viewer diff-viewer-pre"></pre>
+    <div class="card-actions dialog-footer">
+      <button id="btn-diff-close" type="button" class="primary">閉じる</button>
+    </div>
+  </dialog>
+
+  <!-- Dialog 5: Workspace File Edit & Cascade Rebase Dialog -->
+  <dialog id="edit-dialog" class="wb-dialog">
+    <h3>ワークスペースファイル編集 (<span id="edit-task-id"></span>)</h3>
     <div class="form-row">
-      <label for="edit-path">Relative Path</label>
+      <label for="edit-path">相対パス (Relative Path)</label>
       <input id="edit-path" type="text" placeholder="lib/foo.dart" />
     </div>
     <div class="form-row">
-      <label for="edit-content">New Content</label>
+      <label for="edit-content">ファイル内容</label>
       <textarea id="edit-content" rows="8"></textarea>
     </div>
-    <div class="card-actions">
-      <button id="edit-save" class="primary">Save &amp; Cascade Rebase</button>
-      <button id="edit-cancel">Cancel</button>
+    <div class="card-actions dialog-footer">
+      <button id="edit-save" type="button" class="primary">保存＆自動リベース</button>
+      <button id="edit-cancel" type="button">キャンセル</button>
     </div>
   </dialog>
 

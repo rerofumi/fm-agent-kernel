@@ -3,14 +3,17 @@ library;
 
 export 'src/board/board_card_markdown_codec.dart';
 export 'src/board/board_card_store.dart';
+export 'src/board/shared_board_store.dart';
 export 'src/context/execution_roots_resolver.dart';
 export 'src/context/persona_context_loader.dart';
+export 'src/context/persona_profile_writer.dart';
 export 'src/context/project_rules_loader.dart';
 export 'src/fs/cas_file_editor.dart';
 export 'src/fs/fs_glob_matcher.dart';
 export 'src/fs/fs_search_ops.dart';
 export 'src/fs/fs_syscalls.dart';
 export 'src/fs/host_fs_driver.dart';
+export 'src/fs/workspace_directory_browser.dart';
 export 'src/jj/jj_cli_runner.dart';
 export 'src/jj/jj_driver.dart';
 export 'src/jj/jj_repository_identity.dart';

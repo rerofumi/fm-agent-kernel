@@ -5,6 +5,7 @@ import 'package:meta/meta.dart';
 
 import '../board/board_coordinator.dart';
 import '../board/persona_board_syscalls.dart';
+import '../board/shared_board_coordinator.dart';
 import '../stacked_task_manager.dart';
 import '../sub_agent_worker.dart';
 
@@ -359,6 +360,7 @@ class RuntimeCollaboratorsConfig {
     this.repoLockRegistry,
     this.providerExecutionQueue,
     this.boardCoordinator,
+    this.sharedBoardCoordinator,
     this.stackedTaskManager,
     this.childWorkerBackend,
     this.hooks = const <SyscallHook>[],
@@ -369,6 +371,8 @@ class RuntimeCollaboratorsConfig {
     @visibleForTesting this.webFetchTransport,
     this.enableStructuredStopSyscalls = false,
     this.isConsultSession = false,
+    this.isGroupChatSession = false,
+    this.sessionContextIdProvider,
     this.onLlmStreamEvent,
     this.onProcessLlmStreamEvent,
     this.onLlmRetry,
@@ -386,6 +390,9 @@ class RuntimeCollaboratorsConfig {
   /// Optional daemon-shared [BoardCoordinator] backing `sys_dispatch_card`, `sys_board_transition`,
   /// and `card:*` trajectory capture ([D-905], [D-909], [D-911]).
   final BoardCoordinator? boardCoordinator;
+
+  /// Optional daemon-shared [SharedBoardCoordinator] backing `sys_shared_board_*` ([D-1404]).
+  final SharedBoardCoordinator? sharedBoardCoordinator;
 
   final StackedTaskManager? stackedTaskManager;
   final ChildWorkerBackend? childWorkerBackend;
@@ -411,6 +418,15 @@ class RuntimeCollaboratorsConfig {
   /// When `true`, constructs a strictly read-only short-lived `sys_ask_persona` consultation session ([D-909]).
   final bool isConsultSession;
 
+  /// When `true`, constructs a group-chat discussion session (`contextId == 'chat:group'`) with
+  /// read-only `/workspace` VFS ACL, `CapRight.vcsTx` preserved for board/shared-board syscalls,
+  /// and strict exclusion of [groupChatDeniedSyscalls] ([D-1407]).
+  final bool isGroupChatSession;
+
+  /// Optional provider returning the owning session's logical `contextId` (e.g., `'chat:direct:architect'`,
+  /// `'chat:group'`) for automatic `originChatContextId` attribution on board syscalls ([D-1403]).
+  final String? Function()? sessionContextIdProvider;
+
   final LlmStreamObserver? onLlmStreamEvent;
   final LlmPidStreamObserver? onProcessLlmStreamEvent;
   final LlmRetryObserver? onLlmRetry;
@@ -426,6 +442,7 @@ class RuntimeCollaboratorsConfig {
     JjRepositoryLockRegistry? repoLockRegistry,
     ProviderExecutionQueue? providerExecutionQueue,
     BoardCoordinator? boardCoordinator,
+    SharedBoardCoordinator? sharedBoardCoordinator,
     StackedTaskManager? stackedTaskManager,
     ChildWorkerBackend? childWorkerBackend,
     List<SyscallHook>? hooks,
@@ -436,6 +453,8 @@ class RuntimeCollaboratorsConfig {
     WebFetchTransport? webFetchTransport,
     bool? enableStructuredStopSyscalls,
     bool? isConsultSession,
+    bool? isGroupChatSession,
+    String? Function()? sessionContextIdProvider,
     LlmStreamObserver? onLlmStreamEvent,
     LlmPidStreamObserver? onProcessLlmStreamEvent,
     LlmRetryObserver? onLlmRetry,
@@ -449,6 +468,8 @@ class RuntimeCollaboratorsConfig {
       providerExecutionQueue:
           providerExecutionQueue ?? this.providerExecutionQueue,
       boardCoordinator: boardCoordinator ?? this.boardCoordinator,
+      sharedBoardCoordinator:
+          sharedBoardCoordinator ?? this.sharedBoardCoordinator,
       stackedTaskManager: stackedTaskManager ?? this.stackedTaskManager,
       childWorkerBackend: childWorkerBackend ?? this.childWorkerBackend,
       hooks: hooks ?? this.hooks,
@@ -461,6 +482,9 @@ class RuntimeCollaboratorsConfig {
       enableStructuredStopSyscalls:
           enableStructuredStopSyscalls ?? this.enableStructuredStopSyscalls,
       isConsultSession: isConsultSession ?? this.isConsultSession,
+      isGroupChatSession: isGroupChatSession ?? this.isGroupChatSession,
+      sessionContextIdProvider:
+          sessionContextIdProvider ?? this.sessionContextIdProvider,
       onLlmStreamEvent: onLlmStreamEvent ?? this.onLlmStreamEvent,
       onProcessLlmStreamEvent:
           onProcessLlmStreamEvent ?? this.onProcessLlmStreamEvent,
@@ -547,7 +571,10 @@ class KernelBootstrapConfig {
     bool enableStructuredStopSyscalls = false,
     ExecutionPriority executionPriority = ExecutionPriority.normal,
     BoardCoordinator? boardCoordinator,
+    SharedBoardCoordinator? sharedBoardCoordinator,
     bool isConsultSession = false,
+    bool isGroupChatSession = false,
+    String? Function()? sessionContextIdProvider,
     PersonaConsultBudget? consultBudget,
     void Function(TeamEvent event)? onTeamEvent,
     String? jjWorkspaceName,
@@ -624,6 +651,7 @@ class KernelBootstrapConfig {
           repoLockRegistry: repoLockRegistry,
           providerExecutionQueue: providerExecutionQueue,
           boardCoordinator: boardCoordinator,
+          sharedBoardCoordinator: sharedBoardCoordinator,
           stackedTaskManager: stackedTaskManager,
           childWorkerBackend: childWorkerBackend,
           hooks: hooks,
@@ -635,6 +663,8 @@ class KernelBootstrapConfig {
           webFetchTransport: webFetchTransport,
           enableStructuredStopSyscalls: enableStructuredStopSyscalls,
           isConsultSession: isConsultSession,
+          isGroupChatSession: isGroupChatSession,
+          sessionContextIdProvider: sessionContextIdProvider,
           onLlmStreamEvent: onLlmStreamEvent,
           onProcessLlmStreamEvent: onProcessLlmStreamEvent,
           onLlmRetry: onLlmRetry,
@@ -737,6 +767,8 @@ class KernelBootstrapConfig {
   ProviderExecutionQueue? get providerExecutionQueue =>
       collaborators.providerExecutionQueue;
   BoardCoordinator? get boardCoordinator => collaborators.boardCoordinator;
+  SharedBoardCoordinator? get sharedBoardCoordinator =>
+      collaborators.sharedBoardCoordinator;
   StackedTaskManager? get stackedTaskManager =>
       collaborators.stackedTaskManager;
   ChildWorkerBackend? get childWorkerBackend =>
@@ -751,6 +783,9 @@ class KernelBootstrapConfig {
   bool get enableStructuredStopSyscalls =>
       collaborators.enableStructuredStopSyscalls;
   bool get isConsultSession => collaborators.isConsultSession;
+  bool get isGroupChatSession => collaborators.isGroupChatSession;
+  String? Function()? get sessionContextIdProvider =>
+      collaborators.sessionContextIdProvider;
   LlmStreamObserver? get onLlmStreamEvent => collaborators.onLlmStreamEvent;
   LlmPidStreamObserver? get onProcessLlmStreamEvent =>
       collaborators.onProcessLlmStreamEvent;
@@ -833,6 +868,7 @@ class KernelBootstrapConfig {
     JjRepositoryLockRegistry? repoLockRegistry,
     ProviderExecutionQueue? providerExecutionQueue,
     BoardCoordinator? boardCoordinator,
+    SharedBoardCoordinator? sharedBoardCoordinator,
     StackedTaskManager? stackedTaskManager,
     ChildWorkerBackend? childWorkerBackend,
     List<SyscallHook>? hooks,
@@ -843,6 +879,8 @@ class KernelBootstrapConfig {
     @visibleForTesting WebFetchTransport? webFetchTransport,
     bool? enableStructuredStopSyscalls,
     bool? isConsultSession,
+    bool? isGroupChatSession,
+    String? Function()? sessionContextIdProvider,
     LlmStreamObserver? onLlmStreamEvent,
     LlmPidStreamObserver? onProcessLlmStreamEvent,
     LlmRetryObserver? onLlmRetry,
@@ -928,6 +966,7 @@ class KernelBootstrapConfig {
         repoLockRegistry: repoLockRegistry,
         providerExecutionQueue: providerExecutionQueue,
         boardCoordinator: boardCoordinator,
+        sharedBoardCoordinator: sharedBoardCoordinator,
         stackedTaskManager: stackedTaskManager,
         childWorkerBackend: childWorkerBackend,
         hooks: hooks,
@@ -938,6 +977,8 @@ class KernelBootstrapConfig {
         webFetchTransport: webFetchTransport,
         enableStructuredStopSyscalls: enableStructuredStopSyscalls,
         isConsultSession: isConsultSession,
+        isGroupChatSession: isGroupChatSession,
+        sessionContextIdProvider: sessionContextIdProvider,
         onLlmStreamEvent: onLlmStreamEvent,
         onProcessLlmStreamEvent: onProcessLlmStreamEvent,
         onLlmRetry: onLlmRetry,
