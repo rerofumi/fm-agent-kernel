@@ -24,7 +24,7 @@ A **breakwater-kernel-powered, Jujutsu (`jj`)-native, multi-process & multi-work
       <strong>Nel</strong>
     </td>
     <td valign="middle">
-      ...Yes. Strictly inside the <strong>Ring 0 breakwater</strong>.
+      ...Yes. Strictly inside the <strong>Ring 0 breakwater</strong><sup>*</sup>.
     </td>
   </tr>
   <tr>
@@ -101,6 +101,9 @@ A **breakwater-kernel-powered, Jujutsu (`jj`)-native, multi-process & multi-work
   </tr>
 </table>
 
+> [!NOTE]
+> **\*Note on "Ring 0"**: In this project, "Ring 0" (and the protection rings) is an **architectural privilege-layer metaphor inside FM Agent OS**, not Windows kernel mode (CPU Ring 0) or a kernel driver. All processes run as standard Windows user-mode applications, and external command isolation uses standard user-mode APIs such as Win32 Job Objects (no administrator privileges or driver installation required).
+
 ---
 
 ## How to Build
@@ -165,6 +168,30 @@ build\acp_kanban_app.exe --bot-home <bot_home_jj_repo> --cwd <target_jj_repo> --
 # 3. Run an offline context, skill, and model diagnostic (zero LLM calls)
 build\acp_cli_client.exe context inspect --bot-home <bot_home_jj_repo> --cwd <target_jj_repo>
 ```
+
+### Using as an ACP Agent from Zed
+
+`build/agent_os_daemon.exe` runs as a standard **ACP v1 (`stdio`) server**, so you can use it from Zed by registering it under `agent_servers` in your Zed settings file (`%APPDATA%\Zed\settings.json` on Windows, or via `zed: open settings file` in the command palette):
+
+```json
+{
+  "agent_servers": {
+    "FM Agent OS": {
+      "type": "custom",
+      "command": "C:\\path\\to\\fm-agent-kernel\\build\\agent_os_daemon.exe",
+      "args": [
+        "--default-model",
+        "local-ollama/gemma4:12b"
+      ],
+      "env": {}
+    }
+  }
+}
+```
+
+- **Applying changes**: After saving `settings.json`, `FM Agent OS` appears in Zed's Agent Panel (`Ctrl+?`) without restarting. Zed automatically passes the active project directory as `cwd`.
+- **Prerequisites**: The project opened in Zed must be a Jujutsu (`.jj`) repository, and `jj` must be available in `PATH`.
+- **API keys & options**: Provide cloud LLM API keys either in `env` above, in `<target_jj_repo>/.agent_os/.env`, or as OS environment variables. For multi-persona Mode B, append `"--bot-home", "C:\\path\\to\\bot_home"` to `args`. See [docs/ref_kernel.md](./docs/ref_kernel.md) for all daemon CLI flags.
 
 ---
 

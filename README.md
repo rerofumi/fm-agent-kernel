@@ -24,7 +24,7 @@ Windows 上で動作する、**防波堤カーネル内蔵・Jujutsu (`jj`) ネ�
       <strong>ネル</strong>
     </td>
     <td valign="middle">
-      ……できる。ただし、<strong>Ring 0 の防波堤</strong>の内側だけ。
+      ……できる。ただし、<strong>Ring 0 の防波堤</strong><sup>※</sup>の内側だけ。
     </td>
   </tr>
   <tr>
@@ -101,6 +101,9 @@ Windows 上で動作する、**防波堤カーネル内蔵・Jujutsu (`jj`) ネ�
   </tr>
 </table>
 
+> [!NOTE]
+> **※「Ring 0」の表記について**: 本プロジェクトにおける「Ring 0（および保護リング）」は、**FM Agent OS 内部のソフトウェアアーキテクチャ上の権限レイヤー（設計上の比喩）** を指しています。Windows のカーネルモード（CPU の Ring 0）やカーネルドライバとして実行されるものではありません。すべてのプロセスは通常の Windows ユーザーモードアプリケーションとして動作し、外部コマンドの隔離もユーザーモード API（Win32 Job Object 等）で実現しています（管理者権限やドライバのインストールは不要です）。
+
 ---
 
 ## ビルドの仕方
@@ -165,6 +168,30 @@ build\acp_kanban_app.exe --bot-home <bot_home_jjリポジトリ> --cwd <対象jj
 # 3. 起動前にコンテキスト・スキル・モデル設定をオフライン診断（LLM 通信ゼロ）
 build\acp_cli_client.exe context inspect --bot-home <bot_home_jjリポジトリ> --cwd <対象jjリポジトリ>
 ```
+
+### Zed から ACP エージェントとして利用する
+
+`build/agent_os_daemon.exe` は標準の **ACP v1 (`stdio`) サーバー** として動作するため、Zed の設定ファイル（Windows では `%APPDATA%\Zed\settings.json`、Zed 内でコマンドパレットから `zed: open settings file` でも開けます）の `agent_servers` に登録するだけで利用できます。
+
+```json
+{
+  "agent_servers": {
+    "FM Agent OS": {
+      "type": "custom",
+      "command": "C:\\path\\to\\fm-agent-kernel\\build\\agent_os_daemon.exe",
+      "args": [
+        "--default-model",
+        "local-ollama/gemma4:12b"
+      ],
+      "env": {}
+    }
+  }
+}
+```
+
+- **設定の反映**: `settings.json` を保存すると再起動なしで Zed の Agent Panel（`Ctrl+?`）から `FM Agent OS` を選択できるようになります。作業ディレクトリ（`cwd`）は Zed で開いているプロジェクトのパスが自動で渡されます。
+- **前提条件**: Zed で開く対象プロジェクトは Jujutsu（`.jj`）リポジトリである必要があり、`jj` コマンドが `PATH` に通っている必要があります。
+- **API キー・オプション指定**: クラウド LLM の API キーは上記の `env` に直接記述するか、対象リポジトリ内の `.agent_os/.env`（または OS 環境変数）に設定してください。マルチペルソナ（モード B）で使う場合は `args` に `"--bot-home", "C:\\path\\to\\bot_home"` を追加します。その他の CLI オプションは [docs/ref_kernel.md](./docs/ref_kernel.md) を参照してください。
 
 ---
 

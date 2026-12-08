@@ -1,6 +1,6 @@
 # マルチペルソナ Bot＆カンバン統合ワークベンチ境界リファレンス（Phase 4 設計基盤）
 
-- **確認日**: `2026-12-03`（初版 `2026-11-29`、Phase 4 実装知見を §6 へ追記、`2026-12-03` に 7 パッケージ再編後の現行パス・Pure-Wire 強制・Web UI 実アセット埋め込み知見を §6.5 へ追記。§1〜§5 の旧 `packages/agent_acp/lib/src/kanban/*` 記述は当時の調査記録であり、現行配置は §6.5 を参照）
+- **確認日**: `2026-12-08`（初版 `2026-11-29`、Phase 4 実装知見を §6 へ追記、`2026-12-03` に 7 パッケージ再編後の現行パス・Pure-Wire 強制・Web UI 実アセット埋め込み知見を §6.5 へ追記、`2026-12-08` に 3 ペイン統合ワークベンチ全面リニューアル後の 10 ファイル Web アセット・`mise` 自動埋め込み・内蔵セーフ Markdown・7 ドメイン RPC ハンドラ構成を §6.6 へ追記。§1〜§5 の旧 `packages/agent_acp/lib/src/kanban/*` 記述は当時の調査記録であり、現行配置は §6.5〜§6.6 を参照）
 - **基準ソース版**: Git `HEAD` commit `fc5c80e4ff8ef30200560c0beb1e997eaecb5e90` ＋ Phase 4（`WP-1`〜`WP-6`・`WP-7-fix`）実装・受入完了済み作業ツリー（初版調査は `90e64b458d1318ff2e45654059387f6f2d6e9e1f` ＋ Phase 1〜3 完了ツリー）
 - **対象環境**: Windows 11 (`Microsoft Windows NT 10.0.26300.0`) / PowerShell (`pwsh`)
 - **対象技術・版**:
@@ -327,6 +327,17 @@
     mise exec -- dart run packages/agent_workbench/tool/embed_web_assets.dart --check
     ```
   - `E3-4` は `packages/agent_workbench/web/**` および生成済み `kanban_ui_assets.dart` の双方に `https?://` が 0 件であることを検査する。また `05_ws_and_init.js` はイベント種別に応じて `scheduleStateOnlyRefresh` と詳細再取得を分離し、無関係な `board_event` での重複 RPC を抑止している。
+
+### 6.6 3 ペイン統合ワークベンチ全面リニューアル後の現行構成（`2026-12-08` 更新）
+
+確認日 `2026-12-08`（`plan_20261208_kanban_workbench_renewal` 完了、`752/752 pass`・`stage3_architecture_and_purity_test` `8/8 pass`・AOT 3 `.exe` 2 形態 E2 検証済み）における現行の更新点は以下の通りである。
+
+- **Web UI 実アセットの 10 ファイル構成と `mise` 自動埋め込み**:
+  - `packages/agent_workbench/web/` は `index.html`, `styles.css`, `js/01_state_and_api.js` 〜 `js/08_ws_and_init.js` の **10 ファイル** 構成へ拡張された（`02_markdown_renderer.js` に `createElement` + `textContent` ベース・外部 URL ゼロの内蔵サニタイズ Markdown レンダラを同梱）。
+  - `mise.toml` に `web:embed` / `web:check` タスクが追加され、`mise run build:kanban`（および `mise run build`）は `web:embed` へ自動依存し、`mise run check` が `web:check` を自動検証する。
+- **統一 3 ペイン UI と 7 ドメイン RPC ハンドラ構成**:
+  - `--bot-home` 未指定時（モード A）も統一 3 ペインの縮退表示（単一 `default` プロファイル＋UI からの Bot ホーム動的接続導線）となり、ヘッダーから無再起動での `cwd` / Bot ホーム切替（`_fm_agent_os/workspace_browse` / `workspace_switch`）に対応する。
+  - `AcpServer`（`packages/agent_acp/lib/src/server/`）は 7 ドメイン RPC ハンドラ（`session`, `vcs_stack`, `context_growth`, `board`, `workspace`, `shared_board`, `chat`）へ拡張され、新規 REST API（`/api/workspace/*`, `/api/chat/history`, `/api/chat/group/*`, `/api/board/{update,reorder,decompose,batch_create}`, `/api/shared_boards/*`, `/api/personas/{create,update,delete}`, `/api/growth/{status,reflect}`）もすべて同一の CSRF / Origin 検証および `127.0.0.1` ループバック境界下に統一されている。
 
 ---
 

@@ -13,12 +13,16 @@ misc/profile/
     │   ├── profile.yaml
     │   ├── SOUL.md
     │   ├── AGENTS.md
-    │   └── MEMORY.md
+    │   ├── MEMORY.md
+    │   ├── icon_nel_1.png
+    │   └── nel_1.png
     └── sol/              # ソル（白×オレンジ / ユーザー窓口・発想・実装推進寄り）
         ├── profile.yaml
         ├── SOUL.md
         ├── AGENTS.md
-        └── MEMORY.md
+        ├── MEMORY.md
+        ├── icon_sol_1.png
+        └── sol_1.png
 ```
 
 ## 使い方
@@ -47,4 +51,4 @@ build\acp_kanban_app.exe --bot-home C:\path\to\my_bot_home --cwd <対象jjリポ
 
 ### パターン 2: 既存の Bot ホームへ追加する
 
-既存の `<bot_home>/profiles/` 配下へ `misc/profile/profiles/nel` および `misc/profile/profiles/sol` をコピーするだけで、モード C（`--persona nel` / `--persona sol`）および Web ワークベンチの `@nel` / `@sol` メンションから利用できます。
+既存の `<bot_home>/profiles/` 配下へ `misc/profile/profiles/nel` および `misc/profile/profiles/sol` をコピーするだけで、モード C（`--persona nel` / `--persona sol`）および Web ワークベンチのシングル／グループチャット（`@nel` / `@sol` メンション）・プロファイル設定タブから利用できます。
