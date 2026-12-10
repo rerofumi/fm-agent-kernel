@@ -138,4 +138,14 @@ H-14 / IMP-07（完了処理・as-built 現行文書反映・清掃確認・引�
 担当 / 実行参照 / 対象版: fm-dev-release / conversation://6e084dfe-9649-4fad-b971-0adf48a8187d / 受け入れ済み対象版（製品コード・テスト・build/*.exe 不変確認済み）
 結果 / 証跡への参照: 完了。現行文書 4 本（README.md, docs/ref_app.md, docs/ref_kernel.md, docs/reference.md）および cheatsheet 2 本（docs/cheatsheet/acp_protocol.md, docs/cheatsheet/index.md）へ as-built 反映（+39/-29 行）、.planworks/ 不在・build/*.exe SHA-256 不変・リンク実在を確認。git commit / push は依頼範囲外のため未実施。
 未了・次の引き渡し: Lv.2 implement / Lv.1 process leader が 90_status.md を done、docs/plan_index.md を同期して利用者へ complete 返却。
+
+H-15 / PATCH-01（BoardCoordinatorRegistry.scopeKey の Mode A / Bot Mode 衝突バグ修正）:
+担当 / 実行参照 / 対象版: patch / conversation://42866a07-0d7e-4e03-ab24-9a4bf38dbaac / Git HEAD 538b121e33e7 + PATCH-01 差分
+結果 / 証跡への参照: 完了。BoardCoordinatorRegistry.scopeKey（packages/agent_runtime/lib/src/board/board_coordinator.dart）にモード接頭辞（bot: / mode_a:）を付与し、Mode A で Bot Home ディレクトリを開いた後に workspace_switch で Bot Mode へ切り替えた際に Mode A の BoardCoordinator が使い回されてカードレビューが mode_a / local-ollama/gemma4:12b に落ちる不具合を解消。回帰テスト 2 件を追加し、dart analyze 0 issues・関連 3 スイート 22/22 pass・build/agent_os_daemon.exe および build/acp_cli_client.exe 再ビルド完了。
+未了・次の引き渡し: なし（完了・引き渡し済み）。
+
+H-16 / PATCH-02（acp_kanban_app の Bot Home 自動検出）:
+担当 / 実行参照 / 対象版: patch / conversation://42866a07-0d7e-4e03-ab24-9a4bf38dbaac / Git HEAD 538b121e33e7 + PATCH-01/PATCH-02 差分
+結果 / 証跡への参照: 完了。KanbanCliRunner.isBotHomeDirectory / resolveWorkspacePaths（packages/agent_workbench/lib/src/kanban_cli_runner.dart）にて --bot-home 未指定時にカレント（または --cwd）が .jj リポジトリかつ SOUL.md / profile.yaml を持つ場合に Bot Home として自動認識・ログ出力するよう拡張（AGENTS.md 単体では誤爆しない）。単体テスト追加・dart analyze packages/agent_workbench 0 issues・kanban_workbench_server_test.dart 14/14 pass・build/acp_kanban_app.exe 再ビルド完了。
+未了・次の引き渡し: なし（完了・引き渡し済み）。
 ```

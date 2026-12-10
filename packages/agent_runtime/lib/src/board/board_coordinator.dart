@@ -38,16 +38,19 @@ class BoardCoordinatorRegistry {
   final Map<String, BoardCoordinator> _coordinatorsByScope =
       <String, BoardCoordinator>{};
 
-  /// Computes the canonical scope key (`agentHomeDir` in Mode B/C, `targetWorkspaceDir` in Mode A).
+  /// Computes the canonical scope key (`bot:<agentHomeDir>` in Mode B/C,
+  /// `mode_a:<targetWorkspaceDir>` in Mode A) so Mode A and Mode B/C coordinators
+  /// never collide when the same directory is opened in Mode A before attaching
+  /// it as a Bot Home.
   static String scopeKey({
     String? agentHomeDir,
     required String targetWorkspaceDir,
   }) {
-    final raw = (agentHomeDir != null && agentHomeDir.trim().isNotEmpty)
-        ? agentHomeDir.trim()
-        : targetWorkspaceDir.trim();
+    final hasBotHome = agentHomeDir != null && agentHomeDir.trim().isNotEmpty;
+    final raw = hasBotHome ? agentHomeDir.trim() : targetWorkspaceDir.trim();
     final normalized = p.normalize(p.absolute(raw));
-    return Platform.isWindows ? normalized.toLowerCase() : normalized;
+    final pathKey = Platform.isWindows ? normalized.toLowerCase() : normalized;
+    return hasBotHome ? 'bot:$pathKey' : 'mode_a:$pathKey';
   }
 
   /// Returns the shared [BoardCoordinator] for the scope, creating one if absent.

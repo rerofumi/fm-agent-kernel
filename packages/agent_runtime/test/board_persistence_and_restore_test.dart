@@ -1432,6 +1432,67 @@ void main() {
           expect(Directory(expectedWsRoot).existsSync(), isFalse);
         },
       );
+
+      test(
+        'BoardCoordinatorRegistry.scopeKey isolates Mode A and Mode B/C coordinators for the same directory path',
+        () async {
+          final botHome = p.join(repoDir, 'bot_home_scope');
+          final externalRepo = p.join(repoDir, 'ext_repo_scope');
+          final registry = BoardCoordinatorRegistry(
+            repoLockRegistry: JjRepositoryLockRegistry(),
+          );
+          addTearDown(() async {
+            await registry.disposeAll();
+          });
+
+          final modeAKey = BoardCoordinatorRegistry.scopeKey(
+            agentHomeDir: null,
+            targetWorkspaceDir: botHome,
+          );
+          final botKey = BoardCoordinatorRegistry.scopeKey(
+            agentHomeDir: botHome,
+            targetWorkspaceDir: externalRepo,
+          );
+          expect(modeAKey, isNot(equals(botKey)));
+
+          // Opening botHome in Mode A first must not poison subsequent Mode B/C lookups.
+          final modeACoord = registry.getOrCreate(
+            agentHomeDir: null,
+            targetWorkspaceDir: botHome,
+          );
+          expect(modeACoord.isBotMode, isFalse);
+          expect(modeACoord.agentHomeDir, isNull);
+
+          final botCoord = registry.getOrCreate(
+            agentHomeDir: botHome,
+            targetWorkspaceDir: externalRepo,
+          );
+          expect(identical(modeACoord, botCoord), isFalse);
+          expect(botCoord.isBotMode, isTrue);
+          expect(botCoord.agentHomeDir, equals(p.normalize(p.absolute(botHome))));
+
+          expect(
+            identical(
+              registry.getExisting(
+                agentHomeDir: null,
+                targetWorkspaceDir: botHome,
+              ),
+              modeACoord,
+            ),
+            isTrue,
+          );
+          expect(
+            identical(
+              registry.getExisting(
+                agentHomeDir: botHome,
+                targetWorkspaceDir: externalRepo,
+              ),
+              botCoord,
+            ),
+            isTrue,
+          );
+        },
+      );
     },
   );
 }

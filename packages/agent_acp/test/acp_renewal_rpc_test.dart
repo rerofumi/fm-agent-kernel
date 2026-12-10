@@ -1033,6 +1033,122 @@ void main() {
       expect(reflectRes['status'], equals('noop'));
       expect(reflectRes['noopReason'], equals('No friction detected.'));
     });
+
+    test(
+        'Mode A startup on botHome followed by workspace_switch to Bot Mode creates a Bot Mode BoardCoordinator without scopeKey collision',
+        () async {
+      final botHome = _initBotHome('fm_patch_scopekey_home_');
+      final repoDir = initTempJjRepo(
+        prefix: 'fm_patch_scopekey_repo_',
+        initialFiles: const <String, String>{'README.md': '# Repo\n'},
+        initialCommit: true,
+      );
+
+      final pair = InMemoryAcpStreamPair();
+      final server = AcpServer(
+        peer: JsonRpcPeer(input: pair.serverIn, output: pair.serverOut),
+        config: AcpServerConfig(
+          startupModel: 'local-ollama/gemma4:12b',
+          modelPolicy: _testAllowLocalPolicy(),
+          bootstrapFactory: (cfg) => KernelBootstrap.create(
+            cfg.copyWith(
+              llmDrivers: <LlmProviderId, LlmDriver>{
+                LlmProviderId.localOllama: ScriptedFakeLlmDriver(
+                  onChat: (_, _) => <LlmStreamEvent>[
+                    const LlmTextDelta('ok'),
+                    makeLlmDoneEvent(content: 'ok'),
+                  ],
+                ),
+              },
+              contextWindowSource: const FixedContextWindowSource(),
+            ),
+          ),
+        ),
+      );
+      addTearDown(() async {
+        await server.dispose();
+        await pair.close();
+      });
+
+      final client = JsonRpcPeer(input: pair.clientIn, output: pair.clientOut);
+
+      // 1. Start in Mode A with cwd == botHome (registers Mode A BoardCoordinator for botHome).
+      final modeANew = await client.sendRequest('session/new', <String, dynamic>{
+        'cwd': botHome.path,
+      }) as Map<String, dynamic>;
+      final sid = modeANew['sessionId'] as String;
+      final modeACoord = server.boardRegistry.getExisting(
+        agentHomeDir: null,
+        targetWorkspaceDir: botHome.path,
+      );
+      expect(modeACoord, isNotNull);
+      expect(modeACoord!.isBotMode, isFalse);
+
+      // 2. Dynamically switch to Bot Mode attaching the same botHome directory and external repoDir.
+      final switchRes = await client.sendRequest(
+        '_fm_agent_os/workspace_switch',
+        <String, dynamic>{
+          'sessionId': sid,
+          'agentHomeDir': botHome.path,
+          'cwd': repoDir.path,
+        },
+      ) as Map<String, dynamic>;
+      expect(switchRes['agentHomeDir'], equals(p.normalize(botHome.path)));
+      expect(switchRes['cwd'], equals(p.normalize(repoDir.path)));
+
+      // 3. Board RPCs must use a distinct Bot Mode coordinator persisting under <botHome>/board/cards/.
+      final listRes = await client.sendRequest(
+        '_fm_agent_os/board_list',
+        <String, dynamic>{
+          'sessionId': sid,
+          'agentHomeDir': botHome.path,
+          'cwd': repoDir.path,
+        },
+      ) as Map<String, dynamic>;
+      expect(listRes['mode'], equals('mode_c'));
+
+      final createRes = await client.sendRequest(
+        '_fm_agent_os/board_create',
+        <String, dynamic>{
+          'sessionId': sid,
+          'agentHomeDir': botHome.path,
+          'cwd': repoDir.path,
+          'cardId': 'card_bot_mode',
+          'title': 'Bot Mode card after workspace_switch',
+          'assigneePersonaId': 'implementer',
+          'reviewerPersonaId': 'architect',
+        },
+      ) as Map<String, dynamic>;
+      final createdCard = Map<String, dynamic>.from(createRes['card'] as Map);
+      expect(createdCard['cardId'], equals('card_bot_mode'));
+
+      final botCoord = server.boardRegistry.getExisting(
+        agentHomeDir: botHome.path,
+        targetWorkspaceDir: repoDir.path,
+      );
+      expect(botCoord, isNotNull);
+      expect(identical(botCoord, modeACoord), isFalse);
+      expect(botCoord!.isBotMode, isTrue);
+      expect(botCoord.agentHomeDir, equals(p.normalize(botHome.path)));
+
+      expect(
+        File(p.join(botHome.path, 'board', 'cards', 'card_bot_mode', 'card.md'))
+            .existsSync(),
+        isTrue,
+      );
+      expect(
+        File(
+          p.join(
+            botHome.path,
+            '.agent_os',
+            'kanban',
+            'cards',
+            'card_bot_mode.json',
+          ),
+        ).existsSync(),
+        isFalse,
+      );
+    });
   });
 }
 

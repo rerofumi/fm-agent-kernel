@@ -169,7 +169,29 @@ class KanbanCliRunner {
       );
   }
 
+  /// Returns `true` when [directoryPath] is an existing `.jj` repository that
+  /// contains a Bot Home marker (`SOUL.md` or `profile.yaml`) at its root.
+  ///
+  /// `AGENTS.md` alone is intentionally excluded because ordinary development
+  /// repositories commonly include `AGENTS.md`.
+  static bool isBotHomeDirectory(String directoryPath) {
+    final trimmed = directoryPath.trim();
+    if (trimmed.isEmpty) {
+      return false;
+    }
+    final normalized = p.normalize(p.absolute(trimmed));
+    if (!Directory(normalized).existsSync() ||
+        !Directory(p.join(normalized, '.jj')).existsSync()) {
+      return false;
+    }
+    return File(p.join(normalized, 'SOUL.md')).existsSync() ||
+        File(p.join(normalized, 'profile.yaml')).existsSync();
+  }
+
   /// Resolves and validates `--bot-home` and `--cwd` according to [D-915] §1.1.
+  ///
+  /// When `--bot-home` is omitted, automatically detects a Bot Home if the
+  /// current directory (or `--cwd` target) satisfies [isBotHomeDirectory].
   /// Throws [FormatException] when validation fails (callers map this to exit code 64).
   static ({String? botHome, String cwd}) resolveWorkspacePaths({
     String? rawBotHome,
@@ -201,14 +223,21 @@ class KanbanCliRunner {
       return (botHome: botHome, cwd: botHome);
     }
 
+    final normalizedFallback = p.normalize(p.absolute(fallbackDir));
     final cwd = trimmedCwd.isNotEmpty
         ? p.normalize(p.absolute(trimmedCwd))
-        : p.normalize(p.absolute(fallbackDir));
+        : normalizedFallback;
     if (!Directory(cwd).existsSync() ||
         !Directory(p.join(cwd, '.jj')).existsSync()) {
       throw FormatException(
         'Target --cwd must be an existing .jj repository: $cwd',
       );
+    }
+    if (isBotHomeDirectory(normalizedFallback)) {
+      return (botHome: normalizedFallback, cwd: cwd);
+    }
+    if (isBotHomeDirectory(cwd)) {
+      return (botHome: cwd, cwd: cwd);
     }
     return (botHome: null, cwd: cwd);
   }
@@ -231,15 +260,20 @@ class KanbanCliRunner {
       return 0;
     }
 
+    final rawBotHomeOpt = parsed.option('bot-home');
     final ({String? botHome, String cwd}) paths;
     try {
       paths = resolveWorkspacePaths(
-        rawBotHome: parsed.option('bot-home'),
+        rawBotHome: rawBotHomeOpt,
         rawCwd: parsed.option('cwd'),
       );
     } on FormatException catch (e) {
       _err.writeln(e.message);
       return 64;
+    }
+    if ((rawBotHomeOpt == null || rawBotHomeOpt.trim().isEmpty) &&
+        paths.botHome != null) {
+      _out.writeln('[acp_kanban_app] Auto-detected Bot Home: ${paths.botHome}');
     }
 
     final port = int.tryParse(parsed.option('port') ?? '8765');

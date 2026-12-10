@@ -109,6 +109,65 @@ void main() {
       expect(modeA.cwd, equals(p.normalize(p.absolute(extRepo.path))));
     });
 
+    test('auto-detects Bot Home from SOUL.md / profile.yaml when --bot-home is omitted without false positives on AGENTS.md',
+        () {
+      // AGENTS.md alone in a normal repo must stay Mode A.
+      File(p.join(extRepo.path, 'AGENTS.md')).writeAsStringSync('# Repo agents\n');
+      expect(KanbanCliRunner.isBotHomeDirectory(extRepo.path), isFalse);
+      final agentsOnly = KanbanCliRunner.resolveWorkspacePaths(
+        currentDirectory: extRepo.path,
+      );
+      expect(agentsOnly.botHome, isNull);
+      expect(agentsOnly.cwd, equals(p.normalize(p.absolute(extRepo.path))));
+
+      // Directory with SOUL.md (or profile.yaml) + .jj is auto-detected as Bot Home.
+      File(p.join(botRepo.path, 'SOUL.md')).writeAsStringSync('# Bot Soul\n');
+      expect(KanbanCliRunner.isBotHomeDirectory(botRepo.path), isTrue);
+
+      // Mode B: launched inside botRepo with no args.
+      final autoModeB = KanbanCliRunner.resolveWorkspacePaths(
+        currentDirectory: botRepo.path,
+      );
+      expect(autoModeB.botHome, equals(p.normalize(p.absolute(botRepo.path))));
+      expect(autoModeB.cwd, equals(autoModeB.botHome));
+
+      // Mode C: launched inside botRepo with --cwd pointing to external repo.
+      final autoModeC = KanbanCliRunner.resolveWorkspacePaths(
+        rawCwd: extRepo.path,
+        currentDirectory: botRepo.path,
+      );
+      expect(autoModeC.botHome, equals(p.normalize(p.absolute(botRepo.path))));
+      expect(autoModeC.cwd, equals(p.normalize(p.absolute(extRepo.path))));
+
+      // Mode B: launched from another dir with --cwd pointing to a Bot Home.
+      final autoFromCwd = KanbanCliRunner.resolveWorkspacePaths(
+        rawCwd: botRepo.path,
+        currentDirectory: extRepo.path,
+      );
+      expect(autoFromCwd.botHome, equals(p.normalize(p.absolute(botRepo.path))));
+      expect(autoFromCwd.cwd, equals(autoFromCwd.botHome));
+
+      // profile.yaml alone also triggers Bot Home detection.
+      final profileOnlyBot = Directory(p.join(tempDir.path, 'profile_bot'))
+        ..createSync();
+      Directory(p.join(profileOnlyBot.path, '.jj')).createSync();
+      File(p.join(profileOnlyBot.path, 'profile.yaml'))
+          .writeAsStringSync('display_name: Bot\n');
+      expect(KanbanCliRunner.isBotHomeDirectory(profileOnlyBot.path), isTrue);
+      final autoProfile = KanbanCliRunner.resolveWorkspacePaths(
+        currentDirectory: profileOnlyBot.path,
+      );
+      expect(
+        autoProfile.botHome,
+        equals(p.normalize(p.absolute(profileOnlyBot.path))),
+      );
+      expect(autoProfile.cwd, equals(autoProfile.botHome));
+
+      // Non-.jj directory with SOUL.md must NOT be detected as Bot Home.
+      File(p.join(plainDir.path, 'SOUL.md')).writeAsStringSync('# Not jj\n');
+      expect(KanbanCliRunner.isBotHomeDirectory(plainDir.path), isFalse);
+    });
+
     test('rejects invalid --bot-home, non-.jj --cwd, missing --daemon, and invalid --port with exit 64',
         () async {
       final runner = KanbanCliRunner(out: StringBuffer(), err: StringBuffer());
