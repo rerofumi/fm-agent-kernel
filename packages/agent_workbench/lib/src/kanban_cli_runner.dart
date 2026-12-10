@@ -39,6 +39,7 @@ class KanbanCliRunner {
     String? reasoningEffort,
     String? ollamaUrl,
     int? maxSteps,
+    int? kanbanMaxSteps,
     int? maxSyscalls,
     List<String> skillsDirs = const <String>[],
     int? maxContextTokens,
@@ -47,7 +48,7 @@ class KanbanCliRunner {
     String? currentDirectoryOverride,
     Uri? scriptUriOverride,
   }) {
-    return SharedDaemonLauncher.resolve(
+    final spec = SharedDaemonLauncher.resolve(
       explicitDaemonPath: explicitDaemonPath,
       botHome: botHome,
       defaultModel: defaultModel,
@@ -62,6 +63,17 @@ class KanbanCliRunner {
       resolvedExecutableOverride: resolvedExecutableOverride,
       currentDirectoryOverride: currentDirectoryOverride,
       scriptUriOverride: scriptUriOverride,
+    );
+    if (spec == null || kanbanMaxSteps == null) {
+      return spec;
+    }
+    return SharedDaemonLaunchSpec(
+      executable: spec.executable,
+      arguments: <String>[
+        ...spec.arguments,
+        '--kanban-max-steps',
+        '$kanbanMaxSteps',
+      ],
     );
   }
 
@@ -117,6 +129,11 @@ class KanbanCliRunner {
         'max-steps',
         defaultsTo: '64',
         help: 'Maximum ReAct steps per turn.',
+      )
+      ..addOption(
+        'kanban-max-steps',
+        help:
+            'Maximum ReAct steps per turn for Kanban card execution & review (1..1000; defaults to max(200, maxSteps)).',
       )
       ..addOption(
         'max-syscalls',
@@ -237,6 +254,18 @@ class KanbanCliRunner {
       return 64;
     }
 
+    int? kanbanMaxSteps;
+    final rawKanbanMaxSteps = parsed.option('kanban-max-steps');
+    if (rawKanbanMaxSteps != null && rawKanbanMaxSteps.trim().isNotEmpty) {
+      kanbanMaxSteps = int.tryParse(rawKanbanMaxSteps.trim());
+      if (kanbanMaxSteps == null ||
+          kanbanMaxSteps < 1 ||
+          kanbanMaxSteps > 1000) {
+        _err.writeln('Invalid --kanban-max-steps: $rawKanbanMaxSteps');
+        return 64;
+      }
+    }
+
     int? maxSyscalls;
     final rawMaxSyscalls = parsed.option('max-syscalls');
     if (rawMaxSyscalls != null && rawMaxSyscalls.trim().isNotEmpty) {
@@ -302,6 +331,7 @@ class KanbanCliRunner {
       reasoningEffort: reasoningEffort,
       ollamaUrl: ollamaUrl,
       maxSteps: maxSteps,
+      kanbanMaxSteps: kanbanMaxSteps,
       maxSyscalls: maxSyscalls,
       skillsDirs: skillsDirs,
       maxContextTokens: maxContextTokens,

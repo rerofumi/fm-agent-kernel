@@ -877,5 +877,91 @@ void main() {
       expect(pZero.value!.toState, equals(BoardCardState.needsInput));
       expect(pZero.value!.wasEscalatedToNeedsInput, isTrue);
     });
+
+    test('PendingInputPrompt.isStepLimitPause, new discussion eventKinds, and AUTO_REVIEW_* diagnosticReason clearing ([D-1506])',
+        () {
+      final stepPrompt = PendingInputPrompt(
+        question: 'Step limit reached.',
+        options: const <String>['続けて'],
+        contextSummary: 'LeadAgent exceeded maxStepsPerTurn (3).',
+        sessionKey: 'implementer::card:card_01',
+        escalationReason: PendingInputPrompt.reasonStepLimitReached,
+        requestedAtUtc: '2026-12-10T09:00:00.000Z',
+      );
+      expect(stepPrompt.isStepLimitPause, isTrue);
+      final restoredPrompt = PendingInputPrompt.fromJson(stepPrompt.toJson());
+      expect(restoredPrompt.isStepLimitPause, isTrue);
+      expect(
+        restoredPrompt.escalationReason,
+        equals(PendingInputPrompt.reasonStepLimitReached),
+      );
+
+      final questionPrompt = PendingInputPrompt(
+        question: 'Clarify API shape?',
+        escalationReason: PendingInputPrompt.reasonUserQuestion,
+        requestedAtUtc: '2026-12-10T09:00:00.000Z',
+      );
+      expect(questionPrompt.isStepLimitPause, isFalse);
+
+      expect(
+        BoardDiscussionEntry.eventKindStepLimitPaused,
+        equals('step_limit_paused'),
+      );
+      expect(
+        BoardDiscussionEntry.eventKindResumedContinue,
+        equals('resumed_continue'),
+      );
+      expect(
+        BoardDiscussionEntry.eventKindReviewFindingsPending,
+        equals('review_findings_pending'),
+      );
+      expect(BoardDiscussionEntry.eventKindReviewError, equals('review_error'));
+      expect(
+        BoardDiscussionEntry.eventKindReviewRetriggered,
+        equals('review_retriggered'),
+      );
+
+      expect(
+        BoardCard.isAutoReviewDiagnosticReason(
+          BoardCard.diagnosticAutoReviewDecisionPending,
+        ),
+        isTrue,
+      );
+      expect(
+        BoardCard.isAutoReviewDiagnosticReason(
+          '${BoardCard.diagnosticAutoReviewFailedPrefix}MODEL_NOT_ALLOWED_BY_POLICY',
+        ),
+        isTrue,
+      );
+      expect(BoardCard.isAutoReviewDiagnosticReason('MAX_STEPS_EXCEEDED'), isFalse);
+      expect(BoardCard.isAutoReviewDiagnosticReason(null), isFalse);
+
+      // AUTO_REVIEW_* diagnosticReason clears upon valid review -> done and review -> in_progress transitions.
+      final pendingReviewCard = makeCard(
+        state: BoardCardState.review,
+        implementedBy: const <String>['implementer'],
+      ).copyWith(
+        diagnosticReason: BoardCard.diagnosticAutoReviewDecisionPending,
+      );
+      final approved = BoardStateMachine.evaluateTransition(
+        card: pendingReviewCard,
+        toState: BoardCardState.done,
+        actorType: BoardActorType.bot,
+        actorPersonaId: 'reviewer',
+        comment: 'All checks passed.',
+      );
+      expect(approved.ok, isTrue);
+      expect(approved.value!.card.diagnosticReason, isNull);
+
+      final reworked = BoardStateMachine.evaluateTransition(
+        card: pendingReviewCard,
+        toState: BoardCardState.inProgress,
+        actorType: BoardActorType.bot,
+        actorPersonaId: 'reviewer',
+        comment: 'Please add edge case coverage.',
+      );
+      expect(reworked.ok, isTrue);
+      expect(reworked.value!.card.diagnosticReason, isNull);
+    });
   });
 }

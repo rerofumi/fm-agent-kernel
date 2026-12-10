@@ -293,11 +293,12 @@ class ModelsConfigLoadResult {
   bool get loadedFromFile => sourcePath != null;
 }
 
-/// Loads `.agent_os/models.json` in precedence order ([D-406], [D-803]):
+/// Loads `.agent_os/models.json` in precedence order ([D-406], [D-803], [D-1502]):
 /// 1. `<sessionCwd>/.agent_os/models.json`
-/// 2. `<agentHomeDir>/.agent_os/models.json` (when [agentHomeDir] is provided)
-/// 3. `<Directory.current>/.agent_os/models.json`
-/// 4. Built-in defaults when absent.
+/// 2. `<inferredMainRepoRoot(sessionCwd)>/.agent_os/models.json` (when [sessionCwd] is an isolated `.agent_os/ws/<wsName>` workspace)
+/// 3. `<agentHomeDir>/.agent_os/models.json` (when [agentHomeDir] is provided)
+/// 4. `<Directory.current>/.agent_os/models.json`
+/// 5. Built-in defaults when absent.
 class ModelsConfigLoader {
   ModelsConfigLoader({
     this.sessionCwd,
@@ -325,6 +326,16 @@ class ModelsConfigLoader {
     }
 
     addCandidate(sessionCwd);
+    if (sessionCwd != null && sessionCwd!.trim().isNotEmpty) {
+      final inferredParent = HostPathUtils.inferMainRepositoryRoot(sessionCwd!);
+      if (!HostPathUtils.pathsEqual(
+        inferredParent,
+        sessionCwd!,
+        makeAbsolute: true,
+      )) {
+        addCandidate(inferredParent);
+      }
+    }
     addCandidate(agentHomeDir);
     addCandidate(_currentDirectoryPath);
 

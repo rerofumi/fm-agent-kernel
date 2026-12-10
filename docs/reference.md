@@ -49,7 +49,7 @@ FM Agent OS に同梱される 3 つのツールの使い分け、環境セッ�
    GEMINI_EXPLICIT_CACHE_TTL_SECONDS=300         # 既定 300 秒（範囲 60..3600）
    ```
    - `OLLAMA_API_KEY` は Ollama Cloud と `sys_web_search`（`https://ollama.com/api/web_search`）で共用されます。`sys_web_fetch` は API キー不要です。
-   - 読込優先順: **1. プロセス環境変数 → 2. `<sessionCwd>/.agent_os/.env` → 3. `<botHome>/.agent_os/.env`（モード B/C 時） → 4. `<Directory.current>/.agent_os/.env`**。
+   - 読込優先順: **1. プロセス環境変数 → 2. `<sessionCwd>/.agent_os/.env`（隔離ワークスペース `<targetRepoRoot>/.agent_os/ws/<wsName>` 実行時は親 `<targetRepoRoot>/.agent_os/.env` も探索） → 3. `<botHome>/.agent_os/.env`（モード B/C 時） → 4. `<Directory.current>/.agent_os/.env`**。
    - **注意（`--cwd <別repo>` 指定時）**: 子プロセス `agent_os_daemon.exe` は `<target_repo>` を作業ディレクトリとして起動されるため、別リポジトリを対象とする場合は親プロセスの環境変数または `<target_repo>/.agent_os/.env` にキーを配置してください。
    - 登録された秘密値は `SecretRedactor` により監査ログ・出力上で `<REDACTED>` に自動マスクされ、`sys_exec` 子プロセスおよび MCP サーバー環境から除去されます。
 
@@ -57,7 +57,7 @@ FM Agent OS に同梱される 3 つのツールの使い分け、環境セッ�
 
 起動時に有効プロバイダからチャット対応モデル一覧を並列取得してキャッシュします。プロバイダごとの有効化・自動取得抑止・許可リスト・`baseUrl`・最大同時リクエスト数（`maxConcurrentRequests`：既定はローカル/互換 `1`・クラウド `4`）を制御する場合は `.agent_os/models.json` を配置します。
 
-読込優先順: `<sessionCwd>/.agent_os/models.json` → `<botHome>/.agent_os/models.json` → `<Directory.current>/.agent_os/models.json`
+読込優先順: `<sessionCwd>/.agent_os/models.json`（隔離ワークスペース実行時は親 `<targetRepoRoot>/.agent_os/models.json` も探索） → `<botHome>/.agent_os/models.json` → `<Directory.current>/.agent_os/models.json`
 
 ```json
 {

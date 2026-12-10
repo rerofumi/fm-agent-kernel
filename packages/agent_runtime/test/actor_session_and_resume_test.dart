@@ -660,6 +660,10 @@ void main() {
               .writeAsStringSync('# Kurumi');
           File(p.join(botHome, 'profiles', 'kurumi', 'profile.yaml'))
               .writeAsStringSync('preferredModel: local-ollama/profile-pref\n');
+          Directory(p.join(botHome, 'profiles', 'plain'))
+              .createSync(recursive: true);
+          File(p.join(botHome, 'profiles', 'plain', 'SOUL.md'))
+              .writeAsStringSync('# Plain');
           _jjCommit(botHome, '[genesis:default] init');
 
           // --- Instance 1: started with explicit CLI `--model` ---
@@ -702,6 +706,7 @@ void main() {
           );
           expect(turnDefault1.ok, isTrue);
 
+          // Under [D-1501], kurumi's profile.yaml preferredModel (Layer 3) beats `--model` (Layer 5).
           final openKurumi1 = await manager1.openOrRestoreSession(
             cwd: botHome,
             agentHomeDir: botHome,
@@ -719,6 +724,27 @@ void main() {
           expect(turnKurumi1.ok, isTrue);
           expect(
             turnKurumi1.value!.turnResult.model?.canonicalId,
+            'local-ollama/profile-pref',
+          );
+
+          // A persona without profile.yaml uses `--model` (Layer 5) in Instance 1...
+          final openPlain1 = await manager1.openOrRestoreSession(
+            cwd: botHome,
+            agentHomeDir: botHome,
+            personaId: 'plain',
+            contextId: 'chat:main',
+            customizeConfig: (c) => _withDriver(c, driver1).copyWith(
+              startupModel: 'local-ollama/old-cli',
+            ),
+          );
+          expect(openPlain1.ok, isTrue);
+          final turnPlain1 = await manager1.runPrompt(
+            sessionId: openPlain1.value!.session.sessionId,
+            userInput: 'hi plain',
+          );
+          expect(turnPlain1.ok, isTrue);
+          expect(
+            turnPlain1.value!.turnResult.model?.canonicalId,
             'local-ollama/old-cli',
           );
 
@@ -763,7 +789,7 @@ void main() {
             return <LlmStreamEvent>[_done(content: 'hello from kurumi')];
           });
 
-          // 1) Restored kurumi session must drop stale cliExplicitModel and pick profile.yaml (Priority 4).
+          // 1) Restored kurumi session drops stale cliExplicitModel and keeps profile.yaml (Layer 3).
           final openKurumi2 = await manager2.openOrRestoreSession(
             cwd: botHome,
             agentHomeDir: botHome,
@@ -783,6 +809,28 @@ void main() {
             openKurumi2.value!.session.bootstrap.modelResolver
                 .effectiveModelString(),
             'local-ollama/profile-pref',
+          );
+
+          // 1b) Restored plain session (no profile.yaml) must drop stale old-cli and resolve to default-fallback (Layer 6).
+          final openPlain2 = await manager2.openOrRestoreSession(
+            cwd: botHome,
+            agentHomeDir: botHome,
+            personaId: 'plain',
+            contextId: 'chat:main',
+            customizeConfig: (c) => _withDriver(c, driver2).copyWith(
+              startupFallbackModel: 'local-ollama/default-fallback',
+            ),
+          );
+          expect(openPlain2.ok, isTrue);
+          expect(openPlain2.value!.restored, isTrue);
+          expect(
+            openPlain2.value!.session.bootstrap.modelResolver.cliExplicitModel,
+            isNull,
+          );
+          expect(
+            openPlain2.value!.session.bootstrap.modelResolver
+                .effectiveModelString(),
+            'local-ollama/default-fallback',
           );
 
           // 2) Restored default session keeps its sessionSelectedModel (Priority 2),

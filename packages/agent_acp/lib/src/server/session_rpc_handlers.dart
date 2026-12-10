@@ -273,11 +273,26 @@ class SessionRpcHandlers {
         message:
             'Invalid params: value must be a non-empty "<providerId>/<modelName>" string.',
       );
-      if (value.trim().isEmpty) {
+      final trimmedValue = value.trim();
+      if (trimmedValue.isEmpty) {
         throw const JsonRpcException(
           JsonRpcErrorCodes.invalidParams,
           'Invalid params: value must be a non-empty "<providerId>/<modelName>" string.',
         );
+      }
+
+      if (trimmedValue == 'default' || trimmedValue == '__auto__') {
+        session.bootstrap.modelResolver.clearSessionModel();
+        session.ensureModelInOptions(
+          session.bootstrap.modelResolver.effectiveModelString(),
+        );
+        if (session.bootstrap.executionRoots.isBotMode ||
+            session.managed.isSuspended) {
+          await host.actorManager.saveSessionSnapshot(session.managed);
+        }
+        return <String, dynamic>{
+          'configOptions': session.buildConfigOptions(),
+        };
       }
 
       final res = session.bootstrap.processRunner.setSessionModel(value);
@@ -876,6 +891,7 @@ class SessionRpcHandlers {
         'evictedSessionCount': host.actorManager.evictedSessionCount,
         'providerQueue': queueStatus,
         'board': host.buildBoardStatusSummary(),
+        'runtimeSettings': host.getRuntimeSettingsJson(),
         'backgroundJobs': <String, int>{
           'pending': pending,
           'running': running,
@@ -889,6 +905,17 @@ class SessionRpcHandlers {
     final tx = session.bootstrap.pcb.jjContext;
     final effortResolver = session.bootstrap.reasoningEffortResolver;
     final effortDetail = effortResolver.resolveDetailed().value;
+    final modelResolver = session.bootstrap.modelResolver;
+    final resolvedModel = modelResolver.resolveDetailed();
+    final primarySessionModel = <String, dynamic>{
+      'effectiveModel': resolvedModel.ok
+          ? resolvedModel.value!.model.canonicalId
+          : modelResolver.effectiveModelString(),
+      'selectedLayer': resolvedModel.ok
+          ? resolvedModel.value!.layer.wireValue
+          : 'policy_blocked',
+      'sessionSelectedModel': modelResolver.sessionSelectedModel,
+    };
     return <String, dynamic>{
       'daemonPid': pid,
       'sessionId': session.sessionId,
@@ -923,7 +950,53 @@ class SessionRpcHandlers {
       'board': host.buildBoardStatusSummary(
         coordinator: session.bootstrap.boardCoordinator,
       ),
+      'runtimeSettings': host.getRuntimeSettingsJson(),
+      'primarySessionModel': primarySessionModel,
     };
+  }
+
+  /// Returns current daemon runtime step limits and startup model settings ([D-1505], [D-1513]).
+  Map<String, dynamic> onRuntimeSettingsGet(Map<String, dynamic> params) {
+    final reader = AcpRpcParams(params);
+    reader.optionalNonEmptyString('sessionId');
+    return host.getRuntimeSettingsJson();
+  }
+
+  /// Atomically updates chat/kanban ReAct step limits and resynchronizes all resident sessions ([D-1505], [D-1513]).
+  Map<String, dynamic> onRuntimeSettingsSet(Map<String, dynamic> params) {
+    final reader = AcpRpcParams(params);
+    reader.optionalNonEmptyString('sessionId');
+    const invalidStepsData = <String, dynamic>{
+      'code': 'EINVAL',
+      'reason': 'INVALID_MAX_STEPS',
+    };
+    final chatMaxSteps = reader.optionalInt(
+      'chatMaxStepsPerTurn',
+      min: LeadAgent.minAllowedStepsPerTurn,
+      max: LeadAgent.maxAllowedStepsPerTurn,
+      message:
+          'EINVAL: INVALID_MAX_STEPS: chatMaxStepsPerTurn must be an integer between ${LeadAgent.minAllowedStepsPerTurn} and ${LeadAgent.maxAllowedStepsPerTurn}.',
+      data: invalidStepsData,
+    );
+    final kanbanMaxSteps = reader.optionalInt(
+      'kanbanMaxStepsPerTurn',
+      min: LeadAgent.minAllowedStepsPerTurn,
+      max: LeadAgent.maxAllowedStepsPerTurn,
+      message:
+          'EINVAL: INVALID_MAX_STEPS: kanbanMaxStepsPerTurn must be an integer between ${LeadAgent.minAllowedStepsPerTurn} and ${LeadAgent.maxAllowedStepsPerTurn}.',
+      data: invalidStepsData,
+    );
+    if (chatMaxSteps == null && kanbanMaxSteps == null) {
+      throw const JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'EINVAL: INVALID_MAX_STEPS: At least one of chatMaxStepsPerTurn or kanbanMaxStepsPerTurn must be specified.',
+        data: invalidStepsData,
+      );
+    }
+    return host.updateRuntimeSettings(
+      chatMaxStepsPerTurn: chatMaxSteps,
+      kanbanMaxStepsPerTurn: kanbanMaxSteps,
+    );
   }
 
   Future<Map<String, dynamic>> onSignal(Map<String, dynamic> params) async {

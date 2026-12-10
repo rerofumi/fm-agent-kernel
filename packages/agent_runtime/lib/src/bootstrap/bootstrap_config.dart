@@ -220,6 +220,7 @@ class QuotaAndStepConfig {
     this.quota = ResourceQuota.stage1Default,
     this.quotaLedger,
     this.maxStepsPerTurn = 64,
+    this.maxStepsPerTurnProvider,
     this.maxActiveProcesses,
     this.ioCapConfig = const IoCapConfig(),
     this.contextReloadIdleThreshold = const Duration(minutes: 15),
@@ -232,6 +233,7 @@ class QuotaAndStepConfig {
   final ResourceQuota quota;
   final QuotaLedger? quotaLedger;
   final int maxStepsPerTurn;
+  final int Function()? maxStepsPerTurnProvider;
   final int? maxActiveProcesses;
   final IoCapConfig ioCapConfig;
 
@@ -266,6 +268,7 @@ class QuotaAndStepConfig {
     ResourceQuota? quota,
     QuotaLedger? quotaLedger,
     int? maxStepsPerTurn,
+    int Function()? maxStepsPerTurnProvider,
     int? maxActiveProcesses,
     IoCapConfig? ioCapConfig,
     Duration? contextReloadIdleThreshold,
@@ -279,6 +282,8 @@ class QuotaAndStepConfig {
       quota: quota ?? this.quota,
       quotaLedger: quotaLedger ?? this.quotaLedger,
       maxStepsPerTurn: maxStepsPerTurn ?? this.maxStepsPerTurn,
+      maxStepsPerTurnProvider:
+          maxStepsPerTurnProvider ?? this.maxStepsPerTurnProvider,
       maxActiveProcesses: maxActiveProcesses ?? this.maxActiveProcesses,
       ioCapConfig: ioCapConfig ?? this.ioCapConfig,
       contextReloadIdleThreshold:
@@ -534,6 +539,7 @@ class KernelBootstrapConfig {
     IoCapConfig ioCapConfig = const IoCapConfig(),
     ResourceQuota quota = ResourceQuota.stage1Default,
     int maxStepsPerTurn = 64,
+    int Function()? maxStepsPerTurnProvider,
     String jjExecutable = 'jj',
     CanonicalIrProjector projector = const CanonicalIrProjector(),
     List<SyscallDefinition> extraSyscalls = const <SyscallDefinition>[],
@@ -628,6 +634,7 @@ class KernelBootstrapConfig {
           quota: quota,
           quotaLedger: quotaLedger,
           maxStepsPerTurn: maxStepsPerTurn,
+          maxStepsPerTurnProvider: maxStepsPerTurnProvider,
           maxActiveProcesses: maxActiveProcesses,
           ioCapConfig: ioCapConfig,
           contextReloadIdleThreshold: contextReloadIdleThreshold,
@@ -740,6 +747,8 @@ class KernelBootstrapConfig {
   ResourceQuota get quota => quotaAndSteps.quota;
   QuotaLedger? get quotaLedger => quotaAndSteps.quotaLedger;
   int get maxStepsPerTurn => quotaAndSteps.maxStepsPerTurn;
+  int Function()? get maxStepsPerTurnProvider =>
+      quotaAndSteps.maxStepsPerTurnProvider;
   int? get maxActiveProcesses => quotaAndSteps.maxActiveProcesses;
   IoCapConfig get ioCapConfig => quotaAndSteps.ioCapConfig;
   Duration get contextReloadIdleThreshold =>
@@ -847,6 +856,7 @@ class KernelBootstrapConfig {
     ResourceQuota? quota,
     QuotaLedger? quotaLedger,
     int? maxStepsPerTurn,
+    int Function()? maxStepsPerTurnProvider,
     int? maxActiveProcesses,
     IoCapConfig? ioCapConfig,
     Duration? contextReloadIdleThreshold,
@@ -943,6 +953,7 @@ class KernelBootstrapConfig {
         quota: quota,
         quotaLedger: quotaLedger,
         maxStepsPerTurn: maxStepsPerTurn,
+        maxStepsPerTurnProvider: maxStepsPerTurnProvider,
         maxActiveProcesses: maxActiveProcesses,
         ioCapConfig: ioCapConfig,
         contextReloadIdleThreshold: contextReloadIdleThreshold,

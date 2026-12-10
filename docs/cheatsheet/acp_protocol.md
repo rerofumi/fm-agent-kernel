@@ -129,9 +129,11 @@ ACP 公式の Extensibility 仕様（`https://agentclientprotocol.com/protocol/v
 ## 5. マルチペルソナ・ワークベンチ拡張におけるルート純度維持（Phase 4 確定）
 
 - **対象版 / 確認日**: ACP v1 (`protocolVersion: 1`) / Dart SDK `3.14.1` / `2026-11-30`（`packages/agent_acp/lib/src/acp_server.dart`, `acp_event_mapper.dart`, `packages/agent_acp/test/acp_server_test.dart`）
-- **ストリーム通知へのアクター識別付与**:
+- **ストリーム通知へのアクター／ツール識別付与**:
   - `session/update` の `params.update` ルート直下には標準キー（`allowedUpdateKeys` + `_meta`）以外を置けない（`acp_server_test.dart` が厳格検証）。
-  - 複数ペルソナ・カードセッションが並行稼働するワークベンチでは、`update['_meta']['fm_agent_os/actor'] = { personaId, contextId, runPhase }` として `_meta` 配下へ格納し、一般 ACP クライアントとの互換性を維持しつつ上位 UI（`acp_kanban_app` 等）がストリームを振り分けられるようにする。
+  - 複数ペルソナ・カードセッションが並行稼働するワークベンチでは、`update['_meta']['fm_agent_os/actor'] = { personaId, contextId, runPhase }`、さらに `tool_call` / `tool_call_update` では `update['_meta']['fm_agent_os/tool'] = { syscallName, isSubprocess }`（`sys_spawn` / `sys_wait` 時に `isSubprocess: true`）を `_meta` 配下へ格納し、一般 ACP クライアントとの互換性を維持しつつ上位 UI（`acp_kanban_app` 等）が無言ツール／サブプロセス稼働を即時表示できるようにする（確認日 `2026-12-10`）。
+- **モデル選択リセット（標準 RPC 拡張値）**:
+  - `session/set_config_option` で `configId: 'model'`, `value: 'default'` を送信すると、セッション明示選択モデル（`sessionSelectedModel`）を解除（`null` 化）してプロファイル／起動設定優先順の自動解決へ復帰する（確認日 `2026-12-10`）。
 - **ワークベンチ系 `_fm_agent_os/*` 拡張メソッド・通知**:
-  - RPC: `persona_list`, `persona_inspect`, `board_list`, `board_create`, `board_transition`, `board_answer_input`, `growth_timeline`, `growth_revert`, `skill_promote_shared`（既存 `stack_*` / `context_*` / `reflect` / `skills_list` / `session_resume` 等と併用。非対応デーモンからの `-32601 Method not found` 時はモード A 互換の `stack_*` 経路へ透過フォールバック）。
-  - 通知: `_fm_agent_os/board_event`, `_fm_agent_os/team_event`, `_fm_agent_os/growth_event`, `_fm_agent_os/permission_cancelled`。
+  - RPC: `runtime_settings_get`, `runtime_settings_set`, `persona_list`（`cwd` 指定対応）, `persona_inspect`, `board_list`, `board_create`, `board_update`, `board_reorder`, `board_decompose_preview`, `board_batch_create`, `board_transition`, `board_answer_input`（`continueRun` 対応）, `board_run_review`, `growth_timeline`, `growth_status`, `growth_revert`, `skill_promote_shared`（既存 `stack_*` / `context_*` / `reflect` / `skills_list` / `session_resume` 等と併用。非対応デーモンからの `-32601 Method not found` 時はモード A 互換の `stack_*` 経路へ透過フォールバック）。
+  - 通知: `_fm_agent_os/board_event`, `_fm_agent_os/team_event`, `_fm_agent_os/growth_event`, `_fm_agent_os/workspace_event`, `_fm_agent_os/shared_board_event`, `_fm_agent_os/persona_event`, `_fm_agent_os/chat_event`, `_fm_agent_os/permission_cancelled`。

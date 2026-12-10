@@ -281,6 +281,9 @@ class AcpEventMapper {
           'title': formatToolTitle(toolName, arguments),
           'kind': mapToolKind(toolName),
           'status': 'in_progress',
+          '_meta': <String, dynamic>{
+            'fm_agent_os/tool': _buildToolMeta(toolName),
+          },
         });
       case AgentToolCallCompletedEvent(
           :final callId,
@@ -314,6 +317,7 @@ class AcpEventMapper {
               'jjOpId': _jjContext.currentOpId,
               'decision': decision,
             },
+            'fm_agent_os/tool': _buildToolMeta(toolName),
           },
         });
         _resetActiveCall();
@@ -329,6 +333,13 @@ class AcpEventMapper {
       case AgentTurnFailedEvent():
         _resetActiveCall();
     }
+  }
+
+  static Map<String, dynamic> _buildToolMeta(String toolName) {
+    return <String, dynamic>{
+      'syscallName': toolName,
+      'isSubprocess': toolName == 'sys_spawn' || toolName == 'sys_wait',
+    };
   }
 
   /// Maps syscall names to ACP standard `tool_call.kind` enumeration values ([D-019], [D-202]).

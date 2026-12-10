@@ -806,6 +806,7 @@ class BoardRpcHandlers {
     final answerText = reader.optionalString('answerText') ?? '';
     final selectedOption = reader.optionalNonEmptyString('selectedOption');
     final updatedBudget = reader.optionalCardBudget('updatedBudget');
+    final continueRun = reader.optionalBool('continueRun', defaultValue: false);
     final wait = reader.optionalBool('wait', defaultValue: false);
 
     final res = await coordinator.answerCardInput(
@@ -813,6 +814,7 @@ class BoardRpcHandlers {
       answerText: answerText,
       selectedOption: selectedOption,
       updatedBudget: updatedBudget,
+      continueRun: continueRun,
       wait: wait,
     );
     if (!res.ok) {
@@ -825,6 +827,44 @@ class BoardRpcHandlers {
     return <String, dynamic>{
       'card': res.value!.toJson(),
       'resumed': true,
+      'waited': wait,
+    };
+  }
+
+  /// Manually triggers or re-triggers automated review on a `review` card ([D-1511], [D-1513]).
+  Future<Map<String, dynamic>> onBoardRunReview(
+    Map<String, dynamic> params,
+  ) async {
+    final resolved = await host.resolveAndRestoreBoardCoordinator(params);
+    final coordinator = resolved.coordinator;
+    final reader = AcpRpcParams(params);
+
+    final cardId = reader.optionalNonEmptyString('cardId') ??
+        reader.optionalNonEmptyString('taskId');
+    if (cardId == null) {
+      throw const JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'Invalid params: cardId must be a non-empty string.',
+      );
+    }
+    final reviewerPersonaId = reader.optionalNonEmptyString('reviewerPersonaId');
+    final wait = reader.optionalBool('wait', defaultValue: false);
+
+    final res = await coordinator.triggerCardReview(
+      cardId: cardId,
+      reviewerPersonaId: reviewerPersonaId,
+      wait: wait,
+    );
+    if (!res.ok) {
+      throwSyscallRpcError(
+        res.error!,
+        mapEnoentToInvalidParams: true,
+      );
+    }
+
+    return <String, dynamic>{
+      'ok': true,
+      'card': res.value!.toJson(),
       'waited': wait,
     };
   }

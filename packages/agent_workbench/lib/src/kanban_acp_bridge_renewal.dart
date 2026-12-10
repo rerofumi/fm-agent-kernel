@@ -483,4 +483,110 @@ extension KanbanAcpBridgeRenewalRpc on KanbanAcpBridge {
         ? Map<String, dynamic>.from(raw)
         : <String, dynamic>{'ok': true};
   }
+
+  /// Fetches daemon runtime step-limit settings via `_fm_agent_os/runtime_settings_get` ([D-1513], [D-1514]).
+  Future<Map<String, dynamic>> getRuntimeSettings() async {
+    final sid = _requireSessionId();
+    try {
+      final raw = await _peer.sendRequest(
+        '_fm_agent_os/runtime_settings_get',
+        <String, dynamic>{'sessionId': sid},
+      );
+      if (raw is Map) {
+        final result = Map<String, dynamic>.from(raw);
+        _cachedRuntimeSettings = result;
+        return result;
+      }
+      return _cachedRuntimeSettings ?? KanbanAcpBridge._defaultRuntimeSettings();
+    } on WireJsonRpcException catch (e) {
+      if (e.code == WireJsonRpcErrorCodes.methodNotFound) {
+        return _cachedRuntimeSettings ??
+            KanbanAcpBridge._defaultRuntimeSettings();
+      }
+      rethrow;
+    }
+  }
+
+  /// Updates daemon runtime step-limit settings via `_fm_agent_os/runtime_settings_set` ([D-1513], [D-1514]).
+  Future<Map<String, dynamic>> updateRuntimeSettings({
+    int? chatMaxStepsPerTurn,
+    int? kanbanMaxStepsPerTurn,
+  }) async {
+    if (chatMaxStepsPerTurn == null && kanbanMaxStepsPerTurn == null) {
+      throw const FormatException(
+        'Requires at least one of "chatMaxStepsPerTurn" or "kanbanMaxStepsPerTurn".',
+      );
+    }
+    if (chatMaxStepsPerTurn != null &&
+        (chatMaxStepsPerTurn < 1 || chatMaxStepsPerTurn > 1000)) {
+      throw const FormatException(
+        'Field "chatMaxStepsPerTurn" must be an integer between 1 and 1000.',
+      );
+    }
+    if (kanbanMaxStepsPerTurn != null &&
+        (kanbanMaxStepsPerTurn < 1 || kanbanMaxStepsPerTurn > 1000)) {
+      throw const FormatException(
+        'Field "kanbanMaxStepsPerTurn" must be an integer between 1 and 1000.',
+      );
+    }
+
+    final sid = _requireSessionId();
+    final raw = await _peer.sendRequest(
+      '_fm_agent_os/runtime_settings_set',
+      <String, dynamic>{
+        'sessionId': sid,
+        'chatMaxStepsPerTurn': ?chatMaxStepsPerTurn,
+        'kanbanMaxStepsPerTurn': ?kanbanMaxStepsPerTurn,
+      },
+    );
+    final result = raw is Map
+        ? Map<String, dynamic>.from(raw)
+        : <String, dynamic>{
+            ...(_cachedRuntimeSettings ??
+                KanbanAcpBridge._defaultRuntimeSettings()),
+            'chatMaxStepsPerTurn': ?chatMaxStepsPerTurn,
+            'kanbanMaxStepsPerTurn': ?kanbanMaxStepsPerTurn,
+          };
+    _cachedRuntimeSettings = result;
+    _emitEvent(<String, dynamic>{
+      'type': 'runtime_settings_updated',
+      'runtimeSettings': result,
+    });
+    return result;
+  }
+
+  /// Triggers or re-triggers automated review on a `Review` card via `_fm_agent_os/board_run_review` ([D-1513], [D-1514]).
+  Future<Map<String, dynamic>> triggerBoardReview({
+    required String cardId,
+    String? reviewerPersonaId,
+    bool wait = false,
+  }) async {
+    final trimmedCardId = cardId.trim();
+    if (trimmedCardId.isEmpty) {
+      throw const FormatException('Missing required "cardId".');
+    }
+    final sid = _requireSessionId();
+    final trimmedReviewer = reviewerPersonaId?.trim();
+    final raw = await _peer.sendRequest(
+      '_fm_agent_os/board_run_review',
+      <String, dynamic>{
+        'sessionId': sid,
+        if (isBotMode) 'agentHomeDir': _botHome,
+        'cwd': _cwd,
+        'cardId': trimmedCardId,
+        if (trimmedReviewer != null && trimmedReviewer.isNotEmpty)
+          'reviewerPersonaId': trimmedReviewer,
+        'wait': wait,
+      },
+    );
+    final result = raw is Map
+        ? Map<String, dynamic>.from(raw)
+        : <String, dynamic>{'ok': true, 'waited': wait};
+    if (result['card'] is Map) {
+      result['card'] = KanbanAcpBridge._normalizeCard(
+        Map<String, dynamic>.from(result['card'] as Map),
+      );
+    }
+    return result;
+  }
 }

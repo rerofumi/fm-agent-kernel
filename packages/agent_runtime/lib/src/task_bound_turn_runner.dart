@@ -2,6 +2,7 @@ import 'package:agent_domain/agent_domain.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 
 import 'actor_session_manager.dart';
+import 'board/board_event_bus_runner.dart' show kTurnStepLimitReasons;
 import 'process_runner.dart';
 import 'prompts/agent_prompts.dart';
 
@@ -148,10 +149,43 @@ class TaskBoundTurnRunner {
       }
     } finally {
       if (boundTask != null && ledger != null) {
+        final isStepLimitStop = turnResult != null &&
+            kTurnStepLimitReasons.contains(turnResult.error?.reason);
+        final effectivePersonaId = bootstrap.executionRoots.isBotMode
+            ? (bootstrap.executionRoots.personaId ?? 'default')
+            : 'mode_a';
+        final cardSessionKey = SessionKey(
+          personaId: effectivePersonaId,
+          contextId: 'card:${boundTask.taskId}',
+        );
+
+        // Capture card-bound snapshot BEFORE restoring primary chat PCB so
+        // SnapshotWorkspaceBinding preserves the isolated `ws-task-*` root ([D-1507] §2.3, RV-004).
+        if (isStepLimitStop) {
+          final capturedWorkingChangeId =
+              bootstrap.pcb.jjContext.workingChangeId ??
+                  boundTask.workingChangeId;
+          final snapshotStateRootDir = bootstrap.executionRoots.isBotMode
+              ? bootstrap.executionRoots.stateRootDir
+              : boundTask.workspaceRoot;
+          await actorManager.saveCardBoundSnapshotFromSession(
+            sourceSession: session,
+            targetStateRootDir: snapshotStateRootDir,
+            targetSessionKey: cardSessionKey,
+            workspaceName: boundTask.workspaceName,
+            workspaceRoot: boundTask.workspaceRoot,
+            workingChangeId: capturedWorkingChangeId,
+          );
+        }
+
         bootstrap.pcb.namespace = origNamespace;
         bootstrap.pcb.jjWorkspaceName = origWsName;
         bootstrap.pcb.jjWorkspaceRoot = origWsRoot;
         bootstrap.pcb.jjContext.workingChangeId = origWorkingChangeId;
+        actorManager.syncTurnExecutionLimitsForSession(
+          session,
+          hasBoundTask: false,
+        );
 
         final syncRes = await ledger.syncAndCascade(taskId: boundTask.taskId);
         if (syncRes.ok) {
@@ -161,7 +195,16 @@ class TaskBoundTurnRunner {
         }
         final syncedNode = ledger.getTaskNode(boundTask.taskId) ?? boundTask;
         final boardCoord = bootstrap.boardCoordinator;
-        if (boardCoord != null &&
+        if (isStepLimitStop) {
+          ledger.clearActivePid(boundTask.taskId);
+          await ledger.pauseCardAtStepLimit(
+            cardId: boundTask.taskId,
+            personaId: effectivePersonaId,
+            sessionKey: cardSessionKey.canonicalKey,
+            stepLimitError: turnResult.error,
+          );
+          boundTask = ledger.getTaskNode(boundTask.taskId) ?? syncedNode;
+        } else if (boardCoord != null &&
             turnResult != null &&
             turnResult.stopReason == StopReason.needsInput) {
           ledger.clearActivePid(boundTask.taskId);

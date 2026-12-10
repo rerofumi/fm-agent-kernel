@@ -55,6 +55,7 @@ class AcpServerConfig {
     this.execPolicy,
     this.modelCatalogService,
     this.maxStepsPerTurn = 64,
+    this.kanbanMaxStepsPerTurn,
     this.maxSyscallsPerTurn,
     this.jjExecutable = 'jj',
     this.skillsDirs = const <String>[],
@@ -102,6 +103,11 @@ class AcpServerConfig {
   final ModelCatalogService? modelCatalogService;
 
   final int maxStepsPerTurn;
+
+  /// Optional explicit Kanban task/review ReAct step limit (`--kanban-max-steps`;
+  /// defaults to `max(200, maxStepsPerTurn)`; [D-1505]).
+  final int? kanbanMaxStepsPerTurn;
+
   final int? maxSyscallsPerTurn;
   final String jjExecutable;
 
@@ -893,6 +899,18 @@ abstract interface class AcpServerHost {
 
   Map<String, dynamic> buildBoardStatusSummary({
     BoardCoordinator? coordinator,
+  });
+
+  /// Resolves the active workspace `cwd` for diagnostics (`_fm_agent_os/persona_list` etc.; [D-1504], [D-1513]).
+  String? resolveActiveWorkspaceCwd(Map<String, dynamic> params);
+
+  /// Returns current runtime execution limits and startup model configuration ([D-1505], [D-1513]).
+  Map<String, dynamic> getRuntimeSettingsJson();
+
+  /// Atomically updates runtime chat/kanban step limits and resynchronizes all resident sessions ([D-1505], [D-1513]).
+  Map<String, dynamic> updateRuntimeSettings({
+    int? chatMaxStepsPerTurn,
+    int? kanbanMaxStepsPerTurn,
   });
 }
 

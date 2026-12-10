@@ -323,6 +323,11 @@ class KanbanServer {
         await _sendJson(request.response, HttpStatus.ok, res);
         return;
 
+      case '/api/settings/runtime':
+        final res = await _bridge.getRuntimeSettings();
+        await _sendJson(request.response, HttpStatus.ok, res);
+        return;
+
       default:
         await _sendJson(request.response, HttpStatus.notFound, <String, dynamic>{
           'error': 'Not found: GET $path',
@@ -404,13 +409,23 @@ class KanbanServer {
         return;
 
       case '/api/model':
-        final model = (body['model'] as String?)?.trim() ?? '';
-        if (model.isEmpty) {
-          throw const FormatException('Missing required "model".');
+        final rawReset = body['resetToAuto'];
+        if (rawReset != null && rawReset is! bool) {
+          throw const FormatException('Field "resetToAuto" must be a boolean.');
+        }
+        final resetToAuto = rawReset == true;
+        final model = _optionalString(body, 'model')?.trim();
+        if (!resetToAuto && (model == null || model.isEmpty)) {
+          throw const FormatException(
+            'Missing required "model" (or set "resetToAuto": true).',
+          );
         }
         final res = await _bridge.setModel(
-          taskId: body['taskId'] as String?,
+          taskId: _optionalString(body, 'taskId'),
+          personaId: _optionalString(body, 'personaId'),
+          contextId: _optionalString(body, 'contextId'),
           model: model,
+          resetToAuto: resetToAuto,
         );
         await _sendJson(response, HttpStatus.ok, res);
         return;
@@ -452,6 +467,19 @@ class KanbanServer {
         final res = await _bridge.getDiff(
           rev: body['rev'] as String?,
           taskId: (body['taskId'] as String?) ?? (body['cardId'] as String?),
+        );
+        await _sendJson(response, HttpStatus.ok, res);
+        return;
+
+      case '/api/permissions/policy':
+        final rawAutoApprove = body['autoApprove'];
+        if (rawAutoApprove != null && rawAutoApprove is! bool) {
+          throw const FormatException('Field "autoApprove" must be a boolean.');
+        }
+        final policy = _optionalString(body, 'policy');
+        final res = _bridge.setPermissionPolicy(
+          autoApprove: rawAutoApprove as bool?,
+          policy: policy,
         );
         await _sendJson(response, HttpStatus.ok, res);
         return;
@@ -589,12 +617,18 @@ class KanbanServer {
                 (body['taskId'] as String?) ??
                 '')
             .trim();
-        final answerText = (body['answerText'] as String?)?.trim() ?? '';
+        final answerText = (_optionalString(body, 'answerText') ?? '').trim();
         final selectedOption =
-            (body['selectedOption'] as String?)?.trim() ?? '';
-        if (cardId.isEmpty || (answerText.isEmpty && selectedOption.isEmpty)) {
+            (_optionalString(body, 'selectedOption') ?? '').trim();
+        final rawContinue = body['continueRun'];
+        if (rawContinue != null && rawContinue is! bool) {
+          throw const FormatException('Field "continueRun" must be a boolean.');
+        }
+        final continueRun = rawContinue == true;
+        if (cardId.isEmpty ||
+            (!continueRun && answerText.isEmpty && selectedOption.isEmpty)) {
           throw const FormatException(
-            'Requires "cardId" and non-empty "answerText" or "selectedOption".',
+            'Requires "cardId" and non-empty "answerText" or "selectedOption" (or "continueRun": true).',
           );
         }
         final rawUpdatedBudget = body['updatedBudget'];
@@ -606,7 +640,59 @@ class KanbanServer {
           answerText: answerText.isNotEmpty ? answerText : selectedOption,
           selectedOption: selectedOption.isNotEmpty ? selectedOption : null,
           updatedBudget: updatedBudget,
+          continueRun: continueRun,
           wait: body['wait'] == true,
+        );
+        await _sendJson(response, HttpStatus.ok, res);
+        return;
+
+      case '/api/board/review':
+        final cardId = ((_optionalString(body, 'cardId') ??
+                    _optionalString(body, 'taskId')) ??
+                '')
+            .trim();
+        if (cardId.isEmpty) {
+          throw const FormatException('Missing required "cardId".');
+        }
+        final res = await _bridge.triggerBoardReview(
+          cardId: cardId,
+          reviewerPersonaId: _optionalString(body, 'reviewerPersonaId'),
+          wait: body['wait'] == true,
+        );
+        await _sendJson(response, HttpStatus.ok, res);
+        return;
+
+      case '/api/settings/runtime':
+        int? chatSteps;
+        int? kanbanSteps;
+        if (body.containsKey('chatMaxStepsPerTurn') &&
+            body['chatMaxStepsPerTurn'] != null) {
+          final raw = body['chatMaxStepsPerTurn'];
+          if (raw is! int || raw < 1 || raw > 1000) {
+            throw const FormatException(
+              'Field "chatMaxStepsPerTurn" must be an integer between 1 and 1000.',
+            );
+          }
+          chatSteps = raw;
+        }
+        if (body.containsKey('kanbanMaxStepsPerTurn') &&
+            body['kanbanMaxStepsPerTurn'] != null) {
+          final raw = body['kanbanMaxStepsPerTurn'];
+          if (raw is! int || raw < 1 || raw > 1000) {
+            throw const FormatException(
+              'Field "kanbanMaxStepsPerTurn" must be an integer between 1 and 1000.',
+            );
+          }
+          kanbanSteps = raw;
+        }
+        if (chatSteps == null && kanbanSteps == null) {
+          throw const FormatException(
+            'Requires at least one of "chatMaxStepsPerTurn" or "kanbanMaxStepsPerTurn".',
+          );
+        }
+        final res = await _bridge.updateRuntimeSettings(
+          chatMaxStepsPerTurn: chatSteps,
+          kanbanMaxStepsPerTurn: kanbanSteps,
         );
         await _sendJson(response, HttpStatus.ok, res);
         return;
@@ -821,7 +907,9 @@ class KanbanServer {
             reason == 'CANNOT_RETARGET_ACTIVE_CARD' ||
             reason == 'WORKSPACE_HAS_CHANGES' ||
             reason == 'SHARED_BOARD_TEXT_NOT_FOUND' ||
-            reason == 'BOT_JOBS_ACTIVE') {
+            reason == 'BOT_JOBS_ACTIVE' ||
+            reason == 'CARD_NOT_IN_REVIEW' ||
+            reason == 'CARD_REVIEW_ALREADY_ACTIVE') {
           statusCode = HttpStatus.conflict;
         } else if (reason == 'CARD_NOT_FOUND' ||
             reason == 'PERSONA_NOT_FOUND' ||
@@ -829,6 +917,16 @@ class KanbanServer {
             reason == 'WORKSPACE_NOT_FOUND' ||
             reason == 'DIRECTORY_NOT_FOUND' ||
             reason == 'NO_READY_CARDS') {
+          statusCode = HttpStatus.notFound;
+        }
+      }
+      if (statusCode == HttpStatus.badRequest) {
+        final errCode = dataMap['code'];
+        if (errCode == 'EPERM') {
+          statusCode = HttpStatus.forbidden;
+        } else if (errCode == 'ECONFLICT') {
+          statusCode = HttpStatus.conflict;
+        } else if (errCode == 'ENOENT') {
           statusCode = HttpStatus.notFound;
         }
       }

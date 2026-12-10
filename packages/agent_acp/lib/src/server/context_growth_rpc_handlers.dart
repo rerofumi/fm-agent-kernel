@@ -432,13 +432,57 @@ class ContextGrowthRpcHandlers {
     return outcome.toJson();
   }
 
-  /// Lists all personas in Bot Home, Bootstrap requirement, effective models, and skill counts with ZERO HTTP calls ([D-912] §4.1).
+  /// Lists all personas in Bot Home, Bootstrap requirement, effective models, and skill counts with ZERO HTTP calls ([D-912] §4.1, [D-1504], [D-1513]).
   Future<Map<String, dynamic>> onPersonaList(
     Map<String, dynamic> params,
   ) async {
+    final reader = AcpRpcParams(params);
     final homeDir = await host.resolveOptionalAgentHomeDir(params);
+    final cwd = reader.optionalNonEmptyString('cwd') ??
+        host.resolveActiveWorkspaceCwd(params);
+
+    Map<String, String?>? directChatSelectedModels;
+    if (homeDir != null && homeDir.trim().isNotEmpty) {
+      final collected = <String, String?>{};
+      for (final active in host.actorManager.activeSessions) {
+        final roots = active.bootstrap.executionRoots;
+        if (!roots.isBotMode || roots.agentHomeDir == null) {
+          continue;
+        }
+        if (!acpPathsEqual(roots.agentHomeDir!, homeDir)) {
+          continue;
+        }
+        final pid = roots.personaId ?? 'default';
+        if (active.sessionKey.contextId.toLowerCase() ==
+            'chat:direct:${pid.toLowerCase()}') {
+          collected[pid] = active.bootstrap.modelResolver.sessionSelectedModel;
+        }
+      }
+
+      final snapshotStore = SessionSnapshotStore(stateRootDir: homeDir);
+      for (final pid in listPersonaIdsInBotHome(homeDir)) {
+        if (collected.containsKey(pid)) {
+          continue;
+        }
+        final key = SessionKey(personaId: pid, contextId: 'chat:direct:$pid');
+        final snapPath = snapshotStore.snapshotFilePathForKey(key);
+        if (!File(snapPath).existsSync()) {
+          continue;
+        }
+        final snapRes = await snapshotStore.loadBySessionKey(key);
+        if (snapRes.ok && snapRes.value != null) {
+          final savedModel = snapRes.value!.header.modelState.sessionSelectedModel;
+          if (savedModel != null && savedModel.trim().isNotEmpty) {
+            collected[pid] = savedModel.trim();
+          }
+        }
+      }
+      directChatSelectedModels = collected;
+    }
+
     return host.personaInspectionService.listPersonas(
       agentHomeDir: homeDir,
+      cwd: cwd,
       activeSessions: host.actorManager.activeSessions,
       startupModel: host.config.startupModel,
       startupFallbackModel: host.config.startupFallbackModel,
@@ -446,6 +490,7 @@ class ContextGrowthRpcHandlers {
       skillsDirs: host.config.skillsDirs,
       skillsDirEnv: host.config.skillsDirEnv,
       openAiCompatBaseUrl: host.config.openAiCompatBaseUrl,
+      directChatSessionSelectedModels: directChatSelectedModels,
     );
   }
 
@@ -459,7 +504,8 @@ class ContextGrowthRpcHandlers {
     );
     final reader = AcpRpcParams(params);
     final personaId = reader.requireString('personaId');
-    final cwd = reader.optionalNonEmptyString('cwd');
+    final cwd = reader.optionalNonEmptyString('cwd') ??
+        host.resolveActiveWorkspaceCwd(params);
 
     final res = await host.personaInspectionService.inspectPersona(
       agentHomeDir: homeDir,

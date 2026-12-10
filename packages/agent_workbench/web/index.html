@@ -34,9 +34,14 @@
       <label class="ctrl-label">Model:
         <select id="session-model"></select>
       </label>
+      <span id="session-model-reason-badge" class="meta-pill model-reason-badge" title="モデル解決階層">-</span>
       <label class="ctrl-label">Effort:
         <select id="session-reasoning-effort"></select>
       </label>
+      <button id="auto-approve-toggle" type="button" class="auto-approve-btn" role="switch" aria-checked="false" title="ツール実行の自動承認を ON/OFF 切替">
+        <span id="auto-approve-badge">手動承認</span>
+      </button>
+      <button id="btn-runtime-limits" type="button" class="subtle small" title="チャット / カンバンのループ上限を設定">上限 Chat:64 / Kanban:200</button>
       <div id="pane-tabs" class="pane-tabs" role="tablist" aria-label="Layout View">
         <button type="button" data-pane="all" class="active">3-Pane</button>
         <button type="button" data-pane="left">Bots</button>
@@ -102,6 +107,7 @@
         </div>
 
         <div id="chat-stream" class="stream-list" aria-live="polite"></div>
+        <div id="chat-activity-bar" class="chat-activity-bar hidden" aria-live="polite"></div>
 
         <div id="group-controls-bar" class="group-controls-bar hidden">
           <label class="ctrl-label" for="group-max-turns">Bot 最大発言回数:
@@ -477,11 +483,14 @@
         </div>
         <div class="form-row">
           <label for="ce-model">Assigned Model</label>
-          <select id="ce-model"><option value="">(プロファイル / セッション既定)</option></select>
+          <select id="ce-model"><option value="">未指定（担当プロファイルの設定モデルを使用）</option></select>
         </div>
         <div class="form-row">
           <label for="ce-reasoning-effort">Reasoning Effort</label>
           <select id="ce-reasoning-effort"><option value="">(プロファイル / セッション既定)</option></select>
+        </div>
+        <div class="form-row full">
+          <div id="ce-effective-models-preview" class="effective-models-preview"></div>
         </div>
         <div class="form-row">
           <label for="ce-max-reworks">maxReworks</label>
@@ -537,6 +546,7 @@
             <input id="ce-needs-input-budget-uncached" type="number" min="1" placeholder="任意: 新 maxUncachedPromptTokens" />
           </div>
           <div class="card-actions">
+            <button id="btn-ce-continue-run" type="button" class="primary small hidden">▶ 続けて（そのまま再開）</button>
             <button id="btn-ce-answer-resume" type="button" class="ok small">回答して再開 (Answer &amp; Resume)</button>
           </div>
         </div>
@@ -547,6 +557,11 @@
         </div>
 
         <div id="ce-action-bar" class="card-actions"></div>
+
+        <div id="ce-discussion-section" class="discussion-section">
+          <div class="section-subtitle">レビュー結果・ディスカッション履歴</div>
+          <div id="ce-discussion-list" class="discussion-list"></div>
+        </div>
       </div>
 
       <div class="card-actions dialog-footer">
@@ -599,6 +614,27 @@
     <div class="card-actions dialog-footer">
       <button id="edit-save" type="button" class="primary">保存＆自動リベース</button>
       <button id="edit-cancel" type="button">キャンセル</button>
+    </div>
+  </dialog>
+
+  <!-- Dialog 6: Runtime Step Limits Dialog ([D-1516]) -->
+  <dialog id="runtime-limits-dialog" class="wb-dialog">
+    <h3>エージェントループ上限設定 (再起動不要・即時反映)</h3>
+    <div class="form-grid">
+      <div class="form-row">
+        <label for="input-chat-max-steps">チャット用ループ上限 (1〜1000 / 既定 64)</label>
+        <input id="input-chat-max-steps" type="number" min="1" max="1000" value="64" />
+      </div>
+      <div class="form-row">
+        <label for="input-kanban-max-steps">カンバン用ループ上限 (1〜1000 / 既定 200)</label>
+        <input id="input-kanban-max-steps" type="number" min="1" max="1000" value="200" />
+      </div>
+    </div>
+    <div id="runtime-limits-error" class="dialog-error hidden"></div>
+    <div class="card-actions dialog-footer">
+      <button id="btn-save-runtime-limits" type="button" class="primary">保存して即時反映</button>
+      <div class="spacer"></div>
+      <button id="btn-cancel-runtime-limits" type="button">キャンセル</button>
     </div>
   </dialog>
 

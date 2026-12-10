@@ -229,7 +229,8 @@ class LeadAgent {
     required this.modelResolver,
     ReasoningEffortResolver? reasoningEffortResolver,
     String? sessionUuid,
-    this.maxStepsPerTurn = 64,
+    this.maxStepsPerTurn = defaultChatMaxStepsPerTurn,
+    this.maxStepsPerTurnProvider,
     this.turnRecorder = const MemoryTurnRecorder(),
     this.onTurnExitCleanup,
     this.onBeforeTurnStart,
@@ -239,13 +240,26 @@ class LeadAgent {
             reasoningEffortResolver ?? ReasoningEffortResolver(),
         sessionUuid = sessionUuid ?? _generateUuidV4();
 
+  /// Minimum allowed per-turn ReAct step limit ([D-1505]).
+  static const int minAllowedStepsPerTurn = 1;
+
+  /// Maximum allowed per-turn ReAct step limit ([D-1505]).
+  static const int maxAllowedStepsPerTurn = 1000;
+
+  /// Default per-turn ReAct step limit for chat sessions ([D-1505]).
+  static const int defaultChatMaxStepsPerTurn = 64;
+
+  /// Default per-turn ReAct step limit for kanban task / review sessions ([D-1505]).
+  static const int defaultKanbanMaxStepsPerTurn = 200;
+
   final ProcessControlBlock pcb;
   final SyscallGate syscallGate;
   final CapHandle capHandle;
   final ModelResolver modelResolver;
   final ReasoningEffortResolver reasoningEffortResolver;
   final String sessionUuid;
-  final int maxStepsPerTurn;
+  int maxStepsPerTurn;
+  final int Function()? maxStepsPerTurnProvider;
   final MemoryTurnRecorder turnRecorder;
 
   /// Optional pure-Dart async cleanup callback invoked in [runTurn]'s `finally` block
@@ -572,6 +586,7 @@ class LeadAgent {
       executionPriority: executionPriority,
     );
 
+    final effectiveMaxSteps = maxStepsPerTurnProvider?.call() ?? maxStepsPerTurn;
     var steps = 0;
     var toolCallsExecuted = 0;
     var userTurnCommitted = false;
@@ -594,7 +609,7 @@ class LeadAgent {
     _leadingPassStreamBuffer.clear();
 
     try {
-      while (steps < maxStepsPerTurn) {
+      while (steps < effectiveMaxSteps) {
         if (cancelToken?.isCancelled ?? false) {
           const err = SyscallError(
             code: SyscallErrorCode.ecancelled,
@@ -673,7 +688,7 @@ class LeadAgent {
         }
 
         if (userTurnCommitted &&
-            (steps / maxStepsPerTurn >= 0.85 ||
+            (steps / effectiveMaxSteps >= 0.85 ||
                 (pcb.quota.maxSyscallCountPerTurn > 0 &&
                     pcb.quotaUsage.syscallCountInTurn /
                             pcb.quota.maxSyscallCountPerTurn >=
@@ -681,7 +696,7 @@ class LeadAgent {
           pcb.memory.ephemeralSegment.dynamicContextSummary =
               AgentPrompts.formatBudgetWarning(
             stepsUsed: steps,
-            maxSteps: maxStepsPerTurn,
+            maxSteps: effectiveMaxSteps,
             syscallsUsed: pcb.quotaUsage.syscallCountInTurn,
             maxSyscalls: pcb.quota.maxSyscallCountPerTurn,
           );
@@ -1035,7 +1050,7 @@ class LeadAgent {
         code: SyscallErrorCode.edquot,
         reason: 'MAX_STEPS_EXCEEDED',
         message:
-            'LeadAgent exceeded maxStepsPerTurn ($maxStepsPerTurn) without a final response.',
+            'LeadAgent exceeded maxStepsPerTurn ($effectiveMaxSteps) without a final response.',
         recoverable: false,
       );
       _emit(

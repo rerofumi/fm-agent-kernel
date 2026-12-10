@@ -60,4 +60,32 @@ final class HostPathUtils {
         : '$normParent${p.separator}';
     return platformKey(normCandidate).startsWith(platformKey(prefix));
   }
+
+  /// If [workspacePath] points inside an isolated Agent OS workspace
+  /// (`<mainRepoRoot>/.agent_os/ws/<wsName>[/...]`), returns normalized `<mainRepoRoot>`.
+  /// Otherwise returns normalized `p.absolute(workspacePath)` ([D-1502]).
+  static String inferMainRepositoryRoot(String workspacePath) {
+    final trimmed = workspacePath.trim();
+    if (trimmed.isEmpty) {
+      return trimmed;
+    }
+    final normalized = normalizePath(trimmed, makeAbsolute: true);
+    final sep = p.separator;
+    final marker = '$sep.agent_os${sep}ws$sep';
+    final hay = platformKey(normalized);
+    final needle = platformKey(marker);
+    final idx = hay.indexOf(needle);
+    if (idx > 0) {
+      return p.normalize(normalized.substring(0, idx));
+    }
+    // Also handle exact `<mainRepoRoot>/.agent_os/ws` without trailing segment if passed.
+    final tailMarker = '$sep.agent_os${sep}ws';
+    final tailNeedle = platformKey(tailMarker);
+    if (hay.endsWith(tailNeedle) && normalized.length > tailMarker.length) {
+      return p.normalize(
+        normalized.substring(0, normalized.length - tailMarker.length),
+      );
+    }
+    return normalized;
+  }
 }

@@ -148,9 +148,9 @@ mise run check
 
 | 生成ファイル | 役割 |
 | :--- | :--- |
-| **`build/agent_os_daemon.exe`** | FM Agent OS のカーネル本体（ACP v1 `stdio` デーモン）。CLI や Web アプリのバックエンドとして自動起動されるほか、Zed 等の外部 ACP クライアントから直接接続して利用できます。 |
+| **`build/agent_os_daemon.exe`** | FM Agent OS のカーネル本体（ACP v1 `stdio` デーモン）。チャット（既定 `64`）／カンバン（既定 `200`、`--kanban-max-steps` 指定可）の分離ループ上限と動的設定、4 利用文脈別のモデル解決優先順（`preferredModel > fallbackModel > --model > --default-model`）、隔離ワークスペースからの親 `.agent_os/{.env,models.json}` 解決を備え、CLI・Web アプリ・Zed 等の外部 ACP クライアントから利用できます。 |
 | **`build/acp_cli_client.exe`** | ターミナル向けの対話 REPL・バッチ実行・オフライン診断（`context inspect`）用 CLI クライアント。 |
-| **`build/acp_kanban_app.exe`** | ローカル限定（`127.0.0.1`）の **3 ペイン統合 Web ワークベンチ**。ブラウザから Bot シングル／グループチャット・横 1 列 6 カラムカンバン（独立 `Blocked`）・共有テキストボード・プロファイル CRUD・自己改善モニター・ログ／プロセスを操作できます。 |
+| **`build/acp_kanban_app.exe`** | ローカル限定（`127.0.0.1`）の **3 ペイン統合 Web ワークベンチ**。ブラウザから Bot シングル／グループチャット（1on1 モデル選択・自動リセット、無言ツール／サブプロセス実行中アイコン・現在ターン表示）・横 1 列 6 カラムカンバン（ステップ上限一時停止＆3 箇所ワンアクション「続けて」再開、自動レビュー確実遷移・未遷移時フォールバック保存・手動再レビュー・`discussionLog` 履歴表示）・GUI 自動承認スイッチ（`allow_once` 動的 ON/OFF）・ループ上限の無再起動 GUI 設定・共有テキストボード・プロファイル CRUD・自己改善モニター・ログ／プロセスを操作できます。 |
 
 ---
 

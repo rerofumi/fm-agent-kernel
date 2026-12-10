@@ -546,7 +546,7 @@ Always verify before writing.
     });
 
     test(
-      'restarting AcpServer with --default-model (no --model) after an earlier --model run uses profile.yaml preferredModel on restored sessions',
+      'restarting AcpServer across --model and --default-model preserves profile.yaml preferredModel priority and does not resurrect stale cliExplicitModel [D-1501]',
       () async {
         Directory(p.join(botHomeDir.path, 'profiles', 'kurumi'))
             .createSync(recursive: true);
@@ -554,10 +554,14 @@ Always verify before writing.
             .writeAsStringSync('# Kurumi');
         File(p.join(botHomeDir.path, 'profiles', 'kurumi', 'profile.yaml'))
             .writeAsStringSync('preferredModel: local-ollama/profile-pref\n');
+        Directory(p.join(botHomeDir.path, 'profiles', 'plain'))
+            .createSync(recursive: true);
+        File(p.join(botHomeDir.path, 'profiles', 'plain', 'SOUL.md'))
+            .writeAsStringSync('# Plain');
         expect(
           runJjSync(
             botHomeDir,
-            <String>['describe', '-m', 'add kurumi profile'],
+            <String>['describe', '-m', 'add kurumi and plain profiles'],
           ).exitCode,
           equals(0),
         );
@@ -567,6 +571,9 @@ Always verify before writing.
         );
 
         // Server 1: launched with explicit --model (startupModel).
+        // Under [D-1501]:
+        // - kurumi (has preferredModel) -> Layer 3 `local-ollama/profile-pref` beats Layer 5 `--model`.
+        // - plain (no preferred/fallback) -> Layer 5 `local-ollama/old-cli`.
         final models1 = <String>[];
         final pair1 = createStreamPair();
         final server1 = AcpServer(
@@ -577,7 +584,10 @@ Always verify before writing.
               _withMockDriver(
                 cfg,
                 _ScriptedLlmDriver(
-                  <List<LlmStreamEvent>>[_textEvents('reply-1')],
+                  <List<LlmStreamEvent>>[
+                    _textEvents('reply-1'),
+                    _textEvents('reply-1b'),
+                  ],
                   onRequest: (req) => models1.add(req.model.canonicalId),
                 ),
               ),
@@ -589,7 +599,8 @@ Always verify before writing.
         await client1.sendRequest('initialize', const <String, dynamic>{
           'protocolVersion': 1,
         });
-        final s1 = await client1.sendRequest('session/new', <String, dynamic>{
+        final s1Kurumi =
+            await client1.sendRequest('session/new', <String, dynamic>{
           'cwd': botHomeDir.path,
           '_meta': <String, dynamic>{
             'fm_agent_os/agentHomeDir': botHomeDir.path,
@@ -599,16 +610,41 @@ Always verify before writing.
           },
         }) as Map<String, dynamic>;
         await client1.sendRequest('session/prompt', <String, dynamic>{
-          'sessionId': s1['sessionId'],
+          'sessionId': s1Kurumi['sessionId'],
           'prompt': <Map<String, dynamic>>[
             <String, dynamic>{'type': 'text', 'text': 'turn 1'},
           ],
         });
-        expect(models1, equals(<String>['local-ollama/old-cli']));
+        final s1Plain =
+            await client1.sendRequest('session/new', <String, dynamic>{
+          'cwd': botHomeDir.path,
+          '_meta': <String, dynamic>{
+            'fm_agent_os/agentHomeDir': botHomeDir.path,
+            'fm_agent_os/personaId': 'plain',
+            'fm_agent_os/contextId': 'chat:main',
+            'fm_agent_os/resume': true,
+          },
+        }) as Map<String, dynamic>;
+        await client1.sendRequest('session/prompt', <String, dynamic>{
+          'sessionId': s1Plain['sessionId'],
+          'prompt': <Map<String, dynamic>>[
+            <String, dynamic>{'type': 'text', 'text': 'turn 1 plain'},
+          ],
+        });
+        expect(
+          models1,
+          equals(<String>[
+            'local-ollama/profile-pref',
+            'local-ollama/old-cli',
+          ]),
+        );
         await server1.dispose();
         await pair1.close();
 
         // Server 2: restarted WITHOUT --model, WITH --default-model (startupFallbackModel).
+        // Restored sessions must NOT resurrect stale `local-ollama/old-cli`:
+        // - kurumi -> `local-ollama/profile-pref` (Layer 3)
+        // - plain -> `local-ollama/default-fallback` (Layer 6)
         final models2 = <String>[];
         final pair2 = createStreamPair();
         final server2 = AcpServer(
@@ -619,7 +655,10 @@ Always verify before writing.
               _withMockDriver(
                 cfg,
                 _ScriptedLlmDriver(
-                  <List<LlmStreamEvent>>[_textEvents('reply-2')],
+                  <List<LlmStreamEvent>>[
+                    _textEvents('reply-2'),
+                    _textEvents('reply-2b'),
+                  ],
                   onRequest: (req) => models2.add(req.model.canonicalId),
                 ),
               ),
@@ -631,7 +670,8 @@ Always verify before writing.
         await client2.sendRequest('initialize', const <String, dynamic>{
           'protocolVersion': 1,
         });
-        final s2 = await client2.sendRequest('session/new', <String, dynamic>{
+        final s2Kurumi =
+            await client2.sendRequest('session/new', <String, dynamic>{
           'cwd': botHomeDir.path,
           '_meta': <String, dynamic>{
             'fm_agent_os/agentHomeDir': botHomeDir.path,
@@ -640,18 +680,43 @@ Always verify before writing.
             'fm_agent_os/resume': true,
           },
         }) as Map<String, dynamic>;
-        expect((s2['_meta'] as Map)['fm_agent_os/restored'], isTrue);
+        expect((s2Kurumi['_meta'] as Map)['fm_agent_os/restored'], isTrue);
         await client2.sendRequest('session/prompt', <String, dynamic>{
-          'sessionId': s2['sessionId'],
+          'sessionId': s2Kurumi['sessionId'],
           'prompt': <Map<String, dynamic>>[
             <String, dynamic>{'type': 'text', 'text': 'turn 2'},
           ],
         });
-        expect(models2, equals(<String>['local-ollama/profile-pref']));
+        final s2Plain =
+            await client2.sendRequest('session/new', <String, dynamic>{
+          'cwd': botHomeDir.path,
+          '_meta': <String, dynamic>{
+            'fm_agent_os/agentHomeDir': botHomeDir.path,
+            'fm_agent_os/personaId': 'plain',
+            'fm_agent_os/contextId': 'chat:main',
+            'fm_agent_os/resume': true,
+          },
+        }) as Map<String, dynamic>;
+        expect((s2Plain['_meta'] as Map)['fm_agent_os/restored'], isTrue);
+        await client2.sendRequest('session/prompt', <String, dynamic>{
+          'sessionId': s2Plain['sessionId'],
+          'prompt': <Map<String, dynamic>>[
+            <String, dynamic>{'type': 'text', 'text': 'turn 2 plain'},
+          ],
+        });
+        expect(
+          models2,
+          equals(<String>[
+            'local-ollama/profile-pref',
+            'local-ollama/default-fallback',
+          ]),
+        );
         await server2.dispose();
         await pair2.close();
 
-        // Server 3: restarted WITH a new --model (startupModel) — new CLI flag beats stale snapshot & profile.yaml.
+        // Server 3: restarted WITH a new --model (startupModel) + --default-model.
+        // - kurumi still honors Layer 3 `profile.yaml` (`local-ollama/profile-pref`).
+        // - plain (no profile model) switches to new Layer 5 `--model` (`local-ollama/new-cli`).
         final models3 = <String>[];
         final pair3 = createStreamPair();
         final server3 = AcpServer(
@@ -663,7 +728,10 @@ Always verify before writing.
               _withMockDriver(
                 cfg,
                 _ScriptedLlmDriver(
-                  <List<LlmStreamEvent>>[_textEvents('reply-3')],
+                  <List<LlmStreamEvent>>[
+                    _textEvents('reply-3'),
+                    _textEvents('reply-3b'),
+                  ],
                   onRequest: (req) => models3.add(req.model.canonicalId),
                 ),
               ),
@@ -679,7 +747,8 @@ Always verify before writing.
         await client3.sendRequest('initialize', const <String, dynamic>{
           'protocolVersion': 1,
         });
-        final s3 = await client3.sendRequest('session/new', <String, dynamic>{
+        final s3Kurumi =
+            await client3.sendRequest('session/new', <String, dynamic>{
           'cwd': botHomeDir.path,
           '_meta': <String, dynamic>{
             'fm_agent_os/agentHomeDir': botHomeDir.path,
@@ -688,14 +757,37 @@ Always verify before writing.
             'fm_agent_os/resume': true,
           },
         }) as Map<String, dynamic>;
-        expect((s3['_meta'] as Map)['fm_agent_os/restored'], isTrue);
+        expect((s3Kurumi['_meta'] as Map)['fm_agent_os/restored'], isTrue);
         await client3.sendRequest('session/prompt', <String, dynamic>{
-          'sessionId': s3['sessionId'],
+          'sessionId': s3Kurumi['sessionId'],
           'prompt': <Map<String, dynamic>>[
             <String, dynamic>{'type': 'text', 'text': 'turn 3'},
           ],
         });
-        expect(models3, equals(<String>['local-ollama/new-cli']));
+        final s3Plain =
+            await client3.sendRequest('session/new', <String, dynamic>{
+          'cwd': botHomeDir.path,
+          '_meta': <String, dynamic>{
+            'fm_agent_os/agentHomeDir': botHomeDir.path,
+            'fm_agent_os/personaId': 'plain',
+            'fm_agent_os/contextId': 'chat:main',
+            'fm_agent_os/resume': true,
+          },
+        }) as Map<String, dynamic>;
+        expect((s3Plain['_meta'] as Map)['fm_agent_os/restored'], isTrue);
+        await client3.sendRequest('session/prompt', <String, dynamic>{
+          'sessionId': s3Plain['sessionId'],
+          'prompt': <Map<String, dynamic>>[
+            <String, dynamic>{'type': 'text', 'text': 'turn 3 plain'},
+          ],
+        });
+        expect(
+          models3,
+          equals(<String>[
+            'local-ollama/profile-pref',
+            'local-ollama/new-cli',
+          ]),
+        );
       },
     );
   });

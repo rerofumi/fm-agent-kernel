@@ -44,28 +44,75 @@ function renderHeader() {
     }
   }
 
-  // Model selector
+  // Model selector ([D-1516]: 1on1 'default' auto reset + group mode disable + reason badge)
   const modelSel = document.getElementById('session-model');
+  const reasonBadge = document.getElementById('session-model-reason-badge');
   if (modelSel) {
     const models = Array.isArray(s.availableModels) ? s.availableModels : [];
-    const current = s.currentModel || '';
-    const prevVal = modelSel.value;
     modelSel.replaceChildren();
-    if (models.length === 0 && current) {
-      const opt = document.createElement('option');
-      opt.value = current;
-      opt.textContent = current;
-      modelSel.appendChild(opt);
+
+    if (activeChatMode === 'group' && state.botMode) {
+      modelSel.disabled = true;
+      const grpOpt = document.createElement('option');
+      grpOpt.value = '';
+      grpOpt.textContent = 'グループチャット（各プロファイル設定モデルを使用）';
+      modelSel.appendChild(grpOpt);
+      modelSel.value = '';
+      if (reasonBadge) {
+        reasonBadge.textContent = '各プロファイル設定';
+        reasonBadge.className = 'meta-pill model-reason-badge';
+        reasonBadge.setAttribute('title', 'グループチャットでは各プロファイルの設定モデルを使用します');
+      }
     } else {
+      modelSel.disabled = false;
+      const personas = Array.isArray(state.personas) ? state.personas : [];
+      const activePersona = state.botMode
+        ? (personas.find(p => p.personaId === selectedPersonaId) || personas[0] || null)
+        : null;
+      const fallbackInfo = resolveDefaultFallbackModelInfo();
+      const baseModel = activePersona
+        ? (activePersona.baseEffectiveModel || activePersona.effectiveModel || fallbackInfo.model)
+        : fallbackInfo.model;
+      const baseLayer = activePersona
+        ? (activePersona.baseModelResolutionLayer || activePersona.modelResolutionLayer || activePersona.effectiveModelLayer || 'default_model')
+        : ((s.modelResolutionLayer && s.modelResolutionLayer !== 'session_selected') ? s.modelResolutionLayer : 'default_model');
+      const sessionSelected = activePersona
+        ? (activePersona.sessionSelectedModel || null)
+        : (s.sessionSelectedModel || null);
+      const directLayer = activePersona
+        ? (activePersona.directChatModelResolutionLayer || (sessionSelected ? 'session_selected' : baseLayer))
+        : (s.modelResolutionLayer || (sessionSelected ? 'session_selected' : baseLayer));
+      const policyWarn = activePersona ? (activePersona.modelPolicyWarning || null) : null;
+
+      const autoOpt = document.createElement('option');
+      autoOpt.value = 'default';
+      autoOpt.textContent = '自動（プロファイル／起動設定: ' + baseModel + ' [' + formatLayerLabel(baseLayer) + ']）';
+      modelSel.appendChild(autoOpt);
+
+      const seenValues = new Set(['default']);
       for (const m of models) {
+        const val = m.value || m.id || '';
+        if (!val || seenValues.has(val)) continue;
+        seenValues.add(val);
         const opt = document.createElement('option');
-        opt.value = m.value || m.id || '';
-        opt.textContent = m.name || m.value || m.id || '';
+        opt.value = val;
+        opt.textContent = m.name || val;
         modelSel.appendChild(opt);
       }
+      if (sessionSelected && !seenValues.has(sessionSelected)) {
+        const extraOpt = document.createElement('option');
+        extraOpt.value = sessionSelected;
+        extraOpt.textContent = sessionSelected;
+        modelSel.appendChild(extraOpt);
+      }
+      modelSel.value = sessionSelected || 'default';
+
+      if (reasonBadge) {
+        reasonBadge.textContent = policyWarn ? '⚠ ポリシー制限' : formatLayerLabel(directLayer);
+        reasonBadge.className = 'meta-pill model-reason-badge' + (policyWarn ? ' is-warn' : '');
+        reasonBadge.setAttribute('title', policyWarn || ('解決階層: ' + directLayer));
+      }
     }
-    if (current) modelSel.value = current;
-    else if (prevVal) modelSel.value = prevVal;
 
     // Sync profile datalist options
     const dl = document.getElementById('pf-model-datalist');
@@ -77,6 +124,27 @@ function renderHeader() {
         dl.appendChild(opt);
       }
     }
+  }
+
+  // Auto-approve toggle ([D-1516])
+  const autoToggle = document.getElementById('auto-approve-toggle');
+  const autoBadge = document.getElementById('auto-approve-badge');
+  if (autoToggle) {
+    const autoOn = Boolean(state.autoApprove);
+    autoToggle.setAttribute('aria-checked', autoOn ? 'true' : 'false');
+    autoToggle.classList.toggle('is-on', autoOn);
+    if (autoBadge) {
+      autoBadge.textContent = autoOn ? '自動承認 ON' : '手動承認';
+    }
+  }
+
+  // Runtime step limits pill ([D-1516])
+  const limitsBtn = document.getElementById('btn-runtime-limits');
+  if (limitsBtn) {
+    const rs = state.runtimeSettings || {};
+    const chatMax = rs.chatMaxStepsPerTurn || 64;
+    const kanbanMax = rs.kanbanMaxStepsPerTurn || 200;
+    limitsBtn.textContent = '上限 Chat:' + chatMax + ' / Kanban:' + kanbanMax;
   }
 
   // Reasoning effort selector ([D-1012])
@@ -101,6 +169,82 @@ function renderHeader() {
       effortSel.appendChild(opt);
     }
     effortSel.value = currentEffort;
+  }
+}
+
+async function toggleAutoApprovePolicy() {
+  const nextAuto = !Boolean(state.autoApprove);
+  try {
+    const res = await api('/api/permissions/policy', 'POST', { autoApprove: nextAuto });
+    state.autoApprove = Boolean(res.autoApprove);
+    state.permissionPolicy = res.permissionPolicy || (nextAuto ? 'allow_once' : 'interactive');
+    renderHeader();
+    if (nextAuto) {
+      const resolved = typeof res.resolvedCount === 'number' ? res.resolvedCount : 0;
+      showToast(
+        resolved > 0
+          ? ('自動承認 ON に切替（保留中 ' + resolved + ' 件を即時承認しました）')
+          : '自動承認 ON に切り替えました (allow_once)',
+        'ok'
+      );
+    } else {
+      showToast('自動承認を解除しました（手動承認モード）', 'ok');
+    }
+    scheduleStateOnlyRefresh();
+  } catch (err) {
+    showToast('自動承認切替エラー: ' + err.message, 'error');
+  }
+}
+
+function openRuntimeLimitsDialog() {
+  const dlg = document.getElementById('runtime-limits-dialog');
+  if (!dlg) return;
+  const rs = state.runtimeSettings || {};
+  const chatInput = document.getElementById('input-chat-max-steps');
+  const kanbanInput = document.getElementById('input-kanban-max-steps');
+  const errEl = document.getElementById('runtime-limits-error');
+  if (chatInput) chatInput.value = String(rs.chatMaxStepsPerTurn || 64);
+  if (kanbanInput) kanbanInput.value = String(rs.kanbanMaxStepsPerTurn || 200);
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+  }
+  if (typeof dlg.showModal === 'function' && !dlg.open) {
+    dlg.showModal();
+  }
+}
+
+async function saveRuntimeLimitsDialog() {
+  const dlg = document.getElementById('runtime-limits-dialog');
+  const chatRaw = (document.getElementById('input-chat-max-steps')?.value || '').trim();
+  const kanbanRaw = (document.getElementById('input-kanban-max-steps')?.value || '').trim();
+  const errEl = document.getElementById('runtime-limits-error');
+  const chatVal = Number(chatRaw);
+  const kanbanVal = Number(kanbanRaw);
+
+  if (!Number.isInteger(chatVal) || chatVal < 1 || chatVal > 1000 ||
+      !Number.isInteger(kanbanVal) || kanbanVal < 1 || kanbanVal > 1000) {
+    if (errEl) {
+      errEl.textContent = '1〜1000 の整数を入力してください。';
+      errEl.classList.remove('hidden');
+    }
+    return;
+  }
+
+  try {
+    const res = await api('/api/settings/runtime', 'POST', {
+      chatMaxStepsPerTurn: chatVal,
+      kanbanMaxStepsPerTurn: kanbanVal
+    });
+    state.runtimeSettings = res;
+    renderHeader();
+    if (dlg && dlg.open) dlg.close();
+    showToast('ループ上限を更新しました (Chat:' + chatVal + ' / Kanban:' + kanbanVal + ')', 'ok');
+  } catch (err) {
+    if (errEl) {
+      errEl.textContent = err.message;
+      errEl.classList.remove('hidden');
+    }
   }
 }
 
@@ -231,10 +375,15 @@ function renderLeftBotList() {
     handleEl.textContent = '@' + pid;
     metaWrap.appendChild(handleEl);
 
-    if (p.effectiveModel || p.preferredModel) {
+    const baseModelText = p.baseEffectiveModel || p.effectiveModel || p.preferredModel || '';
+    if (baseModelText) {
       const modelEl = document.createElement('div');
       modelEl.className = 'bot-item-model';
-      modelEl.textContent = p.effectiveModel || p.preferredModel;
+      const shortModel = baseModelText.includes('/') ? baseModelText.split('/').slice(1).join('/') : baseModelText;
+      const layer = p.baseModelResolutionLayer || p.modelResolutionLayer || p.effectiveModelLayer || '';
+      const layerTxt = p.modelPolicyWarning ? '⚠ ポリシー制限' : (layer ? formatLayerLabel(layer) : '');
+      modelEl.textContent = layerTxt ? (shortModel + ' · ' + layerTxt) : shortModel;
+      modelEl.setAttribute('title', p.modelPolicyWarning ? (baseModelText + ' (' + p.modelPolicyWarning + ')') : baseModelText);
       metaWrap.appendChild(modelEl);
     }
 
@@ -252,13 +401,36 @@ function renderLeftBotList() {
       indRow.appendChild(selBadge);
     }
 
+    const activeToolsList = act.activeTools ? Array.from(act.activeTools.values()) : [];
+    const activeSubproc = activeToolsList.find(t => t && t.isSubprocess);
+    const activeTool = activeToolsList.length > 0 ? activeToolsList[activeToolsList.length - 1] : null;
+
+    if (activeSubproc || (act.spawnedChildCount && act.spawnedChildCount > 0)) {
+      const subBadge = document.createElement('span');
+      subBadge.className = 'activity-pill activity-subprocess';
+      const dot = document.createElement('span');
+      dot.className = 'pulse-dot';
+      subBadge.appendChild(dot);
+      const subTitle = activeSubproc ? (activeSubproc.title || activeSubproc.syscallName || 'subprocess') : ('子プロセス (' + act.spawnedChildCount + ')');
+      subBadge.appendChild(document.createTextNode('⚙ サブプロセス実行中: ' + String(subTitle).slice(0, 28)));
+      indRow.appendChild(subBadge);
+    } else if (activeTool) {
+      const toolBadge = document.createElement('span');
+      toolBadge.className = 'activity-pill activity-tool';
+      const dot = document.createElement('span');
+      dot.className = 'pulse-dot';
+      toolBadge.appendChild(dot);
+      toolBadge.appendChild(document.createTextNode('🔧 ツール実行中: ' + String(activeTool.title || activeTool.syscallName || 'tool').slice(0, 28)));
+      indRow.appendChild(toolBadge);
+    }
+
     if (act.speaking) {
       const sp = document.createElement('span');
       sp.className = 'activity-pill activity-speaking';
       const dot = document.createElement('span');
       dot.className = 'pulse-dot';
       sp.appendChild(dot);
-      sp.appendChild(document.createTextNode('発言中'));
+      sp.appendChild(document.createTextNode('💬 発言・思考中'));
       indRow.appendChild(sp);
     }
 
@@ -268,7 +440,7 @@ function renderLeftBotList() {
       const dot = document.createElement('span');
       dot.className = 'pulse-dot';
       ch.appendChild(dot);
-      ch.appendChild(document.createTextNode('確認中'));
+      ch.appendChild(document.createTextNode('… 発言確認中'));
       indRow.appendChild(ch);
     }
 
@@ -303,6 +475,7 @@ async function selectPersona(personaId) {
     personaInspectorStale = true;
   }
 
+  renderHeader();
   renderLeftBotList();
   if (typeof renderCenterChat === 'function') {
     renderCenterChat();

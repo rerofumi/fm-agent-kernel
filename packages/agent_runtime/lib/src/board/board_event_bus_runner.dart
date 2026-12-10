@@ -12,13 +12,22 @@ import '../process_runner.dart';
 import '../prompts/agent_prompts.dart';
 import 'board_coordinator.dart';
 
-/// Outcome of executing a card turn under [BoardExecutionRunner] with `CardBudget` enforcement ([D-908]).
+/// Turn error reasons indicating a recoverable per-turn step or syscall checkpoint
+/// pause rather than a fatal error or card token/cost budget exhaustion ([D-1507]).
+const Set<String> kTurnStepLimitReasons = <String>{
+  'MAX_STEPS_EXCEEDED',
+  'SYSCALL_QUOTA_EXCEEDED',
+};
+
+/// Outcome of executing a card turn under [BoardExecutionRunner] with `CardBudget` enforcement ([D-908], [D-1507]).
 class BoardCardRunOutcome {
   const BoardCardRunOutcome({
     required this.card,
     required this.turnResult,
     required this.budgetExceeded,
     this.budgetError,
+    this.stepLimitReached = false,
+    this.stepLimitError,
     required this.deltaTotalTokens,
     required this.deltaUncachedPromptTokens,
     required this.deltaCostMicroUsd,
@@ -35,6 +44,13 @@ class BoardCardRunOutcome {
 
   /// Structured `EDQUOT` error when [budgetExceeded] is `true`.
   final SyscallError? budgetError;
+
+  /// `true` when the turn hit `MAX_STEPS_EXCEEDED` or `SYSCALL_QUOTA_EXCEEDED`
+  /// without exceeding the card's cumulative [CardBudget] ([D-1507]).
+  final bool stepLimitReached;
+
+  /// Structured step/syscall limit error when [stepLimitReached] is `true`.
+  final SyscallError? stepLimitError;
 
   final int deltaTotalTokens;
   final int deltaUncachedPromptTokens;
@@ -64,6 +80,8 @@ class BoardEventBusRunner {
   final Queue<_BoardDispatchTask> _queuedCardEvents =
       Queue<_BoardDispatchTask>();
   final Set<String> _activeCardIds = <String>{};
+  final Set<String> _activeImplementationCardIds = <String>{};
+  final Set<String> _activeReviewCardIds = <String>{};
   final List<Completer<void>> _idleWaiters = <Completer<void>>[];
   int _activeCardRunCount = 0;
   bool _drainingQueue = false;
@@ -71,9 +89,24 @@ class BoardEventBusRunner {
   int get activeCardRunCount => _activeCardRunCount;
   int get queuedCardEventCount => _queuedCardEvents.length;
 
+  /// Unmodifiable view of all card IDs currently executing (implementation, review, or resume) ([D-1511]).
+  Set<String> get activeCardIds => Set<String>.unmodifiable(_activeCardIds);
+
+  /// Unmodifiable view of card IDs currently executing an automated review session ([D-1511]).
+  Set<String> get activeReviewCardIds =>
+      Set<String>.unmodifiable(_activeReviewCardIds);
+
   /// Returns `true` when [cardId] currently has an active implementation, review,
   /// or resume execution running on this event bus ([D-1402]).
   bool isCardActive(String cardId) => _activeCardIds.contains(cardId);
+
+  /// Returns `true` when [cardId] currently has an active automated review running ([D-1511]).
+  bool isCardReviewActive(String cardId) =>
+      _activeReviewCardIds.contains(cardId);
+
+  /// Returns `true` when [cardId] currently has an active implementation run ([D-1511]).
+  bool isCardImplementationActive(String cardId) =>
+      _activeImplementationCardIds.contains(cardId);
 
   /// Returns `true` when at least one card execution is currently active ([D-1402], [D-1409]).
   bool get hasActiveRuns => _activeCardRunCount > 0;
@@ -87,6 +120,8 @@ class BoardEventBusRunner {
         'activeCardRuns': activeCardRunCount,
         'queuedCardEvents': queuedCardEventCount,
         'isIdle': isIdle,
+        'activeCardIds': _activeCardIds.toList(growable: false),
+        'activeReviewCardIds': _activeReviewCardIds.toList(growable: false),
       };
 
   /// Deterministically waits until all active card runs, chained auto-reviews,
@@ -129,17 +164,28 @@ class BoardEventBusRunner {
   }
 
   /// Enqueues an asynchronous independent review session (`card:<cardId>:review`) for [cardId].
-  void enqueueReviewDispatch(String cardId) {
+  ///
+  /// When [wait] is `true`, awaits completion and returns the latest persisted [BoardCard] ([D-1511]).
+  Future<BoardCard?> enqueueReviewDispatch(
+    String cardId, {
+    bool wait = false,
+  }) async {
     if (isDisposed() || actorSessionManagerProvider() == null) {
-      return;
+      return null;
     }
+    final doneCompleter = wait ? Completer<BoardCard>() : null;
     _queuedCardEvents.add(
       _BoardDispatchTask(
         kind: _BoardDispatchKind.review,
         cardId: cardId,
+        completionCompleter: doneCompleter,
       ),
     );
     unawaited(_pumpEventBus());
+    if (doneCompleter != null) {
+      return doneCompleter.future;
+    }
+    return null;
   }
 
   /// Enqueues resumption of a `needs_input` card after human answer.
@@ -207,6 +253,14 @@ class BoardEventBusRunner {
 
   void _launchDispatchTask(_BoardDispatchTask task) {
     _activeCardIds.add(task.cardId);
+    final isReviewTask = task.kind == _BoardDispatchKind.review ||
+        (task.kind == _BoardDispatchKind.resumeAnswer &&
+            (task.resumeTarget?.contextId.endsWith(':review') ?? false));
+    if (isReviewTask) {
+      _activeReviewCardIds.add(task.cardId);
+    } else {
+      _activeImplementationCardIds.add(task.cardId);
+    }
     _activeCardRunCount += 1;
 
     Future<void> runner() async {
@@ -226,6 +280,11 @@ class BoardEventBusRunner {
       } finally {
         _activeCardRunCount -= 1;
         _activeCardIds.remove(task.cardId);
+        if (isReviewTask) {
+          _activeReviewCardIds.remove(task.cardId);
+        } else {
+          _activeImplementationCardIds.remove(task.cardId);
+        }
         if (task.completionCompleter != null &&
             !task.completionCompleter!.isCompleted) {
           final latest = ledger.getCard(task.cardId);
@@ -363,15 +422,19 @@ class BoardEventBusRunner {
       return;
     }
 
+    final isReviewResume = target.contextId.endsWith(':review');
+
     onEmitEvent(
       BoardEvent(
-        kind: BoardEventKind.cardRunStarted,
+        kind: isReviewResume
+            ? BoardEventKind.cardReviewStarted
+            : BoardEventKind.cardRunStarted,
         cardId: card.cardId,
         card: card,
         toState: card.state,
         personaId: target.personaId,
         contextId: target.contextId,
-        runPhase: 'task',
+        runPhase: isReviewResume ? 'review' : 'task',
         timestampUtc: ledger.clock().toUtc().toIso8601String(),
         details: const <String, dynamic>{'resumed': true},
       ),
@@ -389,15 +452,40 @@ class BoardEventBusRunner {
         base,
         card: card,
         personaId: target.personaId,
+        isReviewSession: isReviewResume,
       ),
     );
     if (!openRes.ok) {
-      await ledger.recordRunFailure(
-        cardId: card.cardId,
-        personaId: target.personaId,
-        contextId: target.contextId,
-        error: openRes.error!,
-      );
+      if (isReviewResume) {
+        await _recordReviewErrorFallback(
+          cardId: card.cardId,
+          reviewerId: target.personaId,
+          reason: openRes.error!.reason,
+          message:
+              '自動レビュー再開セッションの起動に失敗しました（${openRes.error!.reason}）: ${openRes.error!.message}',
+        );
+        final latest = ledger.getCard(card.cardId);
+        onEmitEvent(
+          BoardEvent(
+            kind: BoardEventKind.cardReviewFinished,
+            cardId: card.cardId,
+            card: latest,
+            toState: latest?.state,
+            personaId: target.personaId,
+            contextId: target.contextId,
+            runPhase: 'review',
+            timestampUtc: ledger.clock().toUtc().toIso8601String(),
+            details: <String, dynamic>{'error': openRes.error!.reason},
+          ),
+        );
+      } else {
+        await ledger.recordRunFailure(
+          cardId: card.cardId,
+          personaId: target.personaId,
+          contextId: target.contextId,
+          error: openRes.error!,
+        );
+      }
       return;
     }
 
@@ -405,6 +493,12 @@ class BoardEventBusRunner {
     _bindCardWorkspaceToSession(session, card);
     final answerText = task.answerText ?? '';
     final selectedOption = task.selectedOption;
+    // Reviewers never inherit card.assignedModel / card.assignedReasoningEffort ([D-1503], [D-1508]).
+    final effectiveModelOverride = isReviewResume ? null : card.assignedModel;
+    final effectiveEffortOverride =
+        isReviewResume ? null : card.assignedReasoningEffort?.wireValue;
+    final effectiveHasEffortOverride =
+        !isReviewResume && card.assignedReasoningEffort != null;
 
     final SyscallResult<BoardCardRunOutcome> runRes;
     if (session.isSuspended) {
@@ -423,9 +517,9 @@ class BoardEventBusRunner {
             contextId: target.contextId,
             answerText: answerText,
             selectedOption: selectedOption,
-            modelOverride: card.assignedModel,
-            reasoningEffortOverride: card.assignedReasoningEffort?.wireValue,
-            hasReasoningEffortOverride: card.assignedReasoningEffort != null,
+            modelOverride: effectiveModelOverride,
+            reasoningEffortOverride: effectiveEffortOverride,
+            hasReasoningEffortOverride: effectiveHasEffortOverride,
             explicitPriority: ExecutionPriority.normal,
           );
           if (!res.ok) {
@@ -441,7 +535,10 @@ class BoardEventBusRunner {
           return res.value!.turnResult;
         },
       );
-      if (execRes.ok && dispatchErr != null && !execRes.value!.budgetExceeded) {
+      if (execRes.ok &&
+          dispatchErr != null &&
+          !execRes.value!.budgetExceeded &&
+          !execRes.value!.stepLimitReached) {
         runRes = SyscallResult<BoardCardRunOutcome>.failure(dispatchErr!);
       } else {
         runRes = execRes;
@@ -461,19 +558,46 @@ class BoardEventBusRunner {
         cardId: card.cardId,
         userInput: buf.toString(),
         explicitPriority: ExecutionPriority.normal,
-        modelOverride: card.assignedModel,
-        reasoningEffortOverride: card.assignedReasoningEffort?.wireValue,
-        hasReasoningEffortOverride: card.assignedReasoningEffort != null,
+        modelOverride: effectiveModelOverride,
+        reasoningEffortOverride: effectiveEffortOverride,
+        hasReasoningEffortOverride: effectiveHasEffortOverride,
       );
     }
 
-    await _finalizeImplementationOutcome(
-      cardId: card.cardId,
-      session: session,
-      personaId: target.personaId,
-      contextId: target.contextId,
-      runRes: runRes,
-    );
+    if (isReviewResume) {
+      try {
+        await _finalizeReviewOutcome(
+          cardId: card.cardId,
+          actorManager: actorManager,
+          session: session,
+          reviewerId: target.personaId,
+          contextId: target.contextId,
+          runRes: runRes,
+        );
+      } finally {
+        final finalCard = ledger.getCard(card.cardId);
+        onEmitEvent(
+          BoardEvent(
+            kind: BoardEventKind.cardReviewFinished,
+            cardId: card.cardId,
+            card: finalCard,
+            toState: finalCard?.state,
+            personaId: target.personaId,
+            contextId: target.contextId,
+            runPhase: 'review',
+            timestampUtc: ledger.clock().toUtc().toIso8601String(),
+          ),
+        );
+      }
+    } else {
+      await _finalizeImplementationOutcome(
+        cardId: card.cardId,
+        session: session,
+        personaId: target.personaId,
+        contextId: target.contextId,
+        runRes: runRes,
+      );
+    }
   }
 
   Future<void> _finalizeImplementationOutcome({
@@ -533,7 +657,15 @@ class BoardEventBusRunner {
         contextId: contextId,
       );
     } else if (outcome.budgetExceeded) {
-      // Already saved as `needs_input`; never advance to `review`.
+      // Already saved as `needs_input` (`QUOTA_EXCEEDED`); never advance to `review`.
+    } else if (outcome.stepLimitReached) {
+      // Non-destructive checkpoint pause preserving workspace files & session history ([D-1507]).
+      await ledger.pauseCardAtStepLimit(
+        cardId: cardId,
+        personaId: personaId,
+        sessionKey: session.sessionKey.canonicalKey,
+        stepLimitError: outcome.stepLimitError ?? turnResult?.error,
+      );
     } else if (turnResult != null &&
         turnResult.stopReason == StopReason.needsInput) {
       final req = turnResult.pendingInput;
@@ -631,6 +763,7 @@ class BoardEventBusRunner {
         timestampUtc: ledger.clock().toUtc().toIso8601String(),
         details: <String, dynamic>{
           'budgetExceeded': outcome.budgetExceeded,
+          'stepLimitReached': outcome.stepLimitReached,
           if (turnResult != null) 'stopReason': turnResult.stopReason.wireName,
         },
       ),
@@ -660,99 +793,377 @@ class BoardEventBusRunner {
         toState: card.state,
         personaId: reviewerId,
         contextId: contextId,
-        runPhase: 'task',
+        runPhase: 'review',
         timestampUtc: ledger.clock().toUtc().toIso8601String(),
       ),
     );
 
-    await _ensureCardWorkspaceUpToDate(card);
+    String? reviewFinishErrorReason;
+    try {
+      await _ensureCardWorkspaceUpToDate(card);
 
-    final openRes = await actorManager.openOrRestoreSession(
-      cwd: card.workspaceRoot,
-      agentHomeDir: ledger.agentHomeDir,
-      personaId: coordinator.isBotMode ? reviewerId : null,
-      contextId: contextId,
-      customizeConfig: (base) => _attachCardRuntimeToConfig(
-        base,
+      final openRes = await actorManager.openOrRestoreSession(
+        cwd: card.workspaceRoot,
+        agentHomeDir: ledger.agentHomeDir,
+        personaId: coordinator.isBotMode ? reviewerId : null,
+        contextId: contextId,
+        customizeConfig: (base) => _attachCardRuntimeToConfig(
+          base,
+          card: card,
+          personaId: reviewerId,
+          isReviewSession: true,
+        ),
+      );
+      if (!openRes.ok) {
+        reviewFinishErrorReason = openRes.error!.reason;
+        await _recordReviewErrorFallback(
+          cardId: card.cardId,
+          reviewerId: reviewerId,
+          reason: openRes.error!.reason,
+          message:
+              '自動レビューセッションの起動に失敗しました（${openRes.error!.reason}）: ${openRes.error!.message}',
+        );
+        return;
+      }
+
+      final session = openRes.value!.session;
+      _bindCardWorkspaceToSession(session, card);
+      final diffSummary = await _readWorkspaceDiffStatSafe(card);
+      final prompt = AgentPrompts.buildCardReviewPrompt(
         card: card,
-        personaId: reviewerId,
-      ),
-    );
-    if (!openRes.ok) {
+        diffSummary: diffSummary,
+      );
+
+      // Turn 1: Reviewers resolve their own persona model hierarchy without inheriting
+      // card.assignedModel / card.assignedReasoningEffort ([D-1503]).
+      final runRes = await BoardExecutionRunner.runSessionPrompt(
+        coordinator: coordinator,
+        actorManager: actorManager,
+        session: session,
+        cardId: card.cardId,
+        userInput: prompt,
+        explicitPriority: ExecutionPriority.normal,
+        modelOverride: null,
+        reasoningEffortOverride: null,
+        hasReasoningEffortOverride: false,
+      );
+
+      await _finalizeReviewOutcome(
+        cardId: card.cardId,
+        actorManager: actorManager,
+        session: session,
+        reviewerId: reviewerId,
+        contextId: contextId,
+        runRes: runRes,
+      );
+    } finally {
+      final finalCard = ledger.getCard(card.cardId);
       onEmitEvent(
         BoardEvent(
           kind: BoardEventKind.cardReviewFinished,
           cardId: card.cardId,
-          card: ledger.getCard(card.cardId),
-          toState: ledger.getCard(card.cardId)?.state,
+          card: finalCard,
+          toState: finalCard?.state,
           personaId: reviewerId,
           contextId: contextId,
-          runPhase: 'task',
+          runPhase: 'review',
           timestampUtc: ledger.clock().toUtc().toIso8601String(),
-          details: <String, dynamic>{'error': openRes.error!.reason},
+          details: <String, dynamic>{
+            'error': ?reviewFinishErrorReason,
+          },
         ),
+      );
+    }
+  }
+
+  /// Evaluates automated review turn outcome, sends at most one structured
+  /// `sys_board_transition` reminder if the reviewer returned text findings without
+  /// transitioning out of `review`, and persists findings/error fallback notes + chat
+  /// notifications so review results are never silently lost ([D-1507], [D-1510]).
+  Future<void> _finalizeReviewOutcome({
+    required String cardId,
+    required ActorSessionManager actorManager,
+    required ManagedActorSession session,
+    required String reviewerId,
+    required String contextId,
+    required SyscallResult<BoardCardRunOutcome> runRes,
+  }) async {
+    if (!runRes.ok) {
+      await _recordReviewErrorFallback(
+        cardId: cardId,
+        reviewerId: reviewerId,
+        reason: runRes.error!.reason,
+        message:
+            '自動レビュー実行に失敗しました（${runRes.error!.reason}）: ${runRes.error!.message}',
       );
       return;
     }
 
-    final session = openRes.value!.session;
-    _bindCardWorkspaceToSession(session, card);
-    final diffSummary = await _readWorkspaceDiffStatSafe(card);
-    final prompt = AgentPrompts.buildCardReviewPrompt(
-      card: card,
-      diffSummary: diffSummary,
-    );
+    final outcome = runRes.value!;
+    final turnResult = outcome.turnResult;
 
-    await BoardExecutionRunner.runSessionPrompt(
-      coordinator: coordinator,
-      actorManager: actorManager,
-      session: session,
-      cardId: card.cardId,
-      userInput: prompt,
-      explicitPriority: ExecutionPriority.normal,
-      modelOverride: card.assignedModel,
-      reasoningEffortOverride: card.assignedReasoningEffort?.wireValue,
-      hasReasoningEffortOverride: card.assignedReasoningEffort != null,
-    );
-
-    final finalCard = ledger.getCard(card.cardId);
-    onEmitEvent(
-      BoardEvent(
-        kind: BoardEventKind.cardReviewFinished,
-        cardId: card.cardId,
-        card: finalCard,
-        toState: finalCard?.state,
+    if (outcome.budgetExceeded) {
+      // Already transitioned to `needs_input` (`QUOTA_EXCEEDED`).
+      return;
+    }
+    if (outcome.stepLimitReached) {
+      await ledger.pauseCardAtStepLimit(
+        cardId: cardId,
         personaId: reviewerId,
-        contextId: contextId,
-        runPhase: 'task',
-        timestampUtc: ledger.clock().toUtc().toIso8601String(),
-      ),
+        sessionKey: session.sessionKey.canonicalKey,
+        stepLimitError: outcome.stepLimitError ?? turnResult?.error,
+      );
+      return;
+    }
+
+    var latestCard = ledger.getCard(cardId) ?? outcome.card;
+    if (latestCard.state != BoardCardState.review) {
+      // Transition succeeded (`done`, `in_progress` rework, `needs_input`, etc.).
+      return;
+    }
+
+    if (turnResult != null && turnResult.stopReason == StopReason.needsInput) {
+      final req = turnResult.pendingInput;
+      final nowUtc = ledger.clock().toUtc().toIso8601String();
+      final pending = PendingInputPrompt(
+        question: req?.question ??
+            'Reviewer requires input to complete review of card "$cardId".',
+        options: req?.options ?? const <String>[],
+        contextSummary: req?.contextSummary ?? '',
+        sessionKey: session.sessionKey.canonicalKey,
+        escalationReason: PendingInputPrompt.reasonUserQuestion,
+        requestedAtUtc: req?.requestedAtUtc ?? nowUtc,
+      );
+      await coordinator.transitionCard(
+        cardId: cardId,
+        toState: BoardCardState.needsInput,
+        actorType: BoardActorType.system,
+        actorPersonaId: reviewerId,
+        comment: pending.question,
+        pendingInput: pending,
+      );
+      return;
+    }
+
+    if (turnResult == null || !turnResult.ok) {
+      final err = turnResult?.error;
+      final errReason = err?.reason ?? 'REVIEW_TURN_FAILED';
+      final errMsg = err?.message ?? 'Review turn did not succeed.';
+      final partialText = turnResult?.finalText.trim() ?? '';
+      final combined = partialText.isNotEmpty
+          ? '$partialText\n\n[Review Error: $errReason] $errMsg'
+          : '自動レビューがエラーで終了しました（$errReason）: $errMsg';
+      await _recordReviewErrorFallback(
+        cardId: cardId,
+        reviewerId: reviewerId,
+        reason: errReason,
+        message: combined,
+      );
+      return;
+    }
+
+    // Card is still in `review` after a clean `endTurn`: preserve Turn 1 findings
+    // and send at most one structured decision reminder in the same review session.
+    final initialReviewText = turnResult.finalText.trim();
+    if (turnResult.stopReason == StopReason.endTurn) {
+      final reminderPrompt =
+          AgentPrompts.buildCardReviewDecisionReminderPrompt(cardId: cardId);
+      final reminderRes = await BoardExecutionRunner.runSessionPrompt(
+        coordinator: coordinator,
+        actorManager: actorManager,
+        session: session,
+        cardId: cardId,
+        userInput: reminderPrompt,
+        explicitPriority: ExecutionPriority.normal,
+        modelOverride: null,
+        reasoningEffortOverride: null,
+        hasReasoningEffortOverride: false,
+      );
+
+      if (!reminderRes.ok) {
+        final combined = initialReviewText.isNotEmpty
+            ? '$initialReviewText\n\n[Review Reminder Error: ${reminderRes.error!.reason}] ${reminderRes.error!.message}'
+            : '自動レビュー判定リマインドが失敗しました（${reminderRes.error!.reason}）: ${reminderRes.error!.message}';
+        await _recordReviewErrorFallback(
+          cardId: cardId,
+          reviewerId: reviewerId,
+          reason: reminderRes.error!.reason,
+          message: combined,
+        );
+        return;
+      }
+
+      final reminderOutcome = reminderRes.value!;
+      if (reminderOutcome.budgetExceeded) {
+        return;
+      }
+      if (reminderOutcome.stepLimitReached) {
+        await ledger.pauseCardAtStepLimit(
+          cardId: cardId,
+          personaId: reviewerId,
+          sessionKey: session.sessionKey.canonicalKey,
+          stepLimitError: reminderOutcome.stepLimitError ??
+              reminderOutcome.turnResult?.error,
+        );
+        return;
+      }
+
+      latestCard = ledger.getCard(cardId) ?? reminderOutcome.card;
+      if (latestCard.state != BoardCardState.review) {
+        // Turn 2 successfully transitioned the card (`done` / `in_progress` / `needs_input`).
+        return;
+      }
+
+      final reminderTurn = reminderOutcome.turnResult;
+      final reminderText = reminderTurn?.finalText.trim() ?? '';
+      final reminderErr = reminderTurn?.error;
+      final parts = <String>[
+        if (initialReviewText.isNotEmpty) initialReviewText,
+        if (reminderText.isNotEmpty && reminderText != initialReviewText)
+          reminderText,
+        if (reminderErr != null)
+          '[Review Error: ${reminderErr.reason}] ${reminderErr.message}',
+      ];
+      final combinedText = parts.isNotEmpty
+          ? parts.join('\n\n')
+          : '自動レビューが遷移未確定で終了しました（理由: sys_board_transition 未呼出）。';
+
+      if (reminderErr != null ||
+          (reminderTurn != null && !reminderTurn.ok)) {
+        await _recordReviewErrorFallback(
+          cardId: cardId,
+          reviewerId: reviewerId,
+          reason: reminderErr?.reason ?? 'REVIEW_DECISION_FAILED',
+          message: combinedText,
+        );
+      } else {
+        final isSodDetected = combinedText.contains(
+          'SEGREGATION_OF_DUTIES_VIOLATION',
+        );
+        if (isSodDetected) {
+          await _recordReviewErrorFallback(
+            cardId: cardId,
+            reviewerId: reviewerId,
+            reason: 'SEGREGATION_OF_DUTIES_VIOLATION',
+            message: combinedText,
+          );
+        } else {
+          await _recordReviewPendingFallback(
+            cardId: cardId,
+            reviewerId: reviewerId,
+            message: combinedText,
+          );
+        }
+      }
+      return;
+    }
+
+    // Non-endTurn stop (e.g., cancelled/blocked) while still in `review`.
+    final fallbackMsg = initialReviewText.isNotEmpty
+        ? initialReviewText
+        : '自動レビューが遷移未確定で終了しました（stopReason: ${turnResult.stopReason.wireName}）。';
+    await _recordReviewPendingFallback(
+      cardId: cardId,
+      reviewerId: reviewerId,
+      message: fallbackMsg,
     );
+  }
+
+  Future<void> _recordReviewPendingFallback({
+    required String cardId,
+    required String reviewerId,
+    required String message,
+  }) async {
+    final saveRes = await ledger.recordReviewFallbackNote(
+      cardId: cardId,
+      reviewerPersonaId: reviewerId,
+      message: message,
+      eventKind: BoardDiscussionEntry.eventKindReviewFindingsPending,
+      diagnosticReason: BoardCard.diagnosticAutoReviewDecisionPending,
+    );
+    final savedCard = saveRes.ok ? saveRes.value : ledger.getCard(cardId);
+    if (savedCard != null) {
+      await coordinator.chatNotificationBridge.notifyReviewAttentionRequired(
+        card: savedCard,
+        reviewerPersonaId: reviewerId,
+        findingsText: message,
+        isError: false,
+      );
+    }
+  }
+
+  Future<void> _recordReviewErrorFallback({
+    required String cardId,
+    required String reviewerId,
+    required String reason,
+    required String message,
+  }) async {
+    final saveRes = await ledger.recordReviewFallbackNote(
+      cardId: cardId,
+      reviewerPersonaId: reviewerId,
+      message: message,
+      eventKind: BoardDiscussionEntry.eventKindReviewError,
+      diagnosticReason: '${BoardCard.diagnosticAutoReviewFailedPrefix}$reason',
+    );
+    final savedCard = saveRes.ok ? saveRes.value : ledger.getCard(cardId);
+    if (savedCard != null) {
+      await coordinator.chatNotificationBridge.notifyReviewAttentionRequired(
+        card: savedCard,
+        reviewerPersonaId: reviewerId,
+        findingsText: message,
+        isError: true,
+      );
+    }
   }
 
   KernelBootstrapConfig _attachCardRuntimeToConfig(
     KernelBootstrapConfig base, {
     required BoardCard card,
     required String personaId,
+    bool isReviewSession = false,
   }) {
-    final alreadyTracked = base.hooks.any(
-      (h) =>
-          h is CardImplementationTrackerHook &&
-          h.cardId == card.cardId &&
-          h.personaId.toLowerCase() == personaId.toLowerCase(),
-    );
-    final hooks = alreadyTracked
-        ? base.hooks
-        : <SyscallHook>[
-            ...base.hooks,
-            CardImplementationTrackerHook(
-              coordinator: coordinator,
-              cardId: card.cardId,
-              personaId: personaId,
-              workspaceRoot: card.workspaceRoot,
-              jjDriver: ledger.jjDriverForCard(card),
-            ),
-          ];
+    final List<SyscallHook> hooks;
+    if (isReviewSession) {
+      // Automated review sessions NEVER install CardImplementationTrackerHook so
+      // verification `sys_exec` runs cannot pollute `implementedByPersonaIds` ([D-1509]).
+      final filtered = base.hooks
+          .where((h) => h is! CardImplementationTrackerHook)
+          .toList(growable: true);
+      final alreadyGuarded = filtered.any(
+        (h) =>
+            h is ReviewSessionSourceWriteGuardHook &&
+            h.cardId == card.cardId &&
+            h.personaId.toLowerCase() == personaId.toLowerCase(),
+      );
+      if (!alreadyGuarded) {
+        filtered.add(
+          ReviewSessionSourceWriteGuardHook(
+            cardId: card.cardId,
+            personaId: personaId,
+          ),
+        );
+      }
+      hooks = filtered;
+    } else {
+      final alreadyTracked = base.hooks.any(
+        (h) =>
+            h is CardImplementationTrackerHook &&
+            h.cardId == card.cardId &&
+            h.personaId.toLowerCase() == personaId.toLowerCase(),
+      );
+      hooks = alreadyTracked
+          ? base.hooks
+          : <SyscallHook>[
+              ...base.hooks,
+              CardImplementationTrackerHook(
+                coordinator: coordinator,
+                cardId: card.cardId,
+                personaId: personaId,
+                workspaceRoot: card.workspaceRoot,
+                jjDriver: ledger.jjDriverForCard(card),
+              ),
+            ];
+    }
     final wsName = WorkspaceTaskLedger.normalizeOptional(card.workspaceName);
     final wsRoot = WorkspaceTaskLedger.normalizeOptional(card.workspaceRoot);
     final isIsolatedCardWs =
@@ -965,6 +1376,8 @@ class BoardExecutionRunner {
 
     AgentTurnResult? turnResult;
     SyscallError? quotaError;
+    var stepLimitReached = false;
+    SyscallError? stepLimitError;
     var deltaTotal = 0;
     var deltaUncached = 0;
     var deltaCost = 0;
@@ -1000,12 +1413,23 @@ class BoardExecutionRunner {
               ? pcbCheck
               : null;
 
-      if (turnResult != null &&
+      // Exclude per-turn step/syscall limits from CardBudget `QUOTA_EXCEEDED`
+      // unless a true token/cost/wall-time budget ceiling was also exceeded ([D-1507], RV-007).
+      final isStepLimitStop = turnResult != null &&
+          kTurnStepLimitReasons.contains(turnResult.error?.reason);
+      if (cardBudgetErr != null || pcbPostRunErr != null) {
+        quotaError = cardBudgetErr ?? pcbPostRunErr;
+      } else if (!isStepLimitStop &&
+          turnResult != null &&
           (turnResult.stopReason == StopReason.quotaExceeded ||
               turnResult.error?.code == SyscallErrorCode.edquot)) {
-        quotaError = turnResult.error ?? cardBudgetErr ?? pcbPostRunErr;
+        quotaError = turnResult.error;
       } else {
-        quotaError = cardBudgetErr ?? pcbPostRunErr;
+        quotaError = null;
+      }
+      if (isStepLimitStop && quotaError == null) {
+        stepLimitReached = true;
+        stepLimitError = turnResult.error;
       }
 
       pcb.updateQuota(baseQuota);
@@ -1041,6 +1465,8 @@ class BoardExecutionRunner {
         turnResult: turnResult,
         budgetExceeded: quotaError != null,
         budgetError: quotaError,
+        stepLimitReached: stepLimitReached,
+        stepLimitError: stepLimitError,
         deltaTotalTokens: deltaTotal,
         deltaUncachedPromptTokens: deltaUncached,
         deltaCostMicroUsd: deltaCost,
@@ -1100,7 +1526,9 @@ class BoardExecutionRunner {
     if (!runRes.ok) {
       return runRes;
     }
-    if (promptDispatchError != null && !runRes.value!.budgetExceeded) {
+    if (promptDispatchError != null &&
+        !runRes.value!.budgetExceeded &&
+        !runRes.value!.stepLimitReached) {
       return SyscallResult<BoardCardRunOutcome>.failure(promptDispatchError!);
     }
     return runRes;

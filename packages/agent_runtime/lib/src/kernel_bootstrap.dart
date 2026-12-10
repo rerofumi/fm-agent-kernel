@@ -596,13 +596,13 @@ class KernelBootstrap {
       jjAuditInfoProvider: ({pcb}) => jjDriver.getAuditInfoForProcess(pcb),
     );
 
-    // 8. 6-stage ModelResolver ([D-807]) and ReasoningEffortResolver ([D-1007]).
+    // 8. 7-stage ModelResolver ([D-1501], [D-1503]) and ReasoningEffortResolver ([D-1007]).
     final modelResolver = ModelResolver(
       cliExplicitModel: config.startupModel,
       personaPreferredModel: personaBundle.manifest?.preferredModel,
       personaFallbackModel: personaBundle.manifest?.fallbackModel,
       startupFallbackModel: config.startupFallbackModel,
-      modelValidator: config.modelPolicy?.validateModel,
+      modelValidator: effectiveModelPolicy.validateModel,
     );
     final reasoningEffortResolver = ReasoningEffortResolver(
       cliExplicitReasoningEffort: config.startupReasoningEffort,
@@ -656,6 +656,7 @@ class KernelBootstrap {
       reasoningEffortResolver: reasoningEffortResolver,
       sessionUuid: config.sessionUuid,
       maxStepsPerTurn: config.maxStepsPerTurn,
+      maxStepsPerTurnProvider: config.maxStepsPerTurnProvider,
       onTurnExitCleanup: workerHost == null
           ? null
           : () => workerHost!.terminateActiveChildrenForParent(pcb.pid),
@@ -1080,6 +1081,43 @@ class KernelBootstrap {
   /// Renders a lightweight Segment 2 dynamic context summary (e.g., connected MCP servers) ([D-319]).
   String renderDynamicContextSummary() {
     return mcpServerManager?.renderDynamicContextSummary() ?? '';
+  }
+
+  /// Computes the per-turn syscall quota floor for [effectiveSteps] ([D-1505]).
+  static int computeSyscallLimitForSteps(
+    int effectiveSteps, {
+    int minSyscallsPerTurn = 256,
+  }) {
+    final floorLimit = max(256, minSyscallsPerTurn);
+    return max(floorLimit, effectiveSteps * 8);
+  }
+
+  /// Synchronizes [leadAgent.maxStepsPerTurn] and [pcb.quota.maxSyscallCountPerTurn]
+  /// before a turn starts so dynamic step-limit updates apply immediately without
+  /// tripping stale syscall quotas ([D-1505]).
+  void syncTurnExecutionLimits({
+    required int effectiveMaxSteps,
+    int? minSyscallsPerTurn,
+  }) {
+    leadAgent.maxStepsPerTurn = effectiveMaxSteps;
+    final targetSyscalls = computeSyscallLimitForSteps(
+      effectiveMaxSteps,
+      minSyscallsPerTurn: minSyscallsPerTurn ?? 256,
+    );
+    final current = pcb.quota;
+    if (current.maxSyscallCountPerTurn != targetSyscalls) {
+      pcb.updateQuota(
+        ResourceQuota(
+          maxChildProcesses: current.maxChildProcesses,
+          maxSyscallCountPerTurn: targetSyscalls,
+          maxTotalSyscalls: current.maxTotalSyscalls,
+          maxTotalTokens: current.maxTotalTokens,
+          maxUncachedPromptTokens: current.maxUncachedPromptTokens,
+          maxCostMicroUsd: current.maxCostMicroUsd,
+          maxWallTimeMs: current.maxWallTimeMs,
+        ),
+      );
+    }
   }
 
   /// Registers a Stage 3/6 hook on [syscallGate] ([D-220]).

@@ -11,8 +11,8 @@ import 'support/runtime_test_support.dart';
 void _initJjRepo(String dirPath) => initJjRepoAt(dirPath);
 
 void main() {
-  group('ModelResolver 6-stage precedence & policy enforcement ([D-807])', () {
-    test('resolves all 6 layers in strict precedence and keeps turnOverride non-persistent', () {
+  group('ModelResolver 7-stage precedence & policy enforcement ([D-1501])', () {
+    test('resolves all 7 layers in strict precedence, keeps turnOverride non-persistent, and supports clearSessionModel', () {
       final resolver = ModelResolver(
         cliExplicitModel: 'local-ollama/cli-model',
         personaPreferredModel: 'local-ollama/persona-pref',
@@ -20,13 +20,13 @@ void main() {
         startupFallbackModel: 'local-ollama/daemon-default',
       );
 
-      // Layer 3: cliExplicitModel beats personaPreferredModel
+      // Layer 3: personaPreferredModel beats cliExplicitModel
       final r3 = resolver.resolveDetailed();
       expect(r3.ok, isTrue);
-      expect(r3.value!.model.canonicalId, equals('local-ollama/cli-model'));
-      expect(r3.value!.layer, equals(ModelResolutionLayer.cliExplicitModel));
+      expect(r3.value!.model.canonicalId, equals('local-ollama/persona-pref'));
+      expect(r3.value!.layer, equals(ModelResolutionLayer.personaPreferredModel));
 
-      // Layer 2: sessionSelected beats cliExplicitModel
+      // Layer 2: sessionSelected beats personaPreferredModel
       expect(resolver.setSessionModel('local-ollama/session-model').ok, isTrue);
       final r2 = resolver.resolveDetailed();
       expect(r2.ok, isTrue);
@@ -43,33 +43,70 @@ void main() {
         equals('local-ollama/session-model'),
       );
 
-      // Layer 4: personaPreferredModel when layers 1..3 are absent
+      // clearSessionModel() reverts Layer 2 back to Persona layer (Layer 3)
+      resolver.clearSessionModel();
+      expect(resolver.sessionSelectedModel, isNull);
+      final rReverted = resolver.resolveDetailed();
+      expect(rReverted.ok, isTrue);
+      expect(
+        rReverted.value!.model.canonicalId,
+        equals('local-ollama/persona-pref'),
+      );
+      expect(
+        rReverted.value!.layer,
+        equals(ModelResolutionLayer.personaPreferredModel),
+      );
+
+      // Layer 4: standalone personaFallbackModel (when personaPreferredModel is null) beats cliExplicitModel
       final r4 = ModelResolver(
-        personaPreferredModel: 'local-ollama/persona-pref',
+        personaFallbackModel: 'local-ollama/persona-fallback',
+        cliExplicitModel: 'local-ollama/cli-model',
         startupFallbackModel: 'local-ollama/daemon-default',
       ).resolveDetailed();
       expect(r4.ok, isTrue);
-      expect(r4.value!.model.canonicalId, equals('local-ollama/persona-pref'));
-      expect(r4.value!.layer, equals(ModelResolutionLayer.personaPreferredModel));
+      expect(r4.value!.model.canonicalId, equals('local-ollama/persona-fallback'));
+      expect(r4.value!.layer, equals(ModelResolutionLayer.personaFallbackModel));
 
-      // Layer 5: startupFallbackModel when layers 1..4 are absent
-      final r5 = ModelResolver(
+      // Layer 5: cliExplicitModel when Persona layers (3..4) are absent (e.g. Mode A)
+      final modeAResolver = ModelResolver(
+        cliExplicitModel: 'local-ollama/cli-model',
+        startupFallbackModel: 'local-ollama/daemon-default',
+      );
+      final r5 = modeAResolver.resolveDetailed();
+      expect(r5.ok, isTrue);
+      expect(r5.value!.model.canonicalId, equals('local-ollama/cli-model'));
+      expect(r5.value!.layer, equals(ModelResolutionLayer.cliExplicitModel));
+
+      // Mode A sessionSelected beats cliExplicitModel and reverts on clearSessionModel
+      expect(modeAResolver.setSessionModel('local-ollama/mode-a-gui').ok, isTrue);
+      expect(
+        modeAResolver.resolveDetailed().value!.model.canonicalId,
+        equals('local-ollama/mode-a-gui'),
+      );
+      modeAResolver.clearSessionModel();
+      expect(
+        modeAResolver.resolveDetailed().value!.model.canonicalId,
+        equals('local-ollama/cli-model'),
+      );
+
+      // Layer 6: startupFallbackModel when layers 1..5 are absent
+      final r6 = ModelResolver(
         startupFallbackModel: 'local-ollama/daemon-default',
       ).resolveDetailed();
-      expect(r5.ok, isTrue);
-      expect(r5.value!.model.canonicalId, equals('local-ollama/daemon-default'));
-      expect(r5.value!.layer, equals(ModelResolutionLayer.startupFallbackModel));
-
-      // Layer 6: defaultModelId when all layers are absent
-      final r6 = ModelResolver().resolveDetailed();
       expect(r6.ok, isTrue);
-      expect(r6.value!.model.canonicalId, equals(ModelResolver.stage1DefaultModelId));
-      expect(r6.value!.layer, equals(ModelResolutionLayer.defaultModel));
+      expect(r6.value!.model.canonicalId, equals('local-ollama/daemon-default'));
+      expect(r6.value!.layer, equals(ModelResolutionLayer.startupFallbackModel));
+
+      // Layer 7: defaultModelId when all layers are absent
+      final r7 = ModelResolver().resolveDetailed();
+      expect(r7.ok, isTrue);
+      expect(r7.value!.model.canonicalId, equals(ModelResolver.stage1DefaultModelId));
+      expect(r7.value!.layer, equals(ModelResolutionLayer.defaultModel));
     });
 
     test(
       'personaPreferredModel rejected by ModelPolicy uses explicit personaFallbackModel only, '
-      'never silently downgrades to startupFallbackModel/default, and returns EINVAL: MODEL_NOT_ALLOWED_BY_POLICY',
+      'never silently downgrades to cliExplicitModel/startupFallbackModel/default, and returns EINVAL: MODEL_NOT_ALLOWED_BY_POLICY',
       () {
         SyscallError? validator(ModelIdentifier model) {
           if (model.provider == LlmProviderId.openRouter) {
@@ -82,10 +119,11 @@ void main() {
           return null;
         }
 
-        // Case 1: valid explicit personaFallbackModel succeeds
+        // Case 1: valid explicit personaFallbackModel succeeds even when cliExplicitModel is present
         final withFallback = ModelResolver(
           personaPreferredModel: 'openrouter/anthropic/claude-sonnet-4',
           personaFallbackModel: 'local-ollama/gemma4:12b',
+          cliExplicitModel: 'local-ollama/should-not-use-cli',
           startupFallbackModel: 'local-ollama/should-not-use',
           modelValidator: validator,
         ).resolveDetailed();
@@ -99,9 +137,10 @@ void main() {
           equals(ModelResolutionLayer.personaFallbackModel),
         );
 
-        // Case 2: no fallbackModel -> EINVAL: MODEL_NOT_ALLOWED_BY_POLICY (NO silent downgrade!)
+        // Case 2: no fallbackModel -> EINVAL: MODEL_NOT_ALLOWED_BY_POLICY (NO silent downgrade to CLI/default!)
         final noFallback = ModelResolver(
           personaPreferredModel: 'openrouter/anthropic/claude-sonnet-4',
+          cliExplicitModel: 'local-ollama/should-not-use-cli',
           startupFallbackModel: 'local-ollama/should-not-use',
           modelValidator: validator,
         ).resolveDetailed();
@@ -113,12 +152,30 @@ void main() {
         final badFallback = ModelResolver(
           personaPreferredModel: 'openrouter/anthropic/claude-sonnet-4',
           personaFallbackModel: 'openrouter/openai/gpt-4o',
+          cliExplicitModel: 'local-ollama/should-not-use-cli',
           startupFallbackModel: 'local-ollama/should-not-use',
           modelValidator: validator,
         ).resolveDetailed();
         expect(badFallback.ok, isFalse);
         expect(badFallback.error!.code, equals(SyscallErrorCode.einval));
         expect(badFallback.error!.reason, equals('MODEL_NOT_ALLOWED_BY_POLICY'));
+
+        // Case 4: standalone personaFallbackModel rejected by policy -> fails closed without downgrading to CLI/default
+        final standaloneBlockedFallback = ModelResolver(
+          personaFallbackModel: 'openrouter/openai/gpt-4o',
+          cliExplicitModel: 'local-ollama/should-not-use-cli',
+          startupFallbackModel: 'local-ollama/should-not-use',
+          modelValidator: validator,
+        ).resolveDetailed();
+        expect(standaloneBlockedFallback.ok, isFalse);
+        expect(
+          standaloneBlockedFallback.error!.code,
+          equals(SyscallErrorCode.einval),
+        );
+        expect(
+          standaloneBlockedFallback.error!.reason,
+          equals('PROVIDER_DISABLED'),
+        );
       },
     );
   });

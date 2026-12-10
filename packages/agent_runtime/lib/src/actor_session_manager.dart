@@ -25,6 +25,16 @@ typedef ActorSessionMaterializedCallback = void Function(
   required bool restored,
 });
 
+/// Provider computing per-turn `(effectiveMaxSteps, minSyscallsPerTurn)` for a
+/// [ManagedActorSession] immediately before `leadAgent.runTurn` executes ([D-1505]).
+typedef TurnExecutionLimitsProvider = ({
+  int effectiveMaxSteps,
+  int? minSyscallsPerTurn,
+}) Function(
+  ManagedActorSession session, {
+  bool hasBoundTask,
+});
+
 /// Trajectory snapshot captured at the end of a `card:*` session turn while deferring
 /// skill telemetry updates and retrospective jobs until board transition confirmation ([D-911] §3.1).
 class CardTurnTrajectoryRecord {
@@ -211,6 +221,7 @@ class ActorSessionManager {
     this.defaultCustomizeConfig,
     this.onSessionMaterialized,
     this.onCardTurnTrajectory,
+    this.turnExecutionLimitsProvider,
     this.jjExecutable = 'jj',
   }) : _clock = clock ?? DateTime.now;
 
@@ -233,6 +244,10 @@ class ActorSessionManager {
 
   /// Optional observer receiving per-turn trajectories of `card:*` sessions (`[D-911]` §3.1).
   void Function(CardTurnTrajectoryRecord record)? onCardTurnTrajectory;
+
+  /// Optional provider synchronizing per-turn step and syscall limits right before
+  /// each turn executes (enabling live chat/kanban limit separation without restart; [D-1505]).
+  TurnExecutionLimitsProvider? turnExecutionLimitsProvider;
 
   final String jjExecutable;
 
@@ -331,12 +346,25 @@ class ActorSessionManager {
     }
 
     if (normalizedHome != null) {
-      final personaId = (card.assigneePersonaId != null &&
-              card.assigneePersonaId!.trim().isNotEmpty)
-          ? card.assigneePersonaId!.trim()
-          : ((pendingPersona != null && pendingPersona.isNotEmpty)
-              ? pendingPersona
-              : 'default');
+      final String personaId;
+      if (pendingPersona != null && pendingPersona.isNotEmpty) {
+        // Pending input sessionKey owner takes highest priority so paused `:review`
+        // sessions resume under their reviewer persona rather than assignee ([D-1508]).
+        personaId = pendingPersona;
+      } else if (contextId.endsWith(':review')) {
+        personaId = (card.reviewerPersonaId != null &&
+                card.reviewerPersonaId!.trim().isNotEmpty)
+            ? card.reviewerPersonaId!.trim()
+            : ((card.assigneePersonaId != null &&
+                    card.assigneePersonaId!.trim().isNotEmpty)
+                ? card.assigneePersonaId!.trim()
+                : 'default');
+      } else {
+        personaId = (card.assigneePersonaId != null &&
+                card.assigneePersonaId!.trim().isNotEmpty)
+            ? card.assigneePersonaId!.trim()
+            : 'default';
+      }
       return CardResumeTarget(
         personaId: personaId,
         contextId: contextId,
@@ -604,9 +632,10 @@ class ActorSessionManager {
     session.activeTurnCompletion = turnCompletion;
     jobScheduler.onPromptStarted(session.sessionId);
 
-    // Clear prior turn's hook buffers.
+    // Clear prior turn's hook buffers and synchronize per-turn execution limits ([D-1505]).
     session.bootstrap.skillUsageTracker.consumeTurnActivatedSkills();
     session.trajectoryCollector.consumeTurnActivity();
+    syncTurnExecutionLimitsForSession(session, hasBoundTask: hasBoundTask);
 
     try {
       final turnResult = await session.bootstrap.leadAgent.runTurn(
@@ -650,8 +679,10 @@ class ActorSessionManager {
         );
       }
 
-      // Persist snapshot at turn boundary for Bot mode or suspended sessions ([D-815], [D-817]).
+      // Persist snapshot at turn boundary for Bot mode, card-bound (including Mode A),
+      // or suspended sessions ([D-815], [D-817], [D-1507]).
       if (session.bootstrap.executionRoots.isBotMode ||
+          session.isCardBoundSession ||
           session.isSuspended) {
         await saveSessionSnapshot(session);
       }
@@ -983,6 +1014,130 @@ class ActorSessionManager {
     );
     final normRoot = p.normalize(p.absolute(session.stateRootDir));
     final lockKey = Platform.isWindows ? normRoot.toLowerCase() : normRoot;
+    final mutex =
+        _snapshotLocksByStateRoot.putIfAbsent(lockKey, AsyncMutex.new);
+    return mutex.synchronized(() => store.save(snapshot, redactor: b.redactor));
+  }
+
+  /// Synchronizes [session]'s `leadAgent.maxStepsPerTurn` and `pcb.quota.maxSyscallCountPerTurn`
+  /// from [turnExecutionLimitsProvider] (or `leadAgent.maxStepsPerTurnProvider` if configured)
+  /// immediately before a turn starts or after a bound task restores ([D-1505]).
+  void syncTurnExecutionLimitsForSession(
+    ManagedActorSession session, {
+    bool hasBoundTask = false,
+  }) {
+    final provider = turnExecutionLimitsProvider;
+    if (provider != null) {
+      final limits = provider(session, hasBoundTask: hasBoundTask);
+      session.bootstrap.syncTurnExecutionLimits(
+        effectiveMaxSteps: limits.effectiveMaxSteps,
+        minSyscallsPerTurn: limits.minSyscallsPerTurn,
+      );
+      return;
+    }
+    final stepProvider = session.bootstrap.leadAgent.maxStepsPerTurnProvider;
+    if (stepProvider != null) {
+      final effectiveSteps = stepProvider();
+      session.bootstrap.syncTurnExecutionLimits(
+        effectiveMaxSteps: effectiveSteps,
+        minSyscallsPerTurn: session.bootstrap.pcb.quota.maxSyscallCountPerTurn,
+      );
+    }
+  }
+
+  /// Captures a card-bound [SessionSnapshot] from [sourceSession] while explicitly
+  /// binding the isolated task workspace ([workspaceName], [workspaceRoot], [workingChangeId])
+  /// and [targetSessionKey] under [targetStateRootDir] ([D-1507] §2.3, `RV-004`).
+  ///
+  /// Must be called BEFORE `TaskBoundTurnRunner` restores `sourceSession.bootstrap.pcb`
+  /// to the primary chat workspace, ensuring cross-restart resume preserves the isolated
+  /// `ws-task-*` workspace binding.
+  Future<String> saveCardBoundSnapshotFromSession({
+    required ManagedActorSession sourceSession,
+    required String targetStateRootDir,
+    required SessionKey targetSessionKey,
+    required String workspaceName,
+    required String workspaceRoot,
+    String? workingChangeId,
+  }) async {
+    final b = sourceSession.bootstrap;
+    final normStateRoot = p.normalize(p.absolute(targetStateRootDir));
+    final normWsRoot = p.normalize(p.absolute(workspaceRoot));
+    final effectiveRoots = b.executionRoots.isBotMode
+        ? ExecutionRoots(
+            targetWorkspaceDir: normWsRoot,
+            agentHomeDir: b.executionRoots.agentHomeDir,
+            personaId: b.executionRoots.personaId,
+            isTargetDerivedFromAgentHome: false,
+          )
+        : ExecutionRoots(
+            targetWorkspaceDir: normWsRoot,
+            isTargetDerivedFromAgentHome: false,
+          );
+    final jjTxCopy = JjTxContext.fromJson(b.pcb.jjContext.toJson());
+    final cleanWorkingId = workingChangeId?.trim();
+    if (cleanWorkingId != null && cleanWorkingId.isNotEmpty) {
+      jjTxCopy.workingChangeId = cleanWorkingId;
+      jjTxCopy.anchorWorkingChangeId ??= cleanWorkingId;
+    }
+
+    // Evict any stale in-memory session bound to the same targetSessionKey so
+    // the next `openOrRestoreSession` materializes directly from this snapshot.
+    final scopedKey =
+        _scopedCanonicalKey(normStateRoot, targetSessionKey.canonicalKey);
+    final existing = _activeByCanonicalKey[scopedKey];
+    if (existing != null && !identical(existing, sourceSession)) {
+      _unregisterActive(existing);
+      await existing.bootstrap.dispose();
+    }
+
+    final header = SessionSnapshotHeader(
+      savedAtUtc: _clock().toUtc().toIso8601String(),
+      sessionId: sourceSession.sessionId,
+      sessionUuid: sourceSession.sessionUuid,
+      sessionKey: targetSessionKey,
+      modeId: sourceSession.modeId,
+      executionRoots: effectiveRoots,
+      workspaceBinding: SessionWorkspaceBinding(
+        jjWorkspaceName:
+            workspaceName.trim().isNotEmpty ? workspaceName.trim() : 'default',
+        jjWorkspaceRoot: normWsRoot,
+      ),
+      jjTxContext: jjTxCopy,
+      counters: SessionSnapshotCounters(
+        leadTurnCounter: b.leadAgent.turnCounter,
+        canonicalCallSeq: b.leadAgent.canonicalCallSeq,
+        memoryCurrentTurnNumber: b.pcb.memory.currentTurnNumber,
+        pageNextHistorySeq: b.pcb.memory.pageTable.nextHistorySeq,
+        pageNextSwapSeq: b.pcb.memory.pageTable.nextSwapSeq,
+        swappedDirtyPagesTotal: b.pcb.memory.pageTable.swappedDirtyPagesTotal,
+        syscallGateSeqCounter: b.syscallGate.seqCounter,
+      ),
+      modelState: SessionModelState(
+        sessionSelectedModel: b.modelResolver.sessionSelectedModel,
+        cliExplicitModel: b.modelResolver.cliExplicitModel,
+        sessionSelectedReasoningEffort:
+            b.reasoningEffortResolver.sessionSelectedReasoningEffort?.wireValue,
+        cliExplicitReasoningEffort:
+            b.reasoningEffortResolver.cliExplicitReasoningEffort?.wireValue,
+      ),
+      quotaUsage: b.pcb.quotaUsage,
+      suspendState: const SessionSuspendState(suspended: false),
+      pendingGrowthNotices: b.pendingGrowthNotices,
+    );
+
+    final snapshot = SessionSnapshot(
+      header: header,
+      turns: b.pcb.memory.historySegment.turns,
+      pages: b.pcb.memory.pageTable.pages,
+    );
+
+    final store = SessionSnapshotStore(
+      stateRootDir: normStateRoot,
+      defaultRedactor: b.redactor,
+    );
+    final lockKey =
+        Platform.isWindows ? normStateRoot.toLowerCase() : normStateRoot;
     final mutex =
         _snapshotLocksByStateRoot.putIfAbsent(lockKey, AsyncMutex.new);
     return mutex.synchronized(() => store.save(snapshot, redactor: b.redactor));

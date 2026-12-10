@@ -85,8 +85,12 @@ class ChatNotificationBridge {
     unawaited(task);
   }
 
+  /// Maximum length of discussion comment excerpt embedded in chat notification metadata/text ([D-1512]).
+  static const int maxCommentExcerptLength = 1200;
+
   /// Persists a `task_notification` [ChatTimelineEntry] when [updated] transitions
-  /// into one of [notifiableStates] and carries a valid chat [BoardCard.originChatContextId].
+  /// into one of [notifiableStates] (or undergoes a `review -> in_progress` rework)
+  /// and carries a valid chat [BoardCard.originChatContextId].
   ///
   /// Returns the persisted [ChatTimelineEntry], or `null` if no notification applies.
   Future<ChatTimelineEntry?> handleCardStateChanged(
@@ -96,35 +100,22 @@ class ChatNotificationBridge {
     if (_disposed || previous.state == updated.state) {
       return null;
     }
-    if (!notifiableStates.contains(updated.state)) {
+    final isRework = previous.state == BoardCardState.review &&
+        updated.state == BoardCardState.inProgress;
+    if (!notifiableStates.contains(updated.state) && !isRework) {
       return null;
     }
 
-    final rawOrigin = updated.originChatContextId?.trim();
-    if (rawOrigin == null || rawOrigin.isEmpty) {
+    final target = _resolveChatStreamTarget(updated);
+    if (target == null) {
       return null;
     }
 
-    final effectivePersona =
-        (updated.originPersonaId?.trim().isNotEmpty ?? false)
-            ? updated.originPersonaId!.trim()
-            : (updated.assigneePersonaId?.trim().isNotEmpty ?? false)
-                ? updated.assigneePersonaId!.trim()
-                : (isBotMode ? 'default' : 'mode_a');
-
-    final streamContextId = ChatTimelineStore.resolveStreamContextId(
-      isBotMode: isBotMode,
-      personaId: effectivePersona,
-      contextId: rawOrigin,
-    );
-    if (streamContextId == null) {
-      return null;
-    }
-
-    final stateRootDir = stateRootDirProvider(updated).trim();
-    if (stateRootDir.isEmpty) {
-      return null;
-    }
+    final latestEntry =
+        updated.discussionLog.isNotEmpty ? updated.discussionLog.last : null;
+    final latestComment = _trimCommentExcerpt(latestEntry?.message);
+    final latestEventKind = latestEntry?.eventKind;
+    final latestActorId = latestEntry?.actorId;
 
     final nowUtc = _clock().toUtc().toIso8601String();
     final availableActions = availableActionsForState(updated.state);
@@ -141,22 +132,136 @@ class ChatNotificationBridge {
       'targetWorkspaceDir': updated.targetWorkspaceDir,
       'workingChangeId': updated.workingChangeId,
       'pendingInput': updated.pendingInput?.toJson(),
+      'escalationReason': updated.pendingInput?.escalationReason,
+      'reviewComment': ?latestComment,
+      'latestDiscussionEventKind': ?latestEventKind,
+      'latestDiscussionActorId': ?latestActorId,
       'diagnosticReason': updated.diagnosticReason,
       'availableActions': availableActions,
     };
 
     final entry = ChatTimelineEntry(
       entryId: _nextEntryId(),
-      streamContextId: streamContextId,
+      streamContextId: target.streamContextId,
       kind: ChatTimelineEntryKind.taskNotification,
       timestampUtc: nowUtc,
       personaId: updated.assigneePersonaId ?? updated.originPersonaId,
       displayName: updated.title,
-      text: _formatNotificationText(previous, updated),
+      text: _formatNotificationText(
+        previous,
+        updated,
+        latestComment: latestComment,
+      ),
       cwd: updated.targetWorkspaceDir,
       metadata: metadata,
     );
 
+    return _persistAndBroadcast(entry, stateRootDir: target.stateRootDir);
+  }
+
+  /// Persists and broadcasts a `task_notification` entry when automated review
+  /// finishes without transitioning out of `review` (e.g., text-only findings or
+  /// runtime/policy/segregation error) so findings are never silently dropped ([D-1510], [D-1512]).
+  Future<ChatTimelineEntry?> notifyReviewAttentionRequired({
+    required BoardCard card,
+    required String reviewerPersonaId,
+    required String findingsText,
+    bool isError = false,
+  }) async {
+    if (_disposed) {
+      return null;
+    }
+    final target = _resolveChatStreamTarget(card);
+    if (target == null) {
+      return null;
+    }
+
+    final cleanReviewer = reviewerPersonaId.trim().isNotEmpty
+        ? reviewerPersonaId.trim()
+        : (card.reviewerPersonaId?.trim().isNotEmpty ?? false)
+            ? card.reviewerPersonaId!.trim()
+            : 'reviewer';
+    final excerpt = _trimCommentExcerpt(findingsText) ??
+        (isError
+            ? '自動レビュー実行中にエラーが発生しました。'
+            : '自動レビューが遷移未確定で終了しました。');
+    final statusLabel =
+        isError ? '自動レビューエラー・確認待ち' : '自動レビュー所見あり・確認待ち';
+    final eventKind = isError
+        ? BoardDiscussionEntry.eventKindReviewError
+        : BoardDiscussionEntry.eventKindReviewFindingsPending;
+    final nowUtc = _clock().toUtc().toIso8601String();
+
+    final entry = ChatTimelineEntry(
+      entryId: _nextEntryId(),
+      streamContextId: target.streamContextId,
+      kind: ChatTimelineEntryKind.taskNotification,
+      timestampUtc: nowUtc,
+      personaId: cleanReviewer,
+      displayName: card.title,
+      text: '[Task ${card.cardId}] ${card.title} -> REVIEW ($statusLabel)\n'
+          'Reviewer (@$cleanReviewer): $excerpt',
+      cwd: card.targetWorkspaceDir,
+      metadata: <String, dynamic>{
+        'cardId': card.cardId,
+        'cardTitle': card.title,
+        'fromState': card.state.wireValue,
+        'toState': card.state.wireValue,
+        'column': card.resolveColumn().wireValue,
+        'assigneePersonaId': card.assigneePersonaId,
+        'reviewerPersonaId': cleanReviewer,
+        'implementedByPersonaIds':
+            List<String>.from(card.implementedByPersonaIds),
+        'targetWorkspaceDir': card.targetWorkspaceDir,
+        'workingChangeId': card.workingChangeId,
+        'pendingInput': card.pendingInput?.toJson(),
+        'escalationReason': card.pendingInput?.escalationReason,
+        'reviewComment': excerpt,
+        'latestDiscussionEventKind': eventKind,
+        'latestDiscussionActorId': cleanReviewer,
+        'diagnosticReason': card.diagnosticReason,
+        'availableActions': availableActionsForState(card.state),
+      },
+    );
+
+    return _persistAndBroadcast(entry, stateRootDir: target.stateRootDir);
+  }
+
+  ({String streamContextId, String stateRootDir})? _resolveChatStreamTarget(
+    BoardCard card,
+  ) {
+    final rawOrigin = card.originChatContextId?.trim();
+    if (rawOrigin == null || rawOrigin.isEmpty) {
+      return null;
+    }
+
+    final effectivePersona =
+        (card.originPersonaId?.trim().isNotEmpty ?? false)
+            ? card.originPersonaId!.trim()
+            : (card.assigneePersonaId?.trim().isNotEmpty ?? false)
+                ? card.assigneePersonaId!.trim()
+                : (isBotMode ? 'default' : 'mode_a');
+
+    final streamContextId = ChatTimelineStore.resolveStreamContextId(
+      isBotMode: isBotMode,
+      personaId: effectivePersona,
+      contextId: rawOrigin,
+    );
+    if (streamContextId == null) {
+      return null;
+    }
+
+    final stateRootDir = stateRootDirProvider(card).trim();
+    if (stateRootDir.isEmpty) {
+      return null;
+    }
+    return (streamContextId: streamContextId, stateRootDir: stateRootDir);
+  }
+
+  Future<ChatTimelineEntry> _persistAndBroadcast(
+    ChatTimelineEntry entry, {
+    required String stateRootDir,
+  }) async {
     final store = ChatTimelineStore(
       stateRootDir: stateRootDir,
       redactor: _redactor,
@@ -169,6 +274,20 @@ class ChatNotificationBridge {
       onNotificationAppended?.call(saved);
     }
     return saved;
+  }
+
+  static String? _trimCommentExcerpt(String? raw) {
+    if (raw == null) {
+      return null;
+    }
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) {
+      return null;
+    }
+    if (trimmed.length <= maxCommentExcerptLength) {
+      return trimmed;
+    }
+    return '${trimmed.substring(0, maxCommentExcerptLength)}…';
   }
 
   /// Waits until all in-flight asynchronous notification appends finish.
@@ -197,7 +316,11 @@ class ChatNotificationBridge {
     return 'notif_${millis}_${_seq}_$rand';
   }
 
-  static String _formatNotificationText(BoardCard previous, BoardCard updated) {
+  static String _formatNotificationText(
+    BoardCard previous,
+    BoardCard updated, {
+    String? latestComment,
+  }) {
     final buf = StringBuffer(
       'Card "${updated.title}" (${updated.cardId}) moved '
       '${previous.state.wireValue} -> ${updated.state.wireValue}.',
@@ -206,6 +329,15 @@ class ChatNotificationBridge {
         updated.pendingInput != null &&
         updated.pendingInput!.question.trim().isNotEmpty) {
       buf.write(' ${updated.pendingInput!.question.trim()}');
+    } else if (updated.state == BoardCardState.done &&
+        latestComment != null &&
+        latestComment.isNotEmpty) {
+      buf.write('\n$latestComment');
+    } else if (previous.state == BoardCardState.review &&
+        updated.state == BoardCardState.inProgress &&
+        latestComment != null &&
+        latestComment.isNotEmpty) {
+      buf.write('\nRework feedback: $latestComment');
     } else if (updated.diagnosticReason != null &&
         updated.diagnosticReason!.trim().isNotEmpty) {
       buf.write(' (${updated.diagnosticReason!.trim()})');

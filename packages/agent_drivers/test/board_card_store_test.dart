@@ -744,4 +744,114 @@ Manually edited description without section comments.
       expect(out.usage.costMicroUsdUsed, equals(400));
     });
   });
+
+  group('[D-1506] STEP_LIMIT_REACHED & review discussionLog persistence compatibility',
+      () {
+    test('round-trips STEP_LIMIT_REACHED, AUTO_REVIEW_* diagnosticReason, and multi-line review findings in card.md and .json',
+        () async {
+      final botHome = _createTempDir('fm_wp2_d1506_md_');
+      final modeARepo = _createTempDir('fm_wp2_d1506_json_');
+      final botStore = BoardCardStore(agentHomeDir: botHome.path);
+      final modeAStore = BoardCardStore(targetWorkspaceDir: modeARepo.path);
+
+      final card = BoardCard(
+        cardId: 'card_d1506_01',
+        title: 'Checkpoint & Review Persistence',
+        state: BoardCardState.needsInput,
+        targetWorkspaceDir: modeARepo.path,
+        workspaceRoot:
+            p.join(modeARepo.path, '.agent_os', 'ws', 'card_card_d1506_01'),
+        assigneePersonaId: 'implementer',
+        reviewerPersonaId: 'reviewer',
+        implementedByPersonaIds: const <String>['implementer'],
+        diagnosticReason: BoardCard.diagnosticAutoReviewDecisionPending,
+        pendingInput: PendingInputPrompt(
+          question:
+              'エージェントループ上限に到達したため一時停止しました（途中成果物は保持されています）。確認後「続けて」で再開できます。',
+          options: const <String>['続けて'],
+          contextSummary: 'LeadAgent exceeded maxStepsPerTurn (3).',
+          sessionKey: 'reviewer::card:card_d1506_01:review',
+          escalationReason: PendingInputPrompt.reasonStepLimitReached,
+          requestedAtUtc: '2026-12-10T09:10:00.000Z',
+        ),
+        discussionLog: const <BoardDiscussionEntry>[
+          BoardDiscussionEntry(
+            timestampUtc: '2026-12-10T09:05:00.000Z',
+            actorType: 'system',
+            actorId: 'implementer',
+            eventKind: BoardDiscussionEntry.eventKindStepLimitPaused,
+            fromState: 'in_progress',
+            toState: 'needs_input',
+            message: 'Paused at step limit (MAX_STEPS_EXCEEDED).',
+          ),
+          BoardDiscussionEntry(
+            timestampUtc: '2026-12-10T09:06:00.000Z',
+            actorType: 'human',
+            actorId: 'human',
+            eventKind: BoardDiscussionEntry.eventKindResumedContinue,
+            fromState: 'needs_input',
+            toState: 'in_progress',
+            message: 'Continue remaining work.',
+          ),
+          BoardDiscussionEntry(
+            timestampUtc: '2026-12-10T09:08:00.000Z',
+            actorType: 'bot',
+            actorId: 'reviewer',
+            eventKind: BoardDiscussionEntry.eventKindReviewFindingsPending,
+            fromState: 'review',
+            toState: 'review',
+            message: 'Review findings:\n- Check error handling\n- Add unit test',
+          ),
+          BoardDiscussionEntry(
+            timestampUtc: '2026-12-10T09:09:00.000Z',
+            actorType: 'human',
+            actorId: 'human',
+            eventKind: BoardDiscussionEntry.eventKindReviewRetriggered,
+            fromState: 'review',
+            toState: 'review',
+            message: 'Manual automated review triggered for @reviewer.',
+          ),
+        ],
+        createdAtUtc: '2026-12-10T09:00:00.000Z',
+      );
+
+      for (final store in <BoardCardStore>[botStore, modeAStore]) {
+        final saveRes = await store.save(card);
+        expect(saveRes.ok, isTrue, reason: '${saveRes.error}');
+        final loadRes = await store.load(card.cardId);
+        expect(loadRes.ok, isTrue, reason: '${loadRes.error}');
+        final restored = loadRes.value!;
+        expect(restored.pendingInput?.isStepLimitPause, isTrue);
+        expect(
+          restored.pendingInput?.sessionKey,
+          equals('reviewer::card:card_d1506_01:review'),
+        );
+        expect(
+          restored.diagnosticReason,
+          equals(BoardCard.diagnosticAutoReviewDecisionPending),
+        );
+        expect(restored.discussionLog, hasLength(4));
+        expect(
+          restored.discussionLog[0].eventKind,
+          equals(BoardDiscussionEntry.eventKindStepLimitPaused),
+        );
+        expect(
+          restored.discussionLog[1].eventKind,
+          equals(BoardDiscussionEntry.eventKindResumedContinue),
+        );
+        expect(
+          restored.discussionLog[2].eventKind,
+          equals(BoardDiscussionEntry.eventKindReviewFindingsPending),
+        );
+        expect(
+          restored.discussionLog[2].message,
+          contains('- Check error handling'),
+        );
+        expect(
+          restored.discussionLog[3].eventKind,
+          equals(BoardDiscussionEntry.eventKindReviewRetriggered),
+        );
+      }
+    });
+  });
 }

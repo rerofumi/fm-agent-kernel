@@ -91,7 +91,7 @@ class KanbanAcpBridge {
     required this.redactor,
     String? botHome,
     this.defaultModel,
-    this.permissionPolicy = 'interactive',
+    String permissionPolicy = 'interactive',
     this.mcpServers = const <WireMcpServerSpec>[],
     this.maxContextTokens,
     int? initialDaemonPid,
@@ -100,6 +100,7 @@ class KanbanAcpBridge {
         _peer = peer,
         _cwd = cwd,
         _botHome = botHome,
+        _permissionPolicy = permissionPolicy,
         _daemonPidFromStatus = initialDaemonPid {
     _recordRecentWorkspace(cwd);
     _peer.onRequest = _handleIncomingRequest;
@@ -221,9 +222,12 @@ class KanbanAcpBridge {
   bool _isGroupChatActive = false;
   final String? defaultModel;
   final WireSecretRedactor redactor;
-  final String permissionPolicy;
+  String _permissionPolicy;
   final List<WireMcpServerSpec> mcpServers;
   final int? maxContextTokens;
+  Map<String, dynamic>? _cachedRuntimeSettings;
+  String? _primarySessionSelectedModel;
+  String? _primaryModelResolutionLayer;
 
   StreamSubscription<String>? _stderrSub;
   final Completer<int> _unexpectedExitCompleter = Completer<int>();
@@ -264,6 +268,9 @@ class KanbanAcpBridge {
 
   String get cwd => _cwd;
   String? get botHome => _botHome;
+  String get permissionPolicy => _permissionPolicy;
+  bool get autoApproveEnabled =>
+      _permissionPolicy == 'allow_once' || _permissionPolicy == 'allow_always';
   List<String> get recentWorkspaces =>
       List<String>.unmodifiable(_recentWorkspaces);
   bool get activeGroupChat => _isGroupChatActive;
@@ -654,7 +661,7 @@ class KanbanAcpBridge {
     };
   }
 
-  /// Fetches persona inventory and bootstrap status via `_fm_agent_os/persona_list` ([D-912]).
+  /// Fetches persona inventory and bootstrap status via `_fm_agent_os/persona_list` ([D-912], [D-1514]).
   Future<Map<String, dynamic>> listPersonas() async {
     final sid = _requireSessionId();
     try {
@@ -663,6 +670,7 @@ class KanbanAcpBridge {
         <String, dynamic>{
           'sessionId': sid,
           if (isBotMode) 'agentHomeDir': botHome,
+          'cwd': cwd,
         },
       );
       if (raw is Map) {
@@ -916,12 +924,13 @@ class KanbanAcpBridge {
     return result;
   }
 
-  /// Answers a `needs_input` card prompt and resumes its session via `_fm_agent_os/board_answer_input` ([D-912]).
+  /// Answers a `needs_input` card prompt and resumes its session via `_fm_agent_os/board_answer_input` ([D-912], [D-1514]).
   Future<Map<String, dynamic>> answerBoardInput({
     required String cardId,
-    required String answerText,
+    String answerText = '',
     String? selectedOption,
     Map<String, dynamic>? updatedBudget,
+    bool continueRun = false,
     bool wait = false,
   }) async {
     final sid = _requireSessionId();
@@ -936,6 +945,7 @@ class KanbanAcpBridge {
         if (selectedOption != null && selectedOption.trim().isNotEmpty)
           'selectedOption': selectedOption.trim(),
         'updatedBudget': ?updatedBudget,
+        'continueRun': continueRun,
         'wait': wait,
       },
     );
@@ -1133,6 +1143,29 @@ class KanbanAcpBridge {
           if (rawStatus['board'] is Map) {
             boardStatus = Map<String, dynamic>.from(rawStatus['board'] as Map);
           }
+          if (rawStatus['runtimeSettings'] is Map) {
+            _cachedRuntimeSettings = Map<String, dynamic>.from(
+              rawStatus['runtimeSettings'] as Map,
+            );
+          }
+          if (rawStatus['primarySessionModel'] is Map) {
+            final pm = Map<String, dynamic>.from(
+              rawStatus['primarySessionModel'] as Map,
+            );
+            if (pm['effectiveModel'] is String &&
+                (pm['effectiveModel'] as String).isNotEmpty) {
+              _currentModel = pm['effectiveModel'] as String;
+            }
+            if (pm.containsKey('sessionSelectedModel')) {
+              final sel = pm['sessionSelectedModel'];
+              _primarySessionSelectedModel =
+                  (sel is String && sel.isNotEmpty) ? sel : null;
+            }
+            if (pm['selectedLayer'] is String &&
+                (pm['selectedLayer'] as String).isNotEmpty) {
+              _primaryModelResolutionLayer = pm['selectedLayer'] as String;
+            }
+          }
         }
       } on WireJsonRpcException catch (e) {
         if (e.code == WireJsonRpcErrorCodes.methodNotFound) {
@@ -1201,6 +1234,8 @@ class KanbanAcpBridge {
         'sessionId': sid,
         'cwd': cwd,
         'currentModel': _currentModel,
+        'sessionSelectedModel': _primarySessionSelectedModel,
+        'modelResolutionLayer': _primaryModelResolutionLayer,
         'availableModels': _availableModels,
         'currentReasoningEffort': _currentReasoningEffort,
         'availableReasoningEfforts': _availableReasoningEfforts,
@@ -1230,6 +1265,22 @@ class KanbanAcpBridge {
       'boardStatus': ?boardStatus,
       'recentWorkspaces': List<String>.unmodifiable(_recentWorkspaces),
       'activeGroupChat': _isGroupChatActive,
+      'permissionPolicy': _permissionPolicy,
+      'autoApprove': autoApproveEnabled,
+      'runtimeSettings': _cachedRuntimeSettings ?? _defaultRuntimeSettings(),
+    };
+  }
+
+  static Map<String, dynamic> _defaultRuntimeSettings() {
+    return const <String, dynamic>{
+      'chatMaxStepsPerTurn': 64,
+      'kanbanMaxStepsPerTurn': 200,
+      'minAllowedStepsPerTurn': 1,
+      'maxAllowedStepsPerTurn': 1000,
+      'explicitMaxSyscallsPerTurn': null,
+      'cliExplicitModel': null,
+      'startupFallbackModel': null,
+      'defaultModelId': 'local-ollama/gemma4:12b',
     };
   }
 
@@ -1424,45 +1475,135 @@ class KanbanAcpBridge {
         : <String, dynamic>{'result': raw};
   }
 
-  /// Changes the session or card model.
+  /// Changes the 1on1 session or card model, with `'default'` / `resetToAuto` support ([D-1514]).
   Future<Map<String, dynamic>> setModel({
     String? taskId,
-    required String model,
+    String? personaId,
+    String? contextId,
+    String? model,
+    bool resetToAuto = false,
   }) async {
     final sid = _requireSessionId();
-    if (taskId != null && taskId.isNotEmpty) {
+    final trimmedModel = model?.trim() ?? '';
+    final isReset = resetToAuto ||
+        trimmedModel.isEmpty ||
+        trimmedModel == 'default' ||
+        trimmedModel == '__auto__';
+
+    final trimmedTaskId = taskId?.trim();
+    if (trimmedTaskId != null && trimmedTaskId.isNotEmpty) {
+      if (isBotMode && _supportsBoardRpc) {
+        try {
+          final raw = await _peer.sendRequest(
+            '_fm_agent_os/board_update',
+            <String, dynamic>{
+              'sessionId': sid,
+              'agentHomeDir': _botHome,
+              'cwd': _cwd,
+              'cardId': trimmedTaskId,
+              'assignedModel': isReset ? null : trimmedModel,
+            },
+          );
+          _emitEvent(<String, dynamic>{
+            'type': 'model_changed',
+            'taskId': trimmedTaskId,
+            'model': isReset ? null : trimmedModel,
+            'resetToAuto': isReset,
+          });
+          return raw is Map
+              ? Map<String, dynamic>.from(raw)
+              : <String, dynamic>{
+                  'ok': true,
+                  'taskId': trimmedTaskId,
+                  'model': isReset ? null : trimmedModel,
+                  'resetToAuto': isReset,
+                };
+        } on WireJsonRpcException catch (e) {
+          if (e.code != WireJsonRpcErrorCodes.methodNotFound) {
+            rethrow;
+          }
+        }
+      }
       final raw = await _peer.sendRequest(
         '_fm_agent_os/stack_update',
         <String, dynamic>{
           'sessionId': sid,
-          'taskId': taskId,
-          'model': model,
+          'taskId': trimmedTaskId,
+          'model': isReset ? null : trimmedModel,
         },
       );
-      _emitEvent(<String, dynamic>{'type': 'model_updated', 'taskId': taskId});
+      _emitEvent(<String, dynamic>{
+        'type': 'model_updated',
+        'taskId': trimmedTaskId,
+        'model': isReset ? null : trimmedModel,
+        'resetToAuto': isReset,
+      });
       return raw is Map
           ? Map<String, dynamic>.from(raw)
-          : <String, dynamic>{'result': raw};
+          : <String, dynamic>{
+              'ok': true,
+              'taskId': trimmedTaskId,
+              'model': isReset ? null : trimmedModel,
+              'resetToAuto': isReset,
+            };
     }
 
+    final String resolvedPersona;
+    final String resolvedContext;
+    final String targetSid;
+    if (isBotMode) {
+      resolvedPersona = (personaId != null && personaId.trim().isNotEmpty)
+          ? personaId.trim()
+          : 'default';
+      resolvedContext = (contextId != null && contextId.trim().isNotEmpty)
+          ? contextId.trim()
+          : 'chat:direct:$resolvedPersona';
+      targetSid = await ensureActorSession(
+        personaId: resolvedPersona,
+        contextId: resolvedContext,
+      );
+    } else {
+      resolvedPersona = 'mode_a';
+      resolvedContext = 'chat:direct:mode_a';
+      targetSid = sid;
+    }
+
+    final wireValue = isReset ? 'default' : trimmedModel;
     final raw = await _peer.sendRequest(
       'session/set_config_option',
       <String, dynamic>{
-        'sessionId': sid,
+        'sessionId': targetSid,
         'configId': 'model',
-        'value': model,
+        'value': wireValue,
       },
     );
-    _currentModel = model;
-    if (raw is Map) {
-      _applyConfigOptions(raw['configOptions']);
+    if (targetSid == _sessionId) {
+      _primarySessionSelectedModel = isReset ? null : wireValue;
+      if (!isReset) {
+        _currentModel = wireValue;
+      }
+      if (raw is Map) {
+        _applyConfigOptions(raw['configOptions']);
+      }
     }
-    _emitEvent(
-      <String, dynamic>{'type': 'model_updated', 'model': _currentModel ?? model},
-    );
-    return raw is Map
-        ? Map<String, dynamic>.from(raw)
-        : <String, dynamic>{'ok': true, 'model': _currentModel ?? model};
+    _emitEvent(<String, dynamic>{
+      'type': 'model_changed',
+      'sessionId': targetSid,
+      'personaId': resolvedPersona,
+      'contextId': resolvedContext,
+      'model': isReset ? null : wireValue,
+      'resetToAuto': isReset,
+    });
+    final configOptions = raw is Map ? raw['configOptions'] : null;
+    return <String, dynamic>{
+      if (raw is Map) ...Map<String, dynamic>.from(raw),
+      'ok': true,
+      'personaId': resolvedPersona,
+      'contextId': resolvedContext,
+      'model': isReset ? null : wireValue,
+      'resetToAuto': isReset,
+      'configOptions': ?configOptions,
+    };
   }
 
   /// Changes the session or card reasoning effort ([D-1012]).
@@ -1670,6 +1811,88 @@ class KanbanAcpBridge {
         : <String, dynamic>{'diff': ''};
   }
 
+  /// Dynamically toggles auto-approve permission policy (`'allow_once'` vs `'interactive'`)
+  /// without ever polluting Ring 0 `ApprovalGate` with `'allow_always'` ([D-1514] §2.1).
+  Map<String, dynamic> setPermissionPolicy({
+    bool? autoApprove,
+    String? policy,
+  }) {
+    const validPolicies = <String>{
+      'interactive',
+      'allow_once',
+      'allow_always',
+      'reject_once',
+    };
+    if (autoApprove == null && (policy == null || policy.trim().isEmpty)) {
+      throw const FormatException(
+        'Requires boolean "autoApprove" or string "policy".',
+      );
+    }
+    String? normalizedPolicy;
+    if (policy != null && policy.trim().isNotEmpty) {
+      normalizedPolicy = policy.trim().toLowerCase();
+      if (!validPolicies.contains(normalizedPolicy)) {
+        throw FormatException(
+          'Invalid permission policy "$policy". Expected interactive, allow_once, allow_always, or reject_once.',
+        );
+      }
+    }
+
+    final String nextPolicy;
+    if (autoApprove != null) {
+      nextPolicy = autoApprove ? 'allow_once' : 'interactive';
+    } else if (normalizedPolicy == 'allow_once' ||
+        normalizedPolicy == 'allow_always') {
+      // Never set 'allow_always' dynamically to avoid Ring 0 ApprovalGate PID cache pollution ([D-1514]).
+      nextPolicy = 'allow_once';
+    } else {
+      nextPolicy = normalizedPolicy!;
+    }
+
+    _permissionPolicy = nextPolicy;
+    var drainedCount = 0;
+
+    if (autoApproveEnabled && _pendingPermissions.isNotEmpty) {
+      final pendingList = _pendingPermissions.values.toList(growable: false);
+      _pendingPermissions.clear();
+      for (final pending in pendingList) {
+        if (!pending.completer.isCompleted) {
+          pending.completer.complete(<String, dynamic>{
+            'outcome': <String, dynamic>{
+              'outcome': 'selected',
+              'optionId': 'allow_once',
+            },
+          });
+        }
+        drainedCount += 1;
+        _emitEvent(<String, dynamic>{
+          'type': 'permission_resolved',
+          'requestId': pending.requestId,
+          'optionId': 'allow_once',
+          'autoApproved': true,
+          if (pending.taskId != null) 'taskId': pending.taskId,
+          if (pending.personaId != null) 'personaId': pending.personaId,
+          if (pending.contextId != null) 'contextId': pending.contextId,
+          'toolCall': pending.toolCall,
+        });
+      }
+    }
+
+    _emitEvent(<String, dynamic>{
+      'type': 'permission_policy_updated',
+      'permissionPolicy': _permissionPolicy,
+      'autoApprove': autoApproveEnabled,
+      'resolvedCount': drainedCount,
+    });
+
+    return <String, dynamic>{
+      'ok': true,
+      'permissionPolicy': _permissionPolicy,
+      'autoApprove': autoApproveEnabled,
+      'resolvedCount': drainedCount,
+    };
+  }
+
   /// Responds to a pending `session/request_permission` prompt ([D-709]).
   Future<Map<String, dynamic>> respondPermission({
     required String requestId,
@@ -1812,19 +2035,6 @@ class KanbanAcpBridge {
     Map<String, dynamic> params,
   ) async {
     if (method == 'session/request_permission') {
-      final policy = permissionPolicy.trim().toLowerCase();
-      if (policy == 'allow_once' ||
-          policy == 'allow_always' ||
-          policy == 'reject_once') {
-        return <String, dynamic>{
-          'outcome': <String, dynamic>{
-            'outcome': 'selected',
-            'optionId': policy,
-          },
-        };
-      }
-
-      final reqId = 'perm_${++_permSeq}';
       final sid = (params['sessionId'] as String?) ?? _sessionId ?? '';
       final toolCall = params['toolCall'] is Map
           ? Map<String, dynamic>.from(params['toolCall'] as Map)
@@ -1863,6 +2073,28 @@ class KanbanAcpBridge {
           _extractCardIdFromContextId(contextId) ??
           _activeRun?.taskId;
 
+      final policy = _permissionPolicy.trim().toLowerCase();
+      if (policy == 'allow_once' ||
+          policy == 'allow_always' ||
+          policy == 'reject_once') {
+        _emitEvent(<String, dynamic>{
+          'type': 'permission_auto_approved',
+          'sessionId': sid,
+          'taskId': ?resolvedTaskId,
+          'personaId': ?personaId,
+          'contextId': ?contextId,
+          'optionId': policy,
+          'toolCall': toolCall,
+        });
+        return <String, dynamic>{
+          'outcome': <String, dynamic>{
+            'outcome': 'selected',
+            'optionId': policy,
+          },
+        };
+      }
+
+      final reqId = 'perm_${++_permSeq}';
       final pending = KanbanPendingPermission(
         requestId: reqId,
         sessionId: sid,
@@ -1996,10 +2228,18 @@ class KanbanAcpBridge {
 
     if (method == '_fm_agent_os/chat_event') {
       final eventKind = params['eventKind'];
-      if (eventKind == 'group_round_finished') {
+      final streamCtx =
+          (params['streamContextId'] ?? params['contextId']) as String?;
+      final activity = (params['activity'] ?? params['state']) as String?;
+      if (eventKind == 'group_round_finished' ||
+          (eventKind == 'speaking_state' &&
+              streamCtx == 'chat:group' &&
+              activity == 'idle' &&
+              params['personaId'] == null)) {
         _isGroupChatActive = false;
       } else if (eventKind == 'speaking_state' &&
-          params['contextId'] == 'chat:group') {
+          streamCtx == 'chat:group' &&
+          activity != 'idle') {
         _isGroupChatActive = true;
       }
       _emitEvent(<String, dynamic>{

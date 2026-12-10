@@ -57,7 +57,7 @@ function populateCardEditorDropdowns() {
     modelSel.replaceChildren();
     const defOpt = document.createElement('option');
     defOpt.value = '';
-    defOpt.textContent = '(プロファイル / セッション既定)';
+    defOpt.textContent = '未指定（担当プロファイルの設定モデルを使用）';
     modelSel.appendChild(defOpt);
     for (const m of models) {
       const opt = document.createElement('option');
@@ -85,12 +85,134 @@ function populateCardEditorDropdowns() {
 }
 
 function getBlockedReasonBadge(card) {
-  const st = String((card && card.state) || '').toLowerCase();
+  const st = String((card && (card.rawState || card.state)) || '').toLowerCase();
+  if (isStepLimitPausedCard(card)) {
+    return { label: '⏸ ループ上限一時停止（継続可能）', cls: 'step-limit' };
+  }
   if (st === 'needs_input') return { label: 'NEEDS INPUT', cls: 'needs-input' };
   if (st === 'conflict' || (card && card.hasConflicts)) return { label: 'CONFLICT', cls: 'conflict' };
   if (st === 'failed') return { label: 'FAILED', cls: 'failed' };
   if (st === 'blocked') return { label: 'BLOCKED', cls: 'blocked' };
   return null;
+}
+
+function formatDiscussionEventKind(kind) {
+  switch (String(kind || '').trim()) {
+    case 'review_approved':
+      return '承認';
+    case 'review_rework':
+      return '差し戻し';
+    case 'review_findings_pending':
+      return '自動レビュー所見';
+    case 'review_error':
+      return '自動レビューエラー';
+    case 'step_limit_paused':
+      return 'ループ上限一時停止';
+    case 'step_limit_resumed':
+      return '継続再開';
+    case 'implementation_completed':
+      return '実装完了';
+    case 'human_comment':
+      return 'コメント';
+    default:
+      return String(kind || '更新');
+  }
+}
+
+function getReviewStatusInfo(card) {
+  const cid = cardIdOf(card);
+  const st = String((card && (card.rawState || card.state)) || '').toLowerCase();
+  if (st !== 'review') return null;
+
+  const log = Array.isArray(card.discussionLog) ? card.discussionLog : [];
+  const latestEntry = log.length > 0 ? log[log.length - 1] : null;
+  const latestComment = latestEntry && latestEntry.message ? String(latestEntry.message).trim() : '';
+  const diag = String(card.diagnosticReason || '');
+
+  if (activeReviewCardIds.has(cid)) {
+    return {
+      label: '🔄 自動レビュー実行中 (@' + (card.reviewerPersonaId || 'reviewer') + ')',
+      cls: 'accent',
+      isRunning: true,
+      hasFindings: false,
+      latestComment
+    };
+  }
+  if (!card.reviewerPersonaId) {
+    return {
+      label: '👤 人間レビュー待ち',
+      cls: 'subtle',
+      isRunning: false,
+      hasFindings: false,
+      latestComment
+    };
+  }
+  const latestKind = latestEntry ? String(latestEntry.eventKind || '') : '';
+  if (diag === 'AUTO_REVIEW_ERROR' || latestKind === 'review_error') {
+    return {
+      label: '⚠ 自動レビュー要確認',
+      cls: 'failed',
+      isRunning: false,
+      hasFindings: true,
+      latestComment
+    };
+  }
+  if (diag.startsWith('AUTO_REVIEW_') || latestKind === 'review_findings_pending') {
+    return {
+      label: '📋 自動レビュー所見あり・人間確認待ち',
+      cls: 'needs-input',
+      isRunning: false,
+      hasFindings: true,
+      latestComment
+    };
+  }
+  return {
+    label: '⏳ 自動レビュー待機中 (@' + card.reviewerPersonaId + ')',
+    cls: 'purple',
+    isRunning: false,
+    hasFindings: false,
+    latestComment
+  };
+}
+
+function updateCardEditorEffectiveModelsPreview() {
+  const previewEl = document.getElementById('ce-effective-models-preview');
+  if (!previewEl) return;
+  previewEl.replaceChildren();
+  const assignedModel = (document.getElementById('ce-model')?.value || '').trim();
+  const assigneePersonaId = (document.getElementById('ce-assignee')?.value || '').trim();
+  const reviewerPersonaId = (document.getElementById('ce-reviewer')?.value || '').trim();
+  const predicted = resolvePredictedCardModels({
+    assignedModel,
+    assigneePersonaId,
+    reviewerPersonaId
+  });
+
+  const execRow = document.createElement('div');
+  execRow.className = 'preview-model-row';
+  const execLbl = document.createElement('strong');
+  execLbl.textContent = '実行予定モデル: ';
+  execRow.appendChild(execLbl);
+  execRow.appendChild(document.createTextNode(predicted.executor.model + ' '));
+  const execBadge = document.createElement('span');
+  execBadge.className = 'badge' + (predicted.executor.warning ? ' failed' : ' accent');
+  execBadge.textContent = predicted.executor.reasonLabel;
+  execRow.appendChild(execBadge);
+  previewEl.appendChild(execRow);
+
+  const revRow = document.createElement('div');
+  revRow.className = 'preview-model-row';
+  const revLbl = document.createElement('strong');
+  revLbl.textContent = 'レビュー予定モデル: ';
+  revRow.appendChild(revLbl);
+  revRow.appendChild(document.createTextNode(predicted.reviewer.model + ' '));
+  if (predicted.reviewer.reasonLabel) {
+    const revBadge = document.createElement('span');
+    revBadge.className = 'badge' + (predicted.reviewer.warning ? ' failed' : ' purple');
+    revBadge.textContent = predicted.reviewer.reasonLabel;
+    revRow.appendChild(revBadge);
+  }
+  previewEl.appendChild(revRow);
 }
 
 async function reorderCardAction(cardId, position, laneKey) {
@@ -256,6 +378,60 @@ function renderKanbanBoard() {
         cardEl.appendChild(sub);
       }
 
+      // Live tool / subprocess indicator on active card ([D-1517])
+      const cardToolsMap = activeToolsByCardId.get(cid);
+      if (cardToolsMap && cardToolsMap.size > 0) {
+        const toolsArr = Array.from(cardToolsMap.values());
+        const subproc = toolsArr.find(t => t && t.isSubprocess);
+        const latestTool = subproc || toolsArr[toolsArr.length - 1];
+        if (latestTool) {
+          const liveRow = document.createElement('div');
+          liveRow.className = 'card-live-tool';
+          const prefix = latestTool.isSubprocess ? '⚙ ' : '🔧 ';
+          liveRow.textContent = prefix + String(latestTool.title || latestTool.syscallName || 'tool').slice(0, 48);
+          cardEl.appendChild(liveRow);
+        }
+      }
+
+      // Review 3-category badge & latest comment summary ([D-1518] §4.6)
+      const reviewInfo = getReviewStatusInfo(card);
+      if (reviewInfo) {
+        const revRow = document.createElement('div');
+        revRow.className = 'badge-row';
+        const revBadge = document.createElement('span');
+        revBadge.className = 'badge ' + reviewInfo.cls;
+        revBadge.textContent = reviewInfo.label;
+        revRow.appendChild(revBadge);
+        cardEl.appendChild(revRow);
+        if (reviewInfo.latestComment) {
+          const cmt = document.createElement('div');
+          cmt.className = 'card-sub card-review-summary';
+          cmt.textContent = reviewInfo.latestComment.slice(0, 100);
+          cardEl.appendChild(cmt);
+        }
+      }
+
+      // Predicted effective model badge footer ([D-1518] §4.4)
+      const predModels = resolvePredictedCardModels({
+        assignedModel: card.assignedModel,
+        assigneePersonaId: card.assigneePersonaId,
+        reviewerPersonaId: card.reviewerPersonaId
+      });
+      const modelFoot = document.createElement('div');
+      modelFoot.className = 'card-model-footer';
+      const shortExec = predModels.executor.model.includes('/')
+        ? predModels.executor.model.split('/').slice(1).join('/')
+        : predModels.executor.model;
+      let footText = 'Model: ' + shortExec + ' (' + predModels.executor.reasonLabel + ')';
+      if (String(card.rawState || card.state || '').toLowerCase() === 'review' && card.reviewerPersonaId) {
+        const shortRev = predModels.reviewer.model.includes('/')
+          ? predModels.reviewer.model.split('/').slice(1).join('/')
+          : predModels.reviewer.model;
+        footText += ' | Rev: ' + shortRev;
+      }
+      modelFoot.textContent = footText;
+      cardEl.appendChild(modelFoot);
+
       const reorderRow = document.createElement('div');
       reorderRow.className = 'card-reorder-row';
 
@@ -292,7 +468,7 @@ function renderKanbanBoard() {
       });
       reorderRow.appendChild(btnDown);
 
-      const st = String(card.state || '').toLowerCase();
+      const st = String(card.rawState || card.state || '').toLowerCase();
       if (st === 'backlog' || st === 'ready' || st === 'paused' || st === 'todo') {
         const sp = document.createElement('span');
         sp.className = 'spacer';
@@ -307,6 +483,36 @@ function renderKanbanBoard() {
           startOrResumeCard(card);
         });
         reorderRow.appendChild(startBtn);
+      } else if (isStepLimitPausedCard(card)) {
+        const sp = document.createElement('span');
+        sp.className = 'spacer';
+        reorderRow.appendChild(sp);
+
+        const contBtn = document.createElement('button');
+        contBtn.type = 'button';
+        contBtn.className = 'primary small btn-continue-paused';
+        contBtn.textContent = '▶ 続けて';
+        contBtn.disabled = continuingCardIds.has(cid);
+        contBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          contBtn.disabled = true;
+          continuePausedCard(cid);
+        });
+        reorderRow.appendChild(contBtn);
+      } else if (st === 'review' && card.reviewerPersonaId && !activeReviewCardIds.has(cid)) {
+        const sp = document.createElement('span');
+        sp.className = 'spacer';
+        reorderRow.appendChild(sp);
+
+        const runRevBtn = document.createElement('button');
+        runRevBtn.type = 'button';
+        runRevBtn.className = 'primary small btn-run-review';
+        runRevBtn.textContent = (reviewInfo && reviewInfo.hasFindings) ? '自動レビューを再実行' : '自動レビューを実行';
+        runRevBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          triggerManualBoardReview(cid, card.reviewerPersonaId);
+        });
+        reorderRow.appendChild(runRevBtn);
       }
 
       cardEl.appendChild(reorderRow);
@@ -379,6 +585,7 @@ function openCardEditorDialog(mode, card) {
   setVal('ce-budget-cost', b.maxCostMicroUsd != null ? b.maxCostMicroUsd : '');
 
   validateCardEditorSegregation();
+  updateCardEditorEffectiveModelsPreview();
 
   if (cardEditorMode === 'edit') {
     renderCardEditorGovernance(c);
@@ -431,17 +638,28 @@ function renderCardEditorGovernance(card) {
     budgetEl.appendChild(line);
   }
 
-  const st = String(card.state || '').toLowerCase();
+  const st = String(card.rawState || card.state || '').toLowerCase();
   if (niBox) {
     const hasNi = st === 'needs_input';
+    const isStepLimit = isStepLimitPausedCard(card);
     niBox.classList.toggle('hidden', !hasNi);
     if (hasNi) {
       const pi = card.pendingInput || {};
+      const rEl = document.getElementById('ce-needs-input-reason');
       const qEl = document.getElementById('ce-needs-input-question');
       const sEl = document.getElementById('ce-needs-input-summary');
       const oEl = document.getElementById('ce-needs-input-options');
       const ansEl = document.getElementById('ce-needs-input-answer');
-      if (qEl) qEl.textContent = pi.question || '回答を入力してください';
+      const contBtn = document.getElementById('btn-ce-continue-run');
+      if (rEl) {
+        rEl.textContent = isStepLimit ? '⏸ ループ上限一時停止（継続可能）' : 'NEEDS INPUT';
+        rEl.className = 'badge ' + (isStepLimit ? 'step-limit' : 'needs-input');
+      }
+      if (contBtn) {
+        contBtn.classList.toggle('hidden', !isStepLimit);
+        contBtn.disabled = continuingCardIds.has(cid);
+      }
+      if (qEl) qEl.textContent = pi.question || (isStepLimit ? 'ループ上限に到達して一時停止しています。「続けて」を押して再開できます。' : '回答を入力してください');
       if (sEl) sEl.textContent = pi.contextSummary || '';
       if (ansEl) ansEl.value = '';
       if (oEl) {
@@ -488,6 +706,21 @@ function renderCardEditorGovernance(card) {
     actionBar.appendChild(diffBtn);
 
     if (st === 'review') {
+      if (card.reviewerPersonaId && !activeReviewCardIds.has(cid)) {
+        const revInfo = getReviewStatusInfo(card);
+        const runRevBtn = document.createElement('button');
+        runRevBtn.id = 'btn-ce-run-review';
+        runRevBtn.type = 'button';
+        runRevBtn.className = 'primary small';
+        runRevBtn.textContent = (revInfo && revInfo.hasFindings) ? '自動レビューを再実行' : '自動レビューを実行';
+        runRevBtn.addEventListener('click', async () => {
+          await triggerManualBoardReview(cid, card.reviewerPersonaId);
+          const dlg = document.getElementById('card-editor-dialog');
+          if (dlg && dlg.open) dlg.close();
+        });
+        actionBar.appendChild(runRevBtn);
+      }
+
       const approveBtn = document.createElement('button');
       approveBtn.type = 'button';
       approveBtn.className = 'ok small';
@@ -522,6 +755,61 @@ function renderCardEditorGovernance(card) {
       if (editDlg && typeof editDlg.showModal === 'function') editDlg.showModal();
     });
     actionBar.appendChild(editWsBtn);
+  }
+
+  // Review results & discussionLog timeline ([D-1518] §4.6, strictly DOM textContent)
+  const discList = document.getElementById('ce-discussion-list');
+  if (discList) {
+    discList.replaceChildren();
+    const entries = Array.isArray(card.discussionLog) ? card.discussionLog : [];
+    if (entries.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'muted-text';
+      empty.textContent = '(ディスカッション・レビュー履歴はまだありません)';
+      discList.appendChild(empty);
+    } else {
+      for (const entry of entries) {
+        const item = document.createElement('div');
+        item.className = 'discussion-entry';
+
+        const head = document.createElement('div');
+        head.className = 'discussion-entry-head';
+
+        const actorSpan = document.createElement('strong');
+        const actorId = entry.actorId || entry.actorPersonaId || 'system';
+        const actorType = entry.actorType ? (' (' + entry.actorType + ')') : '';
+        actorSpan.textContent = '@' + actorId + actorType;
+        head.appendChild(actorSpan);
+
+        const kindBadge = document.createElement('span');
+        kindBadge.className = 'badge';
+        kindBadge.textContent = formatDiscussionEventKind(entry.eventKind);
+        head.appendChild(kindBadge);
+
+        if (entry.fromState || entry.toState) {
+          const trans = document.createElement('span');
+          trans.className = 'muted-text';
+          trans.textContent = (entry.fromState || '?') + ' → ' + (entry.toState || '?');
+          head.appendChild(trans);
+        }
+
+        if (entry.timestampUtc) {
+          const ts = document.createElement('span');
+          ts.className = 'muted-text';
+          ts.textContent = String(entry.timestampUtc).replace('T', ' ').slice(0, 19);
+          head.appendChild(ts);
+        }
+
+        item.appendChild(head);
+
+        const body = document.createElement('div');
+        body.className = 'discussion-entry-body';
+        body.textContent = entry.message || '';
+        item.appendChild(body);
+
+        discList.appendChild(item);
+      }
+    }
   }
 }
 

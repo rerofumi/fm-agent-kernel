@@ -196,6 +196,11 @@ class BoardCoordinator {
     );
   }
 
+  /// Default continuation prompt automatically supplied when resuming a
+  /// `STEP_LIMIT_REACHED` (or `continueRun: true`) card with empty answer text ([D-1508]).
+  static const String defaultContinuationPrompt =
+      '前回の作業状態（ワークスペース内の変更とこれまでの調査・実行履歴）を引き継ぎ、残りの作業をそのまま継続して完了させてください。';
+
   /// Bot Home root when operating in Mode B/C, or `null` in Mode A.
   final String? agentHomeDir;
 
@@ -305,10 +310,26 @@ class BoardCoordinator {
   /// Number of queued `BoardEventBus` tasks waiting to start (`TA-P4-05`).
   int get queuedCardEventCount => eventBus.queuedCardEventCount;
 
+  /// Unmodifiable set of card IDs currently executing on the board event bus ([D-1511]).
+  Set<String> get activeCardIds => eventBus.activeCardIds;
+
+  /// Unmodifiable set of card IDs currently undergoing automated review ([D-1511]).
+  Set<String> get activeReviewCardIds => eventBus.activeReviewCardIds;
+
+  /// Returns `true` when [cardId] has an active implementation, review, or resume run ([D-1508], [D-1511]).
+  bool isCardRunActive(String cardId) => eventBus.isCardActive(cardId);
+
+  /// Returns `true` when [cardId] has an active automated review run ([D-1511]).
+  bool isCardReviewActive(String cardId) => eventBus.isCardReviewActive(cardId);
+
+  /// Returns `true` when [cardId] has an active implementation run ([D-1511]).
+  bool isCardImplementationActive(String cardId) =>
+      eventBus.isCardImplementationActive(cardId);
+
   /// `true` when zero card runs are active and zero dispatch events are queued (`TA-P4-05`).
   bool get isIdle => eventBus.isIdle;
 
-  /// Compact status map exposed in `_fm_agent_os/status` (`TA-P4-05`).
+  /// Compact status map exposed in `_fm_agent_os/status` (`TA-P4-05`, [D-1511]).
   Map<String, dynamic> statusSummary() => eventBus.statusSummary();
 
   /// Emits a [TeamEvent] to both [teamEvents] stream subscribers and [onTeamEvent].
@@ -648,30 +669,191 @@ class BoardCoordinator {
       eventBus.enqueueAutoDispatch(cardId, reworkComment: reworkComment);
 
   /// Enqueues an asynchronous independent review session (`card:<cardId>:review`) for [cardId].
-  void enqueueReviewDispatch(String cardId) =>
-      eventBus.enqueueReviewDispatch(cardId);
+  Future<BoardCard?> enqueueReviewDispatch(
+    String cardId, {
+    bool wait = false,
+  }) =>
+      eventBus.enqueueReviewDispatch(cardId, wait: wait);
 
-  /// Answers a `needs_input` card, updates optional [updatedBudget], persists `in_progress`,
-  /// and transparently resumes the underlying session across daemon restarts.
-  Future<SyscallResult<BoardCard>> answerCardInput({
+  /// Manually triggers (or re-triggers) automated independent review for a `review`
+  /// card after validating state, concurrency, reviewer persona existence, and
+  /// segregation of duties ([D-1511]).
+  Future<SyscallResult<BoardCard>> triggerCardReview({
     required String cardId,
-    required String answerText,
-    String? selectedOption,
-    CardBudget? updatedBudget,
+    String? reviewerPersonaId,
     bool wait = false,
   }) async {
-    final trimmedAnswer = answerText.trim();
-    final trimmedOption = selectedOption?.trim() ?? '';
-    if (trimmedAnswer.isEmpty && trimmedOption.isEmpty) {
-      return const SyscallResult<BoardCard>.failure(
+    final card = ledger.getCard(cardId);
+    if (card == null) {
+      return SyscallResult<BoardCard>.failure(
         SyscallError(
-          code: SyscallErrorCode.einval,
-          reason: 'EMPTY_ANSWER',
-          message:
-              'board_answer_input requires a non-empty answerText or selectedOption.',
+          code: SyscallErrorCode.enoent,
+          reason: 'CARD_NOT_FOUND',
+          message: 'Board card "$cardId" was not found.',
           recoverable: true,
         ),
       );
+    }
+    if (card.state != BoardCardState.review) {
+      return SyscallResult<BoardCard>.failure(
+        SyscallError(
+          code: SyscallErrorCode.econflict,
+          reason: 'CARD_NOT_IN_REVIEW',
+          message:
+              'Card "$cardId" is in state "${card.state.wireValue}", not "review".',
+          recoverable: true,
+        ),
+      );
+    }
+    if (eventBus.isCardReviewActive(cardId) || eventBus.isCardActive(cardId)) {
+      return SyscallResult<BoardCard>.failure(
+        SyscallError(
+          code: SyscallErrorCode.econflict,
+          reason: 'CARD_REVIEW_ALREADY_ACTIVE',
+          message: 'Card "$cardId" already has an active run in progress.',
+          recoverable: true,
+        ),
+      );
+    }
+
+    final rawReviewer = (reviewerPersonaId != null &&
+            reviewerPersonaId.trim().isNotEmpty)
+        ? reviewerPersonaId.trim()
+        : (card.reviewerPersonaId?.trim() ?? '');
+    if (rawReviewer.isEmpty) {
+      return const SyscallResult<BoardCard>.failure(
+        SyscallError(
+          code: SyscallErrorCode.einval,
+          reason: 'MISSING_REVIEWER_PERSONA',
+          message:
+              'A reviewerPersonaId must be configured or supplied to trigger automated review.',
+          recoverable: true,
+        ),
+      );
+    }
+
+    var effectiveReviewer = rawReviewer;
+    if (isBotMode &&
+        agentHomeDir != null &&
+        agentHomeDir!.trim().isNotEmpty) {
+      final resolved = resolveExistingPersonaIdInBotHome(
+        agentHomeDir!,
+        rawReviewer,
+      );
+      if (resolved == null) {
+        return SyscallResult<BoardCard>.failure(
+          SyscallError(
+            code: SyscallErrorCode.enoent,
+            reason: 'PERSONA_NOT_FOUND',
+            message:
+                'Reviewer persona "$rawReviewer" was not found in Bot Home.',
+            recoverable: true,
+          ),
+        );
+      }
+      effectiveReviewer = resolved;
+    }
+
+    if (card.hasImplementer(effectiveReviewer)) {
+      return SyscallResult<BoardCard>.failure(
+        SyscallError(
+          code: SyscallErrorCode.eperm,
+          reason: 'SEGREGATION_OF_DUTIES_VIOLATION',
+          message:
+              'Persona "$effectiveReviewer" implemented card "$cardId" and cannot run independent review. Select a different reviewer persona.',
+          recoverable: true,
+          details: <String, dynamic>{
+            'cardId': cardId,
+            'reviewerPersonaId': effectiveReviewer,
+            'implementedByPersonaIds': card.implementedByPersonaIds,
+          },
+        ),
+      );
+    }
+
+    final prepRes = await ledger.prepareTriggerCardReview(
+      cardId: cardId,
+      reviewerPersonaId: effectiveReviewer,
+    );
+    if (!prepRes.ok) {
+      return SyscallResult<BoardCard>.failure(prepRes.error!);
+    }
+    final preparedCard = prepRes.value!;
+
+    if (_actorSessionManager == null) {
+      return SyscallResult<BoardCard>.success(preparedCard);
+    }
+
+    final finalCard = await eventBus.enqueueReviewDispatch(
+      cardId,
+      wait: wait,
+    );
+    return SyscallResult<BoardCard>.success(finalCard ?? preparedCard);
+  }
+
+  /// Answers or continues a `needs_input` card, updates optional [updatedBudget],
+  /// restores the card to `in_progress` (or `review` for `:review` sessions), and
+  /// transparently resumes the underlying session across daemon restarts ([D-1508]).
+  Future<SyscallResult<BoardCard>> answerCardInput({
+    required String cardId,
+    String answerText = '',
+    String? selectedOption,
+    CardBudget? updatedBudget,
+    bool continueRun = false,
+    bool wait = false,
+  }) async {
+    final existing = ledger.getCard(cardId);
+    if (existing == null) {
+      return SyscallResult<BoardCard>.failure(
+        SyscallError(
+          code: SyscallErrorCode.enoent,
+          reason: 'CARD_NOT_FOUND',
+          message: 'Board card "$cardId" was not found.',
+          recoverable: true,
+        ),
+      );
+    }
+    if (existing.state != BoardCardState.needsInput ||
+        isCardRunActive(cardId)) {
+      return SyscallResult<BoardCard>.failure(
+        SyscallError(
+          code: SyscallErrorCode.econflict,
+          reason: 'CARD_NOT_AWAITING_INPUT',
+          message: isCardRunActive(cardId)
+              ? 'Card "$cardId" already has an active run in progress.'
+              : 'Card "$cardId" is in state "${existing.state.wireValue}", not "needs_input".',
+          recoverable: true,
+        ),
+      );
+    }
+
+    var effectiveAnswer = answerText.trim();
+    final trimmedOption = selectedOption?.trim() ?? '';
+    final isStepLimitPause = existing.pendingInput?.escalationReason ==
+        PendingInputPrompt.reasonStepLimitReached;
+    final isQuotaPauseWithBudgetUpdate =
+        existing.pendingInput?.escalationReason ==
+                PendingInputPrompt.reasonQuotaExceeded &&
+            updatedBudget != null;
+
+    var discussionEventKind = 'answered';
+    if (effectiveAnswer.isEmpty && trimmedOption.isEmpty) {
+      if (continueRun || isStepLimitPause || isQuotaPauseWithBudgetUpdate) {
+        effectiveAnswer = defaultContinuationPrompt;
+        discussionEventKind = BoardDiscussionEntry.eventKindResumedContinue;
+      } else {
+        return const SyscallResult<BoardCard>.failure(
+          SyscallError(
+            code: SyscallErrorCode.einval,
+            reason: 'EMPTY_ANSWER',
+            message:
+                'board_answer_input requires a non-empty answerText or selectedOption.',
+            recoverable: true,
+          ),
+        );
+      }
+    } else if (continueRun || isStepLimitPause) {
+      discussionEventKind = BoardDiscussionEntry.eventKindResumedContinue;
     }
 
     if (updatedBudget != null) {
@@ -683,9 +865,10 @@ class BoardCoordinator {
 
     final prepRes = await ledger.prepareAnswerCardInput(
       cardId: cardId,
-      trimmedAnswer: trimmedAnswer,
+      trimmedAnswer: effectiveAnswer,
       trimmedOption: trimmedOption,
       updatedBudget: updatedBudget,
+      eventKind: discussionEventKind,
     );
     if (!prepRes.ok) {
       return SyscallResult<BoardCard>.failure(prepRes.error!);
@@ -698,7 +881,7 @@ class BoardCoordinator {
 
     final finalCard = await eventBus.enqueueResumeAfterAnswer(
       cardId: cardId,
-      answerText: trimmedAnswer,
+      answerText: effectiveAnswer,
       selectedOption: trimmedOption.isEmpty ? null : trimmedOption,
       resumeTarget: prepared.resumeTarget,
       wait: wait,

@@ -1114,7 +1114,7 @@ void main() {
       );
 
       test(
-        'BoardCoordinator propagates card.assignedReasoningEffort in implement, needs_input suspended resume, non-suspended resume, and review',
+        'BoardCoordinator propagates card.assignedReasoningEffort in implement and resume while review resolves reviewer own preferredReasoningEffort ([D-1009], [D-1503])',
         () async {
           final botHome = p.join(tempRoot.path, 'bot_home_board');
           _initBotHome(
@@ -1125,6 +1125,7 @@ void main() {
 
           final turnEfforts = <(String, ReasoningEffort?)>[];
           var implStep = 0;
+          var reviewStep = 0;
 
           final driver = _RecordingLlmDriver(
             LlmProviderId.localOllama,
@@ -1134,7 +1135,25 @@ void main() {
                   .join('\n');
               if (implStep >= 2 &&
                   (joined.contains('Review') || joined.contains('reviewer'))) {
-                turnEfforts.add(('review', req.reasoningEffort));
+                reviewStep += 1;
+                if (reviewStep == 1) {
+                  turnEfforts.add(('review', req.reasoningEffort));
+                  return <LlmStreamEvent>[
+                    _done(
+                      toolCalls: <LlmToolCallSpec>[
+                        LlmToolCallSpec(
+                          id: 'rev_done_1',
+                          name: 'sys_board_transition',
+                          arguments: const <String, dynamic>{
+                            'cardId': 'card_eff_1',
+                            'toState': 'done',
+                            'comment': 'Review approved.',
+                          },
+                        ),
+                      ],
+                    ),
+                  ];
+                }
                 return <LlmStreamEvent>[_done(content: 'Review approved.')];
               }
               implStep += 1;
@@ -1238,8 +1257,12 @@ void main() {
             equals(<(String, ReasoningEffort?)>[
               ('implement', ReasoningEffort.xhigh),
               ('resume_suspended', ReasoningEffort.xhigh),
-              ('review', ReasoningEffort.xhigh),
+              ('review', ReasoningEffort.minimal),
             ]),
+          );
+          expect(
+            coordinator.getCard('card_eff_1')!.state,
+            equals(BoardCardState.done),
           );
 
           // Verify the non-suspended branch of _executeResumeAfterAnswer

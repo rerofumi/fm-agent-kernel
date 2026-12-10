@@ -1065,6 +1065,165 @@ dialog.wb-dialog h3 { margin: 0 0 10px 0; font-size: 15px; }
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+/* WP-4 Practical Improvements ([D-1516]..[D-1518]) */
+.auto-approve-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  font-size: 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--muted);
+}
+.auto-approve-btn.is-on {
+  background: var(--warn-soft);
+  border-color: var(--warn);
+  color: #fcd34d;
+}
+.model-reason-badge {
+  font-size: 10.5px;
+  max-width: 150px;
+}
+.model-reason-badge.is-warn {
+  border-color: var(--danger);
+  background: var(--danger-soft);
+  color: #fecaca;
+}
+.activity-tool {
+  background: rgba(56, 189, 248, 0.18);
+  border: 1px solid var(--accent);
+  color: #7dd3fc;
+}
+.activity-tool .pulse-dot { background: var(--accent); }
+.activity-subprocess {
+  background: rgba(245, 158, 11, 0.2);
+  border: 1px solid var(--warn);
+  color: #fcd34d;
+}
+.activity-subprocess .pulse-dot { background: var(--warn); }
+.group-participant-chip.is-active-turn {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.35);
+}
+.chip-model-label {
+  font-size: 10px;
+  color: var(--muted);
+  margin-left: 4px;
+}
+.chip-status-label {
+  font-size: 10px;
+  font-weight: 700;
+  color: #7dd3fc;
+  margin-left: 5px;
+}
+.chat-activity-bar {
+  padding: 5px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  background: rgba(56, 189, 248, 0.1);
+  color: #bae6fd;
+  font-size: 11.5px;
+  flex-shrink: 0;
+}
+.notify-review-quote {
+  margin: 6px 0;
+  padding: 6px 10px;
+  border-left: 3px solid var(--purple);
+  background: rgba(167, 139, 250, 0.1);
+  color: var(--text);
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.badge.step-limit {
+  background: var(--warn-soft);
+  border-color: var(--warn);
+  color: #fcd34d;
+}
+.card-live-tool {
+  font-size: 11px;
+  color: #7dd3fc;
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  border-radius: 5px;
+  padding: 2px 6px;
+  margin-top: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.card-review-summary {
+  margin-top: 3px;
+  color: #cbd5e1;
+  font-style: italic;
+}
+.card-model-footer {
+  margin-top: 4px;
+  font-size: 10.5px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.effective-models-preview {
+  background: rgba(11, 17, 32, 0.6);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 7px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11.5px;
+}
+.preview-model-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.discussion-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+}
+.discussion-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: rgba(11, 17, 32, 0.55);
+}
+.discussion-entry {
+  padding: 6px 8px;
+  border-radius: 5px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.discussion-entry-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11px;
+}
+.discussion-entry-body {
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text);
 }''';
 
 /// Embedded Vanilla ES2022 JS bundle for the self-contained 3-pane Bot & Kanban Workbench UI ([D-918], [D-1325], [D-1326]).
@@ -1086,8 +1245,20 @@ let state = {
   needsBootstrap: false,
   personas: [],
   growthSummary: null,
+  boardStatus: null,
   recentWorkspaces: [],
-  activeGroupChat: false
+  activeGroupChat: false,
+  permissionPolicy: 'interactive',
+  autoApprove: false,
+  runtimeSettings: {
+    chatMaxStepsPerTurn: 64,
+    kanbanMaxStepsPerTurn: 200,
+    minAllowedStepsPerTurn: 1,
+    maxAllowedStepsPerTurn: 1000,
+    cliExplicitModel: null,
+    startupFallbackModel: null,
+    defaultModelId: 'local-ollama/gemma4:12b'
+  }
 };
 
 let selectedPersonaId = 'default';
@@ -1143,6 +1314,9 @@ let stateOnlyRefreshPromise = null;
 const timelinesByStreamKey = new Map();
 const streamingBubbleByKey = new Map();
 const activityByPersona = new Map();
+const activeToolsByCardId = new Map();
+const activeReviewCardIds = new Set();
+const continuingCardIds = new Set();
 const unifiedEventLogs = [];
 const unreadRightTabs = new Set();
 
@@ -1293,10 +1467,196 @@ function getPersonaActivity(personaId) {
   const key = String(personaId || 'default');
   let entry = activityByPersona.get(key);
   if (!entry) {
-    entry = { speaking: false, checkingIntent: false, reflecting: false };
+    entry = {
+      speaking: false,
+      checkingIntent: false,
+      reflecting: false,
+      runningCardIds: new Set(),
+      activeTools: new Map(),
+      spawnedChildCount: 0,
+      lastContextId: ''
+    };
     activityByPersona.set(key, entry);
   }
   return entry;
+}
+
+function clearPersonaChatActivity(personaId) {
+  const act = getPersonaActivity(personaId);
+  act.speaking = false;
+  act.checkingIntent = false;
+  act.spawnedChildCount = 0;
+  for (const [tcId, info] of Array.from(act.activeTools.entries())) {
+    if (!info || !String(info.contextId || '').startsWith('card:')) {
+      act.activeTools.delete(tcId);
+    }
+  }
+}
+
+function clearAllGroupChatActivity() {
+  for (const pid of Array.from(activityByPersona.keys())) {
+    clearPersonaChatActivity(pid);
+  }
+  groupChatRunning = false;
+  state.activeGroupChat = false;
+}
+
+function formatLayerLabel(layer) {
+  switch (String(layer || '').trim()) {
+    case 'turn_override':
+      return 'カード個別指定';
+    case 'session_selected':
+      return 'GUI設定';
+    case 'persona_preferred_model':
+      return 'Profile優先';
+    case 'persona_fallback_model':
+      return 'Profile代替';
+    case 'cli_explicit_model':
+      return '--model';
+    case 'startup_fallback_model':
+      return '--default-model';
+    case 'default_model':
+      return '既定';
+    case 'policy_blocked':
+      return '⚠ ポリシー制限';
+    default:
+      return String(layer || '').trim() || '既定';
+  }
+}
+
+function resolveDefaultFallbackModelInfo() {
+  const rs = (state && state.runtimeSettings) || {};
+  if (rs.cliExplicitModel) {
+    return { model: rs.cliExplicitModel, reasonLabel: formatLayerLabel('cli_explicit_model') };
+  }
+  if (rs.startupFallbackModel) {
+    return { model: rs.startupFallbackModel, reasonLabel: formatLayerLabel('startup_fallback_model') };
+  }
+  const sess = (state && state.session) || {};
+  if (sess.currentModel && !state.botMode) {
+    return {
+      model: sess.currentModel,
+      reasonLabel: formatLayerLabel(sess.modelResolutionLayer || 'default_model')
+    };
+  }
+  return {
+    model: rs.defaultModelId || 'local-ollama/gemma4:12b',
+    reasonLabel: formatLayerLabel('default_model')
+  };
+}
+
+function resolvePredictedCardModels({ assignedModel, assigneePersonaId, reviewerPersonaId }) {
+  const personas = Array.isArray(state && state.personas) ? state.personas : [];
+  const trimmedAssigned = String(assignedModel || '').trim();
+  const trimmedAssignee = String(assigneePersonaId || '').trim();
+  const trimmedReviewer = String(reviewerPersonaId || '').trim();
+  const fallbackInfo = resolveDefaultFallbackModelInfo();
+
+  let executor;
+  if (trimmedAssigned) {
+    executor = {
+      model: trimmedAssigned,
+      reasonLabel: formatLayerLabel('turn_override'),
+      warning: null
+    };
+  } else {
+    const p = personas.find(item => item.personaId === (trimmedAssignee || 'default'));
+    if (p) {
+      const layer = p.baseModelResolutionLayer || p.modelResolutionLayer || p.effectiveModelLayer || 'default_model';
+      executor = {
+        model: p.baseEffectiveModel || p.effectiveModel || fallbackInfo.model,
+        reasonLabel: formatLayerLabel(layer),
+        warning: p.modelPolicyWarning || null
+      };
+    } else {
+      executor = {
+        model: fallbackInfo.model,
+        reasonLabel: fallbackInfo.reasonLabel,
+        warning: null
+      };
+    }
+  }
+
+  let reviewer;
+  if (trimmedReviewer) {
+    const rp = personas.find(item => item.personaId === trimmedReviewer);
+    if (rp) {
+      const layer = rp.baseModelResolutionLayer || rp.modelResolutionLayer || rp.effectiveModelLayer || 'default_model';
+      reviewer = {
+        model: rp.baseEffectiveModel || rp.effectiveModel || fallbackInfo.model,
+        reasonLabel: formatLayerLabel(layer),
+        warning: rp.modelPolicyWarning || null
+      };
+    } else {
+      reviewer = {
+        model: fallbackInfo.model,
+        reasonLabel: fallbackInfo.reasonLabel,
+        warning: null
+      };
+    }
+  } else {
+    reviewer = {
+      model: '人間レビュー（自動レビュアー未設定）',
+      reasonLabel: '',
+      warning: null
+    };
+  }
+
+  return { executor, reviewer };
+}
+
+function isStepLimitPausedCard(card) {
+  if (!card || typeof card !== 'object') return false;
+  const st = String(card.rawState || card.state || '').toLowerCase();
+  if (st !== 'needs_input') return false;
+  const pi = card.pendingInput;
+  return Boolean(pi && pi.escalationReason === 'STEP_LIMIT_REACHED');
+}
+
+function syncActiveReviewCardIdsFromState() {
+  activeReviewCardIds.clear();
+  const list = state && state.boardStatus && Array.isArray(state.boardStatus.activeReviewCardIds)
+    ? state.boardStatus.activeReviewCardIds
+    : [];
+  for (const id of list) {
+    if (id) activeReviewCardIds.add(String(id));
+  }
+}
+
+async function continuePausedCard(cardId, optionalAnswerText) {
+  const cid = String(cardId || '').trim();
+  if (!cid || continuingCardIds.has(cid)) return;
+  continuingCardIds.add(cid);
+  if (typeof renderKanbanBoard === 'function') renderKanbanBoard();
+  try {
+    const payload = { cardId: cid, continueRun: true };
+    const extra = String(optionalAnswerText || '').trim();
+    if (extra) payload.answerText = extra;
+    await api('/api/board/answer', 'POST', payload);
+    showToast('タスクを再開しました: ' + cid, 'ok');
+    scheduleStateOnlyRefresh();
+  } catch (err) {
+    showToast('再開エラー: ' + err.message, 'error');
+  } finally {
+    continuingCardIds.delete(cid);
+    if (typeof renderKanbanBoard === 'function') renderKanbanBoard();
+  }
+}
+
+async function triggerManualBoardReview(cardId, reviewerPersonaId) {
+  const cid = String(cardId || '').trim();
+  if (!cid) return;
+  try {
+    const payload = { cardId: cid };
+    if (reviewerPersonaId) payload.reviewerPersonaId = reviewerPersonaId;
+    await api('/api/board/review', 'POST', payload);
+    activeReviewCardIds.add(cid);
+    showToast('自動レビューを起動しました: ' + cid, 'ok');
+    if (typeof renderKanbanBoard === 'function') renderKanbanBoard();
+    scheduleStateOnlyRefresh();
+  } catch (err) {
+    showToast('自動レビュー起動エラー: ' + err.message, 'error');
+  }
 }
 
 function countWorkingCardsForPersona(personaId) {
@@ -1480,6 +1840,7 @@ async function refreshStateOnly() {
       selectedPersonaId = 'mode_a';
     }
     groupChatRunning = Boolean(state.activeGroupChat);
+    syncActiveReviewCardIdsFromState();
     renderAll();
   } catch (err) {
     console.error(err);
@@ -1849,28 +2210,75 @@ function renderHeader() {
     }
   }
 
-  // Model selector
+  // Model selector ([D-1516]: 1on1 'default' auto reset + group mode disable + reason badge)
   const modelSel = document.getElementById('session-model');
+  const reasonBadge = document.getElementById('session-model-reason-badge');
   if (modelSel) {
     const models = Array.isArray(s.availableModels) ? s.availableModels : [];
-    const current = s.currentModel || '';
-    const prevVal = modelSel.value;
     modelSel.replaceChildren();
-    if (models.length === 0 && current) {
-      const opt = document.createElement('option');
-      opt.value = current;
-      opt.textContent = current;
-      modelSel.appendChild(opt);
+
+    if (activeChatMode === 'group' && state.botMode) {
+      modelSel.disabled = true;
+      const grpOpt = document.createElement('option');
+      grpOpt.value = '';
+      grpOpt.textContent = 'グループチャット（各プロファイル設定モデルを使用）';
+      modelSel.appendChild(grpOpt);
+      modelSel.value = '';
+      if (reasonBadge) {
+        reasonBadge.textContent = '各プロファイル設定';
+        reasonBadge.className = 'meta-pill model-reason-badge';
+        reasonBadge.setAttribute('title', 'グループチャットでは各プロファイルの設定モデルを使用します');
+      }
     } else {
+      modelSel.disabled = false;
+      const personas = Array.isArray(state.personas) ? state.personas : [];
+      const activePersona = state.botMode
+        ? (personas.find(p => p.personaId === selectedPersonaId) || personas[0] || null)
+        : null;
+      const fallbackInfo = resolveDefaultFallbackModelInfo();
+      const baseModel = activePersona
+        ? (activePersona.baseEffectiveModel || activePersona.effectiveModel || fallbackInfo.model)
+        : fallbackInfo.model;
+      const baseLayer = activePersona
+        ? (activePersona.baseModelResolutionLayer || activePersona.modelResolutionLayer || activePersona.effectiveModelLayer || 'default_model')
+        : ((s.modelResolutionLayer && s.modelResolutionLayer !== 'session_selected') ? s.modelResolutionLayer : 'default_model');
+      const sessionSelected = activePersona
+        ? (activePersona.sessionSelectedModel || null)
+        : (s.sessionSelectedModel || null);
+      const directLayer = activePersona
+        ? (activePersona.directChatModelResolutionLayer || (sessionSelected ? 'session_selected' : baseLayer))
+        : (s.modelResolutionLayer || (sessionSelected ? 'session_selected' : baseLayer));
+      const policyWarn = activePersona ? (activePersona.modelPolicyWarning || null) : null;
+
+      const autoOpt = document.createElement('option');
+      autoOpt.value = 'default';
+      autoOpt.textContent = '自動（プロファイル／起動設定: ' + baseModel + ' [' + formatLayerLabel(baseLayer) + ']）';
+      modelSel.appendChild(autoOpt);
+
+      const seenValues = new Set(['default']);
       for (const m of models) {
+        const val = m.value || m.id || '';
+        if (!val || seenValues.has(val)) continue;
+        seenValues.add(val);
         const opt = document.createElement('option');
-        opt.value = m.value || m.id || '';
-        opt.textContent = m.name || m.value || m.id || '';
+        opt.value = val;
+        opt.textContent = m.name || val;
         modelSel.appendChild(opt);
       }
+      if (sessionSelected && !seenValues.has(sessionSelected)) {
+        const extraOpt = document.createElement('option');
+        extraOpt.value = sessionSelected;
+        extraOpt.textContent = sessionSelected;
+        modelSel.appendChild(extraOpt);
+      }
+      modelSel.value = sessionSelected || 'default';
+
+      if (reasonBadge) {
+        reasonBadge.textContent = policyWarn ? '⚠ ポリシー制限' : formatLayerLabel(directLayer);
+        reasonBadge.className = 'meta-pill model-reason-badge' + (policyWarn ? ' is-warn' : '');
+        reasonBadge.setAttribute('title', policyWarn || ('解決階層: ' + directLayer));
+      }
     }
-    if (current) modelSel.value = current;
-    else if (prevVal) modelSel.value = prevVal;
 
     // Sync profile datalist options
     const dl = document.getElementById('pf-model-datalist');
@@ -1882,6 +2290,27 @@ function renderHeader() {
         dl.appendChild(opt);
       }
     }
+  }
+
+  // Auto-approve toggle ([D-1516])
+  const autoToggle = document.getElementById('auto-approve-toggle');
+  const autoBadge = document.getElementById('auto-approve-badge');
+  if (autoToggle) {
+    const autoOn = Boolean(state.autoApprove);
+    autoToggle.setAttribute('aria-checked', autoOn ? 'true' : 'false');
+    autoToggle.classList.toggle('is-on', autoOn);
+    if (autoBadge) {
+      autoBadge.textContent = autoOn ? '自動承認 ON' : '手動承認';
+    }
+  }
+
+  // Runtime step limits pill ([D-1516])
+  const limitsBtn = document.getElementById('btn-runtime-limits');
+  if (limitsBtn) {
+    const rs = state.runtimeSettings || {};
+    const chatMax = rs.chatMaxStepsPerTurn || 64;
+    const kanbanMax = rs.kanbanMaxStepsPerTurn || 200;
+    limitsBtn.textContent = '上限 Chat:' + chatMax + ' / Kanban:' + kanbanMax;
   }
 
   // Reasoning effort selector ([D-1012])
@@ -1906,6 +2335,82 @@ function renderHeader() {
       effortSel.appendChild(opt);
     }
     effortSel.value = currentEffort;
+  }
+}
+
+async function toggleAutoApprovePolicy() {
+  const nextAuto = !Boolean(state.autoApprove);
+  try {
+    const res = await api('/api/permissions/policy', 'POST', { autoApprove: nextAuto });
+    state.autoApprove = Boolean(res.autoApprove);
+    state.permissionPolicy = res.permissionPolicy || (nextAuto ? 'allow_once' : 'interactive');
+    renderHeader();
+    if (nextAuto) {
+      const resolved = typeof res.resolvedCount === 'number' ? res.resolvedCount : 0;
+      showToast(
+        resolved > 0
+          ? ('自動承認 ON に切替（保留中 ' + resolved + ' 件を即時承認しました）')
+          : '自動承認 ON に切り替えました (allow_once)',
+        'ok'
+      );
+    } else {
+      showToast('自動承認を解除しました（手動承認モード）', 'ok');
+    }
+    scheduleStateOnlyRefresh();
+  } catch (err) {
+    showToast('自動承認切替エラー: ' + err.message, 'error');
+  }
+}
+
+function openRuntimeLimitsDialog() {
+  const dlg = document.getElementById('runtime-limits-dialog');
+  if (!dlg) return;
+  const rs = state.runtimeSettings || {};
+  const chatInput = document.getElementById('input-chat-max-steps');
+  const kanbanInput = document.getElementById('input-kanban-max-steps');
+  const errEl = document.getElementById('runtime-limits-error');
+  if (chatInput) chatInput.value = String(rs.chatMaxStepsPerTurn || 64);
+  if (kanbanInput) kanbanInput.value = String(rs.kanbanMaxStepsPerTurn || 200);
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+  }
+  if (typeof dlg.showModal === 'function' && !dlg.open) {
+    dlg.showModal();
+  }
+}
+
+async function saveRuntimeLimitsDialog() {
+  const dlg = document.getElementById('runtime-limits-dialog');
+  const chatRaw = (document.getElementById('input-chat-max-steps')?.value || '').trim();
+  const kanbanRaw = (document.getElementById('input-kanban-max-steps')?.value || '').trim();
+  const errEl = document.getElementById('runtime-limits-error');
+  const chatVal = Number(chatRaw);
+  const kanbanVal = Number(kanbanRaw);
+
+  if (!Number.isInteger(chatVal) || chatVal < 1 || chatVal > 1000 ||
+      !Number.isInteger(kanbanVal) || kanbanVal < 1 || kanbanVal > 1000) {
+    if (errEl) {
+      errEl.textContent = '1〜1000 の整数を入力してください。';
+      errEl.classList.remove('hidden');
+    }
+    return;
+  }
+
+  try {
+    const res = await api('/api/settings/runtime', 'POST', {
+      chatMaxStepsPerTurn: chatVal,
+      kanbanMaxStepsPerTurn: kanbanVal
+    });
+    state.runtimeSettings = res;
+    renderHeader();
+    if (dlg && dlg.open) dlg.close();
+    showToast('ループ上限を更新しました (Chat:' + chatVal + ' / Kanban:' + kanbanVal + ')', 'ok');
+  } catch (err) {
+    if (errEl) {
+      errEl.textContent = err.message;
+      errEl.classList.remove('hidden');
+    }
   }
 }
 
@@ -2036,10 +2541,15 @@ function renderLeftBotList() {
     handleEl.textContent = '@' + pid;
     metaWrap.appendChild(handleEl);
 
-    if (p.effectiveModel || p.preferredModel) {
+    const baseModelText = p.baseEffectiveModel || p.effectiveModel || p.preferredModel || '';
+    if (baseModelText) {
       const modelEl = document.createElement('div');
       modelEl.className = 'bot-item-model';
-      modelEl.textContent = p.effectiveModel || p.preferredModel;
+      const shortModel = baseModelText.includes('/') ? baseModelText.split('/').slice(1).join('/') : baseModelText;
+      const layer = p.baseModelResolutionLayer || p.modelResolutionLayer || p.effectiveModelLayer || '';
+      const layerTxt = p.modelPolicyWarning ? '⚠ ポリシー制限' : (layer ? formatLayerLabel(layer) : '');
+      modelEl.textContent = layerTxt ? (shortModel + ' · ' + layerTxt) : shortModel;
+      modelEl.setAttribute('title', p.modelPolicyWarning ? (baseModelText + ' (' + p.modelPolicyWarning + ')') : baseModelText);
       metaWrap.appendChild(modelEl);
     }
 
@@ -2057,13 +2567,36 @@ function renderLeftBotList() {
       indRow.appendChild(selBadge);
     }
 
+    const activeToolsList = act.activeTools ? Array.from(act.activeTools.values()) : [];
+    const activeSubproc = activeToolsList.find(t => t && t.isSubprocess);
+    const activeTool = activeToolsList.length > 0 ? activeToolsList[activeToolsList.length - 1] : null;
+
+    if (activeSubproc || (act.spawnedChildCount && act.spawnedChildCount > 0)) {
+      const subBadge = document.createElement('span');
+      subBadge.className = 'activity-pill activity-subprocess';
+      const dot = document.createElement('span');
+      dot.className = 'pulse-dot';
+      subBadge.appendChild(dot);
+      const subTitle = activeSubproc ? (activeSubproc.title || activeSubproc.syscallName || 'subprocess') : ('子プロセス (' + act.spawnedChildCount + ')');
+      subBadge.appendChild(document.createTextNode('⚙ サブプロセス実行中: ' + String(subTitle).slice(0, 28)));
+      indRow.appendChild(subBadge);
+    } else if (activeTool) {
+      const toolBadge = document.createElement('span');
+      toolBadge.className = 'activity-pill activity-tool';
+      const dot = document.createElement('span');
+      dot.className = 'pulse-dot';
+      toolBadge.appendChild(dot);
+      toolBadge.appendChild(document.createTextNode('🔧 ツール実行中: ' + String(activeTool.title || activeTool.syscallName || 'tool').slice(0, 28)));
+      indRow.appendChild(toolBadge);
+    }
+
     if (act.speaking) {
       const sp = document.createElement('span');
       sp.className = 'activity-pill activity-speaking';
       const dot = document.createElement('span');
       dot.className = 'pulse-dot';
       sp.appendChild(dot);
-      sp.appendChild(document.createTextNode('発言中'));
+      sp.appendChild(document.createTextNode('💬 発言・思考中'));
       indRow.appendChild(sp);
     }
 
@@ -2073,7 +2606,7 @@ function renderLeftBotList() {
       const dot = document.createElement('span');
       dot.className = 'pulse-dot';
       ch.appendChild(dot);
-      ch.appendChild(document.createTextNode('確認中'));
+      ch.appendChild(document.createTextNode('… 発言確認中'));
       indRow.appendChild(ch);
     }
 
@@ -2108,6 +2641,7 @@ async function selectPersona(personaId) {
     personaInspectorStale = true;
   }
 
+  renderHeader();
   renderLeftBotList();
   if (typeof renderCenterChat === 'function') {
     renderCenterChat();
@@ -2314,6 +2848,7 @@ function setChatMode(mode) {
     tabGroup.setAttribute('aria-selected', activeChatMode === 'group' ? 'true' : 'false');
   }
 
+  if (typeof renderHeader === 'function') renderHeader();
   renderCenterChat();
   refreshActiveChatHistory();
 }
@@ -2369,17 +2904,99 @@ function resolveChatStreamKeyFromEvent(contextId, personaId) {
   return 'chat:direct:' + pid;
 }
 
+function extractCardIdFromContext(contextId) {
+  const ctx = String(contextId || '');
+  if (!ctx.startsWith('card:')) return '';
+  let rest = ctx.slice('card:'.length);
+  if (rest.endsWith(':review')) {
+    rest = rest.slice(0, -':review'.length);
+  }
+  return rest;
+}
+
 function appendSessionChatChunk(msg) {
   const update = msg && msg.params && msg.params.update;
   if (!update) return;
-  const actor = msg.actor || {};
-  const ctx = msg.contextId || actor.contextId || '';
-  const pid = msg.personaId || actor.personaId || (state.botMode ? 'default' : 'mode_a');
+  const updMeta = (update._meta && typeof update._meta === 'object') ? update._meta : {};
+  const actor = updMeta['fm_agent_os/actor'] || msg.actor || {};
+  const toolMeta = updMeta['fm_agent_os/tool'] || {};
+  const ctx = actor.contextId || msg.contextId || '';
+  const pid = actor.personaId || msg.personaId || (state.botMode ? 'default' : 'mode_a');
 
   if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
-    const title = update.title || update.name || update.toolCallId || 'tool';
-    const status = update.status ? (' [' + update.status + ']') : '';
-    pushUnifiedLog('tool', '@' + pid + ' ' + title + status, ctx);
+    const toolCallId = String(update.toolCallId || update.id || update.title || update.name || 'tool');
+    const title = String(update.title || update.name || toolMeta.syscallName || toolCallId);
+    const syscallName = String(toolMeta.syscallName || '');
+    const isSubprocess =
+      toolMeta.isSubprocess === true ||
+      syscallName === 'sys_spawn' ||
+      syscallName === 'sys_wait' ||
+      /^(Spawn|Wait for children)\b/i.test(title);
+    const status = String(update.status || '').toLowerCase();
+    const act = getPersonaActivity(pid);
+    act.lastContextId = ctx;
+    const cardId = extractCardIdFromContext(ctx);
+
+    if (update.sessionUpdate === 'tool_call') {
+      const toolInfo = {
+        title,
+        kind: String(update.kind || ''),
+        syscallName,
+        isSubprocess,
+        contextId: ctx
+      };
+      act.activeTools.set(toolCallId, toolInfo);
+      if (syscallName === 'sys_spawn') {
+        act.spawnedChildCount = (act.spawnedChildCount || 0) + 1;
+      }
+      if (cardId) {
+        let cardMap = activeToolsByCardId.get(cardId);
+        if (!cardMap) {
+          cardMap = new Map();
+          activeToolsByCardId.set(cardId, cardMap);
+        }
+        cardMap.set(toolCallId, toolInfo);
+      }
+    } else if (status === 'completed' || status === 'failed') {
+      act.activeTools.delete(toolCallId);
+      if (syscallName === 'sys_wait' || (syscallName === 'sys_spawn' && status === 'failed')) {
+        act.spawnedChildCount = 0;
+      }
+      if (cardId && activeToolsByCardId.has(cardId)) {
+        const cardMap = activeToolsByCardId.get(cardId);
+        cardMap.delete(toolCallId);
+        if (cardMap.size === 0) activeToolsByCardId.delete(cardId);
+      }
+    } else if (status === 'in_progress' || status === 'pending') {
+      const existing = act.activeTools.get(toolCallId) || {
+        title,
+        kind: String(update.kind || ''),
+        syscallName,
+        isSubprocess,
+        contextId: ctx
+      };
+      existing.title = title || existing.title;
+      act.activeTools.set(toolCallId, existing);
+      if (cardId) {
+        let cardMap = activeToolsByCardId.get(cardId);
+        if (!cardMap) {
+          cardMap = new Map();
+          activeToolsByCardId.set(cardId, cardMap);
+        }
+        cardMap.set(toolCallId, existing);
+      }
+    }
+
+    const statusLabel = status ? (' [' + status + ']') : '';
+    pushUnifiedLog('tool', '@' + pid + ' ' + title + statusLabel, ctx);
+    renderLeftBotList();
+    renderChatStreamIndicator();
+    if (activeChatMode === 'group') {
+      renderGroupParticipantsBar();
+    }
+    if (cardId && typeof renderKanbanBoard === 'function') {
+      renderKanbanBoard();
+    }
     return;
   }
 
@@ -2396,6 +3013,7 @@ function appendSessionChatChunk(msg) {
   act.speaking = true;
   act.checkingIntent = false;
   renderLeftBotList();
+  renderChatStreamIndicator();
 
   const list = getOrCreateTimeline(streamKey);
   const bubbleKey = streamKey + '::' + pid;
@@ -2426,19 +3044,49 @@ function handleChatEvent(msg) {
   const payload = msg.params || msg;
 
   if (eventKind === 'speaking_state') {
-    const pid = payload.personaId || 'default';
-    const speakingState = String(payload.state || 'idle');
-    const act = getPersonaActivity(pid);
-    act.speaking = speakingState === 'speaking';
-    act.checkingIntent = speakingState === 'checking_intent';
-    if (typeof payload.botTurnsExecuted === 'number') {
-      groupTurnCurrent = payload.botTurnsExecuted;
+    const speakingState = String(payload.activity || payload.state || 'idle');
+    const botTurns = typeof payload.botTurnCount === 'number'
+      ? payload.botTurnCount
+      : payload.botTurnsExecuted;
+    const streamCtx = String(payload.streamContextId || payload.contextId || '');
+    if (typeof botTurns === 'number') {
+      groupTurnCurrent = botTurns;
     }
     if (typeof payload.maxBotTurns === 'number') {
       groupTurnMax = payload.maxBotTurns;
     }
-    if (payload.contextId === 'chat:group') {
+
+    // IMPORTANT ([D-1517]): check !payload.personaId BEFORE falling back to 'default'.
+    if (!payload.personaId) {
+      if (speakingState === 'idle') {
+        clearAllGroupChatActivity();
+      } else if (streamCtx === 'chat:group') {
+        groupChatRunning = true;
+        state.activeGroupChat = true;
+      }
+      renderLeftBotList();
+      renderCenterChat();
+      return;
+    }
+
+    const pid = String(payload.personaId);
+    const act = getPersonaActivity(pid);
+    act.lastContextId = streamCtx;
+    if (speakingState === 'speaking') {
+      for (const other of activityByPersona.values()) {
+        other.checkingIntent = false;
+      }
+      act.speaking = true;
+      act.checkingIntent = false;
+    } else if (speakingState === 'checking_intent') {
+      act.checkingIntent = true;
+      act.speaking = false;
+    } else {
+      clearPersonaChatActivity(pid);
+    }
+    if (streamCtx === 'chat:group') {
       groupChatRunning = speakingState !== 'idle';
+      state.activeGroupChat = groupChatRunning;
     }
     renderLeftBotList();
     renderCenterChat();
@@ -2446,14 +3094,13 @@ function handleChatEvent(msg) {
   }
 
   if (eventKind === 'group_round_finished') {
-    groupChatRunning = false;
-    if (typeof payload.botTurnsExecuted === 'number') {
-      groupTurnCurrent = payload.botTurnsExecuted;
+    const botTurns = typeof payload.botTurnCount === 'number'
+      ? payload.botTurnCount
+      : payload.botTurnsExecuted;
+    if (typeof botTurns === 'number') {
+      groupTurnCurrent = botTurns;
     }
-    for (const act of activityByPersona.values()) {
-      act.speaking = false;
-      act.checkingIntent = false;
-    }
+    clearAllGroupChatActivity();
     streamingBubbleByKey.clear();
     renderLeftBotList();
     renderCenterChat();
@@ -2479,9 +3126,7 @@ function handleChatEvent(msg) {
       } else {
         list.push(entry);
       }
-      const act = getPersonaActivity(pid);
-      act.speaking = false;
-      act.checkingIntent = false;
+      clearPersonaChatActivity(pid);
       renderLeftBotList();
     } else {
       const existsIdx = entry.entryId
@@ -2491,6 +3136,10 @@ function handleChatEvent(msg) {
         list[existsIdx] = entry;
       } else {
         list.push(entry);
+      }
+      if (entry.kind === 'bot_message') {
+        clearPersonaChatActivity(pid);
+        renderLeftBotList();
       }
     }
 
@@ -2508,9 +3157,9 @@ function findNextReadyCard() {
 
 function buildTaskNotificationCardEl(entry) {
   const meta = entry.metadata || {};
-  const cardId = meta.cardId || '';
-  const toState = String(meta.toState || '').toLowerCase();
-  const title = meta.title || cardId || 'タスク通知';
+  const cardId = meta.cardId || meta.taskId || '';
+  const toState = String(meta.toState || meta.rawState || '').toLowerCase();
+  const title = meta.cardTitle || meta.title || cardId || 'タスク通知';
 
   const cardEl = document.createElement('div');
   let stateCls = '';
@@ -2543,6 +3192,13 @@ function buildTaskNotificationCardEl(entry) {
   body.textContent = entry.text || '';
   cardEl.appendChild(body);
 
+  if (meta.reviewComment && String(meta.reviewComment).trim()) {
+    const quoteEl = document.createElement('blockquote');
+    quoteEl.className = 'notify-review-quote';
+    quoteEl.textContent = String(meta.reviewComment);
+    cardEl.appendChild(quoteEl);
+  }
+
   const infoParts = [];
   if (meta.assigneePersonaId) infoParts.push('担当: @' + meta.assigneePersonaId);
   if (Array.isArray(meta.implementedByPersonaIds) && meta.implementedByPersonaIds.length > 0) {
@@ -2555,12 +3211,33 @@ function buildTaskNotificationCardEl(entry) {
     cardEl.appendChild(infoEl);
   }
 
-  // Inline needs_input form inside notification card
+  // Inline needs_input form inside notification card (including one-click Continue for STEP_LIMIT_REACHED [D-1518])
   if (toState === 'needs_input') {
     const liveCard = (state.cards || []).find(c => cardIdOf(c) === cardId);
     const pendingInput = meta.pendingInput || (liveCard && liveCard.pendingInput) || {};
+    const escalationReason = meta.escalationReason || pendingInput.escalationReason || '';
+    const isStepLimit = escalationReason === 'STEP_LIMIT_REACHED';
+    const liveState = liveCard ? String(liveCard.rawState || liveCard.state || '').toLowerCase() : 'needs_input';
+    const stillNeedsInput = !liveCard || liveState === 'needs_input';
+
     const formWrap = document.createElement('div');
     formWrap.className = 'notify-inline-form';
+
+    if (isStepLimit && cardId) {
+      const contRow = document.createElement('div');
+      contRow.className = 'card-actions';
+      const contBtn = document.createElement('button');
+      contBtn.type = 'button';
+      contBtn.className = 'primary small btn-continue-paused';
+      contBtn.textContent = stillNeedsInput ? '▶ 続けて' : '再開済み';
+      contBtn.disabled = !stillNeedsInput || continuingCardIds.has(cardId);
+      contBtn.addEventListener('click', async () => {
+        contBtn.disabled = true;
+        await continuePausedCard(cardId);
+      });
+      contRow.appendChild(contBtn);
+      formWrap.appendChild(contRow);
+    }
 
     if (pendingInput.question) {
       const qEl = document.createElement('div');
@@ -2754,26 +3431,16 @@ function renderCenterChat() {
     if (nameEl) nameEl.textContent = '1対1 対話相手: ' + (selectedPersona.displayName || selectedPersona.personaId);
     const metaEl = document.getElementById('single-chat-target-meta');
     if (metaEl) {
-      const modelTxt = selectedPersona.effectiveModel || (state.session && state.session.currentModel) || '-';
+      const modelTxt = selectedPersona.directChatEffectiveModel || selectedPersona.effectiveModel || (state.session && state.session.currentModel) || '-';
+      const layer = selectedPersona.directChatModelResolutionLayer || selectedPersona.modelResolutionLayer || selectedPersona.effectiveModelLayer || '';
+      const layerSuffix = layer ? (' [' + formatLayerLabel(layer) + ']') : '';
       const effortTxt = (state.session && state.session.currentReasoningEffort) || 'default';
-      metaEl.textContent = '@' + selectedPersona.personaId + ' | Model: ' + modelTxt + ' | Effort: ' + effortTxt;
+      metaEl.textContent = '@' + selectedPersona.personaId + ' | Model: ' + modelTxt + layerSuffix + ' | Effort: ' + effortTxt;
     }
   }
 
-  if (activeChatMode === 'group' && groupBar) {
-    groupBar.replaceChildren();
-    for (const p of personas) {
-      const chip = document.createElement('span');
-      const act = getPersonaActivity(p.personaId);
-      chip.className = 'group-participant-chip' + (act.speaking ? ' is-speaking' : '');
-      const av = document.createElement('span');
-      av.className = 'avatar-chip small';
-      renderAvatarInto(av, p);
-      chip.appendChild(av);
-      chip.appendChild(document.createTextNode('@' + p.personaId));
-      groupBar.appendChild(chip);
-    }
-  }
+  renderGroupParticipantsBar();
+  renderChatStreamIndicator();
 
   const counterEl = document.getElementById('group-turn-counter');
   if (counterEl) {
@@ -2829,6 +3496,112 @@ function renderCenterChat() {
     streamEl.appendChild(item);
   }
   streamEl.scrollTop = streamEl.scrollHeight;
+}
+
+function renderGroupParticipantsBar() {
+  const groupBar = document.getElementById('group-participants-bar');
+  if (!groupBar || activeChatMode !== 'group') return;
+  const personas = getEffectivePersonasList();
+  groupBar.replaceChildren();
+  for (const p of personas) {
+    const pid = p.personaId || 'default';
+    const act = getPersonaActivity(pid);
+    const activeToolsList = act.activeTools ? Array.from(act.activeTools.values()) : [];
+    const activeSubproc = activeToolsList.find(t => t && t.isSubprocess);
+    const activeTool = activeToolsList.length > 0 ? activeToolsList[activeToolsList.length - 1] : null;
+    const isActiveTurn = Boolean(
+      act.speaking ||
+      act.checkingIntent ||
+      activeSubproc ||
+      activeTool ||
+      (act.spawnedChildCount && act.spawnedChildCount > 0)
+    );
+
+    const chip = document.createElement('span');
+    chip.className = 'group-participant-chip' +
+      (act.speaking ? ' is-speaking' : '') +
+      (isActiveTurn ? ' is-active-turn' : '');
+    chip.setAttribute('data-persona-id', pid);
+
+    const av = document.createElement('span');
+    av.className = 'avatar-chip small';
+    renderAvatarInto(av, p);
+    chip.appendChild(av);
+
+    chip.appendChild(document.createTextNode('@' + pid));
+
+    const baseModel = p.baseEffectiveModel || p.effectiveModel || '';
+    if (baseModel) {
+      const shortModel = baseModel.includes('/') ? baseModel.split('/').slice(1).join('/') : baseModel;
+      const mSpan = document.createElement('span');
+      mSpan.className = 'chip-model-label';
+      mSpan.textContent = shortModel;
+      chip.appendChild(mSpan);
+    }
+
+    let statusText = '';
+    if (activeSubproc || (act.spawnedChildCount && act.spawnedChildCount > 0)) {
+      statusText = '⚙ ' + String(activeSubproc ? (activeSubproc.title || 'Spawn') : 'Subprocess').slice(0, 18);
+    } else if (activeTool) {
+      statusText = '🔧 ' + String(activeTool.title || activeTool.syscallName || 'Tool').slice(0, 18);
+    } else if (act.speaking) {
+      statusText = '思考中';
+    } else if (act.checkingIntent) {
+      statusText = '確認中';
+    }
+
+    if (statusText) {
+      const sSpan = document.createElement('span');
+      sSpan.className = 'chip-status-label';
+      sSpan.textContent = statusText;
+      chip.appendChild(sSpan);
+    }
+
+    groupBar.appendChild(chip);
+  }
+}
+
+function renderChatStreamIndicator() {
+  const bar = document.getElementById('chat-activity-bar');
+  if (!bar) return;
+
+  const activeItems = [];
+  const personas = getEffectivePersonasList();
+  for (const p of personas) {
+    const pid = p.personaId || 'default';
+    if (activeChatMode === 'single' && pid !== (state.botMode ? selectedPersonaId : 'mode_a')) {
+      continue;
+    }
+    const act = getPersonaActivity(pid);
+    const chatTools = act.activeTools
+      ? Array.from(act.activeTools.values()).filter(t => !t || !String(t.contextId || '').startsWith('card:'))
+      : [];
+    const subproc = chatTools.find(t => t && t.isSubprocess);
+    const tool = chatTools.length > 0 ? chatTools[chatTools.length - 1] : null;
+
+    if (subproc || (act.spawnedChildCount && act.spawnedChildCount > 0)) {
+      const label = subproc ? (subproc.title || subproc.syscallName || 'subprocess') : 'subprocess';
+      activeItems.push('@' + pid + ' がサブプロセスを実行中: ' + label);
+    } else if (tool) {
+      activeItems.push('@' + pid + ' がツールを実行中: ' + (tool.title || tool.syscallName || 'tool'));
+    } else if (act.speaking) {
+      activeItems.push('@' + pid + ' が思考・応答中...');
+    } else if (act.checkingIntent) {
+      activeItems.push('@' + pid + ' の発言意思を確認中...');
+    }
+  }
+
+  if (activeItems.length === 0) {
+    bar.textContent = '';
+    bar.classList.add('hidden');
+    return;
+  }
+
+  const turnSuffix = activeChatMode === 'group'
+    ? (' (発言 ' + groupTurnCurrent + '/' + groupTurnMax + ')')
+    : '';
+  bar.textContent = activeItems.join(' | ') + turnSuffix;
+  bar.classList.remove('hidden');
 }
 
 async function submitChatMessage() {
@@ -2896,9 +3669,10 @@ async function submitChatMessage() {
   } catch (err) {
     showToast('チャット送信エラー: ' + err.message, 'error');
   } finally {
-    act.speaking = false;
+    clearPersonaChatActivity(targetPid);
     streamingBubbleByKey.delete(streamKey + '::' + targetPid);
     renderLeftBotList();
+    renderChatStreamIndicator();
     await refreshActiveChatHistory();
     scheduleStateOnlyRefresh();
   }
@@ -2963,7 +3737,7 @@ function populateCardEditorDropdowns() {
     modelSel.replaceChildren();
     const defOpt = document.createElement('option');
     defOpt.value = '';
-    defOpt.textContent = '(プロファイル / セッション既定)';
+    defOpt.textContent = '未指定（担当プロファイルの設定モデルを使用）';
     modelSel.appendChild(defOpt);
     for (const m of models) {
       const opt = document.createElement('option');
@@ -2991,12 +3765,134 @@ function populateCardEditorDropdowns() {
 }
 
 function getBlockedReasonBadge(card) {
-  const st = String((card && card.state) || '').toLowerCase();
+  const st = String((card && (card.rawState || card.state)) || '').toLowerCase();
+  if (isStepLimitPausedCard(card)) {
+    return { label: '⏸ ループ上限一時停止（継続可能）', cls: 'step-limit' };
+  }
   if (st === 'needs_input') return { label: 'NEEDS INPUT', cls: 'needs-input' };
   if (st === 'conflict' || (card && card.hasConflicts)) return { label: 'CONFLICT', cls: 'conflict' };
   if (st === 'failed') return { label: 'FAILED', cls: 'failed' };
   if (st === 'blocked') return { label: 'BLOCKED', cls: 'blocked' };
   return null;
+}
+
+function formatDiscussionEventKind(kind) {
+  switch (String(kind || '').trim()) {
+    case 'review_approved':
+      return '承認';
+    case 'review_rework':
+      return '差し戻し';
+    case 'review_findings_pending':
+      return '自動レビュー所見';
+    case 'review_error':
+      return '自動レビューエラー';
+    case 'step_limit_paused':
+      return 'ループ上限一時停止';
+    case 'step_limit_resumed':
+      return '継続再開';
+    case 'implementation_completed':
+      return '実装完了';
+    case 'human_comment':
+      return 'コメント';
+    default:
+      return String(kind || '更新');
+  }
+}
+
+function getReviewStatusInfo(card) {
+  const cid = cardIdOf(card);
+  const st = String((card && (card.rawState || card.state)) || '').toLowerCase();
+  if (st !== 'review') return null;
+
+  const log = Array.isArray(card.discussionLog) ? card.discussionLog : [];
+  const latestEntry = log.length > 0 ? log[log.length - 1] : null;
+  const latestComment = latestEntry && latestEntry.message ? String(latestEntry.message).trim() : '';
+  const diag = String(card.diagnosticReason || '');
+
+  if (activeReviewCardIds.has(cid)) {
+    return {
+      label: '🔄 自動レビュー実行中 (@' + (card.reviewerPersonaId || 'reviewer') + ')',
+      cls: 'accent',
+      isRunning: true,
+      hasFindings: false,
+      latestComment
+    };
+  }
+  if (!card.reviewerPersonaId) {
+    return {
+      label: '👤 人間レビュー待ち',
+      cls: 'subtle',
+      isRunning: false,
+      hasFindings: false,
+      latestComment
+    };
+  }
+  const latestKind = latestEntry ? String(latestEntry.eventKind || '') : '';
+  if (diag === 'AUTO_REVIEW_ERROR' || latestKind === 'review_error') {
+    return {
+      label: '⚠ 自動レビュー要確認',
+      cls: 'failed',
+      isRunning: false,
+      hasFindings: true,
+      latestComment
+    };
+  }
+  if (diag.startsWith('AUTO_REVIEW_') || latestKind === 'review_findings_pending') {
+    return {
+      label: '📋 自動レビュー所見あり・人間確認待ち',
+      cls: 'needs-input',
+      isRunning: false,
+      hasFindings: true,
+      latestComment
+    };
+  }
+  return {
+    label: '⏳ 自動レビュー待機中 (@' + card.reviewerPersonaId + ')',
+    cls: 'purple',
+    isRunning: false,
+    hasFindings: false,
+    latestComment
+  };
+}
+
+function updateCardEditorEffectiveModelsPreview() {
+  const previewEl = document.getElementById('ce-effective-models-preview');
+  if (!previewEl) return;
+  previewEl.replaceChildren();
+  const assignedModel = (document.getElementById('ce-model')?.value || '').trim();
+  const assigneePersonaId = (document.getElementById('ce-assignee')?.value || '').trim();
+  const reviewerPersonaId = (document.getElementById('ce-reviewer')?.value || '').trim();
+  const predicted = resolvePredictedCardModels({
+    assignedModel,
+    assigneePersonaId,
+    reviewerPersonaId
+  });
+
+  const execRow = document.createElement('div');
+  execRow.className = 'preview-model-row';
+  const execLbl = document.createElement('strong');
+  execLbl.textContent = '実行予定モデル: ';
+  execRow.appendChild(execLbl);
+  execRow.appendChild(document.createTextNode(predicted.executor.model + ' '));
+  const execBadge = document.createElement('span');
+  execBadge.className = 'badge' + (predicted.executor.warning ? ' failed' : ' accent');
+  execBadge.textContent = predicted.executor.reasonLabel;
+  execRow.appendChild(execBadge);
+  previewEl.appendChild(execRow);
+
+  const revRow = document.createElement('div');
+  revRow.className = 'preview-model-row';
+  const revLbl = document.createElement('strong');
+  revLbl.textContent = 'レビュー予定モデル: ';
+  revRow.appendChild(revLbl);
+  revRow.appendChild(document.createTextNode(predicted.reviewer.model + ' '));
+  if (predicted.reviewer.reasonLabel) {
+    const revBadge = document.createElement('span');
+    revBadge.className = 'badge' + (predicted.reviewer.warning ? ' failed' : ' purple');
+    revBadge.textContent = predicted.reviewer.reasonLabel;
+    revRow.appendChild(revBadge);
+  }
+  previewEl.appendChild(revRow);
 }
 
 async function reorderCardAction(cardId, position, laneKey) {
@@ -3162,6 +4058,60 @@ function renderKanbanBoard() {
         cardEl.appendChild(sub);
       }
 
+      // Live tool / subprocess indicator on active card ([D-1517])
+      const cardToolsMap = activeToolsByCardId.get(cid);
+      if (cardToolsMap && cardToolsMap.size > 0) {
+        const toolsArr = Array.from(cardToolsMap.values());
+        const subproc = toolsArr.find(t => t && t.isSubprocess);
+        const latestTool = subproc || toolsArr[toolsArr.length - 1];
+        if (latestTool) {
+          const liveRow = document.createElement('div');
+          liveRow.className = 'card-live-tool';
+          const prefix = latestTool.isSubprocess ? '⚙ ' : '🔧 ';
+          liveRow.textContent = prefix + String(latestTool.title || latestTool.syscallName || 'tool').slice(0, 48);
+          cardEl.appendChild(liveRow);
+        }
+      }
+
+      // Review 3-category badge & latest comment summary ([D-1518] §4.6)
+      const reviewInfo = getReviewStatusInfo(card);
+      if (reviewInfo) {
+        const revRow = document.createElement('div');
+        revRow.className = 'badge-row';
+        const revBadge = document.createElement('span');
+        revBadge.className = 'badge ' + reviewInfo.cls;
+        revBadge.textContent = reviewInfo.label;
+        revRow.appendChild(revBadge);
+        cardEl.appendChild(revRow);
+        if (reviewInfo.latestComment) {
+          const cmt = document.createElement('div');
+          cmt.className = 'card-sub card-review-summary';
+          cmt.textContent = reviewInfo.latestComment.slice(0, 100);
+          cardEl.appendChild(cmt);
+        }
+      }
+
+      // Predicted effective model badge footer ([D-1518] §4.4)
+      const predModels = resolvePredictedCardModels({
+        assignedModel: card.assignedModel,
+        assigneePersonaId: card.assigneePersonaId,
+        reviewerPersonaId: card.reviewerPersonaId
+      });
+      const modelFoot = document.createElement('div');
+      modelFoot.className = 'card-model-footer';
+      const shortExec = predModels.executor.model.includes('/')
+        ? predModels.executor.model.split('/').slice(1).join('/')
+        : predModels.executor.model;
+      let footText = 'Model: ' + shortExec + ' (' + predModels.executor.reasonLabel + ')';
+      if (String(card.rawState || card.state || '').toLowerCase() === 'review' && card.reviewerPersonaId) {
+        const shortRev = predModels.reviewer.model.includes('/')
+          ? predModels.reviewer.model.split('/').slice(1).join('/')
+          : predModels.reviewer.model;
+        footText += ' | Rev: ' + shortRev;
+      }
+      modelFoot.textContent = footText;
+      cardEl.appendChild(modelFoot);
+
       const reorderRow = document.createElement('div');
       reorderRow.className = 'card-reorder-row';
 
@@ -3198,7 +4148,7 @@ function renderKanbanBoard() {
       });
       reorderRow.appendChild(btnDown);
 
-      const st = String(card.state || '').toLowerCase();
+      const st = String(card.rawState || card.state || '').toLowerCase();
       if (st === 'backlog' || st === 'ready' || st === 'paused' || st === 'todo') {
         const sp = document.createElement('span');
         sp.className = 'spacer';
@@ -3213,6 +4163,36 @@ function renderKanbanBoard() {
           startOrResumeCard(card);
         });
         reorderRow.appendChild(startBtn);
+      } else if (isStepLimitPausedCard(card)) {
+        const sp = document.createElement('span');
+        sp.className = 'spacer';
+        reorderRow.appendChild(sp);
+
+        const contBtn = document.createElement('button');
+        contBtn.type = 'button';
+        contBtn.className = 'primary small btn-continue-paused';
+        contBtn.textContent = '▶ 続けて';
+        contBtn.disabled = continuingCardIds.has(cid);
+        contBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          contBtn.disabled = true;
+          continuePausedCard(cid);
+        });
+        reorderRow.appendChild(contBtn);
+      } else if (st === 'review' && card.reviewerPersonaId && !activeReviewCardIds.has(cid)) {
+        const sp = document.createElement('span');
+        sp.className = 'spacer';
+        reorderRow.appendChild(sp);
+
+        const runRevBtn = document.createElement('button');
+        runRevBtn.type = 'button';
+        runRevBtn.className = 'primary small btn-run-review';
+        runRevBtn.textContent = (reviewInfo && reviewInfo.hasFindings) ? '自動レビューを再実行' : '自動レビューを実行';
+        runRevBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          triggerManualBoardReview(cid, card.reviewerPersonaId);
+        });
+        reorderRow.appendChild(runRevBtn);
       }
 
       cardEl.appendChild(reorderRow);
@@ -3285,6 +4265,7 @@ function openCardEditorDialog(mode, card) {
   setVal('ce-budget-cost', b.maxCostMicroUsd != null ? b.maxCostMicroUsd : '');
 
   validateCardEditorSegregation();
+  updateCardEditorEffectiveModelsPreview();
 
   if (cardEditorMode === 'edit') {
     renderCardEditorGovernance(c);
@@ -3337,17 +4318,28 @@ function renderCardEditorGovernance(card) {
     budgetEl.appendChild(line);
   }
 
-  const st = String(card.state || '').toLowerCase();
+  const st = String(card.rawState || card.state || '').toLowerCase();
   if (niBox) {
     const hasNi = st === 'needs_input';
+    const isStepLimit = isStepLimitPausedCard(card);
     niBox.classList.toggle('hidden', !hasNi);
     if (hasNi) {
       const pi = card.pendingInput || {};
+      const rEl = document.getElementById('ce-needs-input-reason');
       const qEl = document.getElementById('ce-needs-input-question');
       const sEl = document.getElementById('ce-needs-input-summary');
       const oEl = document.getElementById('ce-needs-input-options');
       const ansEl = document.getElementById('ce-needs-input-answer');
-      if (qEl) qEl.textContent = pi.question || '回答を入力してください';
+      const contBtn = document.getElementById('btn-ce-continue-run');
+      if (rEl) {
+        rEl.textContent = isStepLimit ? '⏸ ループ上限一時停止（継続可能）' : 'NEEDS INPUT';
+        rEl.className = 'badge ' + (isStepLimit ? 'step-limit' : 'needs-input');
+      }
+      if (contBtn) {
+        contBtn.classList.toggle('hidden', !isStepLimit);
+        contBtn.disabled = continuingCardIds.has(cid);
+      }
+      if (qEl) qEl.textContent = pi.question || (isStepLimit ? 'ループ上限に到達して一時停止しています。「続けて」を押して再開できます。' : '回答を入力してください');
       if (sEl) sEl.textContent = pi.contextSummary || '';
       if (ansEl) ansEl.value = '';
       if (oEl) {
@@ -3394,6 +4386,21 @@ function renderCardEditorGovernance(card) {
     actionBar.appendChild(diffBtn);
 
     if (st === 'review') {
+      if (card.reviewerPersonaId && !activeReviewCardIds.has(cid)) {
+        const revInfo = getReviewStatusInfo(card);
+        const runRevBtn = document.createElement('button');
+        runRevBtn.id = 'btn-ce-run-review';
+        runRevBtn.type = 'button';
+        runRevBtn.className = 'primary small';
+        runRevBtn.textContent = (revInfo && revInfo.hasFindings) ? '自動レビューを再実行' : '自動レビューを実行';
+        runRevBtn.addEventListener('click', async () => {
+          await triggerManualBoardReview(cid, card.reviewerPersonaId);
+          const dlg = document.getElementById('card-editor-dialog');
+          if (dlg && dlg.open) dlg.close();
+        });
+        actionBar.appendChild(runRevBtn);
+      }
+
       const approveBtn = document.createElement('button');
       approveBtn.type = 'button';
       approveBtn.className = 'ok small';
@@ -3428,6 +4435,61 @@ function renderCardEditorGovernance(card) {
       if (editDlg && typeof editDlg.showModal === 'function') editDlg.showModal();
     });
     actionBar.appendChild(editWsBtn);
+  }
+
+  // Review results & discussionLog timeline ([D-1518] §4.6, strictly DOM textContent)
+  const discList = document.getElementById('ce-discussion-list');
+  if (discList) {
+    discList.replaceChildren();
+    const entries = Array.isArray(card.discussionLog) ? card.discussionLog : [];
+    if (entries.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'muted-text';
+      empty.textContent = '(ディスカッション・レビュー履歴はまだありません)';
+      discList.appendChild(empty);
+    } else {
+      for (const entry of entries) {
+        const item = document.createElement('div');
+        item.className = 'discussion-entry';
+
+        const head = document.createElement('div');
+        head.className = 'discussion-entry-head';
+
+        const actorSpan = document.createElement('strong');
+        const actorId = entry.actorId || entry.actorPersonaId || 'system';
+        const actorType = entry.actorType ? (' (' + entry.actorType + ')') : '';
+        actorSpan.textContent = '@' + actorId + actorType;
+        head.appendChild(actorSpan);
+
+        const kindBadge = document.createElement('span');
+        kindBadge.className = 'badge';
+        kindBadge.textContent = formatDiscussionEventKind(entry.eventKind);
+        head.appendChild(kindBadge);
+
+        if (entry.fromState || entry.toState) {
+          const trans = document.createElement('span');
+          trans.className = 'muted-text';
+          trans.textContent = (entry.fromState || '?') + ' → ' + (entry.toState || '?');
+          head.appendChild(trans);
+        }
+
+        if (entry.timestampUtc) {
+          const ts = document.createElement('span');
+          ts.className = 'muted-text';
+          ts.textContent = String(entry.timestampUtc).replace('T', ' ').slice(0, 19);
+          head.appendChild(ts);
+        }
+
+        item.appendChild(head);
+
+        const body = document.createElement('div');
+        body.className = 'discussion-entry-body';
+        body.textContent = entry.message || '';
+        item.appendChild(body);
+
+        discList.appendChild(item);
+      }
+    }
   }
 }
 
@@ -4697,6 +5759,7 @@ function handleWsMessage(msg) {
       selectedPersonaId = 'mode_a';
     }
     groupChatRunning = Boolean(state.activeGroupChat);
+    syncActiveReviewCardIdsFromState();
     renderAll();
     refreshActiveChatHistory();
     if (state.botMode) {
@@ -4736,7 +5799,19 @@ function handleWsMessage(msg) {
   if (msg.type === 'board_event') {
     const card = msg.card || (msg.params && msg.params.card);
     const kind = msg.eventKind || msg.kind || (msg.params && msg.params.eventKind) || '';
-    pushUnifiedLog('board', kind || 'board_event', card ? cardIdOf(card) : '');
+    const cid = (card ? cardIdOf(card) : '') || msg.cardId || (msg.params && msg.params.cardId) || '';
+    if (cid) {
+      if (kind === 'card_review_started') {
+        activeReviewCardIds.add(cid);
+      } else if (kind === 'card_review_finished' || kind === 'card_run_finished') {
+        activeReviewCardIds.delete(cid);
+        activeToolsByCardId.delete(cid);
+        for (const act of activityByPersona.values()) {
+          if (act.runningCardIds) act.runningCardIds.delete(cid);
+        }
+      }
+    }
+    pushUnifiedLog('board', kind || 'board_event', cid);
     if (isCompleteCardPayload(card)) {
       upsertCardInState(card);
       renderLeftBotList();
@@ -4812,6 +5887,55 @@ function handleWsMessage(msg) {
     return;
   }
 
+  // 10. permission_policy_updated / permission_auto_approved / runtime_settings_updated / model_changed ([D-1516])
+  if (msg.type === 'permission_policy_updated') {
+    state.permissionPolicy = msg.permissionPolicy || state.permissionPolicy;
+    state.autoApprove = Boolean(msg.autoApprove);
+    if (state.autoApprove) {
+      state.pendingPermissions = [];
+      renderPermissions();
+    }
+    renderHeader();
+    pushUnifiedLog(
+      'tool',
+      'permission_policy_updated: ' + state.permissionPolicy,
+      'resolvedCount=' + (msg.resolvedCount || 0)
+    );
+    return;
+  }
+
+  if (msg.type === 'permission_auto_approved') {
+    const tc = msg.toolCall || {};
+    const toolTitle = tc.title || tc.name || tc.toolCallId || 'tool';
+    const actorStr = msg.personaId ? ('@' + msg.personaId) : 'agent';
+    pushUnifiedLog(
+      'tool',
+      '[自動承認 ' + (msg.optionId || 'allow_once') + '] ' + actorStr + ' ' + toolTitle,
+      msg.contextId || msg.taskId || ''
+    );
+    markTabUnread('logs');
+    return;
+  }
+
+  if (msg.type === 'runtime_settings_updated') {
+    if (msg.runtimeSettings && typeof msg.runtimeSettings === 'object') {
+      state.runtimeSettings = msg.runtimeSettings;
+    }
+    renderHeader();
+    pushUnifiedLog(
+      'workspace',
+      'runtime_settings_updated',
+      'chat=' + (state.runtimeSettings && state.runtimeSettings.chatMaxStepsPerTurn) +
+      ' kanban=' + (state.runtimeSettings && state.runtimeSettings.kanbanMaxStepsPerTurn)
+    );
+    return;
+  }
+
+  if (msg.type === 'model_changed') {
+    scheduleStateOnlyRefresh();
+    return;
+  }
+
   // permission_requested / permission_resolved / queue_changed / signal_sent
   scheduleStateOnlyRefresh();
 }
@@ -4867,16 +5991,31 @@ function bindWorkbenchEvents() {
     if (dlg && dlg.open) dlg.close();
   });
 
+  // Auto-Approve Toggle & Runtime Limits Dialog ([D-1516])
+  document.getElementById('auto-approve-toggle')?.addEventListener('click', toggleAutoApprovePolicy);
+  document.getElementById('btn-runtime-limits')?.addEventListener('click', openRuntimeLimitsDialog);
+  document.getElementById('btn-save-runtime-limits')?.addEventListener('click', saveRuntimeLimitsDialog);
+  document.getElementById('btn-cancel-runtime-limits')?.addEventListener('click', () => {
+    const dlg = document.getElementById('runtime-limits-dialog');
+    if (dlg && dlg.open) dlg.close();
+  });
+
   // Model & Reasoning Effort
   document.getElementById('session-model')?.addEventListener('change', async (ev) => {
-    const model = ev.target.value;
-    if (!model) return;
+    const val = ev.target.value;
+    if (!val) return;
+    const isReset = val === 'default';
     try {
-      await api('/api/model', 'POST', { model });
-      showToast('モデルを変更しました: ' + model, 'ok');
-      scheduleStateOnlyRefresh();
+      await api('/api/model', 'POST', {
+        personaId: state.botMode ? selectedPersonaId : undefined,
+        model: isReset ? null : val,
+        resetToAuto: isReset
+      });
+      showToast(isReset ? 'モデル設定を自動（プロファイル／起動設定）へリセットしました' : ('モデルを変更しました: ' + val), 'ok');
+      await refreshStateOnly();
     } catch (err) {
       showToast('モデル変更エラー: ' + err.message, 'error');
+      renderHeader();
     }
   });
 
@@ -4951,12 +6090,16 @@ function bindWorkbenchEvents() {
     try {
       if (activeChatMode === 'group') {
         await api('/api/chat/group/cancel', 'POST', {});
+        clearAllGroupChatActivity();
       } else {
         await api('/api/chat/cancel', 'POST', {
           personaId: state.botMode ? selectedPersonaId : undefined,
           contextId: currentChatStreamKey()
         });
+        clearPersonaChatActivity(state.botMode ? selectedPersonaId : 'mode_a');
       }
+      renderLeftBotList();
+      renderCenterChat();
       showToast('キャンセル要求を送信しました', 'ok');
     } catch (err) {
       showToast('キャンセルエラー: ' + err.message, 'error');
@@ -4965,8 +6108,9 @@ function bindWorkbenchEvents() {
   document.getElementById('btn-group-stop')?.addEventListener('click', async () => {
     try {
       await api('/api/chat/group/cancel', 'POST', {});
-      groupChatRunning = false;
+      clearAllGroupChatActivity();
       showToast('グループ議論を停止しました', 'ok');
+      renderLeftBotList();
       renderCenterChat();
     } catch (err) {
       showToast('グループ議論停止エラー: ' + err.message, 'error');
@@ -4999,8 +6143,22 @@ function bindWorkbenchEvents() {
     renderKanbanBoard();
   });
 
-  document.getElementById('ce-assignee')?.addEventListener('change', validateCardEditorSegregation);
-  document.getElementById('ce-reviewer')?.addEventListener('change', validateCardEditorSegregation);
+  document.getElementById('ce-assignee')?.addEventListener('change', () => {
+    validateCardEditorSegregation();
+    updateCardEditorEffectiveModelsPreview();
+  });
+  document.getElementById('ce-reviewer')?.addEventListener('change', () => {
+    validateCardEditorSegregation();
+    updateCardEditorEffectiveModelsPreview();
+  });
+  document.getElementById('ce-model')?.addEventListener('change', updateCardEditorEffectiveModelsPreview);
+  document.getElementById('btn-ce-continue-run')?.addEventListener('click', async () => {
+    if (!editingCardId) return;
+    const extraText = (document.getElementById('ce-needs-input-answer')?.value || '').trim();
+    await continuePausedCard(editingCardId, extraText);
+    const dlg = document.getElementById('card-editor-dialog');
+    if (dlg && dlg.open) dlg.close();
+  });
   document.getElementById('card-editor-form')?.addEventListener('submit', (ev) => {
     ev.preventDefault();
     submitCardEditorForm();
@@ -5206,7 +6364,7 @@ function bindWorkbenchEvents() {
   });
 }
 
-// Expose deterministic helpers for automated UI & purity tests ([D-1424]).
+// Expose deterministic helpers for automated UI & purity tests ([D-1424], [D-1516]..[D-1518]).
 window.__fmWorkbenchHelpers = {
   escapeHtml,
   renderSafeMarkdown,
@@ -5214,7 +6372,14 @@ window.__fmWorkbenchHelpers = {
   canonicalLaneForCard,
   handleWsMessage,
   selectPersona,
-  getCacheState
+  getCacheState,
+  formatLayerLabel,
+  resolvePredictedCardModels,
+  isStepLimitPausedCard,
+  getPersonaActivity,
+  activeToolsByCardId,
+  activeReviewCardIds,
+  clearAllGroupChatActivity
 };
 
 bindWorkbenchEvents();
@@ -6295,6 +7460,165 @@ dialog.wb-dialog h3 { margin: 0 0 10px 0; font-size: 15px; }
   flex-direction: column;
   gap: 6px;
 }
+
+/* WP-4 Practical Improvements ([D-1516]..[D-1518]) */
+.auto-approve-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  font-size: 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--muted);
+}
+.auto-approve-btn.is-on {
+  background: var(--warn-soft);
+  border-color: var(--warn);
+  color: #fcd34d;
+}
+.model-reason-badge {
+  font-size: 10.5px;
+  max-width: 150px;
+}
+.model-reason-badge.is-warn {
+  border-color: var(--danger);
+  background: var(--danger-soft);
+  color: #fecaca;
+}
+.activity-tool {
+  background: rgba(56, 189, 248, 0.18);
+  border: 1px solid var(--accent);
+  color: #7dd3fc;
+}
+.activity-tool .pulse-dot { background: var(--accent); }
+.activity-subprocess {
+  background: rgba(245, 158, 11, 0.2);
+  border: 1px solid var(--warn);
+  color: #fcd34d;
+}
+.activity-subprocess .pulse-dot { background: var(--warn); }
+.group-participant-chip.is-active-turn {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.35);
+}
+.chip-model-label {
+  font-size: 10px;
+  color: var(--muted);
+  margin-left: 4px;
+}
+.chip-status-label {
+  font-size: 10px;
+  font-weight: 700;
+  color: #7dd3fc;
+  margin-left: 5px;
+}
+.chat-activity-bar {
+  padding: 5px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  background: rgba(56, 189, 248, 0.1);
+  color: #bae6fd;
+  font-size: 11.5px;
+  flex-shrink: 0;
+}
+.notify-review-quote {
+  margin: 6px 0;
+  padding: 6px 10px;
+  border-left: 3px solid var(--purple);
+  background: rgba(167, 139, 250, 0.1);
+  color: var(--text);
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.badge.step-limit {
+  background: var(--warn-soft);
+  border-color: var(--warn);
+  color: #fcd34d;
+}
+.card-live-tool {
+  font-size: 11px;
+  color: #7dd3fc;
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  border-radius: 5px;
+  padding: 2px 6px;
+  margin-top: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.card-review-summary {
+  margin-top: 3px;
+  color: #cbd5e1;
+  font-style: italic;
+}
+.card-model-footer {
+  margin-top: 4px;
+  font-size: 10.5px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.effective-models-preview {
+  background: rgba(11, 17, 32, 0.6);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 7px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11.5px;
+}
+.preview-model-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.discussion-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+}
+.discussion-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: rgba(11, 17, 32, 0.55);
+}
+.discussion-entry {
+  padding: 6px 8px;
+  border-radius: 5px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.discussion-entry-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11px;
+}
+.discussion-entry-body {
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text);
+}
   </style>
 </head>
 <body>
@@ -6322,9 +7646,14 @@ dialog.wb-dialog h3 { margin: 0 0 10px 0; font-size: 15px; }
       <label class="ctrl-label">Model:
         <select id="session-model"></select>
       </label>
+      <span id="session-model-reason-badge" class="meta-pill model-reason-badge" title="モデル解決階層">-</span>
       <label class="ctrl-label">Effort:
         <select id="session-reasoning-effort"></select>
       </label>
+      <button id="auto-approve-toggle" type="button" class="auto-approve-btn" role="switch" aria-checked="false" title="ツール実行の自動承認を ON/OFF 切替">
+        <span id="auto-approve-badge">手動承認</span>
+      </button>
+      <button id="btn-runtime-limits" type="button" class="subtle small" title="チャット / カンバンのループ上限を設定">上限 Chat:64 / Kanban:200</button>
       <div id="pane-tabs" class="pane-tabs" role="tablist" aria-label="Layout View">
         <button type="button" data-pane="all" class="active">3-Pane</button>
         <button type="button" data-pane="left">Bots</button>
@@ -6390,6 +7719,7 @@ dialog.wb-dialog h3 { margin: 0 0 10px 0; font-size: 15px; }
         </div>
 
         <div id="chat-stream" class="stream-list" aria-live="polite"></div>
+        <div id="chat-activity-bar" class="chat-activity-bar hidden" aria-live="polite"></div>
 
         <div id="group-controls-bar" class="group-controls-bar hidden">
           <label class="ctrl-label" for="group-max-turns">Bot 最大発言回数:
@@ -6765,11 +8095,14 @@ dialog.wb-dialog h3 { margin: 0 0 10px 0; font-size: 15px; }
         </div>
         <div class="form-row">
           <label for="ce-model">Assigned Model</label>
-          <select id="ce-model"><option value="">(プロファイル / セッション既定)</option></select>
+          <select id="ce-model"><option value="">未指定（担当プロファイルの設定モデルを使用）</option></select>
         </div>
         <div class="form-row">
           <label for="ce-reasoning-effort">Reasoning Effort</label>
           <select id="ce-reasoning-effort"><option value="">(プロファイル / セッション既定)</option></select>
+        </div>
+        <div class="form-row full">
+          <div id="ce-effective-models-preview" class="effective-models-preview"></div>
         </div>
         <div class="form-row">
           <label for="ce-max-reworks">maxReworks</label>
@@ -6825,6 +8158,7 @@ dialog.wb-dialog h3 { margin: 0 0 10px 0; font-size: 15px; }
             <input id="ce-needs-input-budget-uncached" type="number" min="1" placeholder="任意: 新 maxUncachedPromptTokens" />
           </div>
           <div class="card-actions">
+            <button id="btn-ce-continue-run" type="button" class="primary small hidden">▶ 続けて（そのまま再開）</button>
             <button id="btn-ce-answer-resume" type="button" class="ok small">回答して再開 (Answer &amp; Resume)</button>
           </div>
         </div>
@@ -6835,6 +8169,11 @@ dialog.wb-dialog h3 { margin: 0 0 10px 0; font-size: 15px; }
         </div>
 
         <div id="ce-action-bar" class="card-actions"></div>
+
+        <div id="ce-discussion-section" class="discussion-section">
+          <div class="section-subtitle">レビュー結果・ディスカッション履歴</div>
+          <div id="ce-discussion-list" class="discussion-list"></div>
+        </div>
       </div>
 
       <div class="card-actions dialog-footer">
@@ -6890,6 +8229,27 @@ dialog.wb-dialog h3 { margin: 0 0 10px 0; font-size: 15px; }
     </div>
   </dialog>
 
+  <!-- Dialog 6: Runtime Step Limits Dialog ([D-1516]) -->
+  <dialog id="runtime-limits-dialog" class="wb-dialog">
+    <h3>エージェントループ上限設定 (再起動不要・即時反映)</h3>
+    <div class="form-grid">
+      <div class="form-row">
+        <label for="input-chat-max-steps">チャット用ループ上限 (1〜1000 / 既定 64)</label>
+        <input id="input-chat-max-steps" type="number" min="1" max="1000" value="64" />
+      </div>
+      <div class="form-row">
+        <label for="input-kanban-max-steps">カンバン用ループ上限 (1〜1000 / 既定 200)</label>
+        <input id="input-kanban-max-steps" type="number" min="1" max="1000" value="200" />
+      </div>
+    </div>
+    <div id="runtime-limits-error" class="dialog-error hidden"></div>
+    <div class="card-actions dialog-footer">
+      <button id="btn-save-runtime-limits" type="button" class="primary">保存して即時反映</button>
+      <div class="spacer"></div>
+      <button id="btn-cancel-runtime-limits" type="button">キャンセル</button>
+    </div>
+  </dialog>
+
   <script>
 (() => {
 const meta = document.querySelector('meta[name="csrf-token"]');
@@ -6907,8 +8267,20 @@ let state = {
   needsBootstrap: false,
   personas: [],
   growthSummary: null,
+  boardStatus: null,
   recentWorkspaces: [],
-  activeGroupChat: false
+  activeGroupChat: false,
+  permissionPolicy: 'interactive',
+  autoApprove: false,
+  runtimeSettings: {
+    chatMaxStepsPerTurn: 64,
+    kanbanMaxStepsPerTurn: 200,
+    minAllowedStepsPerTurn: 1,
+    maxAllowedStepsPerTurn: 1000,
+    cliExplicitModel: null,
+    startupFallbackModel: null,
+    defaultModelId: 'local-ollama/gemma4:12b'
+  }
 };
 
 let selectedPersonaId = 'default';
@@ -6964,6 +8336,9 @@ let stateOnlyRefreshPromise = null;
 const timelinesByStreamKey = new Map();
 const streamingBubbleByKey = new Map();
 const activityByPersona = new Map();
+const activeToolsByCardId = new Map();
+const activeReviewCardIds = new Set();
+const continuingCardIds = new Set();
 const unifiedEventLogs = [];
 const unreadRightTabs = new Set();
 
@@ -7114,10 +8489,196 @@ function getPersonaActivity(personaId) {
   const key = String(personaId || 'default');
   let entry = activityByPersona.get(key);
   if (!entry) {
-    entry = { speaking: false, checkingIntent: false, reflecting: false };
+    entry = {
+      speaking: false,
+      checkingIntent: false,
+      reflecting: false,
+      runningCardIds: new Set(),
+      activeTools: new Map(),
+      spawnedChildCount: 0,
+      lastContextId: ''
+    };
     activityByPersona.set(key, entry);
   }
   return entry;
+}
+
+function clearPersonaChatActivity(personaId) {
+  const act = getPersonaActivity(personaId);
+  act.speaking = false;
+  act.checkingIntent = false;
+  act.spawnedChildCount = 0;
+  for (const [tcId, info] of Array.from(act.activeTools.entries())) {
+    if (!info || !String(info.contextId || '').startsWith('card:')) {
+      act.activeTools.delete(tcId);
+    }
+  }
+}
+
+function clearAllGroupChatActivity() {
+  for (const pid of Array.from(activityByPersona.keys())) {
+    clearPersonaChatActivity(pid);
+  }
+  groupChatRunning = false;
+  state.activeGroupChat = false;
+}
+
+function formatLayerLabel(layer) {
+  switch (String(layer || '').trim()) {
+    case 'turn_override':
+      return 'カード個別指定';
+    case 'session_selected':
+      return 'GUI設定';
+    case 'persona_preferred_model':
+      return 'Profile優先';
+    case 'persona_fallback_model':
+      return 'Profile代替';
+    case 'cli_explicit_model':
+      return '--model';
+    case 'startup_fallback_model':
+      return '--default-model';
+    case 'default_model':
+      return '既定';
+    case 'policy_blocked':
+      return '⚠ ポリシー制限';
+    default:
+      return String(layer || '').trim() || '既定';
+  }
+}
+
+function resolveDefaultFallbackModelInfo() {
+  const rs = (state && state.runtimeSettings) || {};
+  if (rs.cliExplicitModel) {
+    return { model: rs.cliExplicitModel, reasonLabel: formatLayerLabel('cli_explicit_model') };
+  }
+  if (rs.startupFallbackModel) {
+    return { model: rs.startupFallbackModel, reasonLabel: formatLayerLabel('startup_fallback_model') };
+  }
+  const sess = (state && state.session) || {};
+  if (sess.currentModel && !state.botMode) {
+    return {
+      model: sess.currentModel,
+      reasonLabel: formatLayerLabel(sess.modelResolutionLayer || 'default_model')
+    };
+  }
+  return {
+    model: rs.defaultModelId || 'local-ollama/gemma4:12b',
+    reasonLabel: formatLayerLabel('default_model')
+  };
+}
+
+function resolvePredictedCardModels({ assignedModel, assigneePersonaId, reviewerPersonaId }) {
+  const personas = Array.isArray(state && state.personas) ? state.personas : [];
+  const trimmedAssigned = String(assignedModel || '').trim();
+  const trimmedAssignee = String(assigneePersonaId || '').trim();
+  const trimmedReviewer = String(reviewerPersonaId || '').trim();
+  const fallbackInfo = resolveDefaultFallbackModelInfo();
+
+  let executor;
+  if (trimmedAssigned) {
+    executor = {
+      model: trimmedAssigned,
+      reasonLabel: formatLayerLabel('turn_override'),
+      warning: null
+    };
+  } else {
+    const p = personas.find(item => item.personaId === (trimmedAssignee || 'default'));
+    if (p) {
+      const layer = p.baseModelResolutionLayer || p.modelResolutionLayer || p.effectiveModelLayer || 'default_model';
+      executor = {
+        model: p.baseEffectiveModel || p.effectiveModel || fallbackInfo.model,
+        reasonLabel: formatLayerLabel(layer),
+        warning: p.modelPolicyWarning || null
+      };
+    } else {
+      executor = {
+        model: fallbackInfo.model,
+        reasonLabel: fallbackInfo.reasonLabel,
+        warning: null
+      };
+    }
+  }
+
+  let reviewer;
+  if (trimmedReviewer) {
+    const rp = personas.find(item => item.personaId === trimmedReviewer);
+    if (rp) {
+      const layer = rp.baseModelResolutionLayer || rp.modelResolutionLayer || rp.effectiveModelLayer || 'default_model';
+      reviewer = {
+        model: rp.baseEffectiveModel || rp.effectiveModel || fallbackInfo.model,
+        reasonLabel: formatLayerLabel(layer),
+        warning: rp.modelPolicyWarning || null
+      };
+    } else {
+      reviewer = {
+        model: fallbackInfo.model,
+        reasonLabel: fallbackInfo.reasonLabel,
+        warning: null
+      };
+    }
+  } else {
+    reviewer = {
+      model: '人間レビュー（自動レビュアー未設定）',
+      reasonLabel: '',
+      warning: null
+    };
+  }
+
+  return { executor, reviewer };
+}
+
+function isStepLimitPausedCard(card) {
+  if (!card || typeof card !== 'object') return false;
+  const st = String(card.rawState || card.state || '').toLowerCase();
+  if (st !== 'needs_input') return false;
+  const pi = card.pendingInput;
+  return Boolean(pi && pi.escalationReason === 'STEP_LIMIT_REACHED');
+}
+
+function syncActiveReviewCardIdsFromState() {
+  activeReviewCardIds.clear();
+  const list = state && state.boardStatus && Array.isArray(state.boardStatus.activeReviewCardIds)
+    ? state.boardStatus.activeReviewCardIds
+    : [];
+  for (const id of list) {
+    if (id) activeReviewCardIds.add(String(id));
+  }
+}
+
+async function continuePausedCard(cardId, optionalAnswerText) {
+  const cid = String(cardId || '').trim();
+  if (!cid || continuingCardIds.has(cid)) return;
+  continuingCardIds.add(cid);
+  if (typeof renderKanbanBoard === 'function') renderKanbanBoard();
+  try {
+    const payload = { cardId: cid, continueRun: true };
+    const extra = String(optionalAnswerText || '').trim();
+    if (extra) payload.answerText = extra;
+    await api('/api/board/answer', 'POST', payload);
+    showToast('タスクを再開しました: ' + cid, 'ok');
+    scheduleStateOnlyRefresh();
+  } catch (err) {
+    showToast('再開エラー: ' + err.message, 'error');
+  } finally {
+    continuingCardIds.delete(cid);
+    if (typeof renderKanbanBoard === 'function') renderKanbanBoard();
+  }
+}
+
+async function triggerManualBoardReview(cardId, reviewerPersonaId) {
+  const cid = String(cardId || '').trim();
+  if (!cid) return;
+  try {
+    const payload = { cardId: cid };
+    if (reviewerPersonaId) payload.reviewerPersonaId = reviewerPersonaId;
+    await api('/api/board/review', 'POST', payload);
+    activeReviewCardIds.add(cid);
+    showToast('自動レビューを起動しました: ' + cid, 'ok');
+    if (typeof renderKanbanBoard === 'function') renderKanbanBoard();
+    scheduleStateOnlyRefresh();
+  } catch (err) {
+    showToast('自動レビュー起動エラー: ' + err.message, 'error');
+  }
 }
 
 function countWorkingCardsForPersona(personaId) {
@@ -7301,6 +8862,7 @@ async function refreshStateOnly() {
       selectedPersonaId = 'mode_a';
     }
     groupChatRunning = Boolean(state.activeGroupChat);
+    syncActiveReviewCardIdsFromState();
     renderAll();
   } catch (err) {
     console.error(err);
@@ -7670,28 +9232,75 @@ function renderHeader() {
     }
   }
 
-  // Model selector
+  // Model selector ([D-1516]: 1on1 'default' auto reset + group mode disable + reason badge)
   const modelSel = document.getElementById('session-model');
+  const reasonBadge = document.getElementById('session-model-reason-badge');
   if (modelSel) {
     const models = Array.isArray(s.availableModels) ? s.availableModels : [];
-    const current = s.currentModel || '';
-    const prevVal = modelSel.value;
     modelSel.replaceChildren();
-    if (models.length === 0 && current) {
-      const opt = document.createElement('option');
-      opt.value = current;
-      opt.textContent = current;
-      modelSel.appendChild(opt);
+
+    if (activeChatMode === 'group' && state.botMode) {
+      modelSel.disabled = true;
+      const grpOpt = document.createElement('option');
+      grpOpt.value = '';
+      grpOpt.textContent = 'グループチャット（各プロファイル設定モデルを使用）';
+      modelSel.appendChild(grpOpt);
+      modelSel.value = '';
+      if (reasonBadge) {
+        reasonBadge.textContent = '各プロファイル設定';
+        reasonBadge.className = 'meta-pill model-reason-badge';
+        reasonBadge.setAttribute('title', 'グループチャットでは各プロファイルの設定モデルを使用します');
+      }
     } else {
+      modelSel.disabled = false;
+      const personas = Array.isArray(state.personas) ? state.personas : [];
+      const activePersona = state.botMode
+        ? (personas.find(p => p.personaId === selectedPersonaId) || personas[0] || null)
+        : null;
+      const fallbackInfo = resolveDefaultFallbackModelInfo();
+      const baseModel = activePersona
+        ? (activePersona.baseEffectiveModel || activePersona.effectiveModel || fallbackInfo.model)
+        : fallbackInfo.model;
+      const baseLayer = activePersona
+        ? (activePersona.baseModelResolutionLayer || activePersona.modelResolutionLayer || activePersona.effectiveModelLayer || 'default_model')
+        : ((s.modelResolutionLayer && s.modelResolutionLayer !== 'session_selected') ? s.modelResolutionLayer : 'default_model');
+      const sessionSelected = activePersona
+        ? (activePersona.sessionSelectedModel || null)
+        : (s.sessionSelectedModel || null);
+      const directLayer = activePersona
+        ? (activePersona.directChatModelResolutionLayer || (sessionSelected ? 'session_selected' : baseLayer))
+        : (s.modelResolutionLayer || (sessionSelected ? 'session_selected' : baseLayer));
+      const policyWarn = activePersona ? (activePersona.modelPolicyWarning || null) : null;
+
+      const autoOpt = document.createElement('option');
+      autoOpt.value = 'default';
+      autoOpt.textContent = '自動（プロファイル／起動設定: ' + baseModel + ' [' + formatLayerLabel(baseLayer) + ']）';
+      modelSel.appendChild(autoOpt);
+
+      const seenValues = new Set(['default']);
       for (const m of models) {
+        const val = m.value || m.id || '';
+        if (!val || seenValues.has(val)) continue;
+        seenValues.add(val);
         const opt = document.createElement('option');
-        opt.value = m.value || m.id || '';
-        opt.textContent = m.name || m.value || m.id || '';
+        opt.value = val;
+        opt.textContent = m.name || val;
         modelSel.appendChild(opt);
       }
+      if (sessionSelected && !seenValues.has(sessionSelected)) {
+        const extraOpt = document.createElement('option');
+        extraOpt.value = sessionSelected;
+        extraOpt.textContent = sessionSelected;
+        modelSel.appendChild(extraOpt);
+      }
+      modelSel.value = sessionSelected || 'default';
+
+      if (reasonBadge) {
+        reasonBadge.textContent = policyWarn ? '⚠ ポリシー制限' : formatLayerLabel(directLayer);
+        reasonBadge.className = 'meta-pill model-reason-badge' + (policyWarn ? ' is-warn' : '');
+        reasonBadge.setAttribute('title', policyWarn || ('解決階層: ' + directLayer));
+      }
     }
-    if (current) modelSel.value = current;
-    else if (prevVal) modelSel.value = prevVal;
 
     // Sync profile datalist options
     const dl = document.getElementById('pf-model-datalist');
@@ -7703,6 +9312,27 @@ function renderHeader() {
         dl.appendChild(opt);
       }
     }
+  }
+
+  // Auto-approve toggle ([D-1516])
+  const autoToggle = document.getElementById('auto-approve-toggle');
+  const autoBadge = document.getElementById('auto-approve-badge');
+  if (autoToggle) {
+    const autoOn = Boolean(state.autoApprove);
+    autoToggle.setAttribute('aria-checked', autoOn ? 'true' : 'false');
+    autoToggle.classList.toggle('is-on', autoOn);
+    if (autoBadge) {
+      autoBadge.textContent = autoOn ? '自動承認 ON' : '手動承認';
+    }
+  }
+
+  // Runtime step limits pill ([D-1516])
+  const limitsBtn = document.getElementById('btn-runtime-limits');
+  if (limitsBtn) {
+    const rs = state.runtimeSettings || {};
+    const chatMax = rs.chatMaxStepsPerTurn || 64;
+    const kanbanMax = rs.kanbanMaxStepsPerTurn || 200;
+    limitsBtn.textContent = '上限 Chat:' + chatMax + ' / Kanban:' + kanbanMax;
   }
 
   // Reasoning effort selector ([D-1012])
@@ -7727,6 +9357,82 @@ function renderHeader() {
       effortSel.appendChild(opt);
     }
     effortSel.value = currentEffort;
+  }
+}
+
+async function toggleAutoApprovePolicy() {
+  const nextAuto = !Boolean(state.autoApprove);
+  try {
+    const res = await api('/api/permissions/policy', 'POST', { autoApprove: nextAuto });
+    state.autoApprove = Boolean(res.autoApprove);
+    state.permissionPolicy = res.permissionPolicy || (nextAuto ? 'allow_once' : 'interactive');
+    renderHeader();
+    if (nextAuto) {
+      const resolved = typeof res.resolvedCount === 'number' ? res.resolvedCount : 0;
+      showToast(
+        resolved > 0
+          ? ('自動承認 ON に切替（保留中 ' + resolved + ' 件を即時承認しました）')
+          : '自動承認 ON に切り替えました (allow_once)',
+        'ok'
+      );
+    } else {
+      showToast('自動承認を解除しました（手動承認モード）', 'ok');
+    }
+    scheduleStateOnlyRefresh();
+  } catch (err) {
+    showToast('自動承認切替エラー: ' + err.message, 'error');
+  }
+}
+
+function openRuntimeLimitsDialog() {
+  const dlg = document.getElementById('runtime-limits-dialog');
+  if (!dlg) return;
+  const rs = state.runtimeSettings || {};
+  const chatInput = document.getElementById('input-chat-max-steps');
+  const kanbanInput = document.getElementById('input-kanban-max-steps');
+  const errEl = document.getElementById('runtime-limits-error');
+  if (chatInput) chatInput.value = String(rs.chatMaxStepsPerTurn || 64);
+  if (kanbanInput) kanbanInput.value = String(rs.kanbanMaxStepsPerTurn || 200);
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+  }
+  if (typeof dlg.showModal === 'function' && !dlg.open) {
+    dlg.showModal();
+  }
+}
+
+async function saveRuntimeLimitsDialog() {
+  const dlg = document.getElementById('runtime-limits-dialog');
+  const chatRaw = (document.getElementById('input-chat-max-steps')?.value || '').trim();
+  const kanbanRaw = (document.getElementById('input-kanban-max-steps')?.value || '').trim();
+  const errEl = document.getElementById('runtime-limits-error');
+  const chatVal = Number(chatRaw);
+  const kanbanVal = Number(kanbanRaw);
+
+  if (!Number.isInteger(chatVal) || chatVal < 1 || chatVal > 1000 ||
+      !Number.isInteger(kanbanVal) || kanbanVal < 1 || kanbanVal > 1000) {
+    if (errEl) {
+      errEl.textContent = '1〜1000 の整数を入力してください。';
+      errEl.classList.remove('hidden');
+    }
+    return;
+  }
+
+  try {
+    const res = await api('/api/settings/runtime', 'POST', {
+      chatMaxStepsPerTurn: chatVal,
+      kanbanMaxStepsPerTurn: kanbanVal
+    });
+    state.runtimeSettings = res;
+    renderHeader();
+    if (dlg && dlg.open) dlg.close();
+    showToast('ループ上限を更新しました (Chat:' + chatVal + ' / Kanban:' + kanbanVal + ')', 'ok');
+  } catch (err) {
+    if (errEl) {
+      errEl.textContent = err.message;
+      errEl.classList.remove('hidden');
+    }
   }
 }
 
@@ -7857,10 +9563,15 @@ function renderLeftBotList() {
     handleEl.textContent = '@' + pid;
     metaWrap.appendChild(handleEl);
 
-    if (p.effectiveModel || p.preferredModel) {
+    const baseModelText = p.baseEffectiveModel || p.effectiveModel || p.preferredModel || '';
+    if (baseModelText) {
       const modelEl = document.createElement('div');
       modelEl.className = 'bot-item-model';
-      modelEl.textContent = p.effectiveModel || p.preferredModel;
+      const shortModel = baseModelText.includes('/') ? baseModelText.split('/').slice(1).join('/') : baseModelText;
+      const layer = p.baseModelResolutionLayer || p.modelResolutionLayer || p.effectiveModelLayer || '';
+      const layerTxt = p.modelPolicyWarning ? '⚠ ポリシー制限' : (layer ? formatLayerLabel(layer) : '');
+      modelEl.textContent = layerTxt ? (shortModel + ' · ' + layerTxt) : shortModel;
+      modelEl.setAttribute('title', p.modelPolicyWarning ? (baseModelText + ' (' + p.modelPolicyWarning + ')') : baseModelText);
       metaWrap.appendChild(modelEl);
     }
 
@@ -7878,13 +9589,36 @@ function renderLeftBotList() {
       indRow.appendChild(selBadge);
     }
 
+    const activeToolsList = act.activeTools ? Array.from(act.activeTools.values()) : [];
+    const activeSubproc = activeToolsList.find(t => t && t.isSubprocess);
+    const activeTool = activeToolsList.length > 0 ? activeToolsList[activeToolsList.length - 1] : null;
+
+    if (activeSubproc || (act.spawnedChildCount && act.spawnedChildCount > 0)) {
+      const subBadge = document.createElement('span');
+      subBadge.className = 'activity-pill activity-subprocess';
+      const dot = document.createElement('span');
+      dot.className = 'pulse-dot';
+      subBadge.appendChild(dot);
+      const subTitle = activeSubproc ? (activeSubproc.title || activeSubproc.syscallName || 'subprocess') : ('子プロセス (' + act.spawnedChildCount + ')');
+      subBadge.appendChild(document.createTextNode('⚙ サブプロセス実行中: ' + String(subTitle).slice(0, 28)));
+      indRow.appendChild(subBadge);
+    } else if (activeTool) {
+      const toolBadge = document.createElement('span');
+      toolBadge.className = 'activity-pill activity-tool';
+      const dot = document.createElement('span');
+      dot.className = 'pulse-dot';
+      toolBadge.appendChild(dot);
+      toolBadge.appendChild(document.createTextNode('🔧 ツール実行中: ' + String(activeTool.title || activeTool.syscallName || 'tool').slice(0, 28)));
+      indRow.appendChild(toolBadge);
+    }
+
     if (act.speaking) {
       const sp = document.createElement('span');
       sp.className = 'activity-pill activity-speaking';
       const dot = document.createElement('span');
       dot.className = 'pulse-dot';
       sp.appendChild(dot);
-      sp.appendChild(document.createTextNode('発言中'));
+      sp.appendChild(document.createTextNode('💬 発言・思考中'));
       indRow.appendChild(sp);
     }
 
@@ -7894,7 +9628,7 @@ function renderLeftBotList() {
       const dot = document.createElement('span');
       dot.className = 'pulse-dot';
       ch.appendChild(dot);
-      ch.appendChild(document.createTextNode('確認中'));
+      ch.appendChild(document.createTextNode('… 発言確認中'));
       indRow.appendChild(ch);
     }
 
@@ -7929,6 +9663,7 @@ async function selectPersona(personaId) {
     personaInspectorStale = true;
   }
 
+  renderHeader();
   renderLeftBotList();
   if (typeof renderCenterChat === 'function') {
     renderCenterChat();
@@ -8135,6 +9870,7 @@ function setChatMode(mode) {
     tabGroup.setAttribute('aria-selected', activeChatMode === 'group' ? 'true' : 'false');
   }
 
+  if (typeof renderHeader === 'function') renderHeader();
   renderCenterChat();
   refreshActiveChatHistory();
 }
@@ -8190,17 +9926,99 @@ function resolveChatStreamKeyFromEvent(contextId, personaId) {
   return 'chat:direct:' + pid;
 }
 
+function extractCardIdFromContext(contextId) {
+  const ctx = String(contextId || '');
+  if (!ctx.startsWith('card:')) return '';
+  let rest = ctx.slice('card:'.length);
+  if (rest.endsWith(':review')) {
+    rest = rest.slice(0, -':review'.length);
+  }
+  return rest;
+}
+
 function appendSessionChatChunk(msg) {
   const update = msg && msg.params && msg.params.update;
   if (!update) return;
-  const actor = msg.actor || {};
-  const ctx = msg.contextId || actor.contextId || '';
-  const pid = msg.personaId || actor.personaId || (state.botMode ? 'default' : 'mode_a');
+  const updMeta = (update._meta && typeof update._meta === 'object') ? update._meta : {};
+  const actor = updMeta['fm_agent_os/actor'] || msg.actor || {};
+  const toolMeta = updMeta['fm_agent_os/tool'] || {};
+  const ctx = actor.contextId || msg.contextId || '';
+  const pid = actor.personaId || msg.personaId || (state.botMode ? 'default' : 'mode_a');
 
   if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
-    const title = update.title || update.name || update.toolCallId || 'tool';
-    const status = update.status ? (' [' + update.status + ']') : '';
-    pushUnifiedLog('tool', '@' + pid + ' ' + title + status, ctx);
+    const toolCallId = String(update.toolCallId || update.id || update.title || update.name || 'tool');
+    const title = String(update.title || update.name || toolMeta.syscallName || toolCallId);
+    const syscallName = String(toolMeta.syscallName || '');
+    const isSubprocess =
+      toolMeta.isSubprocess === true ||
+      syscallName === 'sys_spawn' ||
+      syscallName === 'sys_wait' ||
+      /^(Spawn|Wait for children)\b/i.test(title);
+    const status = String(update.status || '').toLowerCase();
+    const act = getPersonaActivity(pid);
+    act.lastContextId = ctx;
+    const cardId = extractCardIdFromContext(ctx);
+
+    if (update.sessionUpdate === 'tool_call') {
+      const toolInfo = {
+        title,
+        kind: String(update.kind || ''),
+        syscallName,
+        isSubprocess,
+        contextId: ctx
+      };
+      act.activeTools.set(toolCallId, toolInfo);
+      if (syscallName === 'sys_spawn') {
+        act.spawnedChildCount = (act.spawnedChildCount || 0) + 1;
+      }
+      if (cardId) {
+        let cardMap = activeToolsByCardId.get(cardId);
+        if (!cardMap) {
+          cardMap = new Map();
+          activeToolsByCardId.set(cardId, cardMap);
+        }
+        cardMap.set(toolCallId, toolInfo);
+      }
+    } else if (status === 'completed' || status === 'failed') {
+      act.activeTools.delete(toolCallId);
+      if (syscallName === 'sys_wait' || (syscallName === 'sys_spawn' && status === 'failed')) {
+        act.spawnedChildCount = 0;
+      }
+      if (cardId && activeToolsByCardId.has(cardId)) {
+        const cardMap = activeToolsByCardId.get(cardId);
+        cardMap.delete(toolCallId);
+        if (cardMap.size === 0) activeToolsByCardId.delete(cardId);
+      }
+    } else if (status === 'in_progress' || status === 'pending') {
+      const existing = act.activeTools.get(toolCallId) || {
+        title,
+        kind: String(update.kind || ''),
+        syscallName,
+        isSubprocess,
+        contextId: ctx
+      };
+      existing.title = title || existing.title;
+      act.activeTools.set(toolCallId, existing);
+      if (cardId) {
+        let cardMap = activeToolsByCardId.get(cardId);
+        if (!cardMap) {
+          cardMap = new Map();
+          activeToolsByCardId.set(cardId, cardMap);
+        }
+        cardMap.set(toolCallId, existing);
+      }
+    }
+
+    const statusLabel = status ? (' [' + status + ']') : '';
+    pushUnifiedLog('tool', '@' + pid + ' ' + title + statusLabel, ctx);
+    renderLeftBotList();
+    renderChatStreamIndicator();
+    if (activeChatMode === 'group') {
+      renderGroupParticipantsBar();
+    }
+    if (cardId && typeof renderKanbanBoard === 'function') {
+      renderKanbanBoard();
+    }
     return;
   }
 
@@ -8217,6 +10035,7 @@ function appendSessionChatChunk(msg) {
   act.speaking = true;
   act.checkingIntent = false;
   renderLeftBotList();
+  renderChatStreamIndicator();
 
   const list = getOrCreateTimeline(streamKey);
   const bubbleKey = streamKey + '::' + pid;
@@ -8247,19 +10066,49 @@ function handleChatEvent(msg) {
   const payload = msg.params || msg;
 
   if (eventKind === 'speaking_state') {
-    const pid = payload.personaId || 'default';
-    const speakingState = String(payload.state || 'idle');
-    const act = getPersonaActivity(pid);
-    act.speaking = speakingState === 'speaking';
-    act.checkingIntent = speakingState === 'checking_intent';
-    if (typeof payload.botTurnsExecuted === 'number') {
-      groupTurnCurrent = payload.botTurnsExecuted;
+    const speakingState = String(payload.activity || payload.state || 'idle');
+    const botTurns = typeof payload.botTurnCount === 'number'
+      ? payload.botTurnCount
+      : payload.botTurnsExecuted;
+    const streamCtx = String(payload.streamContextId || payload.contextId || '');
+    if (typeof botTurns === 'number') {
+      groupTurnCurrent = botTurns;
     }
     if (typeof payload.maxBotTurns === 'number') {
       groupTurnMax = payload.maxBotTurns;
     }
-    if (payload.contextId === 'chat:group') {
+
+    // IMPORTANT ([D-1517]): check !payload.personaId BEFORE falling back to 'default'.
+    if (!payload.personaId) {
+      if (speakingState === 'idle') {
+        clearAllGroupChatActivity();
+      } else if (streamCtx === 'chat:group') {
+        groupChatRunning = true;
+        state.activeGroupChat = true;
+      }
+      renderLeftBotList();
+      renderCenterChat();
+      return;
+    }
+
+    const pid = String(payload.personaId);
+    const act = getPersonaActivity(pid);
+    act.lastContextId = streamCtx;
+    if (speakingState === 'speaking') {
+      for (const other of activityByPersona.values()) {
+        other.checkingIntent = false;
+      }
+      act.speaking = true;
+      act.checkingIntent = false;
+    } else if (speakingState === 'checking_intent') {
+      act.checkingIntent = true;
+      act.speaking = false;
+    } else {
+      clearPersonaChatActivity(pid);
+    }
+    if (streamCtx === 'chat:group') {
       groupChatRunning = speakingState !== 'idle';
+      state.activeGroupChat = groupChatRunning;
     }
     renderLeftBotList();
     renderCenterChat();
@@ -8267,14 +10116,13 @@ function handleChatEvent(msg) {
   }
 
   if (eventKind === 'group_round_finished') {
-    groupChatRunning = false;
-    if (typeof payload.botTurnsExecuted === 'number') {
-      groupTurnCurrent = payload.botTurnsExecuted;
+    const botTurns = typeof payload.botTurnCount === 'number'
+      ? payload.botTurnCount
+      : payload.botTurnsExecuted;
+    if (typeof botTurns === 'number') {
+      groupTurnCurrent = botTurns;
     }
-    for (const act of activityByPersona.values()) {
-      act.speaking = false;
-      act.checkingIntent = false;
-    }
+    clearAllGroupChatActivity();
     streamingBubbleByKey.clear();
     renderLeftBotList();
     renderCenterChat();
@@ -8300,9 +10148,7 @@ function handleChatEvent(msg) {
       } else {
         list.push(entry);
       }
-      const act = getPersonaActivity(pid);
-      act.speaking = false;
-      act.checkingIntent = false;
+      clearPersonaChatActivity(pid);
       renderLeftBotList();
     } else {
       const existsIdx = entry.entryId
@@ -8312,6 +10158,10 @@ function handleChatEvent(msg) {
         list[existsIdx] = entry;
       } else {
         list.push(entry);
+      }
+      if (entry.kind === 'bot_message') {
+        clearPersonaChatActivity(pid);
+        renderLeftBotList();
       }
     }
 
@@ -8329,9 +10179,9 @@ function findNextReadyCard() {
 
 function buildTaskNotificationCardEl(entry) {
   const meta = entry.metadata || {};
-  const cardId = meta.cardId || '';
-  const toState = String(meta.toState || '').toLowerCase();
-  const title = meta.title || cardId || 'タスク通知';
+  const cardId = meta.cardId || meta.taskId || '';
+  const toState = String(meta.toState || meta.rawState || '').toLowerCase();
+  const title = meta.cardTitle || meta.title || cardId || 'タスク通知';
 
   const cardEl = document.createElement('div');
   let stateCls = '';
@@ -8364,6 +10214,13 @@ function buildTaskNotificationCardEl(entry) {
   body.textContent = entry.text || '';
   cardEl.appendChild(body);
 
+  if (meta.reviewComment && String(meta.reviewComment).trim()) {
+    const quoteEl = document.createElement('blockquote');
+    quoteEl.className = 'notify-review-quote';
+    quoteEl.textContent = String(meta.reviewComment);
+    cardEl.appendChild(quoteEl);
+  }
+
   const infoParts = [];
   if (meta.assigneePersonaId) infoParts.push('担当: @' + meta.assigneePersonaId);
   if (Array.isArray(meta.implementedByPersonaIds) && meta.implementedByPersonaIds.length > 0) {
@@ -8376,12 +10233,33 @@ function buildTaskNotificationCardEl(entry) {
     cardEl.appendChild(infoEl);
   }
 
-  // Inline needs_input form inside notification card
+  // Inline needs_input form inside notification card (including one-click Continue for STEP_LIMIT_REACHED [D-1518])
   if (toState === 'needs_input') {
     const liveCard = (state.cards || []).find(c => cardIdOf(c) === cardId);
     const pendingInput = meta.pendingInput || (liveCard && liveCard.pendingInput) || {};
+    const escalationReason = meta.escalationReason || pendingInput.escalationReason || '';
+    const isStepLimit = escalationReason === 'STEP_LIMIT_REACHED';
+    const liveState = liveCard ? String(liveCard.rawState || liveCard.state || '').toLowerCase() : 'needs_input';
+    const stillNeedsInput = !liveCard || liveState === 'needs_input';
+
     const formWrap = document.createElement('div');
     formWrap.className = 'notify-inline-form';
+
+    if (isStepLimit && cardId) {
+      const contRow = document.createElement('div');
+      contRow.className = 'card-actions';
+      const contBtn = document.createElement('button');
+      contBtn.type = 'button';
+      contBtn.className = 'primary small btn-continue-paused';
+      contBtn.textContent = stillNeedsInput ? '▶ 続けて' : '再開済み';
+      contBtn.disabled = !stillNeedsInput || continuingCardIds.has(cardId);
+      contBtn.addEventListener('click', async () => {
+        contBtn.disabled = true;
+        await continuePausedCard(cardId);
+      });
+      contRow.appendChild(contBtn);
+      formWrap.appendChild(contRow);
+    }
 
     if (pendingInput.question) {
       const qEl = document.createElement('div');
@@ -8575,26 +10453,16 @@ function renderCenterChat() {
     if (nameEl) nameEl.textContent = '1対1 対話相手: ' + (selectedPersona.displayName || selectedPersona.personaId);
     const metaEl = document.getElementById('single-chat-target-meta');
     if (metaEl) {
-      const modelTxt = selectedPersona.effectiveModel || (state.session && state.session.currentModel) || '-';
+      const modelTxt = selectedPersona.directChatEffectiveModel || selectedPersona.effectiveModel || (state.session && state.session.currentModel) || '-';
+      const layer = selectedPersona.directChatModelResolutionLayer || selectedPersona.modelResolutionLayer || selectedPersona.effectiveModelLayer || '';
+      const layerSuffix = layer ? (' [' + formatLayerLabel(layer) + ']') : '';
       const effortTxt = (state.session && state.session.currentReasoningEffort) || 'default';
-      metaEl.textContent = '@' + selectedPersona.personaId + ' | Model: ' + modelTxt + ' | Effort: ' + effortTxt;
+      metaEl.textContent = '@' + selectedPersona.personaId + ' | Model: ' + modelTxt + layerSuffix + ' | Effort: ' + effortTxt;
     }
   }
 
-  if (activeChatMode === 'group' && groupBar) {
-    groupBar.replaceChildren();
-    for (const p of personas) {
-      const chip = document.createElement('span');
-      const act = getPersonaActivity(p.personaId);
-      chip.className = 'group-participant-chip' + (act.speaking ? ' is-speaking' : '');
-      const av = document.createElement('span');
-      av.className = 'avatar-chip small';
-      renderAvatarInto(av, p);
-      chip.appendChild(av);
-      chip.appendChild(document.createTextNode('@' + p.personaId));
-      groupBar.appendChild(chip);
-    }
-  }
+  renderGroupParticipantsBar();
+  renderChatStreamIndicator();
 
   const counterEl = document.getElementById('group-turn-counter');
   if (counterEl) {
@@ -8650,6 +10518,112 @@ function renderCenterChat() {
     streamEl.appendChild(item);
   }
   streamEl.scrollTop = streamEl.scrollHeight;
+}
+
+function renderGroupParticipantsBar() {
+  const groupBar = document.getElementById('group-participants-bar');
+  if (!groupBar || activeChatMode !== 'group') return;
+  const personas = getEffectivePersonasList();
+  groupBar.replaceChildren();
+  for (const p of personas) {
+    const pid = p.personaId || 'default';
+    const act = getPersonaActivity(pid);
+    const activeToolsList = act.activeTools ? Array.from(act.activeTools.values()) : [];
+    const activeSubproc = activeToolsList.find(t => t && t.isSubprocess);
+    const activeTool = activeToolsList.length > 0 ? activeToolsList[activeToolsList.length - 1] : null;
+    const isActiveTurn = Boolean(
+      act.speaking ||
+      act.checkingIntent ||
+      activeSubproc ||
+      activeTool ||
+      (act.spawnedChildCount && act.spawnedChildCount > 0)
+    );
+
+    const chip = document.createElement('span');
+    chip.className = 'group-participant-chip' +
+      (act.speaking ? ' is-speaking' : '') +
+      (isActiveTurn ? ' is-active-turn' : '');
+    chip.setAttribute('data-persona-id', pid);
+
+    const av = document.createElement('span');
+    av.className = 'avatar-chip small';
+    renderAvatarInto(av, p);
+    chip.appendChild(av);
+
+    chip.appendChild(document.createTextNode('@' + pid));
+
+    const baseModel = p.baseEffectiveModel || p.effectiveModel || '';
+    if (baseModel) {
+      const shortModel = baseModel.includes('/') ? baseModel.split('/').slice(1).join('/') : baseModel;
+      const mSpan = document.createElement('span');
+      mSpan.className = 'chip-model-label';
+      mSpan.textContent = shortModel;
+      chip.appendChild(mSpan);
+    }
+
+    let statusText = '';
+    if (activeSubproc || (act.spawnedChildCount && act.spawnedChildCount > 0)) {
+      statusText = '⚙ ' + String(activeSubproc ? (activeSubproc.title || 'Spawn') : 'Subprocess').slice(0, 18);
+    } else if (activeTool) {
+      statusText = '🔧 ' + String(activeTool.title || activeTool.syscallName || 'Tool').slice(0, 18);
+    } else if (act.speaking) {
+      statusText = '思考中';
+    } else if (act.checkingIntent) {
+      statusText = '確認中';
+    }
+
+    if (statusText) {
+      const sSpan = document.createElement('span');
+      sSpan.className = 'chip-status-label';
+      sSpan.textContent = statusText;
+      chip.appendChild(sSpan);
+    }
+
+    groupBar.appendChild(chip);
+  }
+}
+
+function renderChatStreamIndicator() {
+  const bar = document.getElementById('chat-activity-bar');
+  if (!bar) return;
+
+  const activeItems = [];
+  const personas = getEffectivePersonasList();
+  for (const p of personas) {
+    const pid = p.personaId || 'default';
+    if (activeChatMode === 'single' && pid !== (state.botMode ? selectedPersonaId : 'mode_a')) {
+      continue;
+    }
+    const act = getPersonaActivity(pid);
+    const chatTools = act.activeTools
+      ? Array.from(act.activeTools.values()).filter(t => !t || !String(t.contextId || '').startsWith('card:'))
+      : [];
+    const subproc = chatTools.find(t => t && t.isSubprocess);
+    const tool = chatTools.length > 0 ? chatTools[chatTools.length - 1] : null;
+
+    if (subproc || (act.spawnedChildCount && act.spawnedChildCount > 0)) {
+      const label = subproc ? (subproc.title || subproc.syscallName || 'subprocess') : 'subprocess';
+      activeItems.push('@' + pid + ' がサブプロセスを実行中: ' + label);
+    } else if (tool) {
+      activeItems.push('@' + pid + ' がツールを実行中: ' + (tool.title || tool.syscallName || 'tool'));
+    } else if (act.speaking) {
+      activeItems.push('@' + pid + ' が思考・応答中...');
+    } else if (act.checkingIntent) {
+      activeItems.push('@' + pid + ' の発言意思を確認中...');
+    }
+  }
+
+  if (activeItems.length === 0) {
+    bar.textContent = '';
+    bar.classList.add('hidden');
+    return;
+  }
+
+  const turnSuffix = activeChatMode === 'group'
+    ? (' (発言 ' + groupTurnCurrent + '/' + groupTurnMax + ')')
+    : '';
+  bar.textContent = activeItems.join(' | ') + turnSuffix;
+  bar.classList.remove('hidden');
 }
 
 async function submitChatMessage() {
@@ -8717,9 +10691,10 @@ async function submitChatMessage() {
   } catch (err) {
     showToast('チャット送信エラー: ' + err.message, 'error');
   } finally {
-    act.speaking = false;
+    clearPersonaChatActivity(targetPid);
     streamingBubbleByKey.delete(streamKey + '::' + targetPid);
     renderLeftBotList();
+    renderChatStreamIndicator();
     await refreshActiveChatHistory();
     scheduleStateOnlyRefresh();
   }
@@ -8784,7 +10759,7 @@ function populateCardEditorDropdowns() {
     modelSel.replaceChildren();
     const defOpt = document.createElement('option');
     defOpt.value = '';
-    defOpt.textContent = '(プロファイル / セッション既定)';
+    defOpt.textContent = '未指定（担当プロファイルの設定モデルを使用）';
     modelSel.appendChild(defOpt);
     for (const m of models) {
       const opt = document.createElement('option');
@@ -8812,12 +10787,134 @@ function populateCardEditorDropdowns() {
 }
 
 function getBlockedReasonBadge(card) {
-  const st = String((card && card.state) || '').toLowerCase();
+  const st = String((card && (card.rawState || card.state)) || '').toLowerCase();
+  if (isStepLimitPausedCard(card)) {
+    return { label: '⏸ ループ上限一時停止（継続可能）', cls: 'step-limit' };
+  }
   if (st === 'needs_input') return { label: 'NEEDS INPUT', cls: 'needs-input' };
   if (st === 'conflict' || (card && card.hasConflicts)) return { label: 'CONFLICT', cls: 'conflict' };
   if (st === 'failed') return { label: 'FAILED', cls: 'failed' };
   if (st === 'blocked') return { label: 'BLOCKED', cls: 'blocked' };
   return null;
+}
+
+function formatDiscussionEventKind(kind) {
+  switch (String(kind || '').trim()) {
+    case 'review_approved':
+      return '承認';
+    case 'review_rework':
+      return '差し戻し';
+    case 'review_findings_pending':
+      return '自動レビュー所見';
+    case 'review_error':
+      return '自動レビューエラー';
+    case 'step_limit_paused':
+      return 'ループ上限一時停止';
+    case 'step_limit_resumed':
+      return '継続再開';
+    case 'implementation_completed':
+      return '実装完了';
+    case 'human_comment':
+      return 'コメント';
+    default:
+      return String(kind || '更新');
+  }
+}
+
+function getReviewStatusInfo(card) {
+  const cid = cardIdOf(card);
+  const st = String((card && (card.rawState || card.state)) || '').toLowerCase();
+  if (st !== 'review') return null;
+
+  const log = Array.isArray(card.discussionLog) ? card.discussionLog : [];
+  const latestEntry = log.length > 0 ? log[log.length - 1] : null;
+  const latestComment = latestEntry && latestEntry.message ? String(latestEntry.message).trim() : '';
+  const diag = String(card.diagnosticReason || '');
+
+  if (activeReviewCardIds.has(cid)) {
+    return {
+      label: '🔄 自動レビュー実行中 (@' + (card.reviewerPersonaId || 'reviewer') + ')',
+      cls: 'accent',
+      isRunning: true,
+      hasFindings: false,
+      latestComment
+    };
+  }
+  if (!card.reviewerPersonaId) {
+    return {
+      label: '👤 人間レビュー待ち',
+      cls: 'subtle',
+      isRunning: false,
+      hasFindings: false,
+      latestComment
+    };
+  }
+  const latestKind = latestEntry ? String(latestEntry.eventKind || '') : '';
+  if (diag === 'AUTO_REVIEW_ERROR' || latestKind === 'review_error') {
+    return {
+      label: '⚠ 自動レビュー要確認',
+      cls: 'failed',
+      isRunning: false,
+      hasFindings: true,
+      latestComment
+    };
+  }
+  if (diag.startsWith('AUTO_REVIEW_') || latestKind === 'review_findings_pending') {
+    return {
+      label: '📋 自動レビュー所見あり・人間確認待ち',
+      cls: 'needs-input',
+      isRunning: false,
+      hasFindings: true,
+      latestComment
+    };
+  }
+  return {
+    label: '⏳ 自動レビュー待機中 (@' + card.reviewerPersonaId + ')',
+    cls: 'purple',
+    isRunning: false,
+    hasFindings: false,
+    latestComment
+  };
+}
+
+function updateCardEditorEffectiveModelsPreview() {
+  const previewEl = document.getElementById('ce-effective-models-preview');
+  if (!previewEl) return;
+  previewEl.replaceChildren();
+  const assignedModel = (document.getElementById('ce-model')?.value || '').trim();
+  const assigneePersonaId = (document.getElementById('ce-assignee')?.value || '').trim();
+  const reviewerPersonaId = (document.getElementById('ce-reviewer')?.value || '').trim();
+  const predicted = resolvePredictedCardModels({
+    assignedModel,
+    assigneePersonaId,
+    reviewerPersonaId
+  });
+
+  const execRow = document.createElement('div');
+  execRow.className = 'preview-model-row';
+  const execLbl = document.createElement('strong');
+  execLbl.textContent = '実行予定モデル: ';
+  execRow.appendChild(execLbl);
+  execRow.appendChild(document.createTextNode(predicted.executor.model + ' '));
+  const execBadge = document.createElement('span');
+  execBadge.className = 'badge' + (predicted.executor.warning ? ' failed' : ' accent');
+  execBadge.textContent = predicted.executor.reasonLabel;
+  execRow.appendChild(execBadge);
+  previewEl.appendChild(execRow);
+
+  const revRow = document.createElement('div');
+  revRow.className = 'preview-model-row';
+  const revLbl = document.createElement('strong');
+  revLbl.textContent = 'レビュー予定モデル: ';
+  revRow.appendChild(revLbl);
+  revRow.appendChild(document.createTextNode(predicted.reviewer.model + ' '));
+  if (predicted.reviewer.reasonLabel) {
+    const revBadge = document.createElement('span');
+    revBadge.className = 'badge' + (predicted.reviewer.warning ? ' failed' : ' purple');
+    revBadge.textContent = predicted.reviewer.reasonLabel;
+    revRow.appendChild(revBadge);
+  }
+  previewEl.appendChild(revRow);
 }
 
 async function reorderCardAction(cardId, position, laneKey) {
@@ -8983,6 +11080,60 @@ function renderKanbanBoard() {
         cardEl.appendChild(sub);
       }
 
+      // Live tool / subprocess indicator on active card ([D-1517])
+      const cardToolsMap = activeToolsByCardId.get(cid);
+      if (cardToolsMap && cardToolsMap.size > 0) {
+        const toolsArr = Array.from(cardToolsMap.values());
+        const subproc = toolsArr.find(t => t && t.isSubprocess);
+        const latestTool = subproc || toolsArr[toolsArr.length - 1];
+        if (latestTool) {
+          const liveRow = document.createElement('div');
+          liveRow.className = 'card-live-tool';
+          const prefix = latestTool.isSubprocess ? '⚙ ' : '🔧 ';
+          liveRow.textContent = prefix + String(latestTool.title || latestTool.syscallName || 'tool').slice(0, 48);
+          cardEl.appendChild(liveRow);
+        }
+      }
+
+      // Review 3-category badge & latest comment summary ([D-1518] §4.6)
+      const reviewInfo = getReviewStatusInfo(card);
+      if (reviewInfo) {
+        const revRow = document.createElement('div');
+        revRow.className = 'badge-row';
+        const revBadge = document.createElement('span');
+        revBadge.className = 'badge ' + reviewInfo.cls;
+        revBadge.textContent = reviewInfo.label;
+        revRow.appendChild(revBadge);
+        cardEl.appendChild(revRow);
+        if (reviewInfo.latestComment) {
+          const cmt = document.createElement('div');
+          cmt.className = 'card-sub card-review-summary';
+          cmt.textContent = reviewInfo.latestComment.slice(0, 100);
+          cardEl.appendChild(cmt);
+        }
+      }
+
+      // Predicted effective model badge footer ([D-1518] §4.4)
+      const predModels = resolvePredictedCardModels({
+        assignedModel: card.assignedModel,
+        assigneePersonaId: card.assigneePersonaId,
+        reviewerPersonaId: card.reviewerPersonaId
+      });
+      const modelFoot = document.createElement('div');
+      modelFoot.className = 'card-model-footer';
+      const shortExec = predModels.executor.model.includes('/')
+        ? predModels.executor.model.split('/').slice(1).join('/')
+        : predModels.executor.model;
+      let footText = 'Model: ' + shortExec + ' (' + predModels.executor.reasonLabel + ')';
+      if (String(card.rawState || card.state || '').toLowerCase() === 'review' && card.reviewerPersonaId) {
+        const shortRev = predModels.reviewer.model.includes('/')
+          ? predModels.reviewer.model.split('/').slice(1).join('/')
+          : predModels.reviewer.model;
+        footText += ' | Rev: ' + shortRev;
+      }
+      modelFoot.textContent = footText;
+      cardEl.appendChild(modelFoot);
+
       const reorderRow = document.createElement('div');
       reorderRow.className = 'card-reorder-row';
 
@@ -9019,7 +11170,7 @@ function renderKanbanBoard() {
       });
       reorderRow.appendChild(btnDown);
 
-      const st = String(card.state || '').toLowerCase();
+      const st = String(card.rawState || card.state || '').toLowerCase();
       if (st === 'backlog' || st === 'ready' || st === 'paused' || st === 'todo') {
         const sp = document.createElement('span');
         sp.className = 'spacer';
@@ -9034,6 +11185,36 @@ function renderKanbanBoard() {
           startOrResumeCard(card);
         });
         reorderRow.appendChild(startBtn);
+      } else if (isStepLimitPausedCard(card)) {
+        const sp = document.createElement('span');
+        sp.className = 'spacer';
+        reorderRow.appendChild(sp);
+
+        const contBtn = document.createElement('button');
+        contBtn.type = 'button';
+        contBtn.className = 'primary small btn-continue-paused';
+        contBtn.textContent = '▶ 続けて';
+        contBtn.disabled = continuingCardIds.has(cid);
+        contBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          contBtn.disabled = true;
+          continuePausedCard(cid);
+        });
+        reorderRow.appendChild(contBtn);
+      } else if (st === 'review' && card.reviewerPersonaId && !activeReviewCardIds.has(cid)) {
+        const sp = document.createElement('span');
+        sp.className = 'spacer';
+        reorderRow.appendChild(sp);
+
+        const runRevBtn = document.createElement('button');
+        runRevBtn.type = 'button';
+        runRevBtn.className = 'primary small btn-run-review';
+        runRevBtn.textContent = (reviewInfo && reviewInfo.hasFindings) ? '自動レビューを再実行' : '自動レビューを実行';
+        runRevBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          triggerManualBoardReview(cid, card.reviewerPersonaId);
+        });
+        reorderRow.appendChild(runRevBtn);
       }
 
       cardEl.appendChild(reorderRow);
@@ -9106,6 +11287,7 @@ function openCardEditorDialog(mode, card) {
   setVal('ce-budget-cost', b.maxCostMicroUsd != null ? b.maxCostMicroUsd : '');
 
   validateCardEditorSegregation();
+  updateCardEditorEffectiveModelsPreview();
 
   if (cardEditorMode === 'edit') {
     renderCardEditorGovernance(c);
@@ -9158,17 +11340,28 @@ function renderCardEditorGovernance(card) {
     budgetEl.appendChild(line);
   }
 
-  const st = String(card.state || '').toLowerCase();
+  const st = String(card.rawState || card.state || '').toLowerCase();
   if (niBox) {
     const hasNi = st === 'needs_input';
+    const isStepLimit = isStepLimitPausedCard(card);
     niBox.classList.toggle('hidden', !hasNi);
     if (hasNi) {
       const pi = card.pendingInput || {};
+      const rEl = document.getElementById('ce-needs-input-reason');
       const qEl = document.getElementById('ce-needs-input-question');
       const sEl = document.getElementById('ce-needs-input-summary');
       const oEl = document.getElementById('ce-needs-input-options');
       const ansEl = document.getElementById('ce-needs-input-answer');
-      if (qEl) qEl.textContent = pi.question || '回答を入力してください';
+      const contBtn = document.getElementById('btn-ce-continue-run');
+      if (rEl) {
+        rEl.textContent = isStepLimit ? '⏸ ループ上限一時停止（継続可能）' : 'NEEDS INPUT';
+        rEl.className = 'badge ' + (isStepLimit ? 'step-limit' : 'needs-input');
+      }
+      if (contBtn) {
+        contBtn.classList.toggle('hidden', !isStepLimit);
+        contBtn.disabled = continuingCardIds.has(cid);
+      }
+      if (qEl) qEl.textContent = pi.question || (isStepLimit ? 'ループ上限に到達して一時停止しています。「続けて」を押して再開できます。' : '回答を入力してください');
       if (sEl) sEl.textContent = pi.contextSummary || '';
       if (ansEl) ansEl.value = '';
       if (oEl) {
@@ -9215,6 +11408,21 @@ function renderCardEditorGovernance(card) {
     actionBar.appendChild(diffBtn);
 
     if (st === 'review') {
+      if (card.reviewerPersonaId && !activeReviewCardIds.has(cid)) {
+        const revInfo = getReviewStatusInfo(card);
+        const runRevBtn = document.createElement('button');
+        runRevBtn.id = 'btn-ce-run-review';
+        runRevBtn.type = 'button';
+        runRevBtn.className = 'primary small';
+        runRevBtn.textContent = (revInfo && revInfo.hasFindings) ? '自動レビューを再実行' : '自動レビューを実行';
+        runRevBtn.addEventListener('click', async () => {
+          await triggerManualBoardReview(cid, card.reviewerPersonaId);
+          const dlg = document.getElementById('card-editor-dialog');
+          if (dlg && dlg.open) dlg.close();
+        });
+        actionBar.appendChild(runRevBtn);
+      }
+
       const approveBtn = document.createElement('button');
       approveBtn.type = 'button';
       approveBtn.className = 'ok small';
@@ -9249,6 +11457,61 @@ function renderCardEditorGovernance(card) {
       if (editDlg && typeof editDlg.showModal === 'function') editDlg.showModal();
     });
     actionBar.appendChild(editWsBtn);
+  }
+
+  // Review results & discussionLog timeline ([D-1518] §4.6, strictly DOM textContent)
+  const discList = document.getElementById('ce-discussion-list');
+  if (discList) {
+    discList.replaceChildren();
+    const entries = Array.isArray(card.discussionLog) ? card.discussionLog : [];
+    if (entries.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'muted-text';
+      empty.textContent = '(ディスカッション・レビュー履歴はまだありません)';
+      discList.appendChild(empty);
+    } else {
+      for (const entry of entries) {
+        const item = document.createElement('div');
+        item.className = 'discussion-entry';
+
+        const head = document.createElement('div');
+        head.className = 'discussion-entry-head';
+
+        const actorSpan = document.createElement('strong');
+        const actorId = entry.actorId || entry.actorPersonaId || 'system';
+        const actorType = entry.actorType ? (' (' + entry.actorType + ')') : '';
+        actorSpan.textContent = '@' + actorId + actorType;
+        head.appendChild(actorSpan);
+
+        const kindBadge = document.createElement('span');
+        kindBadge.className = 'badge';
+        kindBadge.textContent = formatDiscussionEventKind(entry.eventKind);
+        head.appendChild(kindBadge);
+
+        if (entry.fromState || entry.toState) {
+          const trans = document.createElement('span');
+          trans.className = 'muted-text';
+          trans.textContent = (entry.fromState || '?') + ' → ' + (entry.toState || '?');
+          head.appendChild(trans);
+        }
+
+        if (entry.timestampUtc) {
+          const ts = document.createElement('span');
+          ts.className = 'muted-text';
+          ts.textContent = String(entry.timestampUtc).replace('T', ' ').slice(0, 19);
+          head.appendChild(ts);
+        }
+
+        item.appendChild(head);
+
+        const body = document.createElement('div');
+        body.className = 'discussion-entry-body';
+        body.textContent = entry.message || '';
+        item.appendChild(body);
+
+        discList.appendChild(item);
+      }
+    }
   }
 }
 
@@ -10518,6 +12781,7 @@ function handleWsMessage(msg) {
       selectedPersonaId = 'mode_a';
     }
     groupChatRunning = Boolean(state.activeGroupChat);
+    syncActiveReviewCardIdsFromState();
     renderAll();
     refreshActiveChatHistory();
     if (state.botMode) {
@@ -10557,7 +12821,19 @@ function handleWsMessage(msg) {
   if (msg.type === 'board_event') {
     const card = msg.card || (msg.params && msg.params.card);
     const kind = msg.eventKind || msg.kind || (msg.params && msg.params.eventKind) || '';
-    pushUnifiedLog('board', kind || 'board_event', card ? cardIdOf(card) : '');
+    const cid = (card ? cardIdOf(card) : '') || msg.cardId || (msg.params && msg.params.cardId) || '';
+    if (cid) {
+      if (kind === 'card_review_started') {
+        activeReviewCardIds.add(cid);
+      } else if (kind === 'card_review_finished' || kind === 'card_run_finished') {
+        activeReviewCardIds.delete(cid);
+        activeToolsByCardId.delete(cid);
+        for (const act of activityByPersona.values()) {
+          if (act.runningCardIds) act.runningCardIds.delete(cid);
+        }
+      }
+    }
+    pushUnifiedLog('board', kind || 'board_event', cid);
     if (isCompleteCardPayload(card)) {
       upsertCardInState(card);
       renderLeftBotList();
@@ -10633,6 +12909,55 @@ function handleWsMessage(msg) {
     return;
   }
 
+  // 10. permission_policy_updated / permission_auto_approved / runtime_settings_updated / model_changed ([D-1516])
+  if (msg.type === 'permission_policy_updated') {
+    state.permissionPolicy = msg.permissionPolicy || state.permissionPolicy;
+    state.autoApprove = Boolean(msg.autoApprove);
+    if (state.autoApprove) {
+      state.pendingPermissions = [];
+      renderPermissions();
+    }
+    renderHeader();
+    pushUnifiedLog(
+      'tool',
+      'permission_policy_updated: ' + state.permissionPolicy,
+      'resolvedCount=' + (msg.resolvedCount || 0)
+    );
+    return;
+  }
+
+  if (msg.type === 'permission_auto_approved') {
+    const tc = msg.toolCall || {};
+    const toolTitle = tc.title || tc.name || tc.toolCallId || 'tool';
+    const actorStr = msg.personaId ? ('@' + msg.personaId) : 'agent';
+    pushUnifiedLog(
+      'tool',
+      '[自動承認 ' + (msg.optionId || 'allow_once') + '] ' + actorStr + ' ' + toolTitle,
+      msg.contextId || msg.taskId || ''
+    );
+    markTabUnread('logs');
+    return;
+  }
+
+  if (msg.type === 'runtime_settings_updated') {
+    if (msg.runtimeSettings && typeof msg.runtimeSettings === 'object') {
+      state.runtimeSettings = msg.runtimeSettings;
+    }
+    renderHeader();
+    pushUnifiedLog(
+      'workspace',
+      'runtime_settings_updated',
+      'chat=' + (state.runtimeSettings && state.runtimeSettings.chatMaxStepsPerTurn) +
+      ' kanban=' + (state.runtimeSettings && state.runtimeSettings.kanbanMaxStepsPerTurn)
+    );
+    return;
+  }
+
+  if (msg.type === 'model_changed') {
+    scheduleStateOnlyRefresh();
+    return;
+  }
+
   // permission_requested / permission_resolved / queue_changed / signal_sent
   scheduleStateOnlyRefresh();
 }
@@ -10688,16 +13013,31 @@ function bindWorkbenchEvents() {
     if (dlg && dlg.open) dlg.close();
   });
 
+  // Auto-Approve Toggle & Runtime Limits Dialog ([D-1516])
+  document.getElementById('auto-approve-toggle')?.addEventListener('click', toggleAutoApprovePolicy);
+  document.getElementById('btn-runtime-limits')?.addEventListener('click', openRuntimeLimitsDialog);
+  document.getElementById('btn-save-runtime-limits')?.addEventListener('click', saveRuntimeLimitsDialog);
+  document.getElementById('btn-cancel-runtime-limits')?.addEventListener('click', () => {
+    const dlg = document.getElementById('runtime-limits-dialog');
+    if (dlg && dlg.open) dlg.close();
+  });
+
   // Model & Reasoning Effort
   document.getElementById('session-model')?.addEventListener('change', async (ev) => {
-    const model = ev.target.value;
-    if (!model) return;
+    const val = ev.target.value;
+    if (!val) return;
+    const isReset = val === 'default';
     try {
-      await api('/api/model', 'POST', { model });
-      showToast('モデルを変更しました: ' + model, 'ok');
-      scheduleStateOnlyRefresh();
+      await api('/api/model', 'POST', {
+        personaId: state.botMode ? selectedPersonaId : undefined,
+        model: isReset ? null : val,
+        resetToAuto: isReset
+      });
+      showToast(isReset ? 'モデル設定を自動（プロファイル／起動設定）へリセットしました' : ('モデルを変更しました: ' + val), 'ok');
+      await refreshStateOnly();
     } catch (err) {
       showToast('モデル変更エラー: ' + err.message, 'error');
+      renderHeader();
     }
   });
 
@@ -10772,12 +13112,16 @@ function bindWorkbenchEvents() {
     try {
       if (activeChatMode === 'group') {
         await api('/api/chat/group/cancel', 'POST', {});
+        clearAllGroupChatActivity();
       } else {
         await api('/api/chat/cancel', 'POST', {
           personaId: state.botMode ? selectedPersonaId : undefined,
           contextId: currentChatStreamKey()
         });
+        clearPersonaChatActivity(state.botMode ? selectedPersonaId : 'mode_a');
       }
+      renderLeftBotList();
+      renderCenterChat();
       showToast('キャンセル要求を送信しました', 'ok');
     } catch (err) {
       showToast('キャンセルエラー: ' + err.message, 'error');
@@ -10786,8 +13130,9 @@ function bindWorkbenchEvents() {
   document.getElementById('btn-group-stop')?.addEventListener('click', async () => {
     try {
       await api('/api/chat/group/cancel', 'POST', {});
-      groupChatRunning = false;
+      clearAllGroupChatActivity();
       showToast('グループ議論を停止しました', 'ok');
+      renderLeftBotList();
       renderCenterChat();
     } catch (err) {
       showToast('グループ議論停止エラー: ' + err.message, 'error');
@@ -10820,8 +13165,22 @@ function bindWorkbenchEvents() {
     renderKanbanBoard();
   });
 
-  document.getElementById('ce-assignee')?.addEventListener('change', validateCardEditorSegregation);
-  document.getElementById('ce-reviewer')?.addEventListener('change', validateCardEditorSegregation);
+  document.getElementById('ce-assignee')?.addEventListener('change', () => {
+    validateCardEditorSegregation();
+    updateCardEditorEffectiveModelsPreview();
+  });
+  document.getElementById('ce-reviewer')?.addEventListener('change', () => {
+    validateCardEditorSegregation();
+    updateCardEditorEffectiveModelsPreview();
+  });
+  document.getElementById('ce-model')?.addEventListener('change', updateCardEditorEffectiveModelsPreview);
+  document.getElementById('btn-ce-continue-run')?.addEventListener('click', async () => {
+    if (!editingCardId) return;
+    const extraText = (document.getElementById('ce-needs-input-answer')?.value || '').trim();
+    await continuePausedCard(editingCardId, extraText);
+    const dlg = document.getElementById('card-editor-dialog');
+    if (dlg && dlg.open) dlg.close();
+  });
   document.getElementById('card-editor-form')?.addEventListener('submit', (ev) => {
     ev.preventDefault();
     submitCardEditorForm();
@@ -11027,7 +13386,7 @@ function bindWorkbenchEvents() {
   });
 }
 
-// Expose deterministic helpers for automated UI & purity tests ([D-1424]).
+// Expose deterministic helpers for automated UI & purity tests ([D-1424], [D-1516]..[D-1518]).
 window.__fmWorkbenchHelpers = {
   escapeHtml,
   renderSafeMarkdown,
@@ -11035,7 +13394,14 @@ window.__fmWorkbenchHelpers = {
   canonicalLaneForCard,
   handleWsMessage,
   selectPersona,
-  getCacheState
+  getCacheState,
+  formatLayerLabel,
+  resolvePredictedCardModels,
+  isStepLimitPausedCard,
+  getPersonaActivity,
+  activeToolsByCardId,
+  activeReviewCardIds,
+  clearAllGroupChatActivity
 };
 
 bindWorkbenchEvents();

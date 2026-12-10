@@ -46,11 +46,12 @@ build\acp_kanban_app.exe `
 | `--daemon <path>` | | 自動探索 | `agent_os_daemon` の明示パス（不在時は Fail-Closed 終了コード `64`） |
 | `--port <n>` | | `8765` | ループバック HTTP ポート（`0` 指定で空きポート自動割当） |
 | `--no-open-browser` | | `false` | 起動時の自動ブラウザ起動を抑止 |
-| `--model <provider>/<model>` | `-m` | なし | 初期モデル指定 |
-| `--default-model <provider>/<model>` | | なし | マルチペルソナ時のフォールバック既定モデル |
+| `--model <provider>/<model>` | `-m` | なし | CLI 明示モデル指定（プロファイル `preferredModel` / `fallbackModel` 未設定時に適用） |
+| `--default-model <provider>/<model>` | | なし | マルチペルソナ時のフォールバック既定モデル（`--model` 未設定時に適用） |
 | `--reasoning-effort <level>` | | なし | 起動時の推論強度（`default` \| `off` \| `minimal` \| `low` \| `medium` \| `high` \| `xhigh` \| `max`） |
 | `--ollama-url <url>` | | 環境変数 | Local Ollama ベース URL 上書き |
-| `--max-steps <n>` | | `64` | 1 ターンあたりの最大 ReAct ステップ数 |
+| `--max-steps <n>` | | `64` | チャットセッション 1 ターンあたりの最大 ReAct ステップ数（`1..1000`） |
+| `--kanban-max-steps <n>` | | `max(200, maxSteps)` | カンバンカード実行・レビュー 1 ターンあたりの最大 ReAct ステップ数（`1..1000`） |
 | `--max-syscalls <n>` | | 自動算出 | 1 ターンあたりの最大システムコール数 |
 | `--skills-dir <path>` | | なし | 外部 `<skill>/SKILL.md` ディレクトリ（複数指定可） |
 | `--mcp-server <spec>` | | なし | `stdio` MCP サーバー登録（複数指定可） |
@@ -67,17 +68,21 @@ build\acp_kanban_app.exe `
 - **ヘッダー（動的ワークスペース制御）**:
   - 現在の `cwd`・`jj` change ID・Bot ホーム接続状態を常時表示。
   - デーモン再起動なしで対象 `.jj` リポジトリ（`cwd`）を動的切替（非 `.jj` パスは拒否し旧状態を維持、稼働中カードは非破壊継続）、および UI からの Bot ホーム選択・初期化接続。
-  - セッション全体のモデル／推論強度（Reasoning Effort）切替、`Pause All` / `Resume All` / `Shutdown`。
+  - **GUI 自動承認スイッチ**: 起動時 `--permission-policy` を初期反映しつつ、ワンクリックで自動承認 ON/OFF を動的切替。ON 切替時は保留中リクエストを即座に `allow_once` で解消し、OFF 解除後は直ちに手動承認へ復帰（Ring 0 カーネルハードガードは非バイパス）。
+  - **1on1 モデル選択・自動リセット＆推論強度切替**: 選択プロファイルの 1on1 セッション単位でモデル指定・**「自動（プロファイル／起動設定に従う）」** リセットが可能（実効モデルと選出理由階層を明示。グループチャット表示中は各プロファイル個別設定を使用する旨を表示）。
+  - **チャット／カンバン分離ループ上限の無再起動 GUI 設定**: チャット（既定 `64`）とカンバン（既定 `200`）の最大 ReAct ステップ数（`1..1000`）を個別に変更・保存し、次回ターンから即時反映（`maxSyscallCountPerTurn` も自動連動）。`Pause All` / `Resume All` / `Shutdown` に対応。
 
 1. **左ペイン: Bots / Profiles**
-   - プロファイル一覧表示と、**選択中**・**発言中（活動中）**の 2 系統インジケーター。
+   - プロファイル一覧表示（アクティブ `cwd` の `.agent_os/{.env,models.json}` を反映した実効モデル・選出理由付き）と、**選択中**・**発言中（現在ターン）**・**無言ツール／サブプロセス実行中アイコン＆要約** のリアルタイム表示。
    - `+ 追加` からの新規プロファイル作成、および Bot フォルダ選択／初期化導線。
 2. **中央ペイン: シングル／グループチャット**
-   - **シングルチャット**: プロファイル別に独立したチャット履歴を保持（リロード・再起動後に復元、`card:*` 実行ストリームは混入しません）。要件分析からの他プロファイル相談（`sys_ask_persona`）・作業依頼（`sys_dispatch_card`）に対応。
-   - **グループチャット（全員参加）**: シングルチャットと視覚テーマを分離したハイブリッド進行制御（基本は `@mention` 連鎖、指名なしで停止時にラウンドロビンで口挟み確認し発言または無言 `PASS` で自然収束、`maxBotTurns` 上限強制・手動停止対応）。
-   - **要件分析＆タスク分解・完了通知**: チャット入力から分解案プレビューを起動でき、カード完了・停止時にはチャット内通知カードから差分確認・承認・差し戻し・回答 Resume・次タスク開始を操作可能。未初期化 Bot ホームの Bootstrap（誕生）対話もここで完結。
+   - **シングルチャット**: プロファイル別に独立したチャット履歴を保持（リロード・再起動後に復元、`card:*` 実行ストリームは混入しません）。モデル優先順は `GUI 1on1 設定 > preferredModel > fallbackModel > --model > --default-model > local-ollama/gemma4:12b`。要件分析からの他プロファイル相談（`sys_ask_persona`）・作業依頼（`sys_dispatch_card`）に対応。
+   - **グループチャット（全員参加）**: シングルチャットと視覚テーマを分離したハイブリッド進行制御（基本は `@mention` 連鎖、指名なしで停止時にラウンドロビンで口挟み確認し発言または無言 `PASS` で自然収束、`maxBotTurns` 上限強制・手動停止対応）。各 Bot は自身の `preferredModel > fallbackModel > --model > --default-model > local-ollama/gemma4:12b` で動作し、ターン開始直後やテキスト出力なしのツール／サブプロセス実行中も現在ターン所有者・作業中アイコンを即時表示（終了・キャンセル時に自動クリア）。
+   - **要件分析＆タスク分解・完了通知**: チャット入力から分解案プレビューを起動でき、カード完了・停止・レビュー時には最新レビュー／差し戻しコメント入りのタスク通知カードから差分確認・承認・差し戻し・回答 Resume・**ワンクリック「続けて」再開**・次タスク開始を操作可能。未初期化 Bot ホームの Bootstrap（誕生）対話もここで完結。
 3. **右ペイン: 5 タブ動的ワークスペース**
-   - **カンバン**: 横 1 列 6 カラム構成（`Backlog` / `Ready` / `In Progress` / `Blocked`［`needs_input`・`blocked`・`conflict`・`failed` を独立集約］ / `Review` / `Done`）。登録後チケットの常時ダイアログ編集、UI・チャット双方からの順列（`sortOrder`）変更、手動タスク追加＆要件分析・タスク分解プレビュー一括起票、職務分掌ガード付き状態遷移、Stacked Changes 依存積層（`parentTaskId`）、`jj diff` 確認・`squash` 確定。
+   - **カンバン**: 横 1 列 6 カラム構成（`Backlog` / `Ready` / `In Progress` / `Blocked`［`needs_input`・`blocked`・`conflict`・`failed` を独立集約］ / `Review` / `Done`）。登録後チケットの常時ダイアログ編集（実行者／レビュアーの実効予定モデル＆選出理由表示、レビュアーはカード `assignedModel` を継承せず自身のプロファイル優先順で解決）、UI・チャット双方からの順列（`sortOrder`）変更、手動タスク追加＆要件分析・タスク分解プレビュー一括起票、職務分掌ガード付き状態遷移、Stacked Changes 依存積層（`parentTaskId`）、`jj diff` 確認・`squash` 確定に対応。
+     - **ループ上限一時停止＆ワンアクション「続けて」再開**: ステップ／システムコール上限到達時は `failed` 化せずワークスペースと会話履歴を保持したまま `needs_input`（`STEP_LIMIT_REACHED`）で一時停止し、カード本体・詳細ダイアログ・チャット通知の 3 箇所からテキスト入力なしでワンクリック再開可能（再起動をまたいでも継続可）。
+     - **自動レビュー確実遷移・フォールバック保存・手動再レビュー**: 自動レビューでは `sys_board_transition` 未呼出時に 1 回リマインドし、未遷移／エラー時もレビュー本文を `discussionLog` とチャット通知へ保存。`Review` カードは「自動レビュー実行中」「人間レビュー待ち」「自動レビュー所見あり・人間確認待ち」を識別表示し、手動 **`[自動レビューを実行 / 再実行]`** およびダイアログ内の **`discussionLog` 履歴閲覧** を提供。
    - **共有テキスト**: Bot ホーム内（`<botHome>/shared_boards/*.md`）に複数 Markdown ボードを保存し、過去リストから呼び出し・ユーザー編集・全 Bot 共同読み書き/消去が可能。外部 URL ゼロの内蔵サニタイズ Markdown 装飾プレビュー切替に対応。
    - **プロファイル設定**: ペルソナの確認・新規作成・編集・削除、アイコン設定、`profile.yaml` および `{SOUL,AGENTS,MEMORY,WORKSPACE}.md` の編集と自動 `context_reload` による無再起動反映（VFS による Bot 自己改ざん防止と両立）。
    - **自己改善・スキル**: 個人スキル成熟度（`tentative` / `verified`）確認・共有昇格（`[growth:shared]`）、内省パイプラインのリアルタイム進行モニター（未蒸留バッファ・タイマー・稼働中ジョブ・`noopReason`・手動 `Reflect Now`）、成長履歴（`[growth:*]` / `[genesis:*]`）閲覧および 2 段階安全打ち消し（`growth_revert`）。
@@ -95,11 +100,11 @@ build\acp_kanban_app.exe `
 | 種別 | パス | 用途 |
 | :--- | :--- | :--- |
 | **UI / WS** | `GET /`, `GET /ws` | Web UI 本体配信、リアルタイム状態・イベント差分配信 |
-| **参照系 (GET)** | `/api/state`, `/api/workspace/browse`, `/api/chat/history`, `/api/personas`, `/api/personas/inspect`, `/api/shared_boards`, `/api/shared_boards/get`, `/api/growth/timeline`, `/api/growth/status` | 全体状態・ディレクトリ参照・チャット履歴・ペルソナ一覧/詳細・共有テキストボード・成長履歴/内省進行状態の取得 |
+| **参照系 (GET)** | `/api/state`, `/api/settings/runtime`, `/api/workspace/browse`, `/api/chat/history`, `/api/personas`, `/api/personas/inspect`, `/api/shared_boards`, `/api/shared_boards/get`, `/api/growth/timeline`, `/api/growth/status` | 全体状態・分離ループ上限設定・ディレクトリ参照・チャット履歴・ペルソナ一覧/詳細・共有テキストボード・成長履歴/内省進行状態の取得 |
 | **ワークスペース・チャット (POST)** | `/api/workspace/switch`, `/api/chat/send`, `/api/chat/cancel`, `/api/chat/group/send`, `/api/chat/group/cancel` | 無再起動プロジェクト／Bot ホーム切替、シングル・グループチャット送信/中断 |
-| **カンバン・タスク (POST)** | `/api/board/create`, `/api/board/update`, `/api/board/reorder`, `/api/board/decompose`, `/api/board/batch_create`, `/api/board/transition`, `/api/board/answer`, `/api/cards`, `/api/cards/run`, `/api/cards/edit` | カード起票・常時編集・順列変更・要件分析分解プレビュー・一括起票・状態遷移・`needs_input` 回答・タスク実行/編集 |
+| **カンバン・タスク (POST)** | `/api/board/create`, `/api/board/update`, `/api/board/reorder`, `/api/board/decompose`, `/api/board/batch_create`, `/api/board/transition`, `/api/board/answer`, `/api/board/review`, `/api/cards`, `/api/cards/run`, `/api/cards/edit` | カード起票・常時編集・順列変更・要件分析分解プレビュー・一括起票・状態遷移・`needs_input` 回答／ワンアクション「続けて」再開・手動自動レビュー実行／再実行・タスク実行/編集 |
 | **共有テキスト・ペルソナ (POST)** | `/api/shared_boards/save`, `/api/shared_boards/activate`, `/api/shared_boards/delete`, `/api/personas/create`, `/api/personas/update`, `/api/personas/delete`, `/api/personas/reload` | 共有テキストボード保存/切替/削除、プロファイル CRUD・再読込 |
-| **実行制御・VCS (POST)** | `/api/model`, `/api/reasoning_effort`, `/api/signal`, `/api/diff`, `/api/permissions/respond`, `/api/squash`, `/api/shutdown` | モデル/推論強度切替・シグナル・差分・承認応答・`squash`・終了 |
+| **実行制御・VCS (POST)** | `/api/model`, `/api/reasoning_effort`, `/api/settings/runtime`, `/api/permissions/policy`, `/api/permissions/respond`, `/api/signal`, `/api/diff`, `/api/squash`, `/api/shutdown` | 1on1 モデル切替＆自動リセット・推論強度切替・チャット／カンバン分離ループ上限更新・自動承認 ON/OFF 切替・承認応答・シグナル・差分・`squash`・終了 |
 | **成長管理 (POST)** | `/api/growth/reflect`, `/api/growth/revert`, `/api/skills/promote` | 手動内省実行（`Reflect Now`）・成長コミット打ち消し・個人スキルの共有昇格 |
 
 ---

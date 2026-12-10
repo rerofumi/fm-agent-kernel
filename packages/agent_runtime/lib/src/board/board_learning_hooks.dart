@@ -347,3 +347,43 @@ class CardImplementationTrackerHook extends BaseSyscallHook {
     return card != null ? coordinator.jjDriverForCard(card) : null;
   }
 }
+
+/// Lightweight [SyscallHook] installed exclusively on automated review sessions
+/// (`card:<cardId>:review`) in place of [CardImplementationTrackerHook] ([D-1509]).
+///
+/// Prevents reviewers from directly modifying workspace source files (outside
+/// `/workspace/board/cards/*/artifacts/**`) while allowing read-only inspection,
+/// verification `sys_exec` commands, and `sys_board_*` transitions without
+/// erroneously registering the reviewer in `card.implementedByPersonaIds`.
+class ReviewSessionSourceWriteGuardHook extends BaseSyscallHook {
+  ReviewSessionSourceWriteGuardHook({
+    required this.cardId,
+    required this.personaId,
+  });
+
+  final String cardId;
+  final String personaId;
+
+  @override
+  String get name => 'review_session_source_write_guard:$cardId:$personaId';
+
+  @override
+  Future<HookBeforeResult> beforeSyscall(SyscallHookContext context) async {
+    if (context.isApprovalPrecheck) {
+      return const HookAllow();
+    }
+    if (context.syscallName == 'sys_write_file' ||
+        context.syscallName == 'sys_edit_block') {
+      final rawPath = context.args['path'] as String?;
+      if (!CardImplementationTrackerHook.isCardArtifactsVirtualPath(rawPath)) {
+        return const HookBlock(
+          reason: 'REVIEW_SESSION_READ_ONLY',
+          message:
+              'Reviewers cannot directly modify workspace source files during automated review. '
+              'Report findings and call sys_board_transition(toState: "in_progress", comment: "...") to request rework.',
+        );
+      }
+    }
+    return const HookAllow();
+  }
+}

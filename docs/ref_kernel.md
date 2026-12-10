@@ -29,8 +29,8 @@ build\agent_os_daemon.exe `
 
 | オプション | 短縮 | 既定値 | 説明 |
 | :--- | :---: | :--- | :--- |
-| `--model <provider>/<model>` | `-m` | なし | 起動時の最優先モデル指定 |
-| `--default-model <provider>/<model>` | | なし | ペルソナ・CLI 指定がない場合のフォールバック既定モデル |
+| `--model <provider>/<model>` | `-m` | なし | CLI 明示モデル指定（プロファイル `preferredModel` / `fallbackModel` 未設定時に適用） |
+| `--default-model <provider>/<model>` | | なし | ペルソナ・`--model` 指定がない場合のフォールバック既定モデル |
 | `--reasoning-effort <level>` | | なし | 起動時の推論強度（`default` \| `off` \| `minimal` \| `low` \| `medium` \| `high` \| `xhigh` \| `max`） |
 | `--bot-home <path>` | | なし | マルチペルソナ用 Bot ホーム（`.jj` リポジトリ）の既定パス |
 | `--ollama-url <url>` | | 環境変数 / `http://localhost:11434` | Local Ollama のベース URL 上書き |
@@ -41,8 +41,9 @@ build\agent_os_daemon.exe `
 | `--nous-url <url>` | | 公式 URL | Nous Portal ベース URL 上書き |
 | `--openai-compat-url <url>` | | 環境変数 | OpenAI 互換ローカル LLM のベース URL 上書き |
 | `--system-file <path>` | | なし | Segment 0 システムプロンプト末尾へ追記する UTF-8 ファイル |
-| `--max-steps <n>` | | `64` | 1 ターンあたりの最大 ReAct ステップ数（正の整数） |
-| `--max-syscalls <n>` | | `max(256, maxSteps * 8)` | 1 ターンあたりの最大総システムコール数（正の整数） |
+| `--max-steps <n>` | | `64` | チャットセッション 1 ターンあたりの最大 ReAct ステップ数（`1..1000`） |
+| `--kanban-max-steps <n>` | | `max(200, maxSteps)` | カンバンタスク／レビュー 1 ターンあたりの最大 ReAct ステップ数（`1..1000`） |
+| `--max-syscalls <n>` | | `max(256, effectiveMaxSteps * 8)` | 1 ターンあたりの最大総システムコール数（正の整数、ループ上限に応じて自動連動） |
 | `--skills-dir <path>` | | なし | 外部 `<skill>/SKILL.md` ディレクトリ（複数指定可、先指定優先） |
 | `--max-context-tokens <n>` | | 自動解決 | セッション共通の実効コンテキスト窓上限（正の整数） |
 | `--mcp-server <spec>` | | なし | `stdio` MCP サーバー登録（複数指定可。JSON オブジェクトまたは `"name=command [args...]"` 形式） |
@@ -58,7 +59,7 @@ build\agent_os_daemon.exe `
 | :--- | :--- | :--- |
 | `initialize` | Request | プロトコルバージョン（`1`）・サーバー機能ネゴシエーション |
 | `session/new` | Request | 新規セッション作成（初回呼出時にモデルカタログ解決を実施） |
-| `session/set_config_option` | Request | モデル切替および `category: "thought_level"` による推論強度切替 |
+| `session/set_config_option` | Request | モデル切替（`value: "default"` でセッション明示選択を解除し自動解決へ復帰）および `category: "thought_level"` による推論強度切替 |
 | `session/set_mode` | Request | セッションモード切替 |
 | `session/prompt` | Request | ユーザープロンプト実行（`_meta["fm_agent_os/reasoningEffortOverride"]` によるターン限定推論強度上書き対応） |
 | `session/cancel` | Notification | 実行中ターンの協調キャンセル |
@@ -69,6 +70,7 @@ build\agent_os_daemon.exe `
 | :--- | :--- | :--- |
 | **セッション・プロセス制御** | `_fm_agent_os/session_resume` | 構造化停止・サスペンド済みセッションへの回答投入・再開 |
 | | `_fm_agent_os/status` | セッション ID・モデル・推論強度・`jjChange`/`jjOp`・トークン統計取得 |
+| | `_fm_agent_os/runtime_settings_get` / `runtime_settings_set` | チャット／カンバン分離ループ上限（`chatMaxStepsPerTurn` / `kanbanMaxStepsPerTurn`、`1..1000`）の取得・無再起動更新 |
 | | `_fm_agent_os/signal` | ワーカーへの `SIGSTOP` / `SIGCONT`（制約注入可） / `SIGKILL` 送信 |
 | | `_fm_agent_os/processes` | 稼働プロセスツリーと Heartbeat 進捗（`step`/`idle`）取得 |
 | **VCS・Stacked Changes** | `_fm_agent_os/tx_rollback` | 開始前または指定 `opId` へのトランザクション巻き戻し |
@@ -83,7 +85,7 @@ build\agent_os_daemon.exe `
 | | `_fm_agent_os/growth_status` | 内省パイプラインのリアルタイム進行状態（未蒸留バッファ・タイマー・稼働ジョブ・`noopReason`）取得 |
 | | `_fm_agent_os/growth_revert` | `jj revert --onto` 2 段階ステージングによる `[growth:*]` 安全打ち消し |
 | | `_fm_agent_os/skill_promote_shared` | `verified` 個人スキルの `shared/skills/` 共有昇格 |
-| | `_fm_agent_os/persona_list` / `persona_inspect` | ペルソナ一覧および個別ペルソナ詳細の取得 |
+| | `_fm_agent_os/persona_list` / `persona_inspect` | ペルソナ一覧（アクティブ `cwd` 連動の実効モデル・選出理由階層含む）および個別ペルソナ詳細の取得 |
 | | `_fm_agent_os/persona_create` / `persona_update` / `persona_delete` | プロファイルの作成・更新（自動 `context_reload` 込み）・削除 |
 | **カンバンボード** | `_fm_agent_os/board_list` | カンバンカード一覧・6 カラム分類・順列状態取得 |
 | | `_fm_agent_os/board_create` | 新規カンバンカード作成（予算・推論強度・担当ペルソナ指定可） |
@@ -91,7 +93,8 @@ build\agent_os_daemon.exe `
 | | `_fm_agent_os/board_reorder` | カード順列（`sortOrder`）の更新・永続化 |
 | | `_fm_agent_os/board_decompose_preview` / `board_batch_create` | 要件分析によるサブタスク分解プレビュー生成および確定後の一括起票 |
 | | `_fm_agent_os/board_transition` | 職務分掌ガード付きカード状態遷移 |
-| | `_fm_agent_os/board_answer_input` | `needs_input` 停止中カードへの回答投入・予算更新・再開 |
+| | `_fm_agent_os/board_answer_input` | `needs_input` 停止中カードへの回答投入・予算更新・テキスト省略可能なワンアクション継続再開（`continueRun`） |
+| | `_fm_agent_os/board_run_review` | `Review` カードに対する手動自動レビュー実行／再実行 |
 | **ワークスペース・共有テキスト・チャット** | `_fm_agent_os/workspace_browse` / `workspace_switch` | ホストディレクトリ参照および無再起動での `cwd` / `botHome` 動的切替・再バインド |
 | | `_fm_agent_os/shared_board_list` / `shared_board_get` / `shared_board_save` / `shared_board_set_active` / `shared_board_delete` | Bot ホーム共有テキストボード（Markdown）の一覧・取得・保存・アクティブ切替・削除 |
 | | `_fm_agent_os/chat_history` | シングル／グループチャットの永続履歴取得 |
@@ -101,7 +104,7 @@ build\agent_os_daemon.exe `
 
 ## 4. サーバーからの通知・承認リクエスト
 
-- **`session/update`**: テキスト出力・ツール実行・使用量（`usage_update`、`cacheMissWarning` 含む）をストリーム配信。`_meta["fm_agent_os/actor"]` にアクター情報（`personaId`, `contextId`, `runPhase`）を付与。
+- **`session/update`**: テキスト出力・ツール実行・使用量（`usage_update`、`cacheMissWarning` 含む）をストリーム配信。`_meta["fm_agent_os/actor"]` にアクター情報（`personaId`, `contextId`, `runPhase`）、ツール通知の `_meta["fm_agent_os/tool"]` にツール情報（`syscallName`, `isSubprocess`）を付与。
 - **`session/request_permission`**（Server → Client Request）: `sys_tx_squash`・`sys_mcp_call`・未許可 `sys_exec`・オプトイン子プロセス承認時にクライアントへ承認を要求（`_meta` に `pid`, `processName`, `profile`, `requestId` を付与）。
 - **`_fm_agent_os/permission_cancelled`**: 待機中承認がキャンセル・タイムアウトされた際の保留表示クリア通知。
 - **`_fm_agent_os/board_event` / `team_event` / `growth_event` / `workspace_event` / `shared_board_event` / `persona_event` / `chat_event`**: カンバン状態変化・ペルソナ間連携・バックグラウンド内省進行・ワークスペース切替・共有テキストボード更新・プロファイル更新・チャットタイムライン／タスク完了通知イベント。

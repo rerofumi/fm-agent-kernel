@@ -391,6 +391,7 @@ class PendingInputPrompt {
   static const String reasonMaxReworksExceeded = 'MAX_REWORKS_EXCEEDED';
   static const String reasonMaxReplansExceeded = 'MAX_REPLANS_EXCEEDED';
   static const String reasonQuotaExceeded = 'QUOTA_EXCEEDED';
+  static const String reasonStepLimitReached = 'STEP_LIMIT_REACHED';
 
   final String question;
   final List<String> options;
@@ -398,6 +399,10 @@ class PendingInputPrompt {
   final String? sessionKey;
   final String? escalationReason;
   final String requestedAtUtc;
+
+  /// Whether this prompt represents a recoverable per-turn step/syscall limit
+  /// checkpoint pause rather than a user question or card budget exhaustion ([D-1506]).
+  bool get isStepLimitPause => escalationReason == reasonStepLimitReached;
 
   Map<String, dynamic> toJson() {
     return <String, dynamic>{
@@ -510,6 +515,15 @@ class BoardDiscussionEntry {
     this.toState,
     required this.message,
   });
+
+  /// Standard `eventKind` values added for checkpoint pause, continuation resume,
+  /// and automated review fallback / retrigger logging ([D-1506]).
+  static const String eventKindStepLimitPaused = 'step_limit_paused';
+  static const String eventKindResumedContinue = 'resumed_continue';
+  static const String eventKindReviewFindingsPending =
+      'review_findings_pending';
+  static const String eventKindReviewError = 'review_error';
+  static const String eventKindReviewRetriggered = 'review_retriggered';
 
   final String timestampUtc;
   final String actorType;
@@ -639,6 +653,16 @@ class BoardCard {
 
   static const int defaultMaxReworks = 3;
   static const int defaultMaxReplans = 2;
+
+  /// Standardized `diagnosticReason` markers for automated review outcomes ([D-1506]).
+  static const String diagnosticAutoReviewDecisionPending =
+      'AUTO_REVIEW_DECISION_PENDING';
+  static const String diagnosticAutoReviewFailedPrefix = 'AUTO_REVIEW_FAILED: ';
+
+  /// Returns `true` when [reason] is an automated-review diagnostic marker (`AUTO_REVIEW_*`)
+  /// that should be cleared upon the next valid state transition or review retrigger ([D-1506]).
+  static bool isAutoReviewDiagnosticReason(String? reason) =>
+      reason != null && reason.startsWith('AUTO_REVIEW_');
 
   final String cardId;
   final String title;
@@ -1496,6 +1520,8 @@ class BoardStateMachine {
       final updated = card.copyWith(
         state: BoardCardState.done,
         clearPendingInput: true,
+        clearDiagnosticReason:
+            BoardCard.isAutoReviewDiagnosticReason(card.diagnosticReason),
         updatedAtUtc: ts,
         discussionLog: <BoardDiscussionEntry>[...card.discussionLog, entry],
       );
@@ -1555,6 +1581,8 @@ class BoardStateMachine {
           state: BoardCardState.needsInput,
           reworkCount: nextReworkCount,
           pendingInput: escalationPrompt,
+          clearDiagnosticReason:
+              BoardCard.isAutoReviewDiagnosticReason(card.diagnosticReason),
           updatedAtUtc: ts,
           discussionLog: <BoardDiscussionEntry>[...card.discussionLog, entry],
         );
@@ -1584,6 +1612,8 @@ class BoardStateMachine {
         state: BoardCardState.inProgress,
         reworkCount: nextReworkCount,
         clearPendingInput: true,
+        clearDiagnosticReason:
+            BoardCard.isAutoReviewDiagnosticReason(card.diagnosticReason),
         updatedAtUtc: ts,
         discussionLog: <BoardDiscussionEntry>[...card.discussionLog, entry],
       );

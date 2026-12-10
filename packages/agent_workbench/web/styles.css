@@ -1059,3 +1059,162 @@ dialog.wb-dialog h3 { margin: 0 0 10px 0; font-size: 15px; }
   flex-direction: column;
   gap: 6px;
 }
+
+/* WP-4 Practical Improvements ([D-1516]..[D-1518]) */
+.auto-approve-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  font-size: 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--muted);
+}
+.auto-approve-btn.is-on {
+  background: var(--warn-soft);
+  border-color: var(--warn);
+  color: #fcd34d;
+}
+.model-reason-badge {
+  font-size: 10.5px;
+  max-width: 150px;
+}
+.model-reason-badge.is-warn {
+  border-color: var(--danger);
+  background: var(--danger-soft);
+  color: #fecaca;
+}
+.activity-tool {
+  background: rgba(56, 189, 248, 0.18);
+  border: 1px solid var(--accent);
+  color: #7dd3fc;
+}
+.activity-tool .pulse-dot { background: var(--accent); }
+.activity-subprocess {
+  background: rgba(245, 158, 11, 0.2);
+  border: 1px solid var(--warn);
+  color: #fcd34d;
+}
+.activity-subprocess .pulse-dot { background: var(--warn); }
+.group-participant-chip.is-active-turn {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.35);
+}
+.chip-model-label {
+  font-size: 10px;
+  color: var(--muted);
+  margin-left: 4px;
+}
+.chip-status-label {
+  font-size: 10px;
+  font-weight: 700;
+  color: #7dd3fc;
+  margin-left: 5px;
+}
+.chat-activity-bar {
+  padding: 5px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  background: rgba(56, 189, 248, 0.1);
+  color: #bae6fd;
+  font-size: 11.5px;
+  flex-shrink: 0;
+}
+.notify-review-quote {
+  margin: 6px 0;
+  padding: 6px 10px;
+  border-left: 3px solid var(--purple);
+  background: rgba(167, 139, 250, 0.1);
+  color: var(--text);
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.badge.step-limit {
+  background: var(--warn-soft);
+  border-color: var(--warn);
+  color: #fcd34d;
+}
+.card-live-tool {
+  font-size: 11px;
+  color: #7dd3fc;
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  border-radius: 5px;
+  padding: 2px 6px;
+  margin-top: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.card-review-summary {
+  margin-top: 3px;
+  color: #cbd5e1;
+  font-style: italic;
+}
+.card-model-footer {
+  margin-top: 4px;
+  font-size: 10.5px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.effective-models-preview {
+  background: rgba(11, 17, 32, 0.6);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 7px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11.5px;
+}
+.preview-model-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.discussion-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+}
+.discussion-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: rgba(11, 17, 32, 0.55);
+}
+.discussion-entry {
+  padding: 6px 8px;
+  border-radius: 5px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.discussion-entry-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11px;
+}
+.discussion-entry-body {
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text);
+}

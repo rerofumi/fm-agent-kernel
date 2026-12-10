@@ -22,6 +22,8 @@ enum BoardEventKind {
   cardRunFinished('card_run_finished'),
   cardReviewStarted('card_review_started'),
   cardReviewFinished('card_review_finished'),
+  cardReviewAttentionRequired('card_review_attention_required'),
+  cardInputRequested('card_input_requested'),
   cardBudgetExceeded('card_budget_exceeded');
 
   const BoardEventKind(this.wireValue);
@@ -3509,12 +3511,14 @@ class WorkspaceTaskLedger {
   }
 
   /// Atomically validates `needs_input`, updates optional [updatedBudget],
-  /// transitions `needs_input -> in_progress`, and persists under `_cardMutex`.
+  /// transitions `needs_input -> in_progress` (or `needs_input -> review` when resuming
+  /// a paused `:review` session; [D-1508]), and persists under `_cardMutex`.
   Future<SyscallResult<PreparedCardAnswer>> prepareAnswerCardInput({
     required String cardId,
     required String trimmedAnswer,
     required String trimmedOption,
     CardBudget? updatedBudget,
+    String eventKind = 'answered',
   }) async {
     BoardEvent? pendingEvent;
     BoardCard? prevCardForHook;
@@ -3541,6 +3545,9 @@ class WorkspaceTaskLedger {
         card: card,
         agentHomeDir: agentHomeDir,
       );
+      final isReviewResume = resumeTarget.contextId.endsWith(':review');
+      final nextState =
+          isReviewResume ? BoardCardState.review : BoardCardState.inProgress;
 
       final nextBudget = updatedBudget != null
           ? card.budget.copyWith(
@@ -3553,11 +3560,16 @@ class WorkspaceTaskLedger {
       final summaryMsg = trimmedOption.isNotEmpty && trimmedAnswer.isNotEmpty
           ? '[$trimmedOption] $trimmedAnswer'
           : (trimmedOption.isNotEmpty ? '[$trimmedOption]' : trimmedAnswer);
+      final shouldClearDiagnostic =
+          card.diagnosticReason == 'MAX_STEPS_EXCEEDED' ||
+              card.diagnosticReason == 'SYSCALL_QUOTA_EXCEEDED' ||
+              BoardCard.isAutoReviewDiagnosticReason(card.diagnosticReason);
       final updatedCard = card
           .copyWith(
             budget: nextBudget,
-            pendingInput: null,
-            state: BoardCardState.inProgress,
+            clearPendingInput: true,
+            clearDiagnosticReason: shouldClearDiagnostic,
+            state: nextState,
             updatedAtUtc: nowUtc,
           )
           .withAppendedDiscussion(
@@ -3565,9 +3577,9 @@ class WorkspaceTaskLedger {
               timestampUtc: nowUtc,
               actorType: BoardActorType.human.wireValue,
               actorId: BoardActorType.human.wireValue,
-              eventKind: 'answered',
+              eventKind: eventKind,
               fromState: BoardCardState.needsInput.wireValue,
-              toState: BoardCardState.inProgress.wireValue,
+              toState: nextState.wireValue,
               message: summaryMsg,
             ),
           );
@@ -3585,12 +3597,18 @@ class WorkspaceTaskLedger {
         cardId: cardId,
         card: savedCard,
         fromState: BoardCardState.needsInput,
-        toState: BoardCardState.inProgress,
-        personaId: savedCard.assigneePersonaId ?? resumeTarget.personaId,
+        toState: nextState,
+        personaId: isReviewResume
+            ? resumeTarget.personaId
+            : (savedCard.assigneePersonaId ?? resumeTarget.personaId),
         contextId: resumeTarget.contextId,
-        runPhase: 'task',
+        runPhase: isReviewResume ? 'review' : 'task',
         timestampUtc: nowUtc,
-        details: const <String, dynamic>{'answered': true},
+        details: <String, dynamic>{
+          'answered': true,
+          if (eventKind == BoardDiscussionEntry.eventKindResumedContinue)
+            'continued': true,
+        },
       );
       return SyscallResult<PreparedCardAnswer>.success(
         PreparedCardAnswer(card: savedCard, resumeTarget: resumeTarget),
@@ -3601,6 +3619,216 @@ class WorkspaceTaskLedger {
       onEmitEvent(pendingEvent!);
     }
     _notifyStateChangeIfChanged(prevCardForHook, nextCardForHook);
+    return result;
+  }
+
+  /// Atomically transitions [cardId] to resumable `needs_input` with
+  /// `escalationReason: STEP_LIMIT_REACHED` without discarding workspace files ([D-1507]).
+  Future<SyscallResult<BoardCard>> pauseCardAtStepLimit({
+    required String cardId,
+    required String personaId,
+    required String sessionKey,
+    SyscallError? stepLimitError,
+  }) async {
+    BoardEvent? pendingEvent;
+    BoardCard? prevCardForHook;
+    BoardCard? nextCardForHook;
+    final result = await _cardMutex.synchronized(() async {
+      final current = _cards[cardId];
+      if (current == null) {
+        return SyscallResult<BoardCard>.failure(_cardNotFound(cardId));
+      }
+      _activePidByTaskId.remove(cardId);
+      final prevState = current.state;
+      final nowUtc = clock().toUtc().toIso8601String();
+      final reasonCode = stepLimitError?.reason ?? 'MAX_STEPS_EXCEEDED';
+      final detailMsg = stepLimitError?.message.trim() ?? '';
+      final isReviewSession = sessionKey.endsWith(':review');
+
+      final pending = PendingInputPrompt(
+        question:
+            'エージェントループ上限に到達したため一時停止しました（途中成果物は保持されています）。確認後「続けて」で再開できます。',
+        options: const <String>['続けて'],
+        contextSummary: detailMsg,
+        sessionKey: sessionKey,
+        escalationReason: PendingInputPrompt.reasonStepLimitReached,
+        requestedAtUtc: nowUtc,
+      );
+      final discussionMsg = detailMsg.isNotEmpty
+          ? 'エージェントループ上限に到達したため一時停止しました（$reasonCode）: $detailMsg'
+          : 'エージェントループ上限に到達したため一時停止しました（$reasonCode）。';
+      final updatedCard = current
+          .copyWith(
+            state: BoardCardState.needsInput,
+            diagnosticReason: reasonCode,
+            pendingInput: pending,
+            updatedAtUtc: nowUtc,
+          )
+          .withAppendedDiscussion(
+            BoardDiscussionEntry(
+              timestampUtc: nowUtc,
+              actorType: BoardActorType.system.wireValue,
+              actorId: personaId,
+              eventKind: BoardDiscussionEntry.eventKindStepLimitPaused,
+              fromState: prevState.wireValue,
+              toState: BoardCardState.needsInput.wireValue,
+              message: discussionMsg,
+            ),
+          );
+
+      final saveRes = await store.save(updatedCard);
+      if (!saveRes.ok) {
+        return SyscallResult<BoardCard>.failure(saveRes.error!);
+      }
+      final saved = saveRes.value!;
+      _cards[cardId] = saved;
+      prevCardForHook = current;
+      nextCardForHook = saved;
+      pendingEvent = BoardEvent(
+        kind: BoardEventKind.cardInputRequested,
+        cardId: cardId,
+        card: saved,
+        fromState: prevState,
+        toState: BoardCardState.needsInput,
+        personaId: personaId,
+        contextId: isReviewSession ? 'card:$cardId:review' : 'card:$cardId',
+        runPhase: isReviewSession ? 'review' : 'task',
+        timestampUtc: nowUtc,
+        details: <String, dynamic>{
+          'escalationReason': PendingInputPrompt.reasonStepLimitReached,
+          'reason': reasonCode,
+        },
+      );
+      return SyscallResult<BoardCard>.success(saved);
+    });
+
+    if (pendingEvent != null) {
+      onEmitEvent(pendingEvent!);
+    }
+    _notifyStateChangeIfChanged(prevCardForHook, nextCardForHook);
+    return result;
+  }
+
+  /// Atomically appends an automated review fallback entry (`review_findings_pending`
+  /// or `review_error`) and updates `diagnosticReason` (`AUTO_REVIEW_*`) while keeping
+  /// the card in `review` for human attention ([D-1510]).
+  Future<SyscallResult<BoardCard>> recordReviewFallbackNote({
+    required String cardId,
+    required String reviewerPersonaId,
+    required String message,
+    required String eventKind,
+    required String diagnosticReason,
+  }) async {
+    BoardEvent? pendingEvent;
+    final result = await _cardMutex.synchronized(() async {
+      final current = _cards[cardId];
+      if (current == null) {
+        return SyscallResult<BoardCard>.failure(_cardNotFound(cardId));
+      }
+      final nowUtc = clock().toUtc().toIso8601String();
+      final updatedCard = current
+          .copyWith(
+            diagnosticReason: diagnosticReason,
+            updatedAtUtc: nowUtc,
+          )
+          .withAppendedDiscussion(
+            BoardDiscussionEntry(
+              timestampUtc: nowUtc,
+              actorType: BoardActorType.bot.wireValue,
+              actorId: reviewerPersonaId,
+              eventKind: eventKind,
+              fromState: current.state.wireValue,
+              toState: current.state.wireValue,
+              message: message,
+            ),
+          );
+      final saveRes = await store.save(updatedCard);
+      if (!saveRes.ok) {
+        return SyscallResult<BoardCard>.failure(saveRes.error!);
+      }
+      final saved = saveRes.value!;
+      _cards[cardId] = saved;
+      pendingEvent = BoardEvent(
+        kind: BoardEventKind.cardReviewAttentionRequired,
+        cardId: cardId,
+        card: saved,
+        fromState: saved.state,
+        toState: saved.state,
+        personaId: reviewerPersonaId,
+        contextId: 'card:$cardId:review',
+        runPhase: 'review',
+        timestampUtc: nowUtc,
+        details: <String, dynamic>{
+          'eventKind': eventKind,
+          'diagnosticReason': diagnosticReason,
+        },
+      );
+      return SyscallResult<BoardCard>.success(saved);
+    });
+
+    if (pendingEvent != null) {
+      onEmitEvent(pendingEvent!);
+    }
+    return result;
+  }
+
+  /// Atomically saves an updated [reviewerPersonaId] (if changed), clears stale
+  /// `AUTO_REVIEW_*` diagnostic markers, and appends a `review_retriggered` entry
+  /// before manual automated review dispatch ([D-1511]).
+  Future<SyscallResult<BoardCard>> prepareTriggerCardReview({
+    required String cardId,
+    required String reviewerPersonaId,
+  }) async {
+    BoardEvent? pendingEvent;
+    final result = await _cardMutex.synchronized(() async {
+      final current = _cards[cardId];
+      if (current == null) {
+        return SyscallResult<BoardCard>.failure(_cardNotFound(cardId));
+      }
+      final nowUtc = clock().toUtc().toIso8601String();
+      final updatedCard = current
+          .copyWith(
+            reviewerPersonaId: reviewerPersonaId,
+            clearDiagnosticReason:
+                BoardCard.isAutoReviewDiagnosticReason(current.diagnosticReason),
+            updatedAtUtc: nowUtc,
+          )
+          .withAppendedDiscussion(
+            BoardDiscussionEntry(
+              timestampUtc: nowUtc,
+              actorType: BoardActorType.human.wireValue,
+              actorId: BoardActorType.human.wireValue,
+              eventKind: BoardDiscussionEntry.eventKindReviewRetriggered,
+              fromState: current.state.wireValue,
+              toState: current.state.wireValue,
+              message:
+                  'Manual automated review triggered for @$reviewerPersonaId.',
+            ),
+          );
+      final saveRes = await store.save(updatedCard);
+      if (!saveRes.ok) {
+        return SyscallResult<BoardCard>.failure(saveRes.error!);
+      }
+      final saved = saveRes.value!;
+      _cards[cardId] = saved;
+      pendingEvent = BoardEvent(
+        kind: BoardEventKind.cardUpdated,
+        cardId: cardId,
+        card: saved,
+        fromState: saved.state,
+        toState: saved.state,
+        personaId: reviewerPersonaId,
+        contextId: 'card:$cardId:review',
+        runPhase: 'review',
+        timestampUtc: nowUtc,
+        details: const <String, dynamic>{'reviewRetriggered': true},
+      );
+      return SyscallResult<BoardCard>.success(saved);
+    });
+
+    if (pendingEvent != null) {
+      onEmitEvent(pendingEvent!);
+    }
     return result;
   }
 

@@ -3,13 +3,13 @@ import 'package:agent_kernel/agent_kernel.dart';
 /// Pure callback validating a resolved [ModelIdentifier] against an external policy ([D-005], [D-407]).
 typedef ModelPolicyValidator = SyscallError? Function(ModelIdentifier model);
 
-/// Precedence layer that supplied the effective model in [ModelResolver] ([D-807] §6.1).
+/// Precedence layer that supplied the effective model in [ModelResolver] ([D-807] §6.1, [D-1501]).
 enum ModelResolutionLayer {
   turnOverride('turn_override'),
   sessionSelected('session_selected'),
-  cliExplicitModel('cli_explicit_model'),
   personaPreferredModel('persona_preferred_model'),
   personaFallbackModel('persona_fallback_model'),
+  cliExplicitModel('cli_explicit_model'),
   startupFallbackModel('startup_fallback_model'),
   defaultModel('default_model');
 
@@ -29,13 +29,14 @@ class ModelResolutionDetail {
   final ModelResolutionLayer layer;
 }
 
-/// Resolves `<providerId>/<modelName>` according to 6-stage `[D-807]` precedence:
+/// Resolves `<providerId>/<modelName>` according to 7-stage `[D-1501]` precedence:
 /// 1. `turnOverride` (per-turn only, never mutates session selection)
-/// 2. `sessionSelected` (`/model` or `session/set_config_option`)
-/// 3. `cliExplicitModel` (CLI `--model`; legacy alias: `startupModel`)
-/// 4. `personaPreferredModel` (if policy-rejected, ONLY explicit `personaFallbackModel` may substitute; otherwise `EINVAL: MODEL_NOT_ALLOWED_BY_POLICY`)
-/// 5. `startupFallbackModel` (daemon `--default-model`)
-/// 6. [defaultModelId] (`local-ollama/gemma4:12b`)
+/// 2. `sessionSelected` (1on1 GUI model selection / `session/set_config_option`)
+/// 3. `personaPreferredModel` (`profile.yaml` `preferred_model`; if policy-rejected, ONLY explicit `personaFallbackModel` may substitute; otherwise `EINVAL: MODEL_NOT_ALLOWED_BY_POLICY`)
+/// 4. `personaFallbackModel` (`profile.yaml` `fallback_model`; also resolves standalone when Layer 3 is unset)
+/// 5. `cliExplicitModel` (CLI `--model`; legacy alias: `startupModel`)
+/// 6. `startupFallbackModel` (daemon `--default-model`)
+/// 7. [defaultModelId] (`local-ollama/gemma4:12b`)
 class ModelResolver {
   ModelResolver({
     String? startupModel,
@@ -63,23 +64,29 @@ class ModelResolver {
   String? _personaFallbackModel;
   final String? _startupFallbackModel;
 
-  /// Legacy alias for Priority 3 (`cliExplicitModel`).
+  /// Legacy alias for Priority 5 (`cliExplicitModel`).
   String? get startupModel => _cliExplicitModel;
 
-  /// Explicit CLI `--model` passed at startup/session creation (Priority 3).
+  /// Explicit CLI `--model` passed at startup/session creation (Priority 5).
   String? get cliExplicitModel => _cliExplicitModel;
 
   /// Currently persisted session model (Priority 2), if explicitly selected.
   String? get sessionSelectedModel => _sessionSelectedModel;
 
-  /// Persona's preferred model from `PersonaManifest` (Priority 4).
+  /// Persona's preferred model from `PersonaManifest` (Priority 3).
   String? get personaPreferredModel => _personaPreferredModel;
 
-  /// Persona's explicit fallback model from `PersonaManifest` (Priority 4 fallback).
+  /// Persona's explicit fallback model from `PersonaManifest` (Priority 4).
   String? get personaFallbackModel => _personaFallbackModel;
 
-  /// Daemon-level `--default-model` fallback (Priority 5).
+  /// Daemon-level `--default-model` fallback (Priority 6).
   String? get startupFallbackModel => _startupFallbackModel;
+
+  /// Clears explicit session-level model selection (`Layer 2`), reverting resolution to
+  /// Persona (`Layer 3..4`) or CLI/default (`Layer 5..7`) without mutating lower layers ([D-1501]).
+  void clearSessionModel() {
+    _sessionSelectedModel = null;
+  }
 
   /// Updates persona model preferences after `/reload` or Bootstrap transition ([D-805], [D-812]).
   void updatePersonaModels({
@@ -103,11 +110,14 @@ class ModelResolver {
     if (_sessionSelectedModel != null) {
       return _sessionSelectedModel!;
     }
-    if (_cliExplicitModel != null) {
-      return _cliExplicitModel!;
-    }
     if (_personaPreferredModel != null) {
       return _personaPreferredModel!;
+    }
+    if (_personaFallbackModel != null) {
+      return _personaFallbackModel!;
+    }
+    if (_cliExplicitModel != null) {
+      return _cliExplicitModel!;
     }
     if (_startupFallbackModel != null) {
       return _startupFallbackModel;
@@ -115,7 +125,7 @@ class ModelResolver {
     return defaultModelId;
   }
 
-  /// Resolves and validates the model with full 6-stage layer attribution ([D-807] §6.1).
+  /// Resolves and validates the model with full 7-stage layer attribution ([D-1501]).
   SyscallResult<ModelResolutionDetail> resolveDetailed({String? turnOverride}) {
     final override = _normalizeOptional(turnOverride);
     if (override != null) {
@@ -127,23 +137,23 @@ class ModelResolver {
         ModelResolutionLayer.sessionSelected,
       );
     }
-    if (_cliExplicitModel != null) {
-      return _resolveSingleLayer(
-        _cliExplicitModel!,
-        ModelResolutionLayer.cliExplicitModel,
-      );
-    }
     if (_personaPreferredModel != null) {
-      final preferredRes = _parseAndValidate(_personaPreferredModel!);
-      if (preferredRes.ok) {
+      final parsedPreferred = ModelIdentifier.parse(_personaPreferredModel!);
+      if (!parsedPreferred.ok) {
+        return SyscallResult<ModelResolutionDetail>.failure(
+          parsedPreferred.error!,
+        );
+      }
+      final preferredPolicyErr = modelValidator?.call(parsedPreferred.value!);
+      if (preferredPolicyErr == null) {
         return SyscallResult<ModelResolutionDetail>.success(
           ModelResolutionDetail(
-            model: preferredRes.value!,
+            model: parsedPreferred.value!,
             layer: ModelResolutionLayer.personaPreferredModel,
           ),
         );
       }
-      // Policy-rejected personaPreferredModel MUST NOT silently downgrade to startup/default ([D-807] §6.1).
+      // Policy-rejected personaPreferredModel MUST NOT silently downgrade to CLI/default ([D-1501]).
       if (_personaFallbackModel != null) {
         final fallbackRes = _parseAndValidate(_personaFallbackModel!);
         if (fallbackRes.ok) {
@@ -159,13 +169,13 @@ class ModelResolver {
             code: SyscallErrorCode.einval,
             reason: 'MODEL_NOT_ALLOWED_BY_POLICY',
             message:
-                'Persona preferredModel "$_personaPreferredModel" (${preferredRes.error!.message}) '
+                'Persona preferredModel "$_personaPreferredModel" (${preferredPolicyErr.message}) '
                 'and fallbackModel "$_personaFallbackModel" (${fallbackRes.error!.message}) '
                 'are not allowed by the active model policy.',
             recoverable: true,
             details: <String, dynamic>{
               'preferredModel': _personaPreferredModel,
-              'preferredError': preferredRes.error!.reason,
+              'preferredError': preferredPolicyErr.reason,
               'fallbackModel': _personaFallbackModel,
               'fallbackError': fallbackRes.error!.reason,
             },
@@ -178,13 +188,25 @@ class ModelResolver {
           reason: 'MODEL_NOT_ALLOWED_BY_POLICY',
           message:
               'Persona preferredModel "$_personaPreferredModel" is not allowed by the active model policy '
-              '(${preferredRes.error!.message}), and no valid fallbackModel is configured.',
+              '(${preferredPolicyErr.message}), and no valid fallbackModel is configured.',
           recoverable: true,
           details: <String, dynamic>{
             'preferredModel': _personaPreferredModel,
-            'preferredError': preferredRes.error!.reason,
+            'preferredError': preferredPolicyErr.reason,
           },
         ),
+      );
+    }
+    if (_personaFallbackModel != null) {
+      return _resolveSingleLayer(
+        _personaFallbackModel!,
+        ModelResolutionLayer.personaFallbackModel,
+      );
+    }
+    if (_cliExplicitModel != null) {
+      return _resolveSingleLayer(
+        _cliExplicitModel!,
+        ModelResolutionLayer.cliExplicitModel,
       );
     }
     if (_startupFallbackModel != null) {

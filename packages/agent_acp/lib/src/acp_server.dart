@@ -34,6 +34,16 @@ class AcpServer implements AcpServerHost {
     required JsonRpcPeer peer,
     this.config = const AcpServerConfig(),
   }) : _peer = peer {
+    _chatMaxStepsPerTurn = config.maxStepsPerTurn.clamp(
+      LeadAgent.minAllowedStepsPerTurn,
+      LeadAgent.maxAllowedStepsPerTurn,
+    );
+    _kanbanMaxStepsPerTurn = (config.kanbanMaxStepsPerTurn ??
+            max(LeadAgent.defaultKanbanMaxStepsPerTurn, _chatMaxStepsPerTurn))
+        .clamp(
+      LeadAgent.minAllowedStepsPerTurn,
+      LeadAgent.maxAllowedStepsPerTurn,
+    );
     if (config.modelCatalogService != null) {
       modelCatalogService = config.modelCatalogService!;
       _ownsModelCatalogService = false;
@@ -102,6 +112,16 @@ class AcpServer implements AcpServerHost {
       bootstrapFactory: _createManagedBootstrap,
       defaultCustomizeConfig: _defaultCustomizeBootstrapConfig,
       onSessionMaterialized: _onSessionMaterialized,
+      turnExecutionLimitsProvider: (session, {bool hasBoundTask = false}) {
+        final steps = effectiveMaxStepsForSession(
+          session,
+          hasBoundTask: hasBoundTask,
+        );
+        return (
+          effectiveMaxSteps: steps,
+          minSyscallsPerTurn: config.maxSyscallsPerTurn,
+        );
+      },
       jjExecutable: config.jjExecutable,
     );
 
@@ -263,6 +283,9 @@ class AcpServer implements AcpServerHost {
   late final SharedBoardRpcHandlers _sharedBoardHandlers;
   late final ChatRpcHandlers _chatHandlers;
 
+  late int _chatMaxStepsPerTurn;
+  late int _kanbanMaxStepsPerTurn;
+
   String? _activeWorkspaceCwd;
   String? _activeAgentHomeDir;
   bool _hasDetachedBotHome = false;
@@ -291,6 +314,110 @@ class AcpServer implements AcpServerHost {
 
   @override
   String? get activeAgentHomeDir => _activeAgentHomeDir;
+
+  /// Current dynamic ReAct step limit for chat sessions ([D-1505]).
+  int get chatMaxStepsPerTurn => _chatMaxStepsPerTurn;
+
+  /// Current dynamic ReAct step limit for Kanban task/review sessions ([D-1505]).
+  int get kanbanMaxStepsPerTurn => _kanbanMaxStepsPerTurn;
+
+  /// Resolves the effective ReAct step limit for [session] ([D-1505]).
+  int effectiveMaxStepsForSession(
+    ManagedActorSession session, {
+    bool hasBoundTask = false,
+  }) {
+    if (hasBoundTask || session.isCardBoundSession) {
+      return _kanbanMaxStepsPerTurn;
+    }
+    return _chatMaxStepsPerTurn;
+  }
+
+  /// Computes the minimum per-turn syscall quota for [effectiveSteps] ([D-1505]).
+  int computeSyscallLimitForSteps(int effectiveSteps) {
+    final floorLimit = config.maxSyscallsPerTurn ?? 256;
+    return max(floorLimit, effectiveSteps * 8);
+  }
+
+  @override
+  String? resolveActiveWorkspaceCwd(Map<String, dynamic> params) {
+    final reader = AcpRpcParams(params);
+    final explicitCwd = reader.optionalNonEmptyString('cwd');
+    if (explicitCwd != null) {
+      return p.normalize(p.absolute(explicitCwd));
+    }
+    final rawSid = reader.optionalNonEmptyString('sessionId');
+    if (rawSid != null) {
+      final session = _sessions[rawSid];
+      if (session != null) {
+        return session.bootstrap.executionRoots.targetWorkspaceDir;
+      }
+      final active = actorManager.getActiveById(rawSid);
+      if (active != null) {
+        return active.bootstrap.executionRoots.targetWorkspaceDir;
+      }
+    }
+    return _activeWorkspaceCwd;
+  }
+
+  @override
+  Map<String, dynamic> getRuntimeSettingsJson() {
+    return <String, dynamic>{
+      'chatMaxStepsPerTurn': _chatMaxStepsPerTurn,
+      'kanbanMaxStepsPerTurn': _kanbanMaxStepsPerTurn,
+      'minAllowedStepsPerTurn': LeadAgent.minAllowedStepsPerTurn,
+      'maxAllowedStepsPerTurn': LeadAgent.maxAllowedStepsPerTurn,
+      'explicitMaxSyscallsPerTurn': config.maxSyscallsPerTurn,
+      'cliExplicitModel': config.startupModel,
+      'startupFallbackModel': config.startupFallbackModel,
+      'defaultModelId': ModelResolver.stage1DefaultModelId,
+    };
+  }
+
+  @override
+  Map<String, dynamic> updateRuntimeSettings({
+    int? chatMaxStepsPerTurn,
+    int? kanbanMaxStepsPerTurn,
+  }) {
+    const invalidStepsData = <String, dynamic>{
+      'code': 'EINVAL',
+      'reason': 'INVALID_MAX_STEPS',
+    };
+    if (chatMaxStepsPerTurn == null && kanbanMaxStepsPerTurn == null) {
+      throw const JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'EINVAL: INVALID_MAX_STEPS: At least one of chatMaxStepsPerTurn or kanbanMaxStepsPerTurn must be specified.',
+        data: invalidStepsData,
+      );
+    }
+    if (chatMaxStepsPerTurn != null &&
+        (chatMaxStepsPerTurn < LeadAgent.minAllowedStepsPerTurn ||
+            chatMaxStepsPerTurn > LeadAgent.maxAllowedStepsPerTurn)) {
+      throw const JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'EINVAL: INVALID_MAX_STEPS: chatMaxStepsPerTurn must be an integer between ${LeadAgent.minAllowedStepsPerTurn} and ${LeadAgent.maxAllowedStepsPerTurn}.',
+        data: invalidStepsData,
+      );
+    }
+    if (kanbanMaxStepsPerTurn != null &&
+        (kanbanMaxStepsPerTurn < LeadAgent.minAllowedStepsPerTurn ||
+            kanbanMaxStepsPerTurn > LeadAgent.maxAllowedStepsPerTurn)) {
+      throw const JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'EINVAL: INVALID_MAX_STEPS: kanbanMaxStepsPerTurn must be an integer between ${LeadAgent.minAllowedStepsPerTurn} and ${LeadAgent.maxAllowedStepsPerTurn}.',
+        data: invalidStepsData,
+      );
+    }
+    if (chatMaxStepsPerTurn != null) {
+      _chatMaxStepsPerTurn = chatMaxStepsPerTurn;
+    }
+    if (kanbanMaxStepsPerTurn != null) {
+      _kanbanMaxStepsPerTurn = kanbanMaxStepsPerTurn;
+    }
+    for (final managed in actorManager.activeSessions) {
+      actorManager.syncTurnExecutionLimitsForSession(managed);
+    }
+    return getRuntimeSettingsJson();
+  }
 
   @override
   void recordActiveWorkspaceFromSession({
@@ -614,6 +741,10 @@ class AcpServer implements AcpServerHost {
       'session/prompt' => _sessionHandlers.onSessionPrompt(params),
       '_fm_agent_os/session_resume' => _sessionHandlers.onSessionResume(params),
       '_fm_agent_os/status' => _sessionHandlers.onStatus(params),
+      '_fm_agent_os/runtime_settings_get' =>
+        _sessionHandlers.onRuntimeSettingsGet(params),
+      '_fm_agent_os/runtime_settings_set' =>
+        _sessionHandlers.onRuntimeSettingsSet(params),
       '_fm_agent_os/signal' => _sessionHandlers.onSignal(params),
       '_fm_agent_os/processes' => _sessionHandlers.onProcesses(params),
       '_fm_agent_os/tx_rollback' => _vcsStackHandlers.onTxRollback(params),
@@ -660,6 +791,8 @@ class AcpServer implements AcpServerHost {
         _boardHandlers.onBoardTransition(params),
       '_fm_agent_os/board_answer_input' =>
         _boardHandlers.onBoardAnswerInput(params),
+      '_fm_agent_os/board_run_review' =>
+        _boardHandlers.onBoardRunReview(params),
       '_fm_agent_os/workspace_browse' =>
         _workspaceHandlers.onWorkspaceBrowse(params),
       '_fm_agent_os/workspace_switch' =>
@@ -778,8 +911,11 @@ class AcpServer implements AcpServerHost {
         ? base.hooks
         : <SyscallHook>[...base.hooks, observerHook];
 
-    final effectiveMaxSyscalls =
-        config.maxSyscallsPerTurn ?? max(256, config.maxStepsPerTurn * 8);
+    final isCardWorkspace = base.jjWorkspaceName != null &&
+        base.jjWorkspaceName!.startsWith('ws-card-');
+    final initialMaxSteps =
+        isCardWorkspace ? _kanbanMaxStepsPerTurn : _chatMaxStepsPerTurn;
+    final effectiveMaxSyscalls = computeSyscallLimitForSteps(initialMaxSteps);
     final leadQuota = ResourceQuota(
       maxChildProcesses: ResourceQuota.stage2Default.maxChildProcesses,
       maxSyscallCountPerTurn: effectiveMaxSyscalls,
@@ -823,7 +959,7 @@ class AcpServer implements AcpServerHost {
           ? (base.onTeamEvent ?? emitTeamEventNotification)
           : null,
       clearOnTeamEvent: resolvedBoard != null,
-      maxStepsPerTurn: config.maxStepsPerTurn,
+      maxStepsPerTurn: initialMaxSteps,
       jjExecutable: config.jjExecutable,
       skillsDirs: config.skillsDirs,
       skillsDirEnv: config.skillsDirEnv,
@@ -909,9 +1045,13 @@ class AcpServer implements AcpServerHost {
     var activeRuns = 0;
     var queuedEvents = 0;
     var allIdle = true;
+    final activeCardIds = <String>{};
+    final activeReviewCardIds = <String>{};
     for (final coord in boardRegistry.allCoordinators) {
       activeRuns += coord.activeCardRunCount;
       queuedEvents += coord.queuedCardEventCount;
+      activeCardIds.addAll(coord.activeCardIds);
+      activeReviewCardIds.addAll(coord.activeReviewCardIds);
       if (!coord.isIdle) {
         allIdle = false;
       }
@@ -920,6 +1060,8 @@ class AcpServer implements AcpServerHost {
       'activeCardRuns': activeRuns,
       'queuedCardEvents': queuedEvents,
       'isIdle': allIdle && activeRuns == 0 && queuedEvents == 0,
+      'activeCardIds': activeCardIds.toList(growable: false),
+      'activeReviewCardIds': activeReviewCardIds.toList(growable: false),
     };
   }
 
@@ -1142,17 +1284,8 @@ class AcpServer implements AcpServerHost {
     return session;
   }
 
-  static String _inferMainRepoRoot(String workspacePath) {
-    final normalized = p.normalize(p.absolute(workspacePath));
-    final marker = '${p.separator}.agent_os${p.separator}ws${p.separator}';
-    final idx = Platform.isWindows
-        ? normalized.toLowerCase().indexOf(marker.toLowerCase())
-        : normalized.indexOf(marker);
-    if (idx > 0) {
-      return p.normalize(normalized.substring(0, idx));
-    }
-    return normalized;
-  }
+  static String _inferMainRepoRoot(String workspacePath) =>
+      HostPathUtils.inferMainRepositoryRoot(workspacePath);
 }
 
 class _DeferredAcpObserverHook extends BaseSyscallHook {

@@ -17,6 +17,7 @@ function setChatMode(mode) {
     tabGroup.setAttribute('aria-selected', activeChatMode === 'group' ? 'true' : 'false');
   }
 
+  if (typeof renderHeader === 'function') renderHeader();
   renderCenterChat();
   refreshActiveChatHistory();
 }
@@ -72,17 +73,99 @@ function resolveChatStreamKeyFromEvent(contextId, personaId) {
   return 'chat:direct:' + pid;
 }
 
+function extractCardIdFromContext(contextId) {
+  const ctx = String(contextId || '');
+  if (!ctx.startsWith('card:')) return '';
+  let rest = ctx.slice('card:'.length);
+  if (rest.endsWith(':review')) {
+    rest = rest.slice(0, -':review'.length);
+  }
+  return rest;
+}
+
 function appendSessionChatChunk(msg) {
   const update = msg && msg.params && msg.params.update;
   if (!update) return;
-  const actor = msg.actor || {};
-  const ctx = msg.contextId || actor.contextId || '';
-  const pid = msg.personaId || actor.personaId || (state.botMode ? 'default' : 'mode_a');
+  const updMeta = (update._meta && typeof update._meta === 'object') ? update._meta : {};
+  const actor = updMeta['fm_agent_os/actor'] || msg.actor || {};
+  const toolMeta = updMeta['fm_agent_os/tool'] || {};
+  const ctx = actor.contextId || msg.contextId || '';
+  const pid = actor.personaId || msg.personaId || (state.botMode ? 'default' : 'mode_a');
 
   if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
-    const title = update.title || update.name || update.toolCallId || 'tool';
-    const status = update.status ? (' [' + update.status + ']') : '';
-    pushUnifiedLog('tool', '@' + pid + ' ' + title + status, ctx);
+    const toolCallId = String(update.toolCallId || update.id || update.title || update.name || 'tool');
+    const title = String(update.title || update.name || toolMeta.syscallName || toolCallId);
+    const syscallName = String(toolMeta.syscallName || '');
+    const isSubprocess =
+      toolMeta.isSubprocess === true ||
+      syscallName === 'sys_spawn' ||
+      syscallName === 'sys_wait' ||
+      /^(Spawn|Wait for children)\b/i.test(title);
+    const status = String(update.status || '').toLowerCase();
+    const act = getPersonaActivity(pid);
+    act.lastContextId = ctx;
+    const cardId = extractCardIdFromContext(ctx);
+
+    if (update.sessionUpdate === 'tool_call') {
+      const toolInfo = {
+        title,
+        kind: String(update.kind || ''),
+        syscallName,
+        isSubprocess,
+        contextId: ctx
+      };
+      act.activeTools.set(toolCallId, toolInfo);
+      if (syscallName === 'sys_spawn') {
+        act.spawnedChildCount = (act.spawnedChildCount || 0) + 1;
+      }
+      if (cardId) {
+        let cardMap = activeToolsByCardId.get(cardId);
+        if (!cardMap) {
+          cardMap = new Map();
+          activeToolsByCardId.set(cardId, cardMap);
+        }
+        cardMap.set(toolCallId, toolInfo);
+      }
+    } else if (status === 'completed' || status === 'failed') {
+      act.activeTools.delete(toolCallId);
+      if (syscallName === 'sys_wait' || (syscallName === 'sys_spawn' && status === 'failed')) {
+        act.spawnedChildCount = 0;
+      }
+      if (cardId && activeToolsByCardId.has(cardId)) {
+        const cardMap = activeToolsByCardId.get(cardId);
+        cardMap.delete(toolCallId);
+        if (cardMap.size === 0) activeToolsByCardId.delete(cardId);
+      }
+    } else if (status === 'in_progress' || status === 'pending') {
+      const existing = act.activeTools.get(toolCallId) || {
+        title,
+        kind: String(update.kind || ''),
+        syscallName,
+        isSubprocess,
+        contextId: ctx
+      };
+      existing.title = title || existing.title;
+      act.activeTools.set(toolCallId, existing);
+      if (cardId) {
+        let cardMap = activeToolsByCardId.get(cardId);
+        if (!cardMap) {
+          cardMap = new Map();
+          activeToolsByCardId.set(cardId, cardMap);
+        }
+        cardMap.set(toolCallId, existing);
+      }
+    }
+
+    const statusLabel = status ? (' [' + status + ']') : '';
+    pushUnifiedLog('tool', '@' + pid + ' ' + title + statusLabel, ctx);
+    renderLeftBotList();
+    renderChatStreamIndicator();
+    if (activeChatMode === 'group') {
+      renderGroupParticipantsBar();
+    }
+    if (cardId && typeof renderKanbanBoard === 'function') {
+      renderKanbanBoard();
+    }
     return;
   }
 
@@ -99,6 +182,7 @@ function appendSessionChatChunk(msg) {
   act.speaking = true;
   act.checkingIntent = false;
   renderLeftBotList();
+  renderChatStreamIndicator();
 
   const list = getOrCreateTimeline(streamKey);
   const bubbleKey = streamKey + '::' + pid;
@@ -129,19 +213,49 @@ function handleChatEvent(msg) {
   const payload = msg.params || msg;
 
   if (eventKind === 'speaking_state') {
-    const pid = payload.personaId || 'default';
-    const speakingState = String(payload.state || 'idle');
-    const act = getPersonaActivity(pid);
-    act.speaking = speakingState === 'speaking';
-    act.checkingIntent = speakingState === 'checking_intent';
-    if (typeof payload.botTurnsExecuted === 'number') {
-      groupTurnCurrent = payload.botTurnsExecuted;
+    const speakingState = String(payload.activity || payload.state || 'idle');
+    const botTurns = typeof payload.botTurnCount === 'number'
+      ? payload.botTurnCount
+      : payload.botTurnsExecuted;
+    const streamCtx = String(payload.streamContextId || payload.contextId || '');
+    if (typeof botTurns === 'number') {
+      groupTurnCurrent = botTurns;
     }
     if (typeof payload.maxBotTurns === 'number') {
       groupTurnMax = payload.maxBotTurns;
     }
-    if (payload.contextId === 'chat:group') {
+
+    // IMPORTANT ([D-1517]): check !payload.personaId BEFORE falling back to 'default'.
+    if (!payload.personaId) {
+      if (speakingState === 'idle') {
+        clearAllGroupChatActivity();
+      } else if (streamCtx === 'chat:group') {
+        groupChatRunning = true;
+        state.activeGroupChat = true;
+      }
+      renderLeftBotList();
+      renderCenterChat();
+      return;
+    }
+
+    const pid = String(payload.personaId);
+    const act = getPersonaActivity(pid);
+    act.lastContextId = streamCtx;
+    if (speakingState === 'speaking') {
+      for (const other of activityByPersona.values()) {
+        other.checkingIntent = false;
+      }
+      act.speaking = true;
+      act.checkingIntent = false;
+    } else if (speakingState === 'checking_intent') {
+      act.checkingIntent = true;
+      act.speaking = false;
+    } else {
+      clearPersonaChatActivity(pid);
+    }
+    if (streamCtx === 'chat:group') {
       groupChatRunning = speakingState !== 'idle';
+      state.activeGroupChat = groupChatRunning;
     }
     renderLeftBotList();
     renderCenterChat();
@@ -149,14 +263,13 @@ function handleChatEvent(msg) {
   }
 
   if (eventKind === 'group_round_finished') {
-    groupChatRunning = false;
-    if (typeof payload.botTurnsExecuted === 'number') {
-      groupTurnCurrent = payload.botTurnsExecuted;
+    const botTurns = typeof payload.botTurnCount === 'number'
+      ? payload.botTurnCount
+      : payload.botTurnsExecuted;
+    if (typeof botTurns === 'number') {
+      groupTurnCurrent = botTurns;
     }
-    for (const act of activityByPersona.values()) {
-      act.speaking = false;
-      act.checkingIntent = false;
-    }
+    clearAllGroupChatActivity();
     streamingBubbleByKey.clear();
     renderLeftBotList();
     renderCenterChat();
@@ -182,9 +295,7 @@ function handleChatEvent(msg) {
       } else {
         list.push(entry);
       }
-      const act = getPersonaActivity(pid);
-      act.speaking = false;
-      act.checkingIntent = false;
+      clearPersonaChatActivity(pid);
       renderLeftBotList();
     } else {
       const existsIdx = entry.entryId
@@ -194,6 +305,10 @@ function handleChatEvent(msg) {
         list[existsIdx] = entry;
       } else {
         list.push(entry);
+      }
+      if (entry.kind === 'bot_message') {
+        clearPersonaChatActivity(pid);
+        renderLeftBotList();
       }
     }
 
@@ -211,9 +326,9 @@ function findNextReadyCard() {
 
 function buildTaskNotificationCardEl(entry) {
   const meta = entry.metadata || {};
-  const cardId = meta.cardId || '';
-  const toState = String(meta.toState || '').toLowerCase();
-  const title = meta.title || cardId || 'タスク通知';
+  const cardId = meta.cardId || meta.taskId || '';
+  const toState = String(meta.toState || meta.rawState || '').toLowerCase();
+  const title = meta.cardTitle || meta.title || cardId || 'タスク通知';
 
   const cardEl = document.createElement('div');
   let stateCls = '';
@@ -246,6 +361,13 @@ function buildTaskNotificationCardEl(entry) {
   body.textContent = entry.text || '';
   cardEl.appendChild(body);
 
+  if (meta.reviewComment && String(meta.reviewComment).trim()) {
+    const quoteEl = document.createElement('blockquote');
+    quoteEl.className = 'notify-review-quote';
+    quoteEl.textContent = String(meta.reviewComment);
+    cardEl.appendChild(quoteEl);
+  }
+
   const infoParts = [];
   if (meta.assigneePersonaId) infoParts.push('担当: @' + meta.assigneePersonaId);
   if (Array.isArray(meta.implementedByPersonaIds) && meta.implementedByPersonaIds.length > 0) {
@@ -258,12 +380,33 @@ function buildTaskNotificationCardEl(entry) {
     cardEl.appendChild(infoEl);
   }
 
-  // Inline needs_input form inside notification card
+  // Inline needs_input form inside notification card (including one-click Continue for STEP_LIMIT_REACHED [D-1518])
   if (toState === 'needs_input') {
     const liveCard = (state.cards || []).find(c => cardIdOf(c) === cardId);
     const pendingInput = meta.pendingInput || (liveCard && liveCard.pendingInput) || {};
+    const escalationReason = meta.escalationReason || pendingInput.escalationReason || '';
+    const isStepLimit = escalationReason === 'STEP_LIMIT_REACHED';
+    const liveState = liveCard ? String(liveCard.rawState || liveCard.state || '').toLowerCase() : 'needs_input';
+    const stillNeedsInput = !liveCard || liveState === 'needs_input';
+
     const formWrap = document.createElement('div');
     formWrap.className = 'notify-inline-form';
+
+    if (isStepLimit && cardId) {
+      const contRow = document.createElement('div');
+      contRow.className = 'card-actions';
+      const contBtn = document.createElement('button');
+      contBtn.type = 'button';
+      contBtn.className = 'primary small btn-continue-paused';
+      contBtn.textContent = stillNeedsInput ? '▶ 続けて' : '再開済み';
+      contBtn.disabled = !stillNeedsInput || continuingCardIds.has(cardId);
+      contBtn.addEventListener('click', async () => {
+        contBtn.disabled = true;
+        await continuePausedCard(cardId);
+      });
+      contRow.appendChild(contBtn);
+      formWrap.appendChild(contRow);
+    }
 
     if (pendingInput.question) {
       const qEl = document.createElement('div');
@@ -457,26 +600,16 @@ function renderCenterChat() {
     if (nameEl) nameEl.textContent = '1対1 対話相手: ' + (selectedPersona.displayName || selectedPersona.personaId);
     const metaEl = document.getElementById('single-chat-target-meta');
     if (metaEl) {
-      const modelTxt = selectedPersona.effectiveModel || (state.session && state.session.currentModel) || '-';
+      const modelTxt = selectedPersona.directChatEffectiveModel || selectedPersona.effectiveModel || (state.session && state.session.currentModel) || '-';
+      const layer = selectedPersona.directChatModelResolutionLayer || selectedPersona.modelResolutionLayer || selectedPersona.effectiveModelLayer || '';
+      const layerSuffix = layer ? (' [' + formatLayerLabel(layer) + ']') : '';
       const effortTxt = (state.session && state.session.currentReasoningEffort) || 'default';
-      metaEl.textContent = '@' + selectedPersona.personaId + ' | Model: ' + modelTxt + ' | Effort: ' + effortTxt;
+      metaEl.textContent = '@' + selectedPersona.personaId + ' | Model: ' + modelTxt + layerSuffix + ' | Effort: ' + effortTxt;
     }
   }
 
-  if (activeChatMode === 'group' && groupBar) {
-    groupBar.replaceChildren();
-    for (const p of personas) {
-      const chip = document.createElement('span');
-      const act = getPersonaActivity(p.personaId);
-      chip.className = 'group-participant-chip' + (act.speaking ? ' is-speaking' : '');
-      const av = document.createElement('span');
-      av.className = 'avatar-chip small';
-      renderAvatarInto(av, p);
-      chip.appendChild(av);
-      chip.appendChild(document.createTextNode('@' + p.personaId));
-      groupBar.appendChild(chip);
-    }
-  }
+  renderGroupParticipantsBar();
+  renderChatStreamIndicator();
 
   const counterEl = document.getElementById('group-turn-counter');
   if (counterEl) {
@@ -532,6 +665,112 @@ function renderCenterChat() {
     streamEl.appendChild(item);
   }
   streamEl.scrollTop = streamEl.scrollHeight;
+}
+
+function renderGroupParticipantsBar() {
+  const groupBar = document.getElementById('group-participants-bar');
+  if (!groupBar || activeChatMode !== 'group') return;
+  const personas = getEffectivePersonasList();
+  groupBar.replaceChildren();
+  for (const p of personas) {
+    const pid = p.personaId || 'default';
+    const act = getPersonaActivity(pid);
+    const activeToolsList = act.activeTools ? Array.from(act.activeTools.values()) : [];
+    const activeSubproc = activeToolsList.find(t => t && t.isSubprocess);
+    const activeTool = activeToolsList.length > 0 ? activeToolsList[activeToolsList.length - 1] : null;
+    const isActiveTurn = Boolean(
+      act.speaking ||
+      act.checkingIntent ||
+      activeSubproc ||
+      activeTool ||
+      (act.spawnedChildCount && act.spawnedChildCount > 0)
+    );
+
+    const chip = document.createElement('span');
+    chip.className = 'group-participant-chip' +
+      (act.speaking ? ' is-speaking' : '') +
+      (isActiveTurn ? ' is-active-turn' : '');
+    chip.setAttribute('data-persona-id', pid);
+
+    const av = document.createElement('span');
+    av.className = 'avatar-chip small';
+    renderAvatarInto(av, p);
+    chip.appendChild(av);
+
+    chip.appendChild(document.createTextNode('@' + pid));
+
+    const baseModel = p.baseEffectiveModel || p.effectiveModel || '';
+    if (baseModel) {
+      const shortModel = baseModel.includes('/') ? baseModel.split('/').slice(1).join('/') : baseModel;
+      const mSpan = document.createElement('span');
+      mSpan.className = 'chip-model-label';
+      mSpan.textContent = shortModel;
+      chip.appendChild(mSpan);
+    }
+
+    let statusText = '';
+    if (activeSubproc || (act.spawnedChildCount && act.spawnedChildCount > 0)) {
+      statusText = '⚙ ' + String(activeSubproc ? (activeSubproc.title || 'Spawn') : 'Subprocess').slice(0, 18);
+    } else if (activeTool) {
+      statusText = '🔧 ' + String(activeTool.title || activeTool.syscallName || 'Tool').slice(0, 18);
+    } else if (act.speaking) {
+      statusText = '思考中';
+    } else if (act.checkingIntent) {
+      statusText = '確認中';
+    }
+
+    if (statusText) {
+      const sSpan = document.createElement('span');
+      sSpan.className = 'chip-status-label';
+      sSpan.textContent = statusText;
+      chip.appendChild(sSpan);
+    }
+
+    groupBar.appendChild(chip);
+  }
+}
+
+function renderChatStreamIndicator() {
+  const bar = document.getElementById('chat-activity-bar');
+  if (!bar) return;
+
+  const activeItems = [];
+  const personas = getEffectivePersonasList();
+  for (const p of personas) {
+    const pid = p.personaId || 'default';
+    if (activeChatMode === 'single' && pid !== (state.botMode ? selectedPersonaId : 'mode_a')) {
+      continue;
+    }
+    const act = getPersonaActivity(pid);
+    const chatTools = act.activeTools
+      ? Array.from(act.activeTools.values()).filter(t => !t || !String(t.contextId || '').startsWith('card:'))
+      : [];
+    const subproc = chatTools.find(t => t && t.isSubprocess);
+    const tool = chatTools.length > 0 ? chatTools[chatTools.length - 1] : null;
+
+    if (subproc || (act.spawnedChildCount && act.spawnedChildCount > 0)) {
+      const label = subproc ? (subproc.title || subproc.syscallName || 'subprocess') : 'subprocess';
+      activeItems.push('@' + pid + ' がサブプロセスを実行中: ' + label);
+    } else if (tool) {
+      activeItems.push('@' + pid + ' がツールを実行中: ' + (tool.title || tool.syscallName || 'tool'));
+    } else if (act.speaking) {
+      activeItems.push('@' + pid + ' が思考・応答中...');
+    } else if (act.checkingIntent) {
+      activeItems.push('@' + pid + ' の発言意思を確認中...');
+    }
+  }
+
+  if (activeItems.length === 0) {
+    bar.textContent = '';
+    bar.classList.add('hidden');
+    return;
+  }
+
+  const turnSuffix = activeChatMode === 'group'
+    ? (' (発言 ' + groupTurnCurrent + '/' + groupTurnMax + ')')
+    : '';
+  bar.textContent = activeItems.join(' | ') + turnSuffix;
+  bar.classList.remove('hidden');
 }
 
 async function submitChatMessage() {
@@ -599,9 +838,10 @@ async function submitChatMessage() {
   } catch (err) {
     showToast('チャット送信エラー: ' + err.message, 'error');
   } finally {
-    act.speaking = false;
+    clearPersonaChatActivity(targetPid);
     streamingBubbleByKey.delete(streamKey + '::' + targetPid);
     renderLeftBotList();
+    renderChatStreamIndicator();
     await refreshActiveChatHistory();
     scheduleStateOnlyRefresh();
   }

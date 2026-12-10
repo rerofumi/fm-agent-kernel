@@ -22,9 +22,10 @@ class PersonaInspectionService {
   final ContextInspectionService _contextInspectionService;
 
   /// Lists all personas in Bot Home, Bootstrap requirement, effective models, and skill counts
-  /// with strictly ZERO HTTP calls ([D-912] §4.1, [D-1311]).
+  /// with strictly ZERO HTTP calls ([D-912] §4.1, [D-1311], [D-1504]).
   Map<String, dynamic> listPersonas({
     required String? agentHomeDir,
+    String? cwd,
     Iterable<ManagedActorSession> activeSessions =
         const <ManagedActorSession>[],
     String? startupModel,
@@ -33,6 +34,7 @@ class PersonaInspectionService {
     List<String> skillsDirs = const <String>[],
     String? skillsDirEnv,
     String? openAiCompatBaseUrl,
+    Map<String, String?>? directChatSessionSelectedModels,
   }) {
     if (agentHomeDir == null || agentHomeDir.trim().isEmpty) {
       return const <String, dynamic>{
@@ -43,9 +45,13 @@ class PersonaInspectionService {
     }
 
     final homeDir = p.normalize(p.absolute(agentHomeDir.trim()));
+    final effectiveCwd = (cwd != null && cwd.trim().isNotEmpty)
+        ? p.normalize(p.absolute(cwd.trim()))
+        : homeDir;
     final needsBootstrap = !File(p.join(homeDir, 'SOUL.md')).existsSync();
     final personaIds = listPersonaIdsInBotHome(homeDir);
     const skillLoader = SkillDirectoryLoader();
+    const personaLoader = PersonaContextLoader();
     final sharedSkillsDir = p.join(homeDir, 'shared', 'skills');
     final sharedRegistry = skillLoader.loadFromScopedRoots(
       <ScopedSkillRoot>[
@@ -64,14 +70,21 @@ class PersonaInspectionService {
           : p.normalize(p.join(homeDir, 'profiles', personaId));
 
       PersonaManifest? manifest;
-      var effectiveModel = startupModel ??
+      var baseEffectiveModel = startupModel ??
           startupFallbackModel ??
           ModelResolver.stage1DefaultModelId;
+      var baseModelResolutionLayer = startupModel != null
+          ? ModelResolutionLayer.cliExplicitModel.wireValue
+          : (startupFallbackModel != null
+              ? ModelResolutionLayer.startupFallbackModel.wireValue
+              : ModelResolutionLayer.defaultModel.wireValue);
+      String? modelPolicyWarning;
       var effectiveReasoningEffort =
           ReasoningEffort.tryParse(startupReasoningEffort)?.wireValue;
+
       final inspectRes = _contextInspectionService.inspect(
         ContextInspectionRequest(
-          cwd: homeDir,
+          cwd: effectiveCwd,
           agentHomeDir: homeDir,
           personaId: personaId,
           cliExplicitModel: startupModel,
@@ -83,11 +96,82 @@ class PersonaInspectionService {
         ),
       );
       if (inspectRes.ok && inspectRes.value != null) {
-        manifest = inspectRes.value!.personaManifest;
-        effectiveModel = inspectRes.value!.effectiveModel.canonicalId;
+        final report = inspectRes.value!;
+        manifest = report.personaManifest;
+        baseEffectiveModel = report.effectiveModel.canonicalId;
+        baseModelResolutionLayer = report.selectedModelLayer.wireValue;
+        effectiveReasoningEffort = report.requestedReasoningEffort?.wireValue;
+      } else {
+        // Fallback load manifest so policy-blocked or non-jj cwd cases never drop manifest to null ([D-1504]).
+        final fallbackRoots = ExecutionRoots(
+          targetWorkspaceDir: effectiveCwd,
+          agentHomeDir: homeDir,
+          personaId: personaId,
+          personaDir: personaDir,
+          isTargetDerivedFromAgentHome: HostPathUtils.pathsEqual(
+            effectiveCwd,
+            homeDir,
+            makeAbsolute: true,
+          ),
+        );
+        final personaRes = personaLoader.load(fallbackRoots);
+        if (personaRes.ok && personaRes.value != null) {
+          manifest = personaRes.value!.manifest;
+        }
+        modelPolicyWarning = inspectRes.error?.message;
+        baseModelResolutionLayer = 'policy_blocked';
+        final configuredModel =
+            manifest?.preferredModel ?? manifest?.fallbackModel;
+        baseEffectiveModel = configuredModel ??
+            startupModel ??
+            startupFallbackModel ??
+            ModelResolver.stage1DefaultModelId;
         effectiveReasoningEffort =
-            inspectRes.value!.requestedReasoningEffort?.wireValue;
+            manifest?.preferredReasoningEffort?.wireValue ??
+                effectiveReasoningEffort;
       }
+
+      final configuredModel =
+          manifest?.preferredModel ?? manifest?.fallbackModel;
+
+      final activeContexts = <String>[];
+      String? activeDirectChatSelectedModel;
+      final expectedDirectContext = 'chat:direct:$personaId';
+      for (final active in activeSessions) {
+        final r = active.bootstrap.executionRoots;
+        if (!r.isBotMode || r.agentHomeDir == null) {
+          continue;
+        }
+        final activeHome = p.normalize(p.absolute(r.agentHomeDir!));
+        final activeHomeCmp =
+            Platform.isWindows ? activeHome.toLowerCase() : activeHome;
+        final activePersona = r.personaId ?? 'default';
+        if (activeHomeCmp == normHomeCmp &&
+            activePersona.toLowerCase() == personaId.toLowerCase()) {
+          activeContexts.add(active.sessionKey.contextId);
+          if (active.sessionKey.contextId.toLowerCase() ==
+              expectedDirectContext.toLowerCase()) {
+            activeDirectChatSelectedModel =
+                active.bootstrap.modelResolver.sessionSelectedModel;
+          }
+        }
+      }
+
+      String? sessionSelectedModel;
+      if (directChatSessionSelectedModels != null &&
+          directChatSessionSelectedModels.containsKey(personaId)) {
+        final raw = directChatSessionSelectedModels[personaId]?.trim();
+        sessionSelectedModel = (raw != null && raw.isNotEmpty) ? raw : null;
+      } else {
+        final raw = activeDirectChatSelectedModel?.trim();
+        sessionSelectedModel = (raw != null && raw.isNotEmpty) ? raw : null;
+      }
+
+      final directChatEffectiveModel =
+          sessionSelectedModel ?? baseEffectiveModel;
+      final directChatModelResolutionLayer = sessionSelectedModel != null
+          ? ModelResolutionLayer.sessionSelected.wireValue
+          : baseModelResolutionLayer;
 
       final personalRegistry = skillLoader.loadFromScopedRoots(
         <ScopedSkillRoot>[
@@ -116,22 +200,6 @@ class PersonaInspectionService {
           })
           .length;
 
-      final activeContexts = <String>[];
-      for (final active in activeSessions) {
-        final r = active.bootstrap.executionRoots;
-        if (!r.isBotMode || r.agentHomeDir == null) {
-          continue;
-        }
-        final activeHome = p.normalize(p.absolute(r.agentHomeDir!));
-        final activeHomeCmp =
-            Platform.isWindows ? activeHome.toLowerCase() : activeHome;
-        final activePersona = r.personaId ?? 'default';
-        if (activeHomeCmp == normHomeCmp &&
-            activePersona.toLowerCase() == personaId.toLowerCase()) {
-          activeContexts.add(active.sessionKey.contextId);
-        }
-      }
-
       entries.add(<String, dynamic>{
         'personaId': personaId,
         'displayName': (manifest?.displayName != null &&
@@ -140,7 +208,16 @@ class PersonaInspectionService {
             : (personaId == 'default' ? 'Partner Lead' : personaId),
         'icon': manifest?.icon,
         'roleDescription': extractPersonaRoleSummary(personaDir, personaId),
-        'effectiveModel': effectiveModel,
+        'effectiveModel': baseEffectiveModel,
+        'effectiveModelLayer': baseModelResolutionLayer,
+        'modelResolutionLayer': baseModelResolutionLayer,
+        'baseEffectiveModel': baseEffectiveModel,
+        'baseModelResolutionLayer': baseModelResolutionLayer,
+        'sessionSelectedModel': sessionSelectedModel,
+        'directChatEffectiveModel': directChatEffectiveModel,
+        'directChatModelResolutionLayer': directChatModelResolutionLayer,
+        'modelPolicyWarning': modelPolicyWarning,
+        'configuredModel': configuredModel,
         'preferredReasoningEffort':
             manifest?.preferredReasoningEffort?.wireValue,
         'effectiveReasoningEffort': effectiveReasoningEffort,

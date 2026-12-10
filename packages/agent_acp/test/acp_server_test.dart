@@ -337,6 +337,7 @@ void main() {
               workspaceHostRoot: cfg.workspaceHostRoot,
               sessionId: cfg.sessionId,
               startupModel: cfg.startupModel,
+              modelPolicy: cfg.modelPolicy,
               approvalHandler: cfg.approvalHandler,
               hooks: cfg.hooks,
               onLlmStreamEvent: cfg.onLlmStreamEvent,

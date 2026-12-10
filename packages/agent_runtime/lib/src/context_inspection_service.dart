@@ -254,7 +254,7 @@ class ContextInspectionService {
         ? totalSegment0Tokens - instructionTokens
         : 0;
 
-    // 4. Resolve effective model via 6-stage ModelResolver & 2-layer ModelPolicy (zero HTTP calls).
+    // 4. Resolve effective model via 7-stage ModelResolver & 2-layer ModelPolicy (zero HTTP calls; [D-1501]).
     final envLoader = LlmEnvLoader(
       sessionCwd: roots.targetWorkspaceDir,
       agentHomeDir: roots.agentHomeDir,

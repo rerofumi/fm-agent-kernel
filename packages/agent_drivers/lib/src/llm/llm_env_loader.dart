@@ -6,11 +6,12 @@ import 'package:path/path.dart' as p;
 
 import '../common/host_path_utils.dart';
 
-/// Loads environment configuration and API keys in precedence order ([D-004], [D-008], [D-009], [D-803]):
+/// Loads environment configuration and API keys in precedence order ([D-004], [D-008], [D-009], [D-803], [D-1502]):
 /// 1. Process environment variables
 /// 2. `<sessionCwd>/.agent_os/.env`
-/// 3. `<agentHomeDir>/.agent_os/.env` (when [agentHomeDir] is provided)
-/// 4. `<Directory.current>/.agent_os/.env`
+/// 3. `<inferredMainRepoRoot(sessionCwd)>/.agent_os/.env` (when [sessionCwd] is an isolated `.agent_os/ws/<wsName>` workspace)
+/// 4. `<agentHomeDir>/.agent_os/.env` (when [agentHomeDir] is provided)
+/// 5. `<Directory.current>/.agent_os/.env`
 ///
 /// All discovered secret values are immediately registered in [redactor] and never exposed.
 class LlmEnvLoader {
@@ -106,10 +107,11 @@ class LlmEnvLoader {
   }
 
   void _load() {
-    // Ordered from highest file priority to lowest:
+    // Ordered from highest file priority to lowest ([D-803], [D-1502]):
     // 2. <sessionCwd>/.agent_os/.env
-    // 3. <agentHomeDir>/.agent_os/.env
-    // 4. <Directory.current>/.agent_os/.env
+    // 3. <inferredMainRepoRoot(sessionCwd)>/.agent_os/.env (when isolated ws)
+    // 4. <agentHomeDir>/.agent_os/.env
+    // 5. <Directory.current>/.agent_os/.env
     final candidatePaths = <String>[];
     void addCandidate(String? root) {
       if (root == null || root.trim().isEmpty) {
@@ -122,6 +124,16 @@ class LlmEnvLoader {
     }
 
     addCandidate(sessionCwd);
+    if (sessionCwd != null && sessionCwd!.trim().isNotEmpty) {
+      final inferredParent = HostPathUtils.inferMainRepositoryRoot(sessionCwd!);
+      if (!HostPathUtils.pathsEqual(
+        inferredParent,
+        sessionCwd!,
+        makeAbsolute: true,
+      )) {
+        addCandidate(inferredParent);
+      }
+    }
     addCandidate(agentHomeDir);
     addCandidate(_currentDirectoryPath);
 

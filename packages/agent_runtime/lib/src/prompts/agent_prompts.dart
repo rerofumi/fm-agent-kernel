@@ -370,11 +370,23 @@ Inspect only the relevant files or skills needed to give a concise, structured, 
         ..writeln();
     }
     buf.writeln(
-      'Review the workspace changes carefully against the acceptance criteria without editing source files unnecessarily. '
-      'Then call `sys_board_transition(cardId: "${card.cardId}", toState: "done", comment: "...")` if approved, '
+      'Review the workspace changes carefully against the acceptance criteria without directly modifying source files. '
+      'Do NOT finish with text-only findings: before ending your turn, you MUST call `sys_board_transition` once — '
+      'either `sys_board_transition(cardId: "${card.cardId}", toState: "done", comment: "<approval summary and verified evidence>")` if all acceptance criteria are satisfied, '
       'or `sys_board_transition(cardId: "${card.cardId}", toState: "in_progress", comment: "<concrete rework instructions>")` if changes are required.',
     );
     return buf.toString().trimRight();
+  }
+
+  /// Builds the single structured follow-up reminder injected when an automated
+  /// reviewer ended its turn with text findings without calling `sys_board_transition` ([D-1510]).
+  static String buildCardReviewDecisionReminderPrompt({
+    required String cardId,
+  }) {
+    return '直前のターンでレビュー所見が出力されましたが、`sys_board_transition` が呼ばれていないため '
+        'カード "$cardId" が `review` に留まっています。'
+        '今すぐ `sys_board_transition`（`cardId: "$cardId"`, `toState: "done"` または `"in_progress"`, '
+        '`comment: "<判定要約と根拠>"`）を 1 回呼び出して判定を確定してください。';
   }
 
   /// Builds the user-turn prompt delivered to a directly addressed or initial speaker

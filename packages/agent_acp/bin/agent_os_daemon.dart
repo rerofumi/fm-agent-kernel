@@ -82,7 +82,12 @@ Future<void> _runDaemon(List<String> args) async {
     ..addOption(
       'max-steps',
       defaultsTo: '64',
-      help: 'Maximum ReAct steps per turn.',
+      help: 'Maximum ReAct steps per turn for chat sessions (1..1000).',
+    )
+    ..addOption(
+      'kanban-max-steps',
+      help:
+          'Maximum ReAct steps per turn for Kanban tasks/reviews (1..1000; defaults to max(200, maxSteps)).',
     )
     ..addOption(
       'max-syscalls',
@@ -129,10 +134,25 @@ Future<void> _runDaemon(List<String> args) async {
   }
 
   final maxSteps = int.tryParse(parsed.option('max-steps') ?? '64');
-  if (maxSteps == null || maxSteps < 1) {
+  if (maxSteps == null ||
+      maxSteps < LeadAgent.minAllowedStepsPerTurn ||
+      maxSteps > LeadAgent.maxAllowedStepsPerTurn) {
     stderr.writeln('Invalid --max-steps: ${parsed.option('max-steps')}');
     exitCode = 64;
     return;
+  }
+
+  int? kanbanMaxSteps;
+  final rawKanbanMaxSteps = parsed.option('kanban-max-steps');
+  if (rawKanbanMaxSteps != null && rawKanbanMaxSteps.trim().isNotEmpty) {
+    kanbanMaxSteps = int.tryParse(rawKanbanMaxSteps.trim());
+    if (kanbanMaxSteps == null ||
+        kanbanMaxSteps < LeadAgent.minAllowedStepsPerTurn ||
+        kanbanMaxSteps > LeadAgent.maxAllowedStepsPerTurn) {
+      stderr.writeln('Invalid --kanban-max-steps: $rawKanbanMaxSteps');
+      exitCode = 64;
+      return;
+    }
   }
 
   int? maxSyscalls;
@@ -324,6 +344,7 @@ Future<void> _runDaemon(List<String> args) async {
       openAiCompatBaseUrl: openAiCompatUrl,
       modelCatalogService: catalogService,
       maxStepsPerTurn: maxSteps,
+      kanbanMaxStepsPerTurn: kanbanMaxSteps,
       maxSyscallsPerTurn: maxSyscalls,
       skillsDirs: skillsDirs,
       skillsDirEnv: Platform.environment['AGENT_OS_SKILLS_DIR'],

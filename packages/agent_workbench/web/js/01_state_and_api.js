@@ -13,8 +13,20 @@ let state = {
   needsBootstrap: false,
   personas: [],
   growthSummary: null,
+  boardStatus: null,
   recentWorkspaces: [],
-  activeGroupChat: false
+  activeGroupChat: false,
+  permissionPolicy: 'interactive',
+  autoApprove: false,
+  runtimeSettings: {
+    chatMaxStepsPerTurn: 64,
+    kanbanMaxStepsPerTurn: 200,
+    minAllowedStepsPerTurn: 1,
+    maxAllowedStepsPerTurn: 1000,
+    cliExplicitModel: null,
+    startupFallbackModel: null,
+    defaultModelId: 'local-ollama/gemma4:12b'
+  }
 };
 
 let selectedPersonaId = 'default';
@@ -70,6 +82,9 @@ let stateOnlyRefreshPromise = null;
 const timelinesByStreamKey = new Map();
 const streamingBubbleByKey = new Map();
 const activityByPersona = new Map();
+const activeToolsByCardId = new Map();
+const activeReviewCardIds = new Set();
+const continuingCardIds = new Set();
 const unifiedEventLogs = [];
 const unreadRightTabs = new Set();
 
@@ -220,10 +235,196 @@ function getPersonaActivity(personaId) {
   const key = String(personaId || 'default');
   let entry = activityByPersona.get(key);
   if (!entry) {
-    entry = { speaking: false, checkingIntent: false, reflecting: false };
+    entry = {
+      speaking: false,
+      checkingIntent: false,
+      reflecting: false,
+      runningCardIds: new Set(),
+      activeTools: new Map(),
+      spawnedChildCount: 0,
+      lastContextId: ''
+    };
     activityByPersona.set(key, entry);
   }
   return entry;
+}
+
+function clearPersonaChatActivity(personaId) {
+  const act = getPersonaActivity(personaId);
+  act.speaking = false;
+  act.checkingIntent = false;
+  act.spawnedChildCount = 0;
+  for (const [tcId, info] of Array.from(act.activeTools.entries())) {
+    if (!info || !String(info.contextId || '').startsWith('card:')) {
+      act.activeTools.delete(tcId);
+    }
+  }
+}
+
+function clearAllGroupChatActivity() {
+  for (const pid of Array.from(activityByPersona.keys())) {
+    clearPersonaChatActivity(pid);
+  }
+  groupChatRunning = false;
+  state.activeGroupChat = false;
+}
+
+function formatLayerLabel(layer) {
+  switch (String(layer || '').trim()) {
+    case 'turn_override':
+      return 'カード個別指定';
+    case 'session_selected':
+      return 'GUI設定';
+    case 'persona_preferred_model':
+      return 'Profile優先';
+    case 'persona_fallback_model':
+      return 'Profile代替';
+    case 'cli_explicit_model':
+      return '--model';
+    case 'startup_fallback_model':
+      return '--default-model';
+    case 'default_model':
+      return '既定';
+    case 'policy_blocked':
+      return '⚠ ポリシー制限';
+    default:
+      return String(layer || '').trim() || '既定';
+  }
+}
+
+function resolveDefaultFallbackModelInfo() {
+  const rs = (state && state.runtimeSettings) || {};
+  if (rs.cliExplicitModel) {
+    return { model: rs.cliExplicitModel, reasonLabel: formatLayerLabel('cli_explicit_model') };
+  }
+  if (rs.startupFallbackModel) {
+    return { model: rs.startupFallbackModel, reasonLabel: formatLayerLabel('startup_fallback_model') };
+  }
+  const sess = (state && state.session) || {};
+  if (sess.currentModel && !state.botMode) {
+    return {
+      model: sess.currentModel,
+      reasonLabel: formatLayerLabel(sess.modelResolutionLayer || 'default_model')
+    };
+  }
+  return {
+    model: rs.defaultModelId || 'local-ollama/gemma4:12b',
+    reasonLabel: formatLayerLabel('default_model')
+  };
+}
+
+function resolvePredictedCardModels({ assignedModel, assigneePersonaId, reviewerPersonaId }) {
+  const personas = Array.isArray(state && state.personas) ? state.personas : [];
+  const trimmedAssigned = String(assignedModel || '').trim();
+  const trimmedAssignee = String(assigneePersonaId || '').trim();
+  const trimmedReviewer = String(reviewerPersonaId || '').trim();
+  const fallbackInfo = resolveDefaultFallbackModelInfo();
+
+  let executor;
+  if (trimmedAssigned) {
+    executor = {
+      model: trimmedAssigned,
+      reasonLabel: formatLayerLabel('turn_override'),
+      warning: null
+    };
+  } else {
+    const p = personas.find(item => item.personaId === (trimmedAssignee || 'default'));
+    if (p) {
+      const layer = p.baseModelResolutionLayer || p.modelResolutionLayer || p.effectiveModelLayer || 'default_model';
+      executor = {
+        model: p.baseEffectiveModel || p.effectiveModel || fallbackInfo.model,
+        reasonLabel: formatLayerLabel(layer),
+        warning: p.modelPolicyWarning || null
+      };
+    } else {
+      executor = {
+        model: fallbackInfo.model,
+        reasonLabel: fallbackInfo.reasonLabel,
+        warning: null
+      };
+    }
+  }
+
+  let reviewer;
+  if (trimmedReviewer) {
+    const rp = personas.find(item => item.personaId === trimmedReviewer);
+    if (rp) {
+      const layer = rp.baseModelResolutionLayer || rp.modelResolutionLayer || rp.effectiveModelLayer || 'default_model';
+      reviewer = {
+        model: rp.baseEffectiveModel || rp.effectiveModel || fallbackInfo.model,
+        reasonLabel: formatLayerLabel(layer),
+        warning: rp.modelPolicyWarning || null
+      };
+    } else {
+      reviewer = {
+        model: fallbackInfo.model,
+        reasonLabel: fallbackInfo.reasonLabel,
+        warning: null
+      };
+    }
+  } else {
+    reviewer = {
+      model: '人間レビュー（自動レビュアー未設定）',
+      reasonLabel: '',
+      warning: null
+    };
+  }
+
+  return { executor, reviewer };
+}
+
+function isStepLimitPausedCard(card) {
+  if (!card || typeof card !== 'object') return false;
+  const st = String(card.rawState || card.state || '').toLowerCase();
+  if (st !== 'needs_input') return false;
+  const pi = card.pendingInput;
+  return Boolean(pi && pi.escalationReason === 'STEP_LIMIT_REACHED');
+}
+
+function syncActiveReviewCardIdsFromState() {
+  activeReviewCardIds.clear();
+  const list = state && state.boardStatus && Array.isArray(state.boardStatus.activeReviewCardIds)
+    ? state.boardStatus.activeReviewCardIds
+    : [];
+  for (const id of list) {
+    if (id) activeReviewCardIds.add(String(id));
+  }
+}
+
+async function continuePausedCard(cardId, optionalAnswerText) {
+  const cid = String(cardId || '').trim();
+  if (!cid || continuingCardIds.has(cid)) return;
+  continuingCardIds.add(cid);
+  if (typeof renderKanbanBoard === 'function') renderKanbanBoard();
+  try {
+    const payload = { cardId: cid, continueRun: true };
+    const extra = String(optionalAnswerText || '').trim();
+    if (extra) payload.answerText = extra;
+    await api('/api/board/answer', 'POST', payload);
+    showToast('タスクを再開しました: ' + cid, 'ok');
+    scheduleStateOnlyRefresh();
+  } catch (err) {
+    showToast('再開エラー: ' + err.message, 'error');
+  } finally {
+    continuingCardIds.delete(cid);
+    if (typeof renderKanbanBoard === 'function') renderKanbanBoard();
+  }
+}
+
+async function triggerManualBoardReview(cardId, reviewerPersonaId) {
+  const cid = String(cardId || '').trim();
+  if (!cid) return;
+  try {
+    const payload = { cardId: cid };
+    if (reviewerPersonaId) payload.reviewerPersonaId = reviewerPersonaId;
+    await api('/api/board/review', 'POST', payload);
+    activeReviewCardIds.add(cid);
+    showToast('自動レビューを起動しました: ' + cid, 'ok');
+    if (typeof renderKanbanBoard === 'function') renderKanbanBoard();
+    scheduleStateOnlyRefresh();
+  } catch (err) {
+    showToast('自動レビュー起動エラー: ' + err.message, 'error');
+  }
 }
 
 function countWorkingCardsForPersona(personaId) {
@@ -407,6 +608,7 @@ async function refreshStateOnly() {
       selectedPersonaId = 'mode_a';
     }
     groupChatRunning = Boolean(state.activeGroupChat);
+    syncActiveReviewCardIdsFromState();
     renderAll();
   } catch (err) {
     console.error(err);

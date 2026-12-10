@@ -14,6 +14,7 @@ function handleWsMessage(msg) {
       selectedPersonaId = 'mode_a';
     }
     groupChatRunning = Boolean(state.activeGroupChat);
+    syncActiveReviewCardIdsFromState();
     renderAll();
     refreshActiveChatHistory();
     if (state.botMode) {
@@ -53,7 +54,19 @@ function handleWsMessage(msg) {
   if (msg.type === 'board_event') {
     const card = msg.card || (msg.params && msg.params.card);
     const kind = msg.eventKind || msg.kind || (msg.params && msg.params.eventKind) || '';
-    pushUnifiedLog('board', kind || 'board_event', card ? cardIdOf(card) : '');
+    const cid = (card ? cardIdOf(card) : '') || msg.cardId || (msg.params && msg.params.cardId) || '';
+    if (cid) {
+      if (kind === 'card_review_started') {
+        activeReviewCardIds.add(cid);
+      } else if (kind === 'card_review_finished' || kind === 'card_run_finished') {
+        activeReviewCardIds.delete(cid);
+        activeToolsByCardId.delete(cid);
+        for (const act of activityByPersona.values()) {
+          if (act.runningCardIds) act.runningCardIds.delete(cid);
+        }
+      }
+    }
+    pushUnifiedLog('board', kind || 'board_event', cid);
     if (isCompleteCardPayload(card)) {
       upsertCardInState(card);
       renderLeftBotList();
@@ -129,6 +142,55 @@ function handleWsMessage(msg) {
     return;
   }
 
+  // 10. permission_policy_updated / permission_auto_approved / runtime_settings_updated / model_changed ([D-1516])
+  if (msg.type === 'permission_policy_updated') {
+    state.permissionPolicy = msg.permissionPolicy || state.permissionPolicy;
+    state.autoApprove = Boolean(msg.autoApprove);
+    if (state.autoApprove) {
+      state.pendingPermissions = [];
+      renderPermissions();
+    }
+    renderHeader();
+    pushUnifiedLog(
+      'tool',
+      'permission_policy_updated: ' + state.permissionPolicy,
+      'resolvedCount=' + (msg.resolvedCount || 0)
+    );
+    return;
+  }
+
+  if (msg.type === 'permission_auto_approved') {
+    const tc = msg.toolCall || {};
+    const toolTitle = tc.title || tc.name || tc.toolCallId || 'tool';
+    const actorStr = msg.personaId ? ('@' + msg.personaId) : 'agent';
+    pushUnifiedLog(
+      'tool',
+      '[自動承認 ' + (msg.optionId || 'allow_once') + '] ' + actorStr + ' ' + toolTitle,
+      msg.contextId || msg.taskId || ''
+    );
+    markTabUnread('logs');
+    return;
+  }
+
+  if (msg.type === 'runtime_settings_updated') {
+    if (msg.runtimeSettings && typeof msg.runtimeSettings === 'object') {
+      state.runtimeSettings = msg.runtimeSettings;
+    }
+    renderHeader();
+    pushUnifiedLog(
+      'workspace',
+      'runtime_settings_updated',
+      'chat=' + (state.runtimeSettings && state.runtimeSettings.chatMaxStepsPerTurn) +
+      ' kanban=' + (state.runtimeSettings && state.runtimeSettings.kanbanMaxStepsPerTurn)
+    );
+    return;
+  }
+
+  if (msg.type === 'model_changed') {
+    scheduleStateOnlyRefresh();
+    return;
+  }
+
   // permission_requested / permission_resolved / queue_changed / signal_sent
   scheduleStateOnlyRefresh();
 }
@@ -184,16 +246,31 @@ function bindWorkbenchEvents() {
     if (dlg && dlg.open) dlg.close();
   });
 
+  // Auto-Approve Toggle & Runtime Limits Dialog ([D-1516])
+  document.getElementById('auto-approve-toggle')?.addEventListener('click', toggleAutoApprovePolicy);
+  document.getElementById('btn-runtime-limits')?.addEventListener('click', openRuntimeLimitsDialog);
+  document.getElementById('btn-save-runtime-limits')?.addEventListener('click', saveRuntimeLimitsDialog);
+  document.getElementById('btn-cancel-runtime-limits')?.addEventListener('click', () => {
+    const dlg = document.getElementById('runtime-limits-dialog');
+    if (dlg && dlg.open) dlg.close();
+  });
+
   // Model & Reasoning Effort
   document.getElementById('session-model')?.addEventListener('change', async (ev) => {
-    const model = ev.target.value;
-    if (!model) return;
+    const val = ev.target.value;
+    if (!val) return;
+    const isReset = val === 'default';
     try {
-      await api('/api/model', 'POST', { model });
-      showToast('モデルを変更しました: ' + model, 'ok');
-      scheduleStateOnlyRefresh();
+      await api('/api/model', 'POST', {
+        personaId: state.botMode ? selectedPersonaId : undefined,
+        model: isReset ? null : val,
+        resetToAuto: isReset
+      });
+      showToast(isReset ? 'モデル設定を自動（プロファイル／起動設定）へリセットしました' : ('モデルを変更しました: ' + val), 'ok');
+      await refreshStateOnly();
     } catch (err) {
       showToast('モデル変更エラー: ' + err.message, 'error');
+      renderHeader();
     }
   });
 
@@ -268,12 +345,16 @@ function bindWorkbenchEvents() {
     try {
       if (activeChatMode === 'group') {
         await api('/api/chat/group/cancel', 'POST', {});
+        clearAllGroupChatActivity();
       } else {
         await api('/api/chat/cancel', 'POST', {
           personaId: state.botMode ? selectedPersonaId : undefined,
           contextId: currentChatStreamKey()
         });
+        clearPersonaChatActivity(state.botMode ? selectedPersonaId : 'mode_a');
       }
+      renderLeftBotList();
+      renderCenterChat();
       showToast('キャンセル要求を送信しました', 'ok');
     } catch (err) {
       showToast('キャンセルエラー: ' + err.message, 'error');
@@ -282,8 +363,9 @@ function bindWorkbenchEvents() {
   document.getElementById('btn-group-stop')?.addEventListener('click', async () => {
     try {
       await api('/api/chat/group/cancel', 'POST', {});
-      groupChatRunning = false;
+      clearAllGroupChatActivity();
       showToast('グループ議論を停止しました', 'ok');
+      renderLeftBotList();
       renderCenterChat();
     } catch (err) {
       showToast('グループ議論停止エラー: ' + err.message, 'error');
@@ -316,8 +398,22 @@ function bindWorkbenchEvents() {
     renderKanbanBoard();
   });
 
-  document.getElementById('ce-assignee')?.addEventListener('change', validateCardEditorSegregation);
-  document.getElementById('ce-reviewer')?.addEventListener('change', validateCardEditorSegregation);
+  document.getElementById('ce-assignee')?.addEventListener('change', () => {
+    validateCardEditorSegregation();
+    updateCardEditorEffectiveModelsPreview();
+  });
+  document.getElementById('ce-reviewer')?.addEventListener('change', () => {
+    validateCardEditorSegregation();
+    updateCardEditorEffectiveModelsPreview();
+  });
+  document.getElementById('ce-model')?.addEventListener('change', updateCardEditorEffectiveModelsPreview);
+  document.getElementById('btn-ce-continue-run')?.addEventListener('click', async () => {
+    if (!editingCardId) return;
+    const extraText = (document.getElementById('ce-needs-input-answer')?.value || '').trim();
+    await continuePausedCard(editingCardId, extraText);
+    const dlg = document.getElementById('card-editor-dialog');
+    if (dlg && dlg.open) dlg.close();
+  });
   document.getElementById('card-editor-form')?.addEventListener('submit', (ev) => {
     ev.preventDefault();
     submitCardEditorForm();
@@ -523,7 +619,7 @@ function bindWorkbenchEvents() {
   });
 }
 
-// Expose deterministic helpers for automated UI & purity tests ([D-1424]).
+// Expose deterministic helpers for automated UI & purity tests ([D-1424], [D-1516]..[D-1518]).
 window.__fmWorkbenchHelpers = {
   escapeHtml,
   renderSafeMarkdown,
@@ -531,7 +627,14 @@ window.__fmWorkbenchHelpers = {
   canonicalLaneForCard,
   handleWsMessage,
   selectPersona,
-  getCacheState
+  getCacheState,
+  formatLayerLabel,
+  resolvePredictedCardModels,
+  isStepLimitPausedCard,
+  getPersonaActivity,
+  activeToolsByCardId,
+  activeReviewCardIds,
+  clearAllGroupChatActivity
 };
 
 bindWorkbenchEvents();
