@@ -1211,7 +1211,8 @@ class AcpServer implements AcpServerHost {
   Future<AcpSessionEntry> requireOrReloadSession(
     Map<String, dynamic> params,
   ) async {
-    final trimmed = AcpRpcParams(params).requireString(
+    final reader = AcpRpcParams(params);
+    final trimmed = reader.requireString(
       'sessionId',
       message: 'Invalid params: sessionId is required.',
     );
@@ -1220,9 +1221,18 @@ class AcpServer implements AcpServerHost {
       return existing;
     }
 
+    final hintHome = reader.optionalNonEmptyString('agentHomeDir') ??
+        _activeAgentHomeDir ??
+        (!_hasDetachedBotHome ? config.defaultAgentHomeDir : null);
+    final hintCwd =
+        reader.optionalNonEmptyString('cwd') ?? _activeWorkspaceCwd;
+    final hintStateRootDir =
+        (hintHome != null && hintHome.trim().isNotEmpty) ? hintHome : hintCwd;
+
     final binding = AcpEventBinding();
     final reloadRes = await actorManager.getOrReloadBySessionId(
       trimmed,
+      hintStateRootDir: hintStateRootDir,
       customizeConfig: (base) {
         final effectivePolicy = resolvePolicyForConfig(base);
         return customizeBootstrapConfig(
@@ -1242,11 +1252,21 @@ class AcpServer implements AcpServerHost {
       );
     }
     final managed = reloadRes.value!;
-    return ensureAcpSession(
+    final roots = managed.bootstrap.executionRoots;
+    recordActiveWorkspaceFromSession(
+      cwd: roots.targetWorkspaceDir,
+      agentHomeDir: roots.agentHomeDir,
+    );
+    final session = ensureAcpSession(
       managed,
       binding: binding,
+      initialCatalog: defaultModelCatalog,
       modelPolicy: managed.bootstrap.modelPolicy,
     );
+    session.ensureModelInOptions(
+      managed.bootstrap.modelResolver.effectiveModelString(),
+    );
+    return session;
   }
 
   @override

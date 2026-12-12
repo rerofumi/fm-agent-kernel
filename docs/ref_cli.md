@@ -1,36 +1,68 @@
 # `acp_cli_client` 詳細リファレンス
 
-`acp_cli_client`（ビルド成果物: `build/acp_cli_client.exe`）は、`agent_os_daemon` へ ACP v1 `stdio` で接続する **対話 REPL・バッチ実行・オフライン診断 CLI クライアント** です。
+`acp_cli_client`（ビルド成果物: `build/acp_cli_client.exe`）は、`agent_os_daemon` へ ACP v1 `stdio` で接続する **対話 REPL・バッチ実行・オフライン診断 CLI クライアント** です。通常リポジトリ向けの **Single Agent モード（`mode_a`）** と、Bot ホーム向けの **Multi-Persona Bot モード（`mode_b` / `mode_c`）** の 2 モードを備えます。
 
 ---
 
-## 1. 起動例
+## 1. 起動モード判定と起動例
 
-対象となる Jujutsu（`.jj`）リポジトリを指定して起動します。`--daemon` を省略した場合、同ディレクトリまたは `build\agent_os_daemon.exe` を自動探索します。
+### 1.1 2 モード判定規則（`--mode` と Bot Home 自動検出）
+
+`acp_cli_client`（通常起動および `context inspect` の双方）は `agent_wire` の共通 `WorkspaceModeResolver` により、起動前にモードと作業パスを解決します（`acp_kanban_app` と同一規則）。
+
+- **Bot Home 判定規則**: 対象ディレクトリが存在する Jujutsu（`.jj`）リポジトリであり、かつルート直下に **`SOUL.md` または `profile.yaml`** が存在する場合のみ Bot Home とみなします（`AGENTS.md` 単独は通常リポジトリとして扱います）。
+- **`--mode auto`（既定）**:
+  - `--bot-home <dir>` が明示指定された場合、またはカレントディレクトリ／`--cwd <dir>` が Bot Home として自動検出された場合は **Multi-Persona Bot モード** で起動します（`botHome == cwd` なら `mode_b`、`botHome != cwd` なら `mode_c`）。
+  - それ以外の通常 `.jj` リポジトリでは **Single Agent モード（`mode_a`）** で起動します。
+- **`--mode single`**: Bot Home ディレクトリ内であっても自動検出を抑止し、強制的に Single Agent モード（`mode_a`, `botHome: null`）で起動します（`--bot-home` または `--persona` との同時指定は終了コード `64` で拒否）。
+- **`--mode bot`**: Multi-Persona Bot モードを強制します（`--bot-home` 未指定かつ `--cwd`／カレントディレクトリも Bot Home でない場合は終了コード `64` で拒否）。
+- **起動時の初期対話ターゲット（Bot モード）**:
+  - `--persona` 未指定時: 初期ターゲットは **`group`（グループチャット）** となり、通常テキスト入力は `_fm_agent_os/group_chat_send` にルーティングされます（代表ペルソナ `default` の基準セッションも保持するため `/context`, `/reload`, `/skills`, `/growth`, `/status` 等の既存バッチコマンドはそのまま動作します）。
+  - `--persona <id>`（先頭 `@` 付き可）指定時: 初期ターゲットは **`direct:@<canonicalId>`（1:1 対話）** となり、通常テキスト入力は該当ペルソナの 1:1 セッションに対する `session/prompt` にルーティングされます。
+- **プロンプトとバナーの分離**:
+  - Single モード: バナーに `Mode : single (mode_a)`、REPL プロンプトは `> `。
+  - Bot モード: バナーに `Mode : bot (mode_b)` または `bot (mode_c)`・`Bot Home`・`Target` を表示し、REPL プロンプトは `[bot:group]> ` または `[bot:@<personaId>]> `。
+
+### 1.2 起動例
+
+`--daemon` を省略した場合、同ディレクトリまたは `build\agent_os_daemon.exe` を自動探索します。
 
 ```powershell
-# モード A（単体コーディングエージェント：--bot-home 未指定）
+# 1. Single Agent モード（mode_a：通常 .jj リポジトリ）
 build\acp_cli_client.exe --cwd <jj_repo> --model local-ollama/qwen3.8:27b --skills-dir C:\path\to\skills
 
-# モード B（代表 Bot：SOUL.md 不在時は Bootstrap 誕生モードで自動起動）
-build\acp_cli_client.exe --bot-home <bot_home_jj_repo> --cwd <target_jj_repo> --context-id chat:main --default-model local-ollama/gemma4:12b
+# 2. Multi-Persona Bot モード（mode_b：Bot Home 内で --bot-home 省略による自動検出起動）
+cd <bot_home_jj_repo>
+build\acp_cli_client.exe --default-model local-ollama/gemma4:12b
 
-# モード C（サブ Bot：--bot-home 配下の profiles/<id> ペルソナを指定）
+# 3. Multi-Persona Bot モード（mode_c：Bot Home と外部対象リポジトリを分離指定）
+build\acp_cli_client.exe --bot-home <bot_home_jj_repo> --cwd <target_jj_repo> --default-model local-ollama/gemma4:12b
+
+# 4. Bot モードで特定サブペルソナとの 1:1 対話を初期ターゲットとして起動
 build\acp_cli_client.exe --bot-home <bot_home_jj_repo> --persona reviewer --cwd <target_jj_repo> --context-id review:pr-1
 
-# 中断・サスペンド済みセッションの再起動後 Resume
+# 5. Bot Home 内で Single Agent モードを強制起動（自動検出を抑止）
+build\acp_cli_client.exe --mode single --cwd <bot_home_jj_repo>
+
+# 6. Bot モードを明示強制（非 Bot 環境なら起動前に終了コード 64 で終了）
+build\acp_cli_client.exe --mode bot --cwd <bot_home_jj_repo>
+
+# 7. 保存済み／サスペンド済みセッションの復元起動（バナー前に状態を自動同期）
 build\acp_cli_client.exe --bot-home <bot_home_jj_repo> --cwd <target_jj_repo> --resume-session <sessionId>
 
-# バッチ実行（自動検証・スクリプト連携）
-build\acp_cli_client.exe --cwd <jj_repo> --batch-commands commands.txt --permission-policy allow_once --fail-on-error
+# 8. バッチ検証（UTF-8 ファイル指定・# コメント行スキップ・静音・初回失敗で即停止）
+build\acp_cli_client.exe --bot-home <bot_home_jj_repo> --cwd <target_jj_repo> `
+  --batch-file script.txt --permission-policy allow_once --quiet --fail-fast
 ```
 
-### オフライン診断サブコマンド（`context inspect`）
+### 1.3 オフライン診断サブコマンド（`context inspect`）
 
-LLM や外部 HTTP 通信を一切行わずに、コンテキスト 6 スロット・`.jj/repo` 同一性判定・5 階層スキル解決結果・モデル選択結果・推論強度解決＆シフト予測を検査できます。
+LLM や外部 HTTP 通信を一切行わずに、コンテキスト 6 スロット・`.jj/repo` 同一性判定・5 階層スキル解決結果・モデル選択結果・推論強度解決＆シフト予測を検査できます。通常起動と同じ Bot Home 自動検出および `--mode` 指定に対応します。
 
 ```powershell
+# Bot Home 自動検出または --bot-home 明示指定によるオフライン診断
 build\acp_cli_client.exe context inspect `
+  --mode auto `
   --bot-home <bot_home_jj_repo> `
   --persona reviewer `
   --cwd <target_jj_repo> `
@@ -38,68 +70,132 @@ build\acp_cli_client.exe context inspect `
   --json
 ```
 
+`context inspect` で利用できるオプション: `--mode`（既定 `auto`）, `--cwd` (`-c`), `--bot-home`, `--persona`, `--model` (`-m`), `--default-model`, `--reasoning-effort`, `--skills-dir`（複数指定可）, `--json`, `--help` (`-h`)。
+
 ---
 
-## 2. CLI オプション一覧
+## 2. CLI オプション一覧と終了コード
 
-### 共通・セッション制御オプション
+### 2.1 共通・モード・セッション制御オプション（`AcpCliRunner.buildArgParser()`）
 
 | オプション | 短縮 | 既定値 | 説明 |
 | :--- | :---: | :--- | :--- |
-| `--cwd <path>` | `-c` | カレントディレクトリ | 対象 `jj` リポジトリパス |
+| `--mode <auto\|single\|bot>` | | `auto` | CLI モード（`auto`: Bot Home 自動検出、`single`: 単体強制、`bot`: Bot モード強制） |
+| `--cwd <path>` | `-c` | カレントディレクトリ | 対象 `jj` リポジトリパス（非存在・非 `.jj` は終了コード `64`） |
 | `--daemon <path>` | | 自動探索 | `agent_os_daemon.exe` の明示パス（不在時は Fail-Closed 終了コード `64`） |
-| `--model <provider>/<model>` | `-m` | なし | 初期モデル指定（最優先レイヤー） |
+| `--model <provider>/<model>` | `-m` | なし | 初期モデル指定（Single モードでセッション初期化時に適用、Bot モードではデーモン側優先順へ連携） |
 | `--default-model <provider>/<model>` | | なし | ペルソナ・CLI 指定がない場合のフォールバック既定モデル |
 | `--reasoning-effort <level>` | | なし | 初期推論強度（`default` \| `off` \| `minimal` \| `low` \| `medium` \| `high` \| `xhigh` \| `max`） |
 | `--bot-home <path>` | | なし | Bot ホーム（`.jj`）ディレクトリ（モード B/C） |
-| `--persona <id>` | | なし | `<bot-home>/profiles/<id>` 配下のサブペルソナ ID（モード C） |
+| `--persona <id>` | | なし | Bot モード時の初期 1:1 対話対象ペルソナ ID（`<bot-home>/profiles/<id>`、先頭 `@` 可） |
 | `--context-id <id>` | | なし | `SessionKey(personaId, contextId)` 用の論理コンテキスト ID |
-| `--resume-session <sessionId>` | | なし | ディスク上の永続スナップショットからサスペンド済みセッションを復元 |
+| `--resume-session <sessionId>` | | なし | ディスク上の保存／サスペンド済みセッションを復元（バナー描画前に `_fm_agent_os/status` でモデル・推論強度・`jj`・Bot モード状態を同期、不在 ID は終了コード `1`） |
 | `--ollama-url <url>` | | 環境変数 | Local Ollama ベース URL 上書き |
-| `--max-steps <n>` | | `64` | 1 ターンあたりの最大 ReAct ステップ数 |
-| `--max-syscalls <n>` | | 自動算出 | 1 ターンあたりの最大システムコール数 |
-| `--skills-dir <path>` | | なし | 外部 `<skill>/SKILL.md` ディレクトリ（複数指定可、先指定優先） |
-| `--max-context-tokens <n>` | | 自動解決 | セッション共通の実効コンテキスト窓上限 |
-| `--mcp-server <spec>` | | なし | `stdio` MCP サーバー登録（複数指定可） |
+| `--max-steps <n>` | | `64` | 1 ターンあたりの最大 ReAct ステップ数（正の整数） |
+| `--kanban-max-steps <n>` | | なし | カンバンカード 1 ターンあたりの最大自律 ReAct ステップ数（`1..1000`、子デーモンへ転送） |
+| `--max-syscalls <n>` | | 自動算出 | 1 ターンあたりの最大システムコール数（正の整数、既定 `max(256, maxSteps * 8)`） |
+| `--skills-dir <path>` | | なし | 外部 `<skill>/SKILL.md` ディレクトリ（複数指定可、先指定優先、`splitCommas: false`） |
+| `--max-context-tokens <n>` | | 自動解決 | セッション共通の実効コンテキスト窓上限（正の整数） |
+| `--mcp-server <spec>` | | なし | `stdio` MCP サーバー登録（JSON オブジェクトまたは `"name=command [args...]"`、複数指定可） |
 
-### CLI 専用オプション
+### 2.2 バッチ・出力・承認制御オプション
 
 | オプション | 短縮 | 既定値 | 説明 |
 | :--- | :---: | :--- | :--- |
-| `--permission-policy <policy>` | | `interactive` | 承認ポリシー（下記参照） |
-| `--batch-commands <file_or_lines>` | | なし | 入力プロンプト／スラッシュコマンドのファイルパスまたは複数行文字列（複数指定可） |
-| `--fail-on-error` | | `false` | いずれかのターンまたはスラッシュコマンドが失敗した場合に終了コード `1` で終了 |
+| `--batch-file <path>` | | なし | UTF-8 バッチコマンドファイル（複数指定可、空行と `#` 先頭コメント行をスキップ。不在・ディレクトリ・不正 UTF-8 はデーモン起動前に終了コード `64`） |
+| `--batch-commands <file_or_lines>` | | なし | 入力プロンプト／スラッシュコマンドのファイルパスまたは複数行文字列（複数指定可、`#` 先頭コメント行をスキップ。`--batch-file` と併用時は `--batch-file` → `--batch-commands` の順で実行） |
+| `--permission-policy <policy>` | | `interactive` | 承認ポリシー（下記 §4 参照） |
+| `--quiet` | `-q` | `false` | 起動時の自動検出通知・バナー・REPL ガイダンス・バックグラウンド非同期イベント雑音を抑止し、コマンド出力・応答本文・明示エラーのみ出力 |
 | `--verbose` | `-v` | `false` | 詳細なツールメタデータとデーモンの `stderr` 診断ログを表示 |
+| `--fail-on-error` | | `false` | バッチ／実行中に 1 件でも失敗があれば全行実行後に終了コード `1` で終了 |
+| `--fail-fast` | | `false` | バッチ実行中にある 1 行が失敗した時点で後続行を実行せず即座にクリーンシャットダウンし終了コード `1` で終了 |
 | `--no-color` | | `false` | ANSI カラー出力を無効化 |
-| `--help` | `-h` | | ヘルプを表示して終了 |
+| `--help` | `-h` | `false` | ヘルプを表示して終了（終了コード `0`） |
+
+### 2.3 終了コード契約
+
+| 終了コード | 意味 |
+| :---: | :--- |
+| **`0`** | 正常終了（REPL／バッチ／`--help`／`context inspect` 正常完了。`--fail-on-error`・`--fail-fast` 未指定時は個別コマンド失敗があっても終了コード `0`） |
+| **`1`** | 実行時失敗（デーモン起動失敗・ACP RPC エラー・`--resume-session` 不在または `--mode single` 矛盾・`--fail-on-error` または `--fail-fast` 指定時のターン／スラッシュコマンド失敗・デーモン異常終了） |
+| **`64`** | 引数／起動前提エラー（デーモン起動前に Fail-Closed 終了：未知オプション、`--mode` 不正値または矛盾指定、非 `.jj` パス、不正 `--persona` / `--model` / `--default-model` / `--reasoning-effort` / `--mcp-server` / `--permission-policy`、範囲外 `--max-steps` / `--kanban-max-steps` / `--max-syscalls` / `--max-context-tokens`、不在・非 UTF-8 `--batch-file`、`--daemon` 不在） |
 
 ---
 
 ## 3. REPL スラッシュコマンド一覧
 
-| コマンド | 動作 |
+### 3.1 モード別の利用可否と未知 `/` コマンドの扱い
+
+- **未知の `/` コマンドは Fail-Closed**: 先頭が `/` で始まる入力行が既知のスラッシュコマンドに一致しない場合（タイポ等）、LLM（`session/prompt` / `group_chat_send`）へは一切送信せず、`[Command Error] Unknown slash command "..."` を表示して失敗（`failed: true`）とします。
+- **Bot モード専用コマンドの Single モード拒否**: `/use`, `/personas`, `/kanban`, `/board` を Single Agent モードで入力した場合も LLM へ送信せず、`[Mode Error] Command "..." is only available in Multi-Persona Bot mode ...` を表示して失敗（`failed: true`）とします。
+
+### 3.2 Bot 対話・ペルソナ・履歴・ワークスペースコマンド
+
+| コマンド | モード | 動作 |
+| :--- | :---: | :--- |
+| `/use [group \| <personaId> \| @<personaId>]` | Bot 専用 | 引数なし時は現在の対話ターゲットとキャッシュ済み 1:1 セッション一覧を表示。`group` でグループチャットへ、`<personaId>` / `@<personaId>` で指定ペルソナの 1:1 セッション（`chat:direct:<id>`、初回遅延作成・往復時キャッシュ再利用）へ切替。不在ペルソナ時は直前のターゲットとセッションを破壊せずエラー |
+| `/personas [list \| inspect <personaId>]` | Bot 専用 | Bot ホーム内の全ペルソナ一覧（実効モデル・解決層・推論強度・スキル数・`[BOOTSTRAP_REQUIRED]`・選択中マーカー）または指定ペルソナの定義ファイル・マニフェスト・モデル／推論強度・スキル詳細を表示（HTTP 通信ゼロ） |
+| `/history [group \| single [<personaId>]] [--limit <n>]` | 両モード | チャット履歴を表示（省略時は現在のターゲット文脈：`group` / Bot 1:1 / Single `mode_a`）。`--limit` は `1..1000` の整数。`group` および `single <personaId>` は Bot モード専用 |
+| `/workspace [status \| browse [path] \| switch <cwd> [--bot-home <dir> \| --detach-bot-home] [--init-jj]]` | 両モード | `status`: 現在のモード・`cwd`・`botHome`・ターゲット・`jj` 状態を表示。`browse`: 指定ディレクトリ配下の `[jj]`, `[bot]`, `[git]` タグ付き一覧を表示。`switch`: デーモン無再起動で作業対象を切替（Bot Home アタッチ／変更／デタッチに応じてモードとセッションキャッシュを同期更新、失敗時は状態不変） |
+
+### 3.3 カンバンコマンド（`/kanban`：Bot 専用、Mode B / Mode C 両対応）
+
+| サブコマンド | 動作・主なオプション |
 | :--- | :--- |
-| `/model` / `/models` | 現在の選択モデルと利用可能モデル一覧を表示 |
-| `/model <provider>/<model>` | 同一セッション内でモデルを即時切替（小窓モデル切替時は自動で Clean Page を縮小、保持中の推論強度は維持） |
-| `/effort` / `/effort <level\|default>` | 推論強度の確認・即時切替（エイリアス `/reasoning`。`default` でセッション選択をクリア） |
-| `/status` | セッション ID・モデル・推論強度・`jjChange` / `jjOp`・トランザクション状態・累計トークン数を表示 |
-| `/rollback [opId]` | 開始前または指定 `opId` へ一発復元（監査ログは保持） |
-| `/cancel` | 実行中ターンを中断（ターン実行中の `Ctrl+C` でも同様に中断） |
-| `/ps` | 稼働中プロセスツリー（`pid`, `profile`, `state`, `model`, `ws`, `change`, Heartbeat `step`/`idle`）を表示 |
-| `/pause`（`/stop`） | 稼働中ワーカーへ `SIGSTOP` を送信して一時凍結 |
-| `/resume [msg]`（`/cont [msg]`） | 一時凍結中ワーカーへ `SIGCONT` を送信して再開（`[msg]` 指定時は追加制約を注入） |
-| `/kill [pid]` | 指定 `pid`（省略時は全子ワーカー）へ `SIGKILL` を送信し、一時 `jj workspace` を一括回収 |
-| `/stack list \| create \| edit \| sync` | Stacked Changes タスクツリーの一覧・作成・編集・自動リベース同期 |
-| `/diff [revOrTaskId]` | 指定リビジョンまたはタスクの `jj diff` を表示 |
-| `/context [--json]` | 現行セッションのコンテキスト 6 スロット・スキル・モデル・推論強度を診断表示 |
-| `/reload` | ペルソナ定義・5 階層スキルを再読込してコンテキスト世代を更新 |
-| `/skills` | 利用可能な 5 階層スキル一覧・成熟度（`tentative` / `verified`）・権限状態を表示 |
-| `/growth` | ペルソナの成長履歴（`[growth:*]` / `[genesis:*]` コミット・内省ジョブ状態）を表示 |
-| `/reflect [wait]` | バックグラウンド事後内省を手動起動（`wait` 指定時は完了まで同期待機） |
-| `/answer <text>` | 構造化停止（`needs_input` 等）でサスペンド中のセッションへ回答を投入して再開 |
-| `/permission <policy>` | 承認ポリシーをセッション中に動的変更 |
-| `/help` | コマンド一覧を表示 |
-| `/quit`（`/exit`） | `stdin` を閉じてデーモンをクリーン終了 |
+| `/kanban` / `/kanban list [--state <state>] [--cwd-only]` | カード一覧とボード稼働サマリ（`mode`, `cards`, `idle`, `activeRuns`, `queued`）を表示。`--state` は `backlog\|ready\|in_progress\|review\|done\|needs_input\|blocked\|conflict\|paused\|failed`（エイリアス `todo`=`backlog`, `running`=`in_progress`）を事前検証 |
+| `/kanban show <cardId>` | カード詳細メタデータ・競合・予算・保留中質問（`pendingInput`）・説明・受入条件、および **`discussionLog`（時系列の実装・レビュー・承認／差し戻しコメント）全文** を表示 |
+| `/kanban create <title> [options]` | カード作成。オプション: `--title <t>`, `--id <cardId>`, `--description`/`--desc <text>`, `--ac <text>`, `--assignee <personaId>`, `--reviewer <personaId>`, `--model <m>`, `--effort <level>`, `--parent <taskId>`, `--target-cwd <dir>`, `--max-reworks <n>`, `--max-replans <n>`, `--auto-start` |
+| `/kanban update <cardId> [options]` | カード更新（最低 1 オプション必須）。オプション: `--title`, `--description`/`--desc`, `--ac`, `--assignee <id\|none>`, `--reviewer <id\|none>`, `--model <m\|default\|none>`, `--effort <lvl\|default\|none>`, `--parent <id\|none>`, `--max-reworks <n>`, `--max-replans <n>`, `--sort-order <n>` |
+| `/kanban transition <cardId> <toState> [options]` | 状態遷移。オプション: `--comment <text>`, `--dispatch-next`, `--actor-type <human\|bot\|system>`, `--actor-persona <id>`。実装者自身による `review -> done` 自己承認等は `EPERM`（職務分掌違反）エラー |
+| `/kanban next [--cwd-only]` | 次の `ready` カードをディスパッチ実行 |
+| `/kanban answer <cardId> <answerText> [--option <opt>] [--wait]` | `needs_input` 状態カードの質問に回答して再開 |
+| `/kanban continue <cardId> [--text <note>] [--wait]` | `STEP_LIMIT_REACHED` 等で一時停止したカードの自律実行を継続再開 |
+| `/kanban review <cardId> [--reviewer <personaId>] [--wait]` | `review` 状態カードに対する自動レビューを手動起動・再実行 |
+
+### 3.4 共有テキストボードコマンド（`/board`：Bot 専用）
+
+| サブコマンド | 動作・安全仕様 |
+| :--- | :--- |
+| `/board` / `/board list` | アクティブボード ID と全共有ボードのメタデータ一覧（`boardId`, `chars`, `updated`, 最終編集アクター `by`, `title`）を表示 |
+| `/board read [boardId] [--raw]` | 指定 `boardId`（省略時はアクティブボード）の本文 `contentMarkdown` を標準出力へ書き出す（`--raw` 指定時はヘッダ／フッタなしで本文のみ出力）。**※本文がそのまま標準出力へ出るため、CI ログや共有端末ログへの露出に注意してください** |
+| `/board append [boardId] --file <path> [--title <title>] [--set-active] [--timeout-ms <ms>]` | 厳格 UTF-8 ファイルから読み込んだテキストを追記（**CLI 既定値は常に `mode=append`, `setActive=false`**。`--set-active` 明示時のみアクティブ切替）。不在 `boardId` は新規作成され応答に **`created=true`**（既存ボードへの追記時は **`created=false`**）を明示表示。**`append` 応答・エラー出力・`shared_board_event` 通知にはボード本文やファイル断片を 1 文字も出力しません**。送信後に `--timeout-ms` を超過した場合は `TIMEOUT: UNKNOWN_OUTCOME` を返し、二重追記防止のため **自動再試行は一切行いません** |
+| `/board active [boardId]` | 引数なし時は現在のアクティブボード ID を表示、`boardId` 指定時はアクティブボードを切替（応答に本文は出力しません） |
+
+### 3.5 セッション・VCS・成長・プロセス・汎用 RPC コマンド
+
+| コマンド | モード | 動作 |
+| :--- | :---: | :--- |
+| `/model` / `/models` | 両モード | 現在の選択モデルと利用可能モデル一覧を表示 |
+| `/model <provider>/<model>` | 両モード | 同一セッション内でモデルを即時切替（`default` 指定でセッション選択クリア、小窓モデル切替時は Clean Page 自動縮小） |
+| `/effort` / `/effort <level\|default>` | 両モード | 推論強度の確認・即時切替（エイリアス `/reasoning`。`default` でセッション選択をクリア） |
+| `/status` | 両モード | セッション ID・モデル・推論強度・`jjChange` / `jjOp`・トランザクション状態・累計トークン数を表示 |
+| `/rollback [opId]` | 両モード | 開始前または指定 `opId` へ一発復元（監査ログは保持） |
+| `/cancel` | 両モード | 実行中ターンを中断（グループチャット実行中は `_fm_agent_os/group_chat_cancel`、1:1／Single 実行中は `session/cancel`。ターン実行中の `Ctrl+C` でも同様に中断） |
+| `/ps` | 両モード | 稼働中プロセスツリー（`pid`, `profile`, `state`, `model`, `ws`, `change`, Heartbeat `step`/`idle`）を表示（ターン実行中も入力可） |
+| `/pause`（`/stop`） | 両モード | 稼働中ワーカーへ `SIGSTOP` を送信して一時凍結（ターン実行中も入力可） |
+| `/resume [msg]`（`/cont [msg]`） | 両モード | 一時凍結中ワーカーへ `SIGCONT` を送信して再開（`[msg]` 指定時は追加制約を注入、ターン実行中も入力可） |
+| `/kill [pid]` | 両モード | 指定 `pid`（省略時は全子ワーカー）へ `SIGKILL` を送信し一時 `jj workspace` を一括回収（ターン実行中も入力可） |
+| `/stack [list \| create \| edit \| sync]` | 両モード | Stacked Changes タスクツリーの一覧・作成（`create <taskId> [--parent <id>] [--model <m>] [--reasoning-effort <level>] <title>`）・編集（`edit <taskId> <relativePath> <newContent>`）・自動リベース同期（`sync [taskId]`） |
+| `/diff [--rev <rev> \| --task <taskId> \| <revOrTaskId>]` | 両モード | 指定リビジョンまたはタスク／カードの `jj diff` を表示。位置引数は `jj` revset（例: `@-`, `main..@`）と登録済みタスク／カード ID を自動判別してハイブリッド解決 |
+| `/context [--json]` | 両モード | 現行セッションのコンテキスト 6 スロット・スキル・モデル・推論強度を診断表示 |
+| `/reload` | 両モード | ペルソナ定義・5 階層スキルを再読込してコンテキスト世代を更新 |
+| `/skills` | 両モード | 利用可能な 5 階層スキル一覧・成熟度（`tentative` / `verified`）・権限状態を表示 |
+| `/growth` | 両モード | ペルソナの成長履歴（`[growth:*]` / `[genesis:*]` コミット・内省ジョブ状態）を表示（Bot モード向け） |
+| `/reflect [wait \| --wait \| --no-wait] [--persona <personaId>]` | 両モード | 事後内省を手動起動（既定は同期完了待機 `wait=true`、`--no-wait` で非同期起動、`--persona <id>` 指定時は対象ペルソナの内省を実行） |
+| `/answer <text>` | 両モード | 構造化停止（`needs_input` 等）でサスペンド中のセッションへ回答を投入して再開（再開ターン中も `/cancel`, `/pause`, `/resume`, `/kill`, `/ps` の mid-turn 制御が有効） |
+| `/permission [<policy>]` | 両モード | 現在の承認ポリシーを表示、またはセッション中に動的変更 |
+| `/rpc <method> [<jsonObject> \| --file <jsonFilePath>] [--timeout-ms <ms>]` | 両モード | デーモン JSON-RPC メソッドを直接呼び出し整形 JSON で出力。`/` を含まない名前（`initialize` 除く）は `_fm_agent_os/<method>` へ自動補完。クォートなし生 JSON オブジェクト・`--file` 厳格 UTF-8 読込に対応し、非オブジェクト JSON や不正 JSON は送信前にエラー拒否。timeout 時は `TIMEOUT: UNKNOWN_OUTCOME` を返し **自動再試行なし** |
+| `/help` | 両モード | 現在のモード（Single / Bot）で有効なコマンド一覧を表示 |
+| `/quit`（`/exit`） | 両モード | `stdin` を閉じてデーモンをクリーン終了 |
+
+### 3.6 非同期イベント通知の可視化
+
+デーモンから受信する全 9 種の通知（`session/update`, `_fm_agent_os/permission_cancelled`, `growth_event`, `board_event`, `shared_board_event`, `chat_event`, `persona_event`, `workspace_event`, `team_event`）を処理・描画します。
+
+- `group` 対話中は各ペルソナのストリーム出力に `[@<personaId>]` プレフィックスを付与し、`chat_event` との二重出力を抑止します。
+- `shared_board_event` の描画ではメタデータ（`eventKind`, `boardId`, `activeBoardId`, `actorType:actorId`, `charCount`）のみを表示し、ボード本文（`contentMarkdown`）は出力しません。
+- `persona_event` で `persona_deleted` を受信した場合は、`--quiet` 指定時であっても対象ペルソナのセッションキャッシュを即座に破棄し、アクティブだった場合は `group` へフォールバックします。
+- `--quiet`（`-q`）指定時はバックグラウンド通知雑音を抑止します。
 
 ---
 
@@ -110,3 +206,11 @@ build\acp_cli_client.exe context inspect `
 - **`interactive`**（既定）: ターミナル上で都度確認（1 回許可 / 常に許可 / 拒否）
 - **`allow_once`** / **`allow_always`** / **`reject_once`**: すべての承認要求に対して自動応答
 - **カンマ区切りシーケンス・ルール指定**: 例 `squash=reject_once,exec=allow_once` のように操作種別ごとにポリシーを記述可能
+
+---
+
+## 5. 運用上の前提・注意事項
+
+1. **同一 Bot ホームへの複数 `agent_os_daemon` 同時起動禁止**: 共有テキストボード等の書き込み直列化は単一の `agent_os_daemon` プロセス内のミューテックス（`SharedBoardCoordinator._boardMutex`）でのみ行われます。同一の Bot ホームに対して複数の `agent_os_daemon`（複数の `acp_cli_client` / `acp_kanban_app` / 外部 ACP クライアント）を同時に起動しないでください。複数 daemon 共有構成は整合性保証およびサポートの対象外です（詳細は [docs/cheatsheet/shared_board_cli_ops.md](./cheatsheet/shared_board_cli_ops.md) を参照）。
+2. **`/board read` の出力とログ露出注意**: `/board read` は共有テキストボード本文をそのまま標準出力へ出力します。本文を CI ログや共有端末ログに残したくない場合は出力リダイレクト先やログ収集の取り扱いに注意してください。
+3. **記録アクター（`human/human`）の非監査性**: CLI から実行する共有ボード・カンバン操作の `actorType` / `actorId` は現状 `human` / `human` 固定であり、実行ユーザー本人を認証・証明するものではないため監査証跡としては使用しないでください。

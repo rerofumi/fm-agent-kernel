@@ -149,7 +149,7 @@ mise run check
 | 生成ファイル | 役割 |
 | :--- | :--- |
 | **`build/agent_os_daemon.exe`** | FM Agent OS のカーネル本体（ACP v1 `stdio` デーモン）。チャット（既定 `64`）／カンバン（既定 `200`、`--kanban-max-steps` 指定可）の分離ループ上限と動的設定、4 利用文脈別のモデル解決優先順（`preferredModel > fallbackModel > --model > --default-model`）、隔離ワークスペースからの親 `.agent_os/{.env,models.json}` 解決を備え、CLI・Web アプリ・Zed 等の外部 ACP クライアントから利用できます。 |
-| **`build/acp_cli_client.exe`** | ターミナル向けの対話 REPL・バッチ実行・オフライン診断（`context inspect`）用 CLI クライアント。 |
+| **`build/acp_cli_client.exe`** | ターミナル向けの対話 REPL・バッチ実行・オフライン診断（`context inspect`）用 CLI クライアント。通常リポジトリ向けの **Single Agent モード（モード A）** と、Bot ホーム自動検出／`--bot-home` による **Multi-Persona Bot モード（モード B/C：`--mode` 切替、`/use` グループ／1:1 切替、`/kanban`・`/board`・`/personas`・`/history`・`/workspace`・汎用 `/rpc`）** の 2 モードに対応しています。 |
 | **`build/acp_kanban_app.exe`** | ローカル限定（`127.0.0.1`）の **3 ペイン統合 Web ワークベンチ**。ブラウザから Bot シングル／グループチャット（1on1 モデル選択・自動リセット、無言ツール／サブプロセス実行中アイコン・現在ターン表示）・横 1 列 6 カラムカンバン（ステップ上限一時停止＆3 箇所ワンアクション「続けて」再開、自動レビュー確実遷移・未遷移時フォールバック保存・手動再レビュー・`discussionLog` 履歴表示）・GUI 自動承認スイッチ（`allow_once` 動的 ON/OFF）・ループ上限の無再起動 GUI 設定・共有テキストボード・プロファイル CRUD・自己改善モニター・ログ／プロセスを操作できます。 |
 
 ---
@@ -159,15 +159,26 @@ mise run check
 対象となる Jujutsu（`.jj`）リポジトリを指定して起動します。ローカル Ollama 以外のプロバイダを使う場合は `.agent_os/.env` に API キーを設定してください（詳細は [docs/reference.md](./docs/reference.md) を参照）。
 
 ```powershell
-# 1. CLI で単体コーディングエージェントとして起動（モード A）
+# 1. CLI で単体コーディングエージェントとして起動（Single Agent モード：モード A）
 build\acp_cli_client.exe --cwd <対象jjリポジトリ> --model local-ollama/gemma4:12b
 
-# 2. Web カンバン＆Bot ワークベンチを起動（モード B：Bot ホーム指定）
+# 2. CLI で Multi-Persona Bot モードを起動（モード B/C：Bot ホーム内では自動検出、--bot-home 明示も可）
+build\acp_cli_client.exe --bot-home <bot_home_jjリポジトリ> --cwd <対象jjリポジトリ> --default-model local-ollama/gemma4:12b
+#    起動後は既定でグループチャット（/use @<id> で 1:1 切替、/kanban・/board・/personas・/rpc を利用可能）
+#    Bot ホーム内で単体モードを強制したい場合は --mode single を指定
+
+# 3. Web カンバン＆Bot ワークベンチを起動（モード B/C：Bot ホーム指定）
 build\acp_kanban_app.exe --bot-home <bot_home_jjリポジトリ> --cwd <対象jjリポジトリ> --port 8765 --default-model local-ollama/gemma4:12b
 
-# 3. 起動前にコンテキスト・スキル・モデル設定をオフライン診断（LLM 通信ゼロ）
+# 4. 起動前にコンテキスト・スキル・モデル設定をオフライン診断（LLM 通信ゼロ・Bot ホーム自動検出対応）
 build\acp_cli_client.exe context inspect --bot-home <bot_home_jjリポジトリ> --cwd <対象jjリポジトリ>
 ```
+
+### 運用上の注意
+
+- **同一 Bot ホームへの複数 `agent_os_daemon` 同時起動禁止**: 共有テキストボード等の書き込み直列化は単一の `agent_os_daemon` プロセス内のミューテックスでのみ行われます。同一の Bot ホームに対して複数の `agent_os_daemon`（複数の `acp_cli_client`、`acp_kanban_app`、または外部 ACP クライアント）を同時に起動しないでください。複数 daemon で同一 Bot ホームを共有する構成は整合性保証およびサポートの対象外です。
+- **`/board read` の本文出力とログ露出への注意**: 共有テキストボードの `/board read` はボード本文をそのまま標準出力へ書き出します。秘匿したい本文を CI ログや共有端末ログに残したくない場合は、リダイレクト先やログ収集の取り扱いに注意してください（なお `/board append` の応答・エラー出力・イベント通知には本文は出力されません）。
+- **書き込みアクター記録（`human/human`）の非監査性**: CLI から実行する共有ボード・カンバン操作の `actorType` / `actorId` は現状 `human` / `human` 固定であり、実行ユーザー本人を認証・証明するものではありません。監査証跡や本人確認の用途には使用しないでください。
 
 ### Zed から ACP エージェントとして利用する
 

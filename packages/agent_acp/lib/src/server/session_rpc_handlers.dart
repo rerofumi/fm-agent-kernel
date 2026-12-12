@@ -952,6 +952,7 @@ class SessionRpcHandlers {
       ),
       'runtimeSettings': host.getRuntimeSettingsJson(),
       'primarySessionModel': primarySessionModel,
+      'configOptions': session.buildConfigOptions(),
     };
   }
 

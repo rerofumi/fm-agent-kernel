@@ -34,6 +34,7 @@ final class SharedDaemonLauncher {
     String? reasoningEffort,
     String? ollamaUrl,
     int? maxSteps,
+    int? kanbanMaxSteps,
     int? maxSyscalls,
     List<String> skillsDirs = const <String>[],
     int? maxContextTokens,
@@ -65,6 +66,10 @@ final class SharedDaemonLauncher {
         ollamaUrl.trim(),
       ],
       if (maxSteps != null) ...<String>['--max-steps', '$maxSteps'],
+      if (kanbanMaxSteps != null) ...<String>[
+        '--kanban-max-steps',
+        '$kanbanMaxSteps',
+      ],
       if (maxSyscalls != null) ...<String>['--max-syscalls', '$maxSyscalls'],
       for (final dir in skillsDirs)
         if (dir.trim().isNotEmpty) ...<String>['--skills-dir', dir.trim()],

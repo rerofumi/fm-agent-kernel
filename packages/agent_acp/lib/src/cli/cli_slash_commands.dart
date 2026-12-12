@@ -1,22 +1,19 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:agent_wire/agent_wire.dart';
+import 'package:path/path.dart' as p;
 
+import 'cli_bot_persona_workspace_commands.dart';
+import 'cli_kanban_and_board_commands.dart';
 import 'cli_permission_and_stdin.dart';
 import 'cli_session_renderer.dart';
 import 'context_inspect_formatter.dart';
 
-/// Outcome of dispatching a single REPL/batch input line ([D-1324]).
-class CliLineAction {
-  const CliLineAction({
-    this.shouldQuit = false,
-    this.failed = false,
-  });
-
-  final bool shouldQuit;
-  final bool failed;
-}
-
-/// Parses and executes the 18 ACP CLI slash commands over JSON-RPC ([D-1324]).
+/// Parses and executes all ACP CLI slash commands over JSON-RPC
+/// ([D-1324], [D-1606], [D-1612], [D-1613]).
 class CliSlashCommandHandler {
   CliSlashCommandHandler({
     required this.out,
@@ -24,13 +21,35 @@ class CliSlashCommandHandler {
     required this.state,
     required this.renderer,
     required this.permissionHandler,
-  });
+    this.stdinRouter,
+  })  : _botPersonaWorkspace = CliBotPersonaWorkspaceCommands(
+          out: out,
+          peer: peer,
+          state: state,
+        ),
+        _kanbanAndBoard = CliKanbanAndBoardCommands(
+          out: out,
+          peer: peer,
+          state: state,
+        );
 
   final StringSink out;
   final JsonRpcPeer peer;
   final CliSessionState state;
   final CliSessionRenderer renderer;
   final CliPermissionHandler permissionHandler;
+  final StdinLineRouter? stdinRouter;
+
+  final CliBotPersonaWorkspaceCommands _botPersonaWorkspace;
+  final CliKanbanAndBoardCommands _kanbanAndBoard;
+
+  static final RegExp _taskOrCardIdPattern = RegExp(r'^[a-zA-Z0-9_-]{1,48}$');
+  static const Set<String> _botOnlyCommands = <String>{
+    '/use',
+    '/personas',
+    '/kanban',
+    '/board',
+  };
 
   /// Returns `true` if [cmd] is a mid-turn control command (`/pause`, `/resume`, `/kill`, `/ps`, etc.).
   static bool isMidTurnControlCommand(String cmd) {
@@ -45,21 +64,97 @@ class CliSlashCommandHandler {
         cmd == '/ps';
   }
 
-  /// Dispatches [trimmed] if it matches a known slash command; returns `null` for normal prompt lines.
+  /// Attaches the shared mid-turn control handler (`/cancel`, `/pause`, `/resume`,
+  /// `/kill`, `/ps`) to [router] for `session/prompt`, `group_chat_send`, and
+  /// `/answer` (`session_resume`) turns ([D-1605] §5.2, [D-1613] §2.4).
+  void attachMidTurnHandler(StdinLineRouter? router) {
+    router?.setMidTurnCommandHandler((cmdLine) {
+      final cmdTrimmed = cmdLine.trim();
+      if (cmdTrimmed == '/cancel') {
+        if (state.groupTurnActive) {
+          unawaited(
+            peer
+                .sendRequest(
+                  '_fm_agent_os/group_chat_cancel',
+                  <String, dynamic>{
+                    if (state.sessionId != null) 'sessionId': state.sessionId,
+                    if (state.agentHomeDir != null)
+                      'agentHomeDir': state.agentHomeDir,
+                  },
+                )
+                .catchError((_) => null),
+          );
+          permissionHandler.clearPendingPermissionWait();
+          out.writeln('[Cancel] Sent group_chat_cancel.');
+          return true;
+        }
+        peer.sendNotification('session/cancel', <String, dynamic>{
+          'sessionId': state.sessionId,
+        });
+        permissionHandler.clearPendingPermissionWait();
+        out.writeln('[Cancel] Sent session/cancel.');
+        return true;
+      }
+      if (isMidTurnControlCommand(cmdTrimmed)) {
+        unawaited(tryHandleSignalOrPsCommand(cmdTrimmed));
+        return true;
+      }
+      return false;
+    });
+  }
+
+  /// Dispatches [trimmed] if it begins with `/`; returns `null` only for normal
+  /// non-slash prompt lines. Unknown `/` commands fail closed with `failed: true`
+  /// and zero LLM requests ([D-1606], [D-1612]).
   Future<CliLineAction?> tryHandle(String trimmed) async {
+    if (!trimmed.startsWith('/')) {
+      return null;
+    }
+
+    final cmdToken = trimmed.split(RegExp(r'\s+')).first;
+
     if (trimmed == '/quit' || trimmed == '/exit') {
       return const CliLineAction(shouldQuit: true);
     }
 
     if (trimmed == '/help') {
-      out.writeln(
-        'Commands: /model [<provider>/<model>] | /models | /effort [<level|default>] | '
-        '/rollback [opId] | /status | /context [--json] | /reload | /skills | /growth | '
-        '/reflect [--no-wait] | /answer <text> | /cancel | /pause | /resume [msg] | '
-        '/kill [pid] | /ps | /stack list|create|edit|sync | /diff [revOrTaskId] | '
-        '/permission <policy> | /quit',
-      );
+      _writeModeHelp();
       return const CliLineAction();
+    }
+
+    if (!state.isBotMode && _botOnlyCommands.contains(cmdToken)) {
+      out.writeln(
+        '[Mode Error] Command "$cmdToken" is only available in Multi-Persona Bot mode (launch in a Bot Home repository or pass --bot-home <dir>).',
+      );
+      return const CliLineAction(failed: true);
+    }
+
+    if (cmdToken == '/use') {
+      return _botPersonaWorkspace.handleUse(trimmed);
+    }
+
+    if (cmdToken == '/personas') {
+      return _botPersonaWorkspace.handlePersonas(trimmed);
+    }
+
+    if (cmdToken == '/history') {
+      return _botPersonaWorkspace.handleHistory(trimmed);
+    }
+
+    if (cmdToken == '/workspace') {
+      return _botPersonaWorkspace.handleWorkspace(trimmed);
+    }
+
+    if (cmdToken == '/kanban') {
+      return _kanbanAndBoard.handleKanban(trimmed);
+    }
+
+    if (cmdToken == '/board') {
+      return _kanbanAndBoard.handleBoard(trimmed);
+    }
+
+    if (cmdToken == '/rpc') {
+      return _handleRpcCommand(trimmed);
     }
 
     if (trimmed == '/model' || trimmed == '/models') {
@@ -129,9 +224,27 @@ class CliSlashCommandHandler {
     }
 
     if (trimmed == '/cancel') {
+      if (state.groupTurnActive || state.targetKind == CliTargetKind.group) {
+        try {
+          await peer.sendRequest(
+            '_fm_agent_os/group_chat_cancel',
+            <String, dynamic>{
+              if (state.sessionId != null) 'sessionId': state.sessionId,
+              if (state.agentHomeDir != null)
+                'agentHomeDir': state.agentHomeDir,
+            },
+          );
+        } on Object {
+          // Best-effort cancel when no group round is active.
+        }
+        permissionHandler.clearPendingPermissionWait();
+        out.writeln('[Cancel] Sent group_chat_cancel.');
+        return const CliLineAction();
+      }
       peer.sendNotification('session/cancel', <String, dynamic>{
         'sessionId': state.sessionId,
       });
+      permissionHandler.clearPendingPermissionWait();
       out.writeln('[Cancel] Sent session/cancel.');
       return const CliLineAction();
     }
@@ -173,7 +286,50 @@ class CliSlashCommandHandler {
       return _handleAnswerCommand(trimmed);
     }
 
-    return null;
+    // Fail-closed: never fall through to LLM dispatch for any unknown `/` input ([D-1612]).
+    out.writeln(
+      '[Command Error] Unknown slash command "$cmdToken" (type /help for available commands).',
+    );
+    return const CliLineAction(failed: true);
+  }
+
+  void _writeModeHelp() {
+    if (!state.isBotMode) {
+      out.writeln('[Single Agent Mode (mode_a) Commands]');
+      out.writeln(
+        '  Session & Model : /model [<provider>/<model>|default] | /models | /effort [<level|default>] | /status | /history [--limit <n>] | /answer <text>',
+      );
+      out.writeln(
+        '  VCS & Stack     : /diff [--rev <rev>|--task <id>|<revOrTaskId>] | /rollback [opId] | /stack list|create|edit|sync',
+      );
+      out.writeln(
+        '  Workspace & Ctx : /workspace [status|browse [path]|switch <cwd> ...] | /context [--json] | /reload | /skills',
+      );
+      out.writeln(
+        '  Process & Debug : /ps | /pause | /resume [msg] | /kill [pid] | /cancel | /permission [<policy>] | /rpc <method> [json|--file <path>] | /help | /quit',
+      );
+      return;
+    }
+
+    out.writeln('[Multi-Persona Bot Mode (mode_b / mode_c) Commands]');
+    out.writeln(
+      '  Target & Chat   : /use [group|<personaId>|@<personaId>] | /personas [list|inspect <id>] | /history [group|single [<id>]] [--limit <n>] | /answer <text>',
+    );
+    out.writeln(
+      '  Kanban & Board  : /kanban list|show|create|update|transition|next|answer|continue|review | /board list|read|append|active',
+    );
+    out.writeln(
+      '  Session & Model : /model [<provider>/<model>|default] | /models | /effort [<level|default>] | /status',
+    );
+    out.writeln(
+      '  Growth & Ctx    : /context [--json] | /reload | /skills | /growth | /reflect [wait|--no-wait] [--persona <id>]',
+    );
+    out.writeln(
+      '  Workspace & VCS : /workspace [status|browse [path]|switch <cwd> ...] | /diff [--rev <rev>|--task <id>|<revOrTaskId>] | /rollback [opId] | /stack list|create|edit|sync',
+    );
+    out.writeln(
+      '  Process & Debug : /ps | /pause | /resume [msg] | /kill [pid] | /cancel | /permission [<policy>] | /rpc <method> [json|--file <path>] | /help | /quit',
+    );
   }
 
   /// Handles `/pause`, `/stop`, `/resume`, `/cont`, `/kill`, and `/ps`.
@@ -261,6 +417,268 @@ class CliSlashCommandHandler {
     return null;
   }
 
+  /// Handles `/rpc <method> [<jsonObject> | --file <jsonFilePath>] [--timeout-ms <ms>]` ([D-1612]).
+  Future<CliLineAction> _handleRpcCommand(String trimmed) async {
+    final rest = trimmed.length > '/rpc'.length
+        ? trimmed.substring('/rpc'.length).trim()
+        : '';
+    if (rest.isEmpty) {
+      out.writeln(
+        '[RPC Error] Usage: /rpc <method> [<jsonObject> | --file <jsonFilePath>] [--timeout-ms <ms>]',
+      );
+      return const CliLineAction(failed: true);
+    }
+
+    final firstWs = rest.indexOf(RegExp(r'\s'));
+    final rawMethod = firstWs == -1 ? rest : rest.substring(0, firstWs);
+    final tail = firstWs == -1 ? '' : rest.substring(firstWs).trim();
+    if (rawMethod.isEmpty) {
+      out.writeln(
+        '[RPC Error] Usage: /rpc <method> [<jsonObject> | --file <jsonFilePath>] [--timeout-ms <ms>]',
+      );
+      return const CliLineAction(failed: true);
+    }
+
+    final resolvedMethod = (rawMethod.contains('/') || rawMethod == 'initialize')
+        ? rawMethod
+        : '_fm_agent_os/$rawMethod';
+
+    String? inlineJsonRaw;
+    String? filePath;
+    int? timeoutMs;
+
+    if (tail.isNotEmpty) {
+      if (tail.startsWith('{') || tail.startsWith('[')) {
+        final extracted = _extractBalancedJsonLiteral(tail);
+        if (extracted == null) {
+          out.writeln(
+            '[RPC Error] Params must be a valid JSON object (unterminated JSON literal).',
+          );
+          return const CliLineAction(failed: true);
+        }
+        inlineJsonRaw = extracted.jsonLiteral;
+        final afterJson = extracted.remainder.trim();
+        if (afterJson.isNotEmpty) {
+          final parsedFlags = _parseRpcTrailingFlags(
+            afterJson,
+            allowInlineOrFile: false,
+          );
+          if (parsedFlags == null) {
+            return const CliLineAction(failed: true);
+          }
+          timeoutMs = parsedFlags.timeoutMs;
+        }
+      } else {
+        final parsedFlags = _parseRpcTrailingFlags(
+          tail,
+          allowInlineOrFile: true,
+        );
+        if (parsedFlags == null) {
+          return const CliLineAction(failed: true);
+        }
+        inlineJsonRaw = parsedFlags.inlineJsonRaw;
+        filePath = parsedFlags.filePath;
+        timeoutMs = parsedFlags.timeoutMs;
+      }
+    }
+
+    if (inlineJsonRaw != null && filePath != null) {
+      out.writeln(
+        '[RPC Error] Cannot specify both inline JSON and --file.',
+      );
+      return const CliLineAction(failed: true);
+    }
+
+    String? jsonSource = inlineJsonRaw;
+    if (filePath != null) {
+      final resolvedPath = p.normalize(p.absolute(filePath));
+      if (!FileSystemEntity.isFileSync(resolvedPath)) {
+        out.writeln(
+          '[RPC Error] (ENOENT: FILE_NOT_FOUND) Params file does not exist: $resolvedPath',
+        );
+        return const CliLineAction(failed: true);
+      }
+      try {
+        final bytes = File(resolvedPath).readAsBytesSync();
+        jsonSource = const Utf8Decoder(allowMalformed: false).convert(bytes);
+      } on FormatException {
+        out.writeln(
+          '[RPC Error] (EINVAL: INVALID_UTF8) Params file is not valid UTF-8: $resolvedPath',
+        );
+        return const CliLineAction(failed: true);
+      } on FileSystemException catch (e) {
+        out.writeln('[RPC Error] Failed to read params file: ${e.message}');
+        return const CliLineAction(failed: true);
+      }
+    }
+
+    Map<String, dynamic> paramsMap = const <String, dynamic>{};
+    if (jsonSource != null) {
+      final Object? decoded;
+      try {
+        decoded = jsonDecode(jsonSource);
+      } on FormatException catch (e) {
+        out.writeln(
+          '[RPC Error] Params must be a valid JSON object: ${e.message}',
+        );
+        return const CliLineAction(failed: true);
+      }
+      if (decoded is! Map) {
+        out.writeln(
+          '[RPC Error] Params must be a valid JSON object (got ${decoded.runtimeType}).',
+        );
+        return const CliLineAction(failed: true);
+      }
+      paramsMap = Map<String, dynamic>.from(decoded);
+    }
+
+    // D-2 strict: send exactly once and never auto-retry on TimeoutException.
+    try {
+      final result = await peer.sendRequest(
+        resolvedMethod,
+        paramsMap,
+        timeout: timeoutMs != null ? Duration(milliseconds: timeoutMs) : null,
+      );
+      out.writeln(const JsonEncoder.withIndent('  ').convert(result));
+      return const CliLineAction();
+    } on TimeoutException {
+      out.writeln(
+        '[RPC Error] (TIMEOUT: UNKNOWN_OUTCOME) Request "$resolvedMethod" timed out after ${timeoutMs}ms (automatic retry disabled).',
+      );
+      return const CliLineAction(failed: true);
+    } on JsonRpcException catch (e) {
+      final dataPart = e.data != null ? ' data=${jsonEncode(e.data)}' : '';
+      out.writeln('[RPC Error] code=${e.code} message=${e.message}$dataPart');
+      return const CliLineAction(failed: true);
+    }
+  }
+
+  ({String jsonLiteral, String remainder})? _extractBalancedJsonLiteral(
+    String input,
+  ) {
+    final openChar = input.codeUnitAt(0);
+    final closeChar = openChar == 0x7B /* { */ ? 0x7D /* } */ : 0x5D /* ] */;
+    var depth = 0;
+    var inString = false;
+    var escaped = false;
+    for (var i = 0; i < input.length; i++) {
+      final ch = input.codeUnitAt(i);
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch == 0x5C /* \ */) {
+          escaped = true;
+        } else if (ch == 0x22 /* " */) {
+          inString = false;
+        }
+        continue;
+      }
+      if (ch == 0x22 /* " */) {
+        inString = true;
+      } else if (ch == openChar) {
+        depth += 1;
+      } else if (ch == closeChar) {
+        depth -= 1;
+        if (depth == 0) {
+          return (
+            jsonLiteral: input.substring(0, i + 1),
+            remainder: input.substring(i + 1),
+          );
+        }
+      }
+    }
+    return null;
+  }
+
+  ({String? inlineJsonRaw, String? filePath, int? timeoutMs})?
+      _parseRpcTrailingFlags(
+    String input, {
+    required bool allowInlineOrFile,
+  }) {
+    final List<String> tokens;
+    try {
+      tokens = splitWireCommandArgs(input);
+    } on FormatException catch (e) {
+      out.writeln('[RPC Error] ${e.message}');
+      return null;
+    }
+
+    String? inlineJsonRaw;
+    String? filePath;
+    int? timeoutMs;
+
+    for (var i = 0; i < tokens.length; i++) {
+      final tok = tokens[i];
+      if (tok == '--file') {
+        if (!allowInlineOrFile) {
+          out.writeln(
+            '[RPC Error] Cannot specify both inline JSON and --file.',
+          );
+          return null;
+        }
+        if (i + 1 >= tokens.length || tokens[i + 1].trim().isEmpty) {
+          out.writeln('[RPC Error] Missing value for --file.');
+          return null;
+        }
+        filePath = tokens[++i].trim();
+      } else if (tok.startsWith('--file=')) {
+        if (!allowInlineOrFile) {
+          out.writeln(
+            '[RPC Error] Cannot specify both inline JSON and --file.',
+          );
+          return null;
+        }
+        final val = tok.substring('--file='.length).trim();
+        if (val.isEmpty) {
+          out.writeln('[RPC Error] Missing value for --file.');
+          return null;
+        }
+        filePath = val;
+      } else if (tok == '--timeout-ms') {
+        if (i + 1 >= tokens.length) {
+          out.writeln('[RPC Error] Missing value for --timeout-ms.');
+          return null;
+        }
+        final rawMs = tokens[++i].trim();
+        final parsed = int.tryParse(rawMs);
+        if (parsed == null || parsed < 1) {
+          out.writeln(
+            '[RPC Error] Invalid --timeout-ms "$rawMs": expected a positive integer.',
+          );
+          return null;
+        }
+        timeoutMs = parsed;
+      } else if (tok.startsWith('--timeout-ms=')) {
+        final rawMs = tok.substring('--timeout-ms='.length).trim();
+        final parsed = int.tryParse(rawMs);
+        if (parsed == null || parsed < 1) {
+          out.writeln(
+            '[RPC Error] Invalid --timeout-ms "$rawMs": expected a positive integer.',
+          );
+          return null;
+        }
+        timeoutMs = parsed;
+      } else if (tok.startsWith('-')) {
+        out.writeln('[RPC Error] Unknown option "$tok".');
+        return null;
+      } else {
+        if (!allowInlineOrFile || inlineJsonRaw != null) {
+          out.writeln(
+            '[RPC Error] Unexpected argument "$tok". Usage: /rpc <method> [<jsonObject> | --file <jsonFilePath>] [--timeout-ms <ms>]',
+          );
+          return null;
+        }
+        inlineJsonRaw = tok;
+      }
+    }
+
+    return (
+      inlineJsonRaw: inlineJsonRaw,
+      filePath: filePath,
+      timeoutMs: timeoutMs,
+    );
+  }
+
   Future<CliLineAction> _handleEffortCommand(String trimmed) async {
     final prefix = trimmed.startsWith('/reasoning') ? '/reasoning' : '/effort';
     final arg = trimmed.length > prefix.length
@@ -282,6 +700,7 @@ class CliSlashCommandHandler {
           final sel = statusMap['selectedReasoningEffort'] as String?;
           if (sel != null && sel.isNotEmpty) {
             state.currentReasoningEffort = sel;
+            state.syncProjectedToBoundEntry();
           }
           hasStatus = true;
         } on JsonRpcException {
@@ -355,6 +774,7 @@ class CliSlashCommandHandler {
       state.jjOpId = map['currentOpId'] as String?;
       state.jjChangeId = map['workingChangeId'] as String?;
       state.txState = map['state'] as String?;
+      state.syncProjectedToBoundEntry();
       out.writeln(
         '[Rollback] restoredOpId=${map['restoredOpId']} '
         'currentOpId=${map['currentOpId']} '
@@ -375,14 +795,9 @@ class CliSlashCommandHandler {
         <String, dynamic>{'sessionId': state.sessionId},
       );
       final map = cliAsStringMap(raw);
-      state.jjChangeId = map['jjChangeId'] as String?;
-      state.jjOpId = map['jjOpId'] as String?;
-      state.txState = map['txState'] as String?;
-      state.totalTokensUsed =
-          (map['totalTokensUsed'] as num?)?.toInt() ?? state.totalTokensUsed;
+      state.applyStatusSnapshot(map);
       final selEffort = (map['selectedReasoningEffort'] as String?) ??
           state.currentReasoningEffort;
-      state.currentReasoningEffort = selEffort;
       final effEffort =
           (map['reasoningEffort'] as String?) ?? ReasoningEffort.defaultToken;
       final effLayer =
@@ -417,7 +832,13 @@ class CliSlashCommandHandler {
     final rest = trimmed == '/stack'
         ? 'list'
         : trimmed.substring('/stack '.length).trim();
-    final tokens = splitWireCommandArgs(rest);
+    final List<String> tokens;
+    try {
+      tokens = splitWireCommandArgs(rest);
+    } on FormatException catch (e) {
+      out.writeln('[Stack Error] ${e.message}');
+      return const CliLineAction(failed: true);
+    }
     final sub = tokens.isEmpty ? 'list' : tokens.first.toLowerCase();
 
     try {
@@ -542,22 +963,129 @@ class CliSlashCommandHandler {
     }
   }
 
+  /// Handles `/diff [--rev <rev> | --task <taskId> | <revOrTaskId>]` ([D-1613] §2.1).
   Future<CliLineAction> _handleDiffCommand(String trimmed) async {
-    final arg = trimmed == '/diff'
-        ? ''
-        : trimmed.substring('/diff '.length).trim();
+    final rawArgs = trimmed.length > '/diff'.length
+        ? trimmed.substring('/diff'.length).trim()
+        : '';
+    final List<String> tokens;
     try {
-      final raw = await peer.sendRequest(
-        '_fm_agent_os/jj_diff',
-        <String, dynamic>{
-          'sessionId': state.sessionId,
-          if (arg.isNotEmpty) 'taskId': arg,
-        },
+      tokens = splitWireCommandArgs(rawArgs);
+    } on FormatException catch (e) {
+      out.writeln('[Diff Error] ${e.message}');
+      return const CliLineAction(failed: true);
+    }
+
+    String? explicitRev;
+    String? explicitTask;
+    final positionals = <String>[];
+
+    for (var i = 0; i < tokens.length; i++) {
+      final tok = tokens[i];
+      if (tok == '--rev') {
+        if (i + 1 >= tokens.length || tokens[i + 1].trim().isEmpty) {
+          out.writeln(
+            '[Diff Error] Usage: /diff [--rev <rev> | --task <taskId> | <revOrTaskId>]',
+          );
+          return const CliLineAction(failed: true);
+        }
+        explicitRev = tokens[++i].trim();
+      } else if (tok.startsWith('--rev=')) {
+        final val = tok.substring('--rev='.length).trim();
+        if (val.isEmpty) {
+          out.writeln(
+            '[Diff Error] Usage: /diff [--rev <rev> | --task <taskId> | <revOrTaskId>]',
+          );
+          return const CliLineAction(failed: true);
+        }
+        explicitRev = val;
+      } else if (tok == '--task') {
+        if (i + 1 >= tokens.length || tokens[i + 1].trim().isEmpty) {
+          out.writeln(
+            '[Diff Error] Usage: /diff [--rev <rev> | --task <taskId> | <revOrTaskId>]',
+          );
+          return const CliLineAction(failed: true);
+        }
+        explicitTask = tokens[++i].trim();
+      } else if (tok.startsWith('--task=')) {
+        final val = tok.substring('--task='.length).trim();
+        if (val.isEmpty) {
+          out.writeln(
+            '[Diff Error] Usage: /diff [--rev <rev> | --task <taskId> | <revOrTaskId>]',
+          );
+          return const CliLineAction(failed: true);
+        }
+        explicitTask = val;
+      } else if (tok.startsWith('--')) {
+        out.writeln(
+          '[Diff Error] Unknown option "$tok". Usage: /diff [--rev <rev> | --task <taskId> | <revOrTaskId>]',
+        );
+        return const CliLineAction(failed: true);
+      } else {
+        positionals.add(tok);
+      }
+    }
+
+    final specifiedModes = (explicitRev != null ? 1 : 0) +
+        (explicitTask != null ? 1 : 0) +
+        (positionals.isNotEmpty ? 1 : 0);
+    if (specifiedModes > 1 || positionals.length > 1) {
+      out.writeln(
+        '[Diff Error] Usage: /diff [--rev <rev> | --task <taskId> | <revOrTaskId>]',
       );
+      return const CliLineAction(failed: true);
+    }
+
+    final params = <String, dynamic>{
+      'sessionId': state.sessionId,
+    };
+    String label = '@';
+
+    if (explicitRev != null) {
+      params['rev'] = explicitRev;
+      label = explicitRev;
+    } else if (explicitTask != null) {
+      params['taskId'] = explicitTask;
+      label = explicitTask;
+    } else if (positionals.length == 1) {
+      final arg = positionals.first;
+      label = arg;
+      if (!_taskOrCardIdPattern.hasMatch(arg)) {
+        params['rev'] = arg;
+      } else {
+        var matchedTask = false;
+        try {
+          final stackRaw = await peer.sendRequest(
+            '_fm_agent_os/stack_list',
+            <String, dynamic>{'sessionId': state.sessionId},
+          );
+          final stackMap = cliAsStringMap(stackRaw);
+          final tasks = stackMap['tasks'];
+          if (tasks is List) {
+            for (final item in tasks) {
+              if (item is Map && item['taskId'] == arg) {
+                matchedTask = true;
+                break;
+              }
+            }
+          }
+        } on JsonRpcException {
+          matchedTask = false;
+        }
+        if (matchedTask) {
+          params['taskId'] = arg;
+        } else {
+          params['rev'] = arg;
+        }
+      }
+    }
+
+    try {
+      final raw = await peer.sendRequest('_fm_agent_os/jj_diff', params);
       final map = cliAsStringMap(raw);
       final diffText = (map['diff'] as String?) ?? '';
       out.writeln(
-        '[Diff] rev=${map['rev'] ?? arg} conflicts=${map['hasConflicts'] ?? false}',
+        '[Diff] rev=${map['rev'] ?? label} conflicts=${map['hasConflicts'] ?? false}',
       );
       if (diffText.isNotEmpty) {
         out.writeln(diffText.trimRight());
@@ -582,8 +1110,8 @@ class CliSlashCommandHandler {
           if (state.sessionId == null) 'cwd': state.cwd,
           if (state.sessionId == null && state.agentHomeDir != null)
             'agentHomeDir': state.agentHomeDir,
-          if (state.sessionId == null && state.personaId != null)
-            'personaId': state.personaId,
+          if (state.sessionId == null && state.activeDirectPersonaId != null)
+            'personaId': state.activeDirectPersonaId,
         },
       );
       final map = cliAsStringMap(raw);
@@ -653,19 +1181,94 @@ class CliSlashCommandHandler {
     }
   }
 
+  /// Handles `/reflect [wait | --wait | --no-wait] [--persona <personaId>]` ([D-1613] §2.2).
   Future<CliLineAction> _handleReflectCommand(String trimmed) async {
-    final arg = trimmed == '/reflect'
-        ? ''
-        : trimmed.substring('/reflect '.length).trim();
-    final wait = arg != '--no-wait';
+    final rawArgs = trimmed.length > '/reflect'.length
+        ? trimmed.substring('/reflect'.length).trim()
+        : '';
+    final List<String> tokens;
     try {
-      final raw = await peer.sendRequest(
-        '_fm_agent_os/reflect',
-        <String, dynamic>{
-          'sessionId': state.sessionId,
-          'wait': wait,
-        },
+      tokens = splitWireCommandArgs(rawArgs);
+    } on FormatException catch (e) {
+      out.writeln('[Reflect Error] ${e.message}');
+      return const CliLineAction(failed: true);
+    }
+
+    var sawWait = false;
+    var sawNoWait = false;
+    String? rawPersona;
+
+    for (var i = 0; i < tokens.length; i++) {
+      final tok = tokens[i];
+      if (tok == 'wait' || tok == '--wait') {
+        sawWait = true;
+      } else if (tok == '--no-wait') {
+        sawNoWait = true;
+      } else if (tok == '--persona') {
+        if (i + 1 >= tokens.length || tokens[i + 1].trim().isEmpty) {
+          out.writeln(
+            '[Reflect Error] Usage: /reflect [wait | --wait | --no-wait] [--persona <personaId>]',
+          );
+          return const CliLineAction(failed: true);
+        }
+        rawPersona = tokens[++i].trim();
+      } else if (tok.startsWith('--persona=')) {
+        final val = tok.substring('--persona='.length).trim();
+        if (val.isEmpty) {
+          out.writeln(
+            '[Reflect Error] Usage: /reflect [wait | --wait | --no-wait] [--persona <personaId>]',
+          );
+          return const CliLineAction(failed: true);
+        }
+        rawPersona = val;
+      } else {
+        out.writeln(
+          '[Reflect Error] Usage: /reflect [wait | --wait | --no-wait] [--persona <personaId>]',
+        );
+        return const CliLineAction(failed: true);
+      }
+    }
+
+    if (sawWait && sawNoWait) {
+      out.writeln(
+        '[Reflect Error] Cannot combine wait/--wait with --no-wait.',
       );
+      return const CliLineAction(failed: true);
+    }
+
+    final wait = !sawNoWait;
+    String? normalizedPersona;
+    if (rawPersona != null) {
+      try {
+        normalizedPersona =
+            WorkspaceModeResolver.normalizePersonaToken(rawPersona);
+      } on FormatException catch (e) {
+        out.writeln('[Reflect Error] ${e.message}');
+        return const CliLineAction(failed: true);
+      }
+      if (normalizedPersona == null) {
+        out.writeln(
+          '[Reflect Error] Usage: /reflect [wait | --wait | --no-wait] [--persona <personaId>]',
+        );
+        return const CliLineAction(failed: true);
+      }
+    }
+
+    // Per ContextGrowthRpcHandlers.onReflect, omit sessionId when --persona is
+    // specified so the daemon targets the requested persona instead of the session's persona.
+    final params = normalizedPersona != null
+        ? <String, dynamic>{
+            if (state.agentHomeDir != null) 'agentHomeDir': state.agentHomeDir,
+            'personaId': normalizedPersona,
+            'wait': wait,
+          }
+        : <String, dynamic>{
+            'sessionId': state.sessionId,
+            'wait': wait,
+          };
+
+    try {
+      final raw = await peer.sendRequest('_fm_agent_os/reflect', params);
       final map = cliAsStringMap(raw);
       out.writeln(
         '[Reflect] jobId=${map['jobId']} status=${map['status']} '
@@ -681,6 +1284,7 @@ class CliSlashCommandHandler {
     }
   }
 
+  /// Handles `/answer <response text>` with full mid-turn control ([D-1613] §2.4).
   Future<CliLineAction> _handleAnswerCommand(String trimmed) async {
     final answerText = trimmed == '/answer'
         ? ''
@@ -691,15 +1295,17 @@ class CliSlashCommandHandler {
     }
     renderer.resetTurnDisplay();
     state.turnActive = true;
+    attachMidTurnHandler(stdinRouter);
     try {
       final raw = await peer.sendRequest(
         '_fm_agent_os/session_resume',
         <String, dynamic>{
-          if (state.cwd != null) 'cwd': state.cwd,
+          'cwd': state.cwd,
           if (state.agentHomeDir != null) 'agentHomeDir': state.agentHomeDir,
           if (state.sessionId != null) 'sessionId': state.sessionId,
-          if (state.personaId != null) 'personaId': state.personaId,
-          if (state.contextId != null) 'contextId': state.contextId,
+          if (state.activeDirectPersonaId != null)
+            'personaId': state.activeDirectPersonaId,
+          if (state.activeContextId != null) 'contextId': state.activeContextId,
           'answerText': answerText,
         },
       );
@@ -726,6 +1332,8 @@ class CliSlashCommandHandler {
       return const CliLineAction(failed: true);
     } finally {
       state.turnActive = false;
+      permissionHandler.clearPendingPermissionWait();
+      stdinRouter?.setMidTurnCommandHandler(null);
     }
   }
 }

@@ -1,6 +1,6 @@
 # リファレンス・共通設定ガイド (Reference)
 
-FM Agent OS に同梱される 3 つのツールの使い分け、環境セットアップ、および全ツール共通の設定ファイル（`.env` / `models.json` / `exec_policy.json` / 外部スキル）について説明します。
+FM Agent OS に同梱される 3 つのツールの使い分け、環境セットアップ、全ツール共通の設定ファイル（`.env` / `models.json` / `exec_policy.json` / 外部スキル）、Single モード（実装プロジェクト）での `.agent_os/` の扱い、およびマルチペルソナ運用の中核となる **Bot リポジトリ（Bot Home）** の構造・作り方について説明します。
 
 ---
 
@@ -124,7 +124,190 @@ FM Agent OS に同梱される 3 つのツールの使い分け、環境セッ�
 
 ---
 
-## 5. 監査ログ・出力退避・永続ファイル一覧
+## 5. Single モード（実装プロジェクト）の始め方と `.agent_os/` の扱い
+
+### 5.1 最小スタート（事前ファイル 0 個で開始可能）
+
+Single モード（モード A）で既存の実装プロジェクトに対して起動する場合、**必須なのは Jujutsu リポジトリ（`.jj/`）だけ**です。`.agent_os/` ディレクトリ自体も事前に作成する必要はなく、起動・実行時に必要なサブディレクトリが自動生成されます。
+
+```powershell
+# 1. 実装プロジェクトを jj リポジトリとして初期化（既存の Git リポジトリなら colocated 初期化）
+cd E:\path\to\your_project
+jj git init --colocate   # 新規リポジトリなら jj git init
+
+# 2. Local Ollama を使う場合は設定ファイル 0 個でそのまま起動可能
+build\acp_cli_client.exe --cwd E:\path\to\your_project
+# または Web ワークベンチ:
+build\acp_kanban_app.exe --cwd E:\path\to\your_project
+```
+
+### 5.2 `.agent_os/` に事前に用意すると良いもの vs 自動生成されるもの
+
+`.agent_os/` は **実装プロジェクト（`<cwd>`）** にも **Bot Home（`<bot_home>`）** にも配置・生成されます。手動で用意する「設定ファイル」と、実行時に自動生成される「状態・ログ」は以下のように分かれます。
+
+| 区分 | パス（`.agent_os/` 配下） | 用意の要否・役割 |
+| :--- | :--- | :--- |
+| **手動で用意（任意）** | `.env` | クラウド LLM（OpenRouter / OpenAI / Gemini 等）や `sys_web_search` を使う場合に配置（プロセス環境変数で渡す場合は不要）。 |
+| **手動で用意（任意）** | `models.json` | プロバイダの有効化・自動取得抑止・許可モデル・同時実行数を制御したい場合に配置。 |
+| **手動で用意（任意）** | `exec_policy.json` | 既定の `dart test` / `dart analyze` / `dart format` 以外に、承認なしで許可したいテスト・ビルドコマンド（`mise`, `cargo`, `npm` 等）がある場合に配置。 |
+| **手動で用意（任意）** | `skills/<skill>/SKILL.md` | そのプロジェクト固有のスキルを自動で読み込ませたい場合に配置。 |
+| **実行時に自動生成** | `logs/`, `io_spill/`, `swap/` | 監査ログ（`syscalls.jsonl`, `llm_io.jsonl`）、長大出力退避、Dirty Page Swap 退避先。無くても自動作成される。 |
+| **実行時に自動生成** | `ws/` | 並列作業・タスク実行用の隔離 `jj workspace` 配置先。無くても自動作成される。 |
+| **実行時に自動生成** | `kanban/`（Mode A のみ） | Single モード時の永続カンバンデータ。無くても自動作成される。 |
+| **実行時に自動生成** | `sessions/`, `chat_timelines/` | セッションスナップショット・チャット履歴（Mode A は `<cwd>/.agent_os/`、Mode B/C は `<bot_home>/.agent_os/` に自動作成）。 |
+| **実行時に自動生成** | `jobs/`（Mode B/C のみ） | Bot Home 側の永続バックグラウンド内省ジョブキュー（`<bot_home>/.agent_os/jobs/` に自動作成）。 |
+
+### 5.3 実装プロジェクトでの `.gitignore` 推奨設定
+
+実装プロジェクトの `.agent_os/` には API キー（`.env`）や大量の監査ログ・隔離ワークスペース（`ws/`）が生成されるため、**実装プロジェクトの `.gitignore` に `.agent_os/` を追加しておくことを強く推奨**します。
+
+```gitignore
+# ローカルの実行ログ・API キー・隔離ワークスペースをリポジトリ履歴へ混入させない
+.agent_os/
+```
+
+チームで `exec_policy.json` / `models.json` / `skills/` だけをリポジトリ共有したい場合は、以下のように設定ファイルのみ例外許可します（`.env` は絶対にコミットしないでください）。
+
+```gitignore
+.agent_os/*
+!.agent_os/exec_policy.json
+!.agent_os/models.json
+!.agent_os/skills/
+```
+
+> **Mode C（Bot Home + 別実装プロジェクト）での `.agent_os/` の使われ方**: `.env` と `models.json` は `<cwd>/.agent_os/` が優先され、存在しない場合は `<bot_home>/.agent_os/` へフォールバックします（§3.1 / §3.2 参照）。そのため共通の API キーは Bot Home 側（または OS 環境変数）に 1 箇所だけ置き、プロジェクト固有の `exec_policy.json` だけを実装プロジェクトの `.agent_os/` に置く運用も可能です。
+
+---
+
+## 6. Bot リポジトリ（Bot Home）の解説と作り方
+
+### 6.1 Bot リポジトリ（Bot Home）とは
+
+**Bot リポジトリ（Bot Home）** は、代表 Bot（`default`）と任意のサブペルソナ群の人格・役割・記憶・モデル設定・スキル・永続カンバン・共有テキストボードを **1 つの Jujutsu (`.jj`) リポジトリ** としてまとめて管理するホームディレクトリです。
+
+- **特徴**: 人格や記憶・カンバン・共有ボードが通常のテキスト／Markdown・YAML ファイルとして `.jj` で履歴管理されるため、変更履歴の追跡・巻き戻し・別プロジェクト（`--cwd <target_jj_repo>`）への持ち回りが容易です。
+- **自動検出ルール（CLI / Web ワークベンチ共通）**: `.jj/` が存在し、かつルート直下に **`SOUL.md` または `profile.yaml`** があるディレクトリを Bot Home として自動検出します（通常の開発リポジトリにも置かれやすい `AGENTS.md` 単独では Bot Home と見なしません）。
+- **Bootstrap 誕生モード**: `--bot-home <dir>` を明示指定した場合、`.jj/` さえあれば `SOUL.md` がまだ存在しない空リポジトリでも起動でき、対話を通じて代表 Bot の `SOUL.md` を作成する **Bootstrap 誕生モード** で始まります。
+
+### 6.2 ディレクトリ構成と各ファイルの役割
+
+```text
+<bot_home>/
+├── .jj/                       # [必須] Jujutsu リポジトリ（jj git init で作成）
+├── SOUL.md                    # [代表 Bot] 人格・価値観・口調（不在時は Bootstrap 誕生モード）
+├── profile.yaml               # [任意] 代表 Bot のメタ設定（モデル・推論強度・表示名・アイコン等）
+├── AGENTS.md                  # [任意] 代表 Bot の役割・行動規約
+├── MEMORY.md                  # [任意] 代表 Bot のエピソード記憶（自己改善でも更新）
+├── WORKSPACE.md               # [任意] 全ペルソナ共通のワークスペース規約
+├── skills/<skill>/SKILL.md    # [任意] 代表 Bot 固有スキル
+├── shared/
+│   └── skills/<skill>/SKILL.md # [任意] 全ペルソナ共有スキル
+├── profiles/
+│   └── <persona_id>/          # [任意] サブペルソナ（複数作成可）
+│       ├── profile.yaml       #        サブペルソナのメタ設定
+│       ├── SOUL.md            #        サブペルソナの人格
+│       ├── AGENTS.md          #        サブペルソナの役割
+│       ├── MEMORY.md          #        サブペルソナの記憶
+│       └── skills/<skill>/SKILL.md
+├── .agent_os/                 # [自動生成/任意設定] .env, models.json, jobs/, sessions/, chat_timelines/ 等
+├── board/cards/<cardId>/      # [自動生成] モード B/C の永続カンバンカード
+└── shared_boards/<boardId>.md # [自動生成] 全 Bot 共同編集の共有テキストボード
+```
+
+> **予約語について**: サブペルソナ ID（`profiles/<persona_id>/`）は `^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$` を満たす必要があり、`default`, `shared`, `mode_a`, `system`, `human`, `board`, `group`, `all` は予約語のため使用できません。
+
+### 6.3 最低ファイルでのスタート方法
+
+#### 方法 A: 最小 0 ファイルから Bootstrap 誕生モードで始める
+
+空の `.jj` リポジトリだけを作り、対話で代表 Bot（`default`）の `SOUL.md` を生成して始める方法です。
+
+```powershell
+# 1. Bot Home 用の空 jj リポジトリを作成
+mkdir my-bot
+cd my-bot
+jj git init
+
+# 2. --bot-home を明示指定して起動（SOUL.md 不在のため Bootstrap 誕生モードで起動）
+# CLI の場合:
+..\build\acp_cli_client.exe --bot-home .
+# Web ワークベンチの場合:
+..\build\acp_kanban_app.exe --bot-home .
+```
+
+※ 初回はまだ `SOUL.md` も `profile.yaml` もないため自動検出されません。`--bot-home .` を明示指定して起動してください。`SOUL.md` が作成された次回以降は引数なしで自動検出されます。
+
+#### 方法 B: 最小 1 ファイル（`SOUL.md`）を置いて自動検出で即スタートする（最短・おすすめ）
+
+`SOUL.md` を 1 つだけ作成しておくと、Bootstrap をスキップし、次回から引数なしの自動検出ですぐに Bot モード（Mode B / C）として起動できます。
+
+```powershell
+# 1. Bot Home 用の jj リポジトリを作成
+mkdir my-bot
+cd my-bot
+jj git init
+
+# 2. 最小の SOUL.md を作成（これ 1 ファイルだけで Bot Home として自動検出される）
+@"
+# Default Bot
+
+あなたは開発チームを統括する親切で的確なアシスタントです。
+日本語で簡潔かつ正確に回答してください。
+"@ | Set-Content -Encoding UTF8 SOUL.md
+
+# 3. 引数なしで起動（Bot Home が自動検出され Bot モード［mode_b］で起動）
+..\build\acp_cli_client.exe
+# または Web ワークベンチ:
+..\build\acp_kanban_app.exe
+```
+
+別の開発リポジトリに対してこの Bot に作業させたい場合は、`--cwd` で対象リポジトリを指定します（Mode C）：
+
+```powershell
+# Bot Home ディレクトリ内から別リポジトリを対象に起動（--bot-home 省略可・自動検出）
+..\build\acp_cli_client.exe --cwd E:\path\to\your_project_jj_repo
+
+# 別の場所から明示指定して起動
+build\acp_cli_client.exe --bot-home E:\path\to\my-bot --cwd E:\path\to\your_project_jj_repo
+```
+
+### 6.4 `profile.yaml` の書き方（任意）
+
+ペルソナごとに使うモデルや推論強度・表示名を変えたい場合は、`profile.yaml` を配置します（キーは `snake_case` / `camelCase` どちらも認識されます。また `profile.yaml` → `AGENTS.md` の YAML Frontmatter → `SOUL.md` の YAML Frontmatter の順で First-Win 解決されます）。
+
+```yaml
+display_name: "Reviewer Bot"
+icon: "🔍"                                   # 1〜4 文字の絵文字/記号、preset:<name>、または 64 KiB 以下の画像 Data URI
+preferred_model: "openrouter/openai/gpt-4o-mini"
+fallback_model: "local-ollama/gemma4:12b"
+preferred_reasoning_effort: "medium"         # off | minimal | low | medium | high | xhigh | default
+temperature: 0.2                             # 0.0 〜 2.0
+```
+
+※ `profile.yaml` を省略した場合は起動時 `--model` またはシステム既定モデルが使用されます。
+
+### 6.5 サブペルソナを追加してマルチペルソナ化する
+
+代表 Bot（`default`）に加えて、`implementer` や `reviewer` などの専門ペルソナを追加すると、グループチャットでの協働やカンバンでの職務分掌レビュー（実装者と別ペルソナによるレビュー）が利用できます。
+
+- **Web ワークベンチから追加（簡単・即時反映）**: `acp_kanban_app.exe` のプロファイル管理 UI からフォーム入力で作成・編集・削除できます（保存と同時に実行中セッションへホットリロードされます）。
+- **ファイルを手動作成して追加**: `<bot_home>/profiles/<persona_id>/` ディレクトリを作り、最小限 `SOUL.md`（必要に応じて `profile.yaml` / `AGENTS.md`）を配置します。
+
+```powershell
+# 例: reviewer ペルソナを追加
+mkdir profiles\reviewer
+@"
+# Reviewer
+
+あなたは厳格なコードレビュアーです。変更点のリスク・エッジケース・テスト不足を指摘してください。
+"@ | Set-Content -Encoding UTF8 profiles\reviewer\SOUL.md
+```
+
+追加後は CLI で `/personas` により一覧・実効モデルを確認でき、`/use @reviewer` で 1:1 対話、`/use group` で全ペルソナ参加のグループチャットへ切り替えられます（詳細は [docs/ref_cli.md](./ref_cli.md) および [docs/ref_app.md](./ref_app.md) を参照）。
+
+---
+
+## 7. 監査ログ・出力退避・永続ファイル一覧
 
 | パス | 内容 |
 | :--- | :--- |

@@ -3,7 +3,6 @@ import 'dart:io';
 
 import 'package:agent_wire/agent_wire.dart';
 import 'package:args/args.dart';
-import 'package:path/path.dart' as p;
 
 import 'kanban_acp_bridge.dart';
 import 'kanban_server.dart';
@@ -47,35 +46,24 @@ class KanbanCliRunner {
     String? resolvedExecutableOverride,
     String? currentDirectoryOverride,
     Uri? scriptUriOverride,
-  }) {
-    final spec = SharedDaemonLauncher.resolve(
-      explicitDaemonPath: explicitDaemonPath,
-      botHome: botHome,
-      defaultModel: defaultModel,
-      model: model,
-      reasoningEffort: reasoningEffort,
-      ollamaUrl: ollamaUrl,
-      maxSteps: maxSteps,
-      maxSyscalls: maxSyscalls,
-      skillsDirs: skillsDirs,
-      maxContextTokens: maxContextTokens,
-      mcpServerArgs: mcpServerArgs,
-      resolvedExecutableOverride: resolvedExecutableOverride,
-      currentDirectoryOverride: currentDirectoryOverride,
-      scriptUriOverride: scriptUriOverride,
-    );
-    if (spec == null || kanbanMaxSteps == null) {
-      return spec;
-    }
-    return SharedDaemonLaunchSpec(
-      executable: spec.executable,
-      arguments: <String>[
-        ...spec.arguments,
-        '--kanban-max-steps',
-        '$kanbanMaxSteps',
-      ],
-    );
-  }
+  }) =>
+      SharedDaemonLauncher.resolve(
+        explicitDaemonPath: explicitDaemonPath,
+        botHome: botHome,
+        defaultModel: defaultModel,
+        model: model,
+        reasoningEffort: reasoningEffort,
+        ollamaUrl: ollamaUrl,
+        maxSteps: maxSteps,
+        kanbanMaxSteps: kanbanMaxSteps,
+        maxSyscalls: maxSyscalls,
+        skillsDirs: skillsDirs,
+        maxContextTokens: maxContextTokens,
+        mcpServerArgs: mcpServerArgs,
+        resolvedExecutableOverride: resolvedExecutableOverride,
+        currentDirectoryOverride: currentDirectoryOverride,
+        scriptUriOverride: scriptUriOverride,
+      );
 
   /// Builds the CLI [ArgParser] for `acp_kanban_app`.
   static ArgParser buildArgParser() {
@@ -174,19 +162,8 @@ class KanbanCliRunner {
   ///
   /// `AGENTS.md` alone is intentionally excluded because ordinary development
   /// repositories commonly include `AGENTS.md`.
-  static bool isBotHomeDirectory(String directoryPath) {
-    final trimmed = directoryPath.trim();
-    if (trimmed.isEmpty) {
-      return false;
-    }
-    final normalized = p.normalize(p.absolute(trimmed));
-    if (!Directory(normalized).existsSync() ||
-        !Directory(p.join(normalized, '.jj')).existsSync()) {
-      return false;
-    }
-    return File(p.join(normalized, 'SOUL.md')).existsSync() ||
-        File(p.join(normalized, 'profile.yaml')).existsSync();
-  }
+  static bool isBotHomeDirectory(String directoryPath) =>
+      WorkspaceModeResolver.isBotHomeDirectory(directoryPath);
 
   /// Resolves and validates `--bot-home` and `--cwd` according to [D-915] §1.1.
   ///
@@ -197,50 +174,12 @@ class KanbanCliRunner {
     String? rawBotHome,
     String? rawCwd,
     String? currentDirectory,
-  }) {
-    final trimmedBotHome = rawBotHome?.trim() ?? '';
-    final trimmedCwd = rawCwd?.trim() ?? '';
-    final fallbackDir = currentDirectory ?? Directory.current.path;
-
-    if (trimmedBotHome.isNotEmpty) {
-      final botHome = p.normalize(p.absolute(trimmedBotHome));
-      if (!Directory(botHome).existsSync() ||
-          !Directory(p.join(botHome, '.jj')).existsSync()) {
-        throw FormatException(
-          'Target --bot-home must be an existing .jj repository: $botHome',
-        );
-      }
-      if (trimmedCwd.isNotEmpty) {
-        final cwd = p.normalize(p.absolute(trimmedCwd));
-        if (!Directory(cwd).existsSync() ||
-            !Directory(p.join(cwd, '.jj')).existsSync()) {
-          throw FormatException(
-            'Target --cwd must be an existing .jj repository: $cwd',
-          );
-        }
-        return (botHome: botHome, cwd: cwd);
-      }
-      return (botHome: botHome, cwd: botHome);
-    }
-
-    final normalizedFallback = p.normalize(p.absolute(fallbackDir));
-    final cwd = trimmedCwd.isNotEmpty
-        ? p.normalize(p.absolute(trimmedCwd))
-        : normalizedFallback;
-    if (!Directory(cwd).existsSync() ||
-        !Directory(p.join(cwd, '.jj')).existsSync()) {
-      throw FormatException(
-        'Target --cwd must be an existing .jj repository: $cwd',
+  }) =>
+      WorkspaceModeResolver.resolveWorkspacePaths(
+        rawBotHome: rawBotHome,
+        rawCwd: rawCwd,
+        currentDirectory: currentDirectory,
       );
-    }
-    if (isBotHomeDirectory(normalizedFallback)) {
-      return (botHome: normalizedFallback, cwd: cwd);
-    }
-    if (isBotHomeDirectory(cwd)) {
-      return (botHome: cwd, cwd: cwd);
-    }
-    return (botHome: null, cwd: cwd);
-  }
 
   /// Runs `acp_kanban_app` with [args] and returns the process exit code.
   Future<int> run(List<String> args) async {

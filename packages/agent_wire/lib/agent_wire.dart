@@ -9,6 +9,7 @@ export 'src/reasoning_effort_wire.dart';
 export 'src/secret_redactor.dart';
 export 'src/shared_daemon_launcher.dart';
 export 'src/wire_async_mutex.dart';
+export 'src/workspace_mode_resolver.dart';
 
 /// Package version marker.
 const String agentWirePackageVersion = '0.1.0';

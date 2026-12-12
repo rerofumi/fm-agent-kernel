@@ -18,7 +18,8 @@ export 'cli_permission_and_stdin.dart' show CliPermissionPolicy;
 /// Launch specification for the child `agent_os_daemon` process ([D-021], [D-022], [D-1211]).
 typedef DaemonLaunchSpec = SharedDaemonLaunchSpec;
 
-/// Interactive REPL and deterministic batch runner for `acp_cli_client` ([D-021], [D-1324]).
+/// Interactive REPL and deterministic batch runner for `acp_cli_client`
+/// ([D-021], [D-1324], [D-1602], [D-1605], [D-1613], [D-1614]).
 class AcpCliRunner {
   AcpCliRunner({
     StringSink? out,
@@ -58,7 +59,7 @@ class AcpCliRunner {
     }
   }
 
-  /// Resolves the daemon executable following [D-915] §1.2 and [D-1211].
+  /// Resolves the daemon executable following [D-915] §1.2, [D-1211], and [D-1601].
   static DaemonLaunchSpec? resolveDaemonLaunch({
     String? explicitDaemonPath,
     String? model,
@@ -67,6 +68,7 @@ class AcpCliRunner {
     String? botHome,
     String? ollamaUrl,
     int? maxSteps,
+    int? kanbanMaxSteps,
     int? maxSyscalls,
     List<String> skillsDirs = const <String>[],
     int? maxContextTokens,
@@ -83,6 +85,7 @@ class AcpCliRunner {
       reasoningEffort: reasoningEffort,
       ollamaUrl: ollamaUrl,
       maxSteps: maxSteps,
+      kanbanMaxSteps: kanbanMaxSteps,
       maxSyscalls: maxSyscalls,
       skillsDirs: skillsDirs,
       maxContextTokens: maxContextTokens,
@@ -97,13 +100,20 @@ class AcpCliRunner {
   static ArgParser buildArgParser() {
     return ArgParser()
       ..addOption(
+        'mode',
+        defaultsTo: 'auto',
+        help: 'CLI mode: auto | single | bot (defaults to auto).',
+      )
+      ..addOption(
         'cwd',
         abbr: 'c',
-        help: 'Target Jujutsu (.jj) repository path (defaults to current directory).',
+        help:
+            'Target Jujutsu (.jj) repository path (defaults to current directory).',
       )
       ..addOption(
         'daemon',
-        help: 'Path to agent_os_daemon.exe (auto-discovers sibling/build .exe when omitted).',
+        help:
+            'Path to agent_os_daemon.exe (auto-discovers sibling/build .exe when omitted).',
       )
       ..addOption(
         'model',
@@ -135,7 +145,7 @@ class AcpCliRunner {
       )
       ..addOption(
         'resume-session',
-        help: 'Resume a suspended session ID from disk on startup.',
+        help: 'Resume a suspended or saved session ID from disk on startup.',
       )
       ..addOption(
         'ollama-url',
@@ -145,6 +155,11 @@ class AcpCliRunner {
         'max-steps',
         defaultsTo: '64',
         help: 'Maximum ReAct steps per user turn.',
+      )
+      ..addOption(
+        'kanban-max-steps',
+        help:
+            'Maximum autonomous ReAct steps per Kanban card turn (1..1000).',
       )
       ..addOption(
         'max-syscalls',
@@ -168,6 +183,12 @@ class AcpCliRunner {
             'Register a stdio MCP server (JSON object or "name=command [args...]").',
       )
       ..addMultiOption(
+        'batch-file',
+        splitCommas: false,
+        help:
+            'UTF-8 file containing batch prompt/slash command lines (# comments skipped, repeatable).',
+      )
+      ..addMultiOption(
         'batch-commands',
         splitCommas: false,
         help:
@@ -180,6 +201,13 @@ class AcpCliRunner {
             'Approval policy: interactive | allow_once | allow_always | reject_once | <comma-seq/rules>.',
       )
       ..addFlag(
+        'quiet',
+        abbr: 'q',
+        negatable: false,
+        help:
+            'Suppress startup banner, auto-detect notice, REPL guidance, and background event noise.',
+      )
+      ..addFlag(
         'verbose',
         abbr: 'v',
         negatable: false,
@@ -189,6 +217,12 @@ class AcpCliRunner {
         'fail-on-error',
         negatable: false,
         help: 'Exit with code 1 if any turn or command fails.',
+      )
+      ..addFlag(
+        'fail-fast',
+        negatable: false,
+        help:
+            'Stop batch execution immediately on the first failed line and exit with code 1.',
       )
       ..addFlag(
         'no-color',
@@ -210,7 +244,7 @@ class AcpCliRunner {
         return _runContextInspectSubcommand(args.sublist(2));
       }
       _err.writeln(
-        'Usage: acp_cli_client context inspect [--cwd <dir>] [--bot-home <dir>] [--persona <id>] [--model <id>] [--reasoning-effort <level>] [--json]',
+        'Usage: acp_cli_client context inspect [--mode auto|single|bot] [--cwd <dir>] [--bot-home <dir>] [--persona <id>] [--model <id>] [--reasoning-effort <level>] [--json]',
       );
       return 64;
     }
@@ -228,20 +262,27 @@ class AcpCliRunner {
     if (parsed.flag('help')) {
       _out.writeln('FM Agent OS — ACP v1 CLI Client (acp_cli_client)');
       _out.writeln(
-        'Subcommands:\n  context inspect [--cwd <dir>] [--bot-home <dir>] [--persona <id>] [--model <id>] [--reasoning-effort <level>] [--json]\n',
+        'Subcommands:\n  context inspect [--mode auto|single|bot] [--cwd <dir>] [--bot-home <dir>] [--persona <id>] [--model <id>] [--reasoning-effort <level>] [--json]\n',
       );
       _out.writeln(parser.usage);
       return 0;
     }
 
-    final rawBotHome = parsed.option('bot-home');
-    final botHome = (rawBotHome != null && rawBotHome.trim().isNotEmpty)
-        ? p.normalize(p.absolute(rawBotHome.trim()))
-        : null;
-    final rawPersona = parsed.option('persona');
-    final personaId = (rawPersona != null && rawPersona.trim().isNotEmpty)
-        ? rawPersona.trim()
-        : null;
+    final CliModeOption requestedModeOption;
+    final ResolvedWorkspaceMode resolved;
+    try {
+      requestedModeOption = CliModeOption.parse(parsed.option('mode'));
+      resolved = WorkspaceModeResolver.resolve(
+        rawMode: parsed.option('mode'),
+        rawBotHome: parsed.option('bot-home'),
+        rawCwd: parsed.option('cwd'),
+        rawPersona: parsed.option('persona'),
+      );
+    } on FormatException catch (e) {
+      _err.writeln(e.message);
+      return 64;
+    }
+
     final rawContextId = parsed.option('context-id');
     final contextId = (rawContextId != null && rawContextId.trim().isNotEmpty)
         ? rawContextId.trim()
@@ -251,15 +292,6 @@ class AcpCliRunner {
         (rawResumeSession != null && rawResumeSession.trim().isNotEmpty)
             ? rawResumeSession.trim()
             : null;
-
-    final rawCwd = parsed.option('cwd');
-    final cwd = rawCwd != null && rawCwd.trim().isNotEmpty
-        ? p.normalize(p.absolute(rawCwd.trim()))
-        : (botHome ?? p.normalize(Directory.current.path));
-    if (!Directory(cwd).existsSync()) {
-      _err.writeln('Target cwd does not exist: $cwd');
-      return 64;
-    }
 
     final startupModel = parsed.option('model');
     if (startupModel != null && startupModel.trim().isNotEmpty) {
@@ -303,6 +335,20 @@ class AcpCliRunner {
     if (maxSteps == null || maxSteps < 1) {
       _err.writeln('Invalid --max-steps: ${parsed.option('max-steps')}');
       return 64;
+    }
+
+    int? kanbanMaxSteps;
+    final rawKanbanMaxSteps = parsed.option('kanban-max-steps');
+    if (rawKanbanMaxSteps != null && rawKanbanMaxSteps.trim().isNotEmpty) {
+      kanbanMaxSteps = int.tryParse(rawKanbanMaxSteps.trim());
+      if (kanbanMaxSteps == null ||
+          kanbanMaxSteps < 1 ||
+          kanbanMaxSteps > 1000) {
+        _err.writeln(
+          'Invalid --kanban-max-steps "$rawKanbanMaxSteps": expected an integer between 1 and 1000.',
+        );
+        return 64;
+      }
     }
 
     int? maxSyscalls;
@@ -351,10 +397,51 @@ class AcpCliRunner {
       return 64;
     }
 
-    final batchInputs = _loadBatchInputs(parsed.multiOption('batch-commands'));
+    final rawBatchFiles = parsed.multiOption('batch-file');
+    final rawBatchCommands = parsed.multiOption('batch-commands');
+    final batchInputs = <String>[];
+    for (final rawFile in rawBatchFiles) {
+      final trimmedPath = rawFile.trim();
+      if (trimmedPath.isEmpty) {
+        _err.writeln('Invalid --batch-file: path must not be empty.');
+        return 64;
+      }
+      final resolvedPath = p.normalize(p.absolute(trimmedPath));
+      if (!FileSystemEntity.isFileSync(resolvedPath)) {
+        _err.writeln(
+          'Invalid --batch-file: file does not exist or is not a regular file: $resolvedPath',
+        );
+        return 64;
+      }
+      try {
+        final bytes = File(resolvedPath).readAsBytesSync();
+        final text = const Utf8Decoder(allowMalformed: false).convert(bytes);
+        for (final line in const LineSplitter().convert(text)) {
+          final clean = line.trim();
+          if (clean.isNotEmpty && !clean.startsWith('#')) {
+            batchInputs.add(clean);
+          }
+        }
+      } on FormatException {
+        _err.writeln(
+          'Invalid --batch-file: file is not valid UTF-8: $resolvedPath',
+        );
+        return 64;
+      } on FileSystemException catch (e) {
+        _err.writeln(
+          'Invalid --batch-file: failed to read "$resolvedPath": ${e.message}',
+        );
+        return 64;
+      }
+    }
+    batchInputs.addAll(_loadBatchInputs(rawBatchCommands));
+    final hasBatchSource =
+        rawBatchFiles.isNotEmpty || rawBatchCommands.isNotEmpty;
 
+    final quiet = parsed.flag('quiet');
     final verbose = parsed.flag('verbose');
     final failOnError = parsed.flag('fail-on-error');
+    final failFast = parsed.flag('fail-fast');
     final useColor = _useAnsiColor && !parsed.flag('no-color');
     final ollamaUrl = parsed.option('ollama-url');
     final skillsDirs = parsed
@@ -363,14 +450,21 @@ class AcpCliRunner {
         .where((s) => s.isNotEmpty)
         .toList(growable: false);
 
+    if (resolved.autoDetectedBotHome && !quiet) {
+      _out.writeln(
+        '[acp_cli_client] Auto-detected Bot Home: ${resolved.botHome}',
+      );
+    }
+
     final resolvedLaunchSpec = resolveDaemonLaunch(
       explicitDaemonPath: parsed.option('daemon'),
       model: startupModel,
       defaultModel: defaultModel,
       reasoningEffort: startupReasoningEffort,
-      botHome: botHome,
+      botHome: resolved.botHome,
       ollamaUrl: ollamaUrl,
       maxSteps: maxSteps,
+      kanbanMaxSteps: kanbanMaxSteps,
       maxSyscalls: maxSyscalls,
       skillsDirs: skillsDirs,
       maxContextTokens: maxContextTokens,
@@ -397,7 +491,7 @@ class AcpCliRunner {
       daemonProc = await Process.start(
         launchSpec.executable,
         launchSpec.arguments,
-        workingDirectory: cwd,
+        workingDirectory: resolved.cwd,
         environment: childEnv.isEmpty ? null : childEnv,
         includeParentEnvironment: true,
         runInShell: false,
@@ -429,16 +523,26 @@ class AcpCliRunner {
       },
     );
 
-    final needStdinReader =
-        batchInputs.isEmpty || permissionPolicy.isInteractive;
+    final needStdinReader = !hasBatchSource || permissionPolicy.isInteractive;
     final stdinRouter =
         needStdinReader ? StdinLineRouter(_stdinStream ?? stdin) : null;
 
+    final mcpServersWire =
+        mcpServers.map((s) => s.toWireJson()).toList(growable: false);
     final state = CliSessionState(
-      cwd: cwd,
-      agentHomeDir: botHome,
-      personaId: personaId,
-      contextId: contextId,
+      cliMode: resolved.cliMode,
+      cwd: resolved.cwd,
+      agentHomeDir: resolved.botHome,
+      quiet: quiet,
+      targetKind: resolved.isBotMode
+          ? (resolved.personaId != null
+              ? CliTargetKind.direct
+              : CliTargetKind.group)
+          : CliTargetKind.single,
+      activeDirectPersonaId: resolved.isBotMode ? resolved.personaId : null,
+      explicitContextId: contextId,
+      maxContextTokens: maxContextTokens,
+      mcpServersWire: mcpServersWire,
     );
     final renderer = CliSessionRenderer(out: _out, useColor: useColor);
     final permissionHandler = CliPermissionHandler(
@@ -453,15 +557,30 @@ class AcpCliRunner {
       state: state,
       renderer: renderer,
       permissionHandler: permissionHandler,
+      stdinRouter: stdinRouter,
     );
 
+    // Wire all 9 daemon async notifications ([D-1611]).
     peer.onNotification = (method, params) {
-      if (method == 'session/update') {
-        renderer.handleSessionUpdate(params, state);
-      } else if (method == '_fm_agent_os/permission_cancelled') {
-        permissionHandler.handlePermissionCancelled(params);
-      } else if (method == '_fm_agent_os/growth_event') {
-        renderer.handleGrowthEvent(params);
+      switch (method) {
+        case 'session/update':
+          renderer.handleSessionUpdate(params, state);
+        case '_fm_agent_os/permission_cancelled':
+          permissionHandler.handlePermissionCancelled(params);
+        case '_fm_agent_os/growth_event':
+          renderer.handleGrowthEvent(params, quiet: state.quiet);
+        case '_fm_agent_os/board_event':
+          renderer.handleBoardEvent(params, state);
+        case '_fm_agent_os/shared_board_event':
+          renderer.handleSharedBoardEvent(params, state);
+        case '_fm_agent_os/chat_event':
+          renderer.handleChatEvent(params, state);
+        case '_fm_agent_os/persona_event':
+          renderer.handlePersonaEvent(params, state);
+        case '_fm_agent_os/workspace_event':
+          renderer.handleWorkspaceEvent(params, state);
+        case '_fm_agent_os/team_event':
+          renderer.handleTeamEvent(params, state);
       }
     };
     peer.onRequest = (method, params) async {
@@ -479,12 +598,29 @@ class AcpCliRunner {
     try {
       try {
         sigintSub = ProcessSignal.sigint.watch().listen((_) {
-          if (state.turnActive && state.sessionId != null) {
+          if (state.groupTurnActive) {
+            _out.writeln('');
+            _out.writeln('[Ctrl+C] Sending group_chat_cancel...');
+            unawaited(
+              peer
+                  .sendRequest(
+                    '_fm_agent_os/group_chat_cancel',
+                    <String, dynamic>{
+                      if (state.sessionId != null) 'sessionId': state.sessionId,
+                      if (state.agentHomeDir != null)
+                        'agentHomeDir': state.agentHomeDir,
+                    },
+                  )
+                  .catchError((_) => null),
+            );
+            permissionHandler.clearPendingPermissionWait();
+          } else if (state.turnActive && state.sessionId != null) {
             _out.writeln('');
             _out.writeln('[Ctrl+C] Sending session/cancel...');
             peer.sendNotification('session/cancel', <String, dynamic>{
               'sessionId': state.sessionId,
             });
+            permissionHandler.clearPendingPermissionWait();
           } else {
             exitAfterShutdown = true;
             stdinRouter?.close();
@@ -506,20 +642,73 @@ class AcpCliRunner {
       final initMap = cliAsStringMap(initRaw);
       final agentInfo = cliAsStringMap(initMap['agentInfo']);
 
-      // 2. ACP session/new (or attach existing suspended session via --resume-session)
+      // 2. ACP session/new or --resume-session status synchronization ([D-1603], [D-1613] §2.3)
+      Map<String, dynamic>? resumedSuspendedStatus;
       if (resumeSessionId != null) {
-        state.sessionId = resumeSessionId;
-      } else {
+        final statusRaw = await peer.sendRequest(
+          '_fm_agent_os/status',
+          <String, dynamic>{
+            'sessionId': resumeSessionId,
+            'cwd': resolved.cwd,
+            if (resolved.botHome != null) 'agentHomeDir': resolved.botHome,
+          },
+        );
+        final statusMap = cliAsStringMap(statusRaw);
+        state.sessionId =
+            (statusMap['sessionId'] as String?) ?? resumeSessionId;
+        final roots = cliAsStringMap(statusMap['executionRoots']);
+        final sessionKey = cliAsStringMap(statusMap['sessionKey']);
+        final resumedHome = (roots['agentHomeDir'] as String?)?.trim();
+        final resumedCwd = (roots['targetWorkspaceDir'] as String?)?.trim();
+
+        if (resumedHome != null && resumedHome.isNotEmpty) {
+          if (requestedModeOption == CliModeOption.single) {
+            _err.writeln(
+              '[Resume Error] Session "$resumeSessionId" belongs to Bot Home "$resumedHome" '
+              'and cannot be resumed with --mode single.',
+            );
+            await peer.close(closeOutput: true);
+            await daemonProc.exitCode.timeout(
+              const Duration(seconds: 5),
+              onTimeout: () {
+                daemonProc.kill();
+                return 1;
+              },
+            );
+            return 1;
+          }
+          state.cliMode = ResolvedCliMode.bot;
+          state.agentHomeDir = resumedHome;
+          if (resumedCwd != null && resumedCwd.isNotEmpty) {
+            state.cwd = resumedCwd;
+          }
+          final pId = (sessionKey['personaId'] as String?)?.trim() ??
+              (roots['personaId'] as String?)?.trim() ??
+              'default';
+          final ctxId =
+              (sessionKey['contextId'] as String?)?.trim() ?? 'chat:direct:$pId';
+          final entry = CliPersonaSessionEntry(
+            personaId: pId,
+            contextId: ctxId,
+            sessionId: state.sessionId!,
+          );
+          state.activateDirectEntry(entry);
+        } else if (resumedCwd != null && resumedCwd.isNotEmpty) {
+          state.cwd = resumedCwd;
+        }
+
+        state.applyStatusSnapshot(statusMap);
+        if (statusMap['suspended'] == true) {
+          resumedSuspendedStatus = statusMap;
+        }
+      } else if (!resolved.isBotMode) {
         final newMeta = <String, dynamic>{
           'fm_agent_os/maxContextTokens': ?maxContextTokens,
-          'fm_agent_os/agentHomeDir': ?botHome,
-          'fm_agent_os/personaId': ?personaId,
           'fm_agent_os/contextId': ?contextId,
         };
         final newRaw = await peer.sendRequest('session/new', <String, dynamic>{
-          'cwd': cwd,
-          'mcpServers':
-              mcpServers.map((s) => s.toWireJson()).toList(growable: false),
+          'cwd': resolved.cwd,
+          'mcpServers': mcpServersWire,
           if (newMeta.isNotEmpty) '_meta': newMeta,
         });
         final newMap = cliAsStringMap(newRaw);
@@ -540,19 +729,69 @@ class AcpCliRunner {
           final cfgMap = cliAsStringMap(cfgRaw);
           state.updateConfigOptions(cfgMap['configOptions']);
         }
+      } else {
+        // Multi-Persona Bot mode startup ([D-1602] §2.2, [D-1603] §3.2):
+        // Hold a baseline 'default' session even when default target is `group`,
+        // and never override persona model precedence via startup set_config_option.
+        final initPersona = resolved.personaId ?? 'default';
+        final initContext = contextId ?? 'chat:direct:$initPersona';
+        final newMeta = <String, dynamic>{
+          if (resolved.botHome != null)
+            'fm_agent_os/agentHomeDir': resolved.botHome,
+          'fm_agent_os/personaId': initPersona,
+          'fm_agent_os/contextId': initContext,
+          'fm_agent_os/maxContextTokens': ?maxContextTokens,
+        };
+        final newRaw = await peer.sendRequest('session/new', <String, dynamic>{
+          'cwd': resolved.cwd,
+          'mcpServers': mcpServersWire,
+          '_meta': newMeta,
+        });
+        final newMap = cliAsStringMap(newRaw);
+        final newSessionId = (newMap['sessionId'] as String?) ?? '';
+        final respMeta = cliAsStringMap(newMap['_meta']);
+        final rootsMeta = cliAsStringMap(respMeta['fm_agent_os/executionRoots']);
+        final sessionKeyMeta = cliAsStringMap(respMeta['fm_agent_os/sessionKey']);
+        final canonicalPersona =
+            (rootsMeta['personaId'] as String?)?.trim().isNotEmpty == true
+                ? (rootsMeta['personaId'] as String).trim()
+                : initPersona;
+        final resolvedContext =
+            (sessionKeyMeta['contextId'] as String?)?.trim().isNotEmpty == true
+                ? (sessionKeyMeta['contextId'] as String).trim()
+                : initContext;
+
+        final entry = CliPersonaSessionEntry(
+          personaId: canonicalPersona,
+          contextId: resolvedContext,
+          sessionId: newSessionId,
+        );
+        if (resolved.personaId == null) {
+          state.registerDirectSession(entry);
+          state.activateGroupTarget();
+        } else {
+          state.activateDirectEntry(entry);
+        }
+        state.updateConfigOptions(newMap['configOptions']);
+        state.updateJjMeta(cliAsStringMap(respMeta['fm_agent_os/jj']));
       }
 
-      renderer.printBanner(
-        agentName: (agentInfo['name'] as String?) ?? 'fm-agent-os',
-        agentVersion: (agentInfo['version'] as String?) ?? '0.1.0',
-        daemonExe: launchSpec.executable,
-        cwd: cwd,
-        state: state,
-        permissionPolicySpec: permissionHandler.policy.rawSpec,
-      );
+      if (!quiet) {
+        renderer.printBanner(
+          agentName: (agentInfo['name'] as String?) ?? 'fm-agent-os',
+          agentVersion: (agentInfo['version'] as String?) ?? '0.1.0',
+          daemonExe: launchSpec.executable,
+          cwd: state.cwd,
+          state: state,
+          permissionPolicySpec: permissionHandler.policy.rawSpec,
+        );
+        if (resumedSuspendedStatus != null) {
+          renderer.writeSuspendedSummary(resumedSuspendedStatus);
+        }
+      }
 
       var anyFailure = false;
-      if (batchInputs.isNotEmpty) {
+      if (hasBatchSource) {
         for (final input in batchInputs) {
           if (exitAfterShutdown) {
             break;
@@ -568,15 +807,18 @@ class AcpCliRunner {
           );
           if (action.failed) {
             anyFailure = true;
+            if (failFast) {
+              break;
+            }
           }
           if (action.shouldQuit) {
             break;
           }
         }
       } else {
-        if (_stdinHasTerminal) {
+        if (_stdinHasTerminal && !quiet) {
           _out.writeln('Type a prompt or /help for commands (/quit to exit).');
-          _out.write('> ');
+          _out.write(state.formatReplPrompt());
         }
         while (!exitAfterShutdown) {
           final line = await stdinRouter!.readReplLine();
@@ -585,8 +827,8 @@ class AcpCliRunner {
           }
           final trimmed = line.trim();
           if (trimmed.isEmpty) {
-            if (_stdinHasTerminal) {
-              _out.write('> ');
+            if (_stdinHasTerminal && !quiet) {
+              _out.write(state.formatReplPrompt());
             }
             continue;
           }
@@ -605,8 +847,8 @@ class AcpCliRunner {
           if (action.shouldQuit) {
             break;
           }
-          if (_stdinHasTerminal) {
-            _out.write('> ');
+          if (_stdinHasTerminal && !quiet) {
+            _out.write(state.formatReplPrompt());
           }
         }
       }
@@ -627,7 +869,7 @@ class AcpCliRunner {
         }
         return procCode > 0 ? procCode : 1;
       }
-      if (failOnError && anyFailure) {
+      if ((failOnError || failFast) && anyFailure) {
         return 1;
       }
       return 0;
@@ -674,14 +916,14 @@ class AcpCliRunner {
         for (final line
             in const LineSplitter().convert(file.readAsStringSync())) {
           final clean = line.trim();
-          if (clean.isNotEmpty) {
+          if (clean.isNotEmpty && !clean.startsWith('#')) {
             batchInputs.add(clean);
           }
         }
       } else {
         for (final line in const LineSplitter().convert(item)) {
           final clean = line.trim();
-          if (clean.isNotEmpty) {
+          if (clean.isNotEmpty && !clean.startsWith('#')) {
             batchInputs.add(clean);
           }
         }
@@ -705,25 +947,22 @@ class AcpCliRunner {
       return slashAction;
     }
 
-    // Send prompt turn
+    if (state.targetKind == CliTargetKind.group) {
+      return _dispatchGroupChatTurn(
+        trimmed,
+        peer: peer,
+        state: state,
+        renderer: renderer,
+        permissionHandler: permissionHandler,
+        slashCommands: slashCommands,
+        stdinRouter: stdinRouter,
+      );
+    }
+
+    // Send 1:1 or Single Agent prompt turn
     renderer.resetTurnDisplay();
     state.turnActive = true;
-    stdinRouter?.setMidTurnCommandHandler((cmdLine) {
-      final cmdTrimmed = cmdLine.trim();
-      if (cmdTrimmed == '/cancel') {
-        peer.sendNotification('session/cancel', <String, dynamic>{
-          'sessionId': state.sessionId,
-        });
-        permissionHandler.clearPendingPermissionWait();
-        _out.writeln('[Cancel] Sent session/cancel.');
-        return true;
-      }
-      if (CliSlashCommandHandler.isMidTurnControlCommand(cmdTrimmed)) {
-        unawaited(slashCommands.tryHandleSignalOrPsCommand(cmdTrimmed));
-        return true;
-      }
-      return false;
-    });
+    slashCommands.attachMidTurnHandler(stdinRouter);
 
     try {
       final raw = await peer.sendRequest('session/prompt', <String, dynamic>{
@@ -760,9 +999,83 @@ class AcpCliRunner {
     }
   }
 
-  /// Offline `acp_cli_client context inspect` subcommand with strictly ZERO HTTP calls (`TA-05`, `E3-5`).
+  Future<CliLineAction> _dispatchGroupChatTurn(
+    String trimmed, {
+    required JsonRpcPeer peer,
+    required CliSessionState state,
+    required CliSessionRenderer renderer,
+    required CliPermissionHandler permissionHandler,
+    required CliSlashCommandHandler slashCommands,
+    required StdinLineRouter? stdinRouter,
+  }) async {
+    renderer.resetTurnDisplay();
+    state.turnActive = true;
+    state.groupTurnActive = true;
+    slashCommands.attachMidTurnHandler(stdinRouter);
+
+    try {
+      final raw = await peer.sendRequest(
+        '_fm_agent_os/group_chat_send',
+        <String, dynamic>{
+          if (state.sessionId != null) 'sessionId': state.sessionId,
+          if (state.agentHomeDir != null) 'agentHomeDir': state.agentHomeDir,
+          'cwd': state.cwd,
+          'message': trimmed,
+        },
+      );
+      renderer.finishTurnDisplay();
+      final map = cliAsStringMap(raw);
+
+      if (!renderer.renderedAnyGroupBotOutputInTurn) {
+        final appended = map['appendedEntries'];
+        if (appended is List) {
+          for (final item in appended) {
+            final entry = cliAsStringMap(item);
+            if (entry['kind'] == 'bot_message') {
+              final pId = (entry['personaId'] as String?) ?? 'bot';
+              final text = (entry['text'] as String?) ?? '';
+              _out.writeln('[@$pId] $text');
+            }
+          }
+        }
+      }
+
+      final stopReason = (map['stopReason'] as String?) ?? 'unknown';
+      final speakers = map['speakers'] is List
+          ? (map['speakers'] as List)
+              .map((e) => e.toString())
+              .toList(growable: false)
+          : const <String>[];
+      if (!state.quiet) {
+        _out.writeln(
+          '[Group Round] turns=${map['botTurnsExecuted'] ?? 0}/${map['maxBotTurns'] ?? 6} '
+          'pass=${map['passCount'] ?? 0} '
+          'stopReason=$stopReason '
+          'speakers=[${speakers.join(', ')}]',
+        );
+      }
+      return CliLineAction(failed: stopReason == 'error');
+    } on JsonRpcException catch (e) {
+      renderer.finishTurnDisplay();
+      _out.writeln('[Group Chat Error ${e.code}] ${e.message}');
+      return const CliLineAction(failed: true);
+    } finally {
+      state.groupTurnActive = false;
+      state.turnActive = false;
+      permissionHandler.clearPendingPermissionWait();
+      stdinRouter?.setMidTurnCommandHandler(null);
+    }
+  }
+
+  /// Offline `acp_cli_client context inspect` subcommand with strictly ZERO HTTP calls
+  /// (`TA-05`, `E3-5`, `[D-1602]` §2.2).
   Future<int> _runContextInspectSubcommand(List<String> subArgs) async {
     final parser = ArgParser()
+      ..addOption(
+        'mode',
+        defaultsTo: 'auto',
+        help: 'CLI mode: auto | single | bot (defaults to auto).',
+      )
       ..addOption(
         'cwd',
         abbr: 'c',
@@ -818,15 +1131,25 @@ class AcpCliRunner {
 
     if (parsed.flag('help')) {
       _out.writeln(
-        'Usage: acp_cli_client context inspect [--cwd <dir>] [--bot-home <dir>] [--persona <id>] [--model <id>] [--reasoning-effort <level>] [--json]',
+        'Usage: acp_cli_client context inspect [--mode auto|single|bot] [--cwd <dir>] [--bot-home <dir>] [--persona <id>] [--model <id>] [--reasoning-effort <level>] [--json]',
       );
       _out.writeln(parser.usage);
       return 0;
     }
 
-    final rawCwd = parsed.option('cwd');
-    final rawBotHome = parsed.option('bot-home');
-    final rawPersona = parsed.option('persona');
+    final ResolvedWorkspaceMode resolved;
+    try {
+      resolved = WorkspaceModeResolver.resolve(
+        rawMode: parsed.option('mode'),
+        rawBotHome: parsed.option('bot-home'),
+        rawCwd: parsed.option('cwd'),
+        rawPersona: parsed.option('persona'),
+      );
+    } on FormatException catch (e) {
+      _err.writeln(e.message);
+      return 64;
+    }
+
     final rawModel = parsed.option('model');
     final rawDefaultModel = parsed.option('default-model');
     final rawReasoningEffort = parsed.option('reasoning-effort');
@@ -850,18 +1173,10 @@ class AcpCliRunner {
         .where((s) => s.isNotEmpty)
         .toList(growable: false);
 
-    final hasCwd = rawCwd != null && rawCwd.trim().isNotEmpty;
-    final hasBotHome = rawBotHome != null && rawBotHome.trim().isNotEmpty;
-    final cwd = hasCwd
-        ? rawCwd.trim()
-        : (hasBotHome ? null : p.normalize(Directory.current.path));
-
     final req = ContextInspectionRequest(
-      cwd: cwd,
-      agentHomeDir: hasBotHome ? rawBotHome.trim() : null,
-      personaId: (rawPersona != null && rawPersona.trim().isNotEmpty)
-          ? rawPersona.trim()
-          : null,
+      cwd: resolved.cwd,
+      agentHomeDir: resolved.botHome,
+      personaId: resolved.personaId,
       cliExplicitModel: (rawModel != null && rawModel.trim().isNotEmpty)
           ? rawModel.trim()
           : null,

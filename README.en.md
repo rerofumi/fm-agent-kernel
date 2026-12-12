@@ -149,7 +149,7 @@ Running `mise run build` produces **3 executables** in `build/`:
 | Executable | Description |
 | :--- | :--- |
 | **`build/agent_os_daemon.exe`** | The FM Agent OS kernel daemon (ACP v1 `stdio` server). Automatically launched by the CLI and Web Workbench, or usable directly from external ACP v1 clients such as Zed. |
-| **`build/acp_cli_client.exe`** | Interactive terminal REPL, deterministic batch runner, and offline `context inspect` diagnostic CLI client. |
+| **`build/acp_cli_client.exe`** | Interactive terminal REPL, deterministic batch runner, and offline `context inspect` diagnostic CLI client. Supports two modes: **Single Agent mode (Mode A)** for standard repositories and **Multi-Persona Bot mode (Mode B/C)** via Bot Home auto-detection or `--bot-home` (`--mode` override, `/use` group/1:1 switching, `/kanban`, `/board`, `/personas`, `/history`, `/workspace`, and generic `/rpc`). |
 | **`build/acp_kanban_app.exe`** | Loopback-only (`127.0.0.1`) **3-pane local Web Workbench** providing Single/Group Bot Chat, 6-column Kanban (with dedicated `Blocked`), Shared Text Boards, Profile CRUD, Growth Monitor, Logs/Processes, and dynamic project/Bot-Home switching in your browser. |
 
 ---
@@ -159,15 +159,26 @@ Running `mise run build` produces **3 executables** in `build/`:
 Point a client at a Jujutsu (`.jj`) repository. To use cloud LLM providers in addition to local Ollama, configure API keys in `.agent_os/.env` (see [docs/reference.md](./docs/reference.md)).
 
 ```powershell
-# 1. Launch as a standalone coding agent in the CLI (Mode A)
+# 1. Launch as a standalone coding agent in the CLI (Single Agent mode: Mode A)
 build\acp_cli_client.exe --cwd <target_jj_repo> --model local-ollama/gemma4:12b
 
-# 2. Launch the 3-pane Web Kanban & Bot Workbench (Mode B: with Bot Home)
+# 2. Launch the CLI in Multi-Persona Bot mode (Mode B/C: auto-detected inside a Bot Home, or via --bot-home)
+build\acp_cli_client.exe --bot-home <bot_home_jj_repo> --cwd <target_jj_repo> --default-model local-ollama/gemma4:12b
+#    Defaults to group chat (/use @<id> switches to 1:1; /kanban, /board, /personas, and /rpc are available)
+#    Pass --mode single to force Single Agent mode inside a Bot Home directory
+
+# 3. Launch the 3-pane Web Kanban & Bot Workbench (Mode B/C: with Bot Home)
 build\acp_kanban_app.exe --bot-home <bot_home_jj_repo> --cwd <target_jj_repo> --port 8765 --default-model local-ollama/gemma4:12b
 
-# 3. Run an offline context, skill, and model diagnostic (zero LLM calls)
+# 4. Run an offline context, skill, and model diagnostic (zero LLM calls; supports Bot Home auto-detection)
 build\acp_cli_client.exe context inspect --bot-home <bot_home_jj_repo> --cwd <target_jj_repo>
 ```
+
+### Operational Notes
+
+- **Do not run multiple `agent_os_daemon` instances against the same Bot Home**: Write serialization for shared text boards and related Bot Home state is enforced only by an in-process mutex inside a single `agent_os_daemon` process. Do not launch multiple `agent_os_daemon` instances (such as multiple `acp_cli_client`, `acp_kanban_app`, or external ACP client processes) pointing at the same Bot Home simultaneously. Multi-daemon shared Bot Home configurations are neither consistency-guaranteed nor supported.
+- **Be careful with `/board read` output and log exposure**: `/board read` writes the raw shared text board body directly to standard output. If you do not want sensitive board content captured in CI logs or shared terminal transcripts, manage output redirection and log handling carefully (note that `/board append` responses, error messages, and event notifications do not output board body text).
+- **Non-auditability of `human/human` actor records**: For CLI-driven shared board and Kanban operations, `actorType` / `actorId` are currently fixed to `human` / `human` and do not authenticate or prove the identity of the executing user. Do not use these fields as audit evidence or identity proof.
 
 ### Using as an ACP Agent from Zed
 
