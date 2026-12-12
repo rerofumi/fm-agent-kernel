@@ -1,6 +1,6 @@
 # `acp_cli_client` 詳細リファレンス
 
-`acp_cli_client`（ビルド成果物: `build/acp_cli_client.exe`）は、`agent_os_daemon` へ ACP v1 `stdio` で接続する **対話 REPL・バッチ実行・オフライン診断 CLI クライアント** です。通常リポジトリ向けの **Single Agent モード（`mode_a`）** と、Bot ホーム向けの **Multi-Persona Bot モード（`mode_b` / `mode_c`）** の 2 モードを備えます。
+`acp_cli_client`（ビルド成果物: `build/acp_cli_client.exe`）は、エージェント基盤システム『束石 (Tsuka-Ishi)』／FM Agent OS の `agent_os_daemon` へ ACP v1 `stdio` で接続する **対話 REPL・バッチ実行・オフライン診断 CLI クライアント** です。通常リポジトリ向けの **Single Agent モード（`mode_a`）** と、Bot ホーム向けの **Multi-Persona Bot モード（`mode_b` / `mode_c`）** の 2 モードを備えます。
 
 ---
 

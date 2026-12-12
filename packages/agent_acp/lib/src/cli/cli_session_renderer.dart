@@ -55,7 +55,7 @@ class CliSessionRenderer {
     required CliSessionState state,
     required String permissionPolicySpec,
   }) {
-    out.writeln('=== FM Agent OS — ACP CLI Client ===');
+    out.writeln('=== FM Agent OS (束石 / Tsuka-Ishi) — ACP CLI Client ===');
     out.writeln('Agent      : $agentName $agentVersion');
     out.writeln('Daemon     : $daemonExe');
     out.writeln(

@@ -1,8 +1,12 @@
-# FM Agent OS
+# Tsuka-Ishi (束石) — FM Agent OS
 
 [日本語](./README.md) | [English](./README.en.md)
 
-A **breakwater-kernel-powered, Jujutsu (`jj`)-native, multi-process & multi-workspace coding agent OS** for Windows.
+The agent foundation system **Tsuka-Ishi (束石)** (`fm-agent-kernel` / FM Agent OS) is a **breakwater-kernel-powered, Jujutsu (`jj`)-native, multi-process & multi-workspace coding agent OS** for Windows.
+
+- **Tsuka-Ishi (束石)**: Project name and nickname for this kernel and agent foundation system
+- **`fm-agent-kernel`**: Repository name (the custom agent foundation)
+- **Agent OS (FM Agent OS)**: Collective name for the system running on `agent_kernel` / `agent_os_daemon`, its configuration files (`.agent_os/`, etc.), and the environment where the CLI and Web Workbench run
 
 ---
 
@@ -15,7 +19,7 @@ A **breakwater-kernel-powered, Jujutsu (`jj`)-native, multi-process & multi-work
       <strong>Sol</strong>
     </td>
     <td valign="middle">
-      Hey, hey, Nel~ With <code>fm-agent-kernel</code>, AIs can freely write code together and turn all kinds of fun ideas into reality, right~? That sounds so exciting~
+      Hey, hey, Nel~ With <strong>Tsuka-Ishi</strong> (<code>fm-agent-kernel</code>), AIs can freely write code together and turn all kinds of fun ideas into reality, right~? That sounds so exciting~
     </td>
   </tr>
   <tr>

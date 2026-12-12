@@ -651,7 +651,7 @@ preferred_model: local-ollama/gemma4:12b
           'allow_once',
         ]);
 
-        await waitForOut('=== FM Agent OS — ACP CLI Client ===');
+        await waitForOut('=== FM Agent OS (束石 / Tsuka-Ishi) — ACP CLI Client ===');
 
         stdinCtrl.add(utf8.encode('/answer proceed with plan\n'));
         await waitForOut('Resumed turn waiting...');

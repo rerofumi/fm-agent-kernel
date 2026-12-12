@@ -260,7 +260,9 @@ class AcpCliRunner {
     }
 
     if (parsed.flag('help')) {
-      _out.writeln('FM Agent OS — ACP v1 CLI Client (acp_cli_client)');
+      _out.writeln(
+        'FM Agent OS (束石 / Tsuka-Ishi) — ACP v1 CLI Client (acp_cli_client)',
+      );
       _out.writeln(
         'Subcommands:\n  context inspect [--mode auto|single|bot] [--cwd <dir>] [--bot-home <dir>] [--persona <id>] [--model <id>] [--reasoning-effort <level>] [--json]\n',
       );

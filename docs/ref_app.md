@@ -1,6 +1,6 @@
 # `acp_kanban_app` 詳細リファレンス
 
-`acp_kanban_app`（ビルド成果物: `build/acp_kanban_app.exe`）は、`agent_os_daemon` へ ACP v1 `stdio` で接続する **Pure-Wire ローカル HTTP / WebSocket 統合ワークベンチアプリ** です。
+`acp_kanban_app`（ビルド成果物: `build/acp_kanban_app.exe`）は、エージェント基盤システム『束石 (Tsuka-Ishi)』／FM Agent OS の `agent_os_daemon` へ ACP v1 `stdio` で接続する **Pure-Wire ローカル HTTP / WebSocket 統合ワークベンチアプリ** です。
 エンジン層に一切依存せず（`agent_wire` のみ依存）、`127.0.0.1` ループバック限定・外部 URL ゼロ・同一オリジン CSRF トークン保護のもとで、ブラウザからシングル／グループチャット・6 カラムカンバンボード・共有テキストボード・プロファイル CRUD・自己改善モニター・ログ／プロセス・動的プロジェクト切替を操作できます。
 
 ---

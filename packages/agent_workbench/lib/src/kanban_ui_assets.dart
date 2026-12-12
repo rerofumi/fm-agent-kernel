@@ -6397,7 +6397,7 @@ const String kanbanIndexHtml = r'''
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="csrf-token" content="__CSRF_TOKEN__" />
-  <title>FM Agent OS — Integrated 3-Pane Workbench</title>
+  <title>束石 (Tsuka-Ishi) / FM Agent OS — Integrated 3-Pane Workbench</title>
   <style>
 :root {
   --bg: #0b1120;
@@ -7630,7 +7630,7 @@ dialog.wb-dialog h3 { margin: 0 0 10px 0; font-size: 15px; }
         <rect x="17" y="4" width="4" height="7" rx="1"></rect>
         <rect x="17" y="13" width="4" height="7" rx="1"></rect>
       </svg>
-      FM Agent OS
+      束石 (Tsuka-Ishi) · FM Agent OS
     </span>
     <span id="mode-badge" class="mode-badge">Mode A</span>
 

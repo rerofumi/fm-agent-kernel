@@ -923,7 +923,7 @@ void main() {
         'interactive',
       ]);
 
-      await waitForOut('=== FM Agent OS — ACP CLI Client ===');
+      await waitForOut('=== FM Agent OS (束石 / Tsuka-Ishi) — ACP CLI Client ===');
 
       // 1. Subprocess permission prompt (pid=2): daemon sends stale cancel for apr_1 (must NOT cancel apr_2).
       // Also run /ps mid-wait, then answer 'a' (allow_always).

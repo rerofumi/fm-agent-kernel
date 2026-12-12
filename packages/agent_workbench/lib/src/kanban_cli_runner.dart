@@ -194,7 +194,9 @@ class KanbanCliRunner {
     }
 
     if (parsed.flag('help')) {
-      _out.writeln('FM Agent OS — Bot & Kanban Local Workbench (acp_kanban_app)');
+      _out.writeln(
+        'FM Agent OS (束石 / Tsuka-Ishi) — Bot & Kanban Local Workbench (acp_kanban_app)',
+      );
       _out.writeln(parser.usage);
       return 0;
     }

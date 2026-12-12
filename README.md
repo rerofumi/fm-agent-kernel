@@ -1,8 +1,12 @@
-# FM Agent OS
+# 束石 (Tsuka-Ishi) — FM Agent OS
 
 [日本語](./README.md) | [English](./README.en.md)
 
-Windows 上で動作する、**防波堤カーネル内蔵・Jujutsu (`jj`) ネイティブのマルチプロセス＆マルチワークスペース対応コーディングエージェント OS** です。
+エージェント基盤システム **『束石 (Tsuka-Ishi)』**（`fm-agent-kernel` / FM Agent OS）は、Windows 上で動作する、**防波堤カーネル内蔵・Jujutsu (`jj`) ネイティブのマルチプロセス＆マルチワークスペース対応コーディングエージェント OS** です。
+
+- **束石（Tsuka-Ishi / ツカイシ）**: 本プロジェクト名・このカーネルおよびシステム全体を指す愛称
+- **`fm-agent-kernel`**: リポジトリ名（自作エージェント基盤）
+- **Agent OS（FM Agent OS）**: `agent_kernel`・`agent_os_daemon` の上で動くシステム、設定ファイル（`.agent_os/` 等）の総称、CLI や App が動作する環境
 
 ---
 
@@ -15,7 +19,7 @@ Windows 上で動作する、**防波堤カーネル内蔵・Jujutsu (`jj`) ネ�
       <strong>ソル</strong>
     </td>
     <td valign="middle">
-      ねえねえ、ネル〜。この <code>fm-agent-kernel</code> があれば、AI たちがみんなで自由にコード書いたり、新しいアイデアをどんどん形にしたりできるんだよね〜？わくわくするな〜。
+      ねえねえ、ネル〜。この『束石（ツカイシ）』（<code>fm-agent-kernel</code>）があれば、AI たちがみんなで自由にコード書いたり、新しいアイデアをどんどん形にしたりできるんだよね〜？わくわくするな〜。
     </td>
   </tr>
   <tr>

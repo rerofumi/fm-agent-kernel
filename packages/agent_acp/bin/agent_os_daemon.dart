@@ -128,7 +128,9 @@ Future<void> _runDaemon(List<String> args) async {
   }
 
   if (parsed.flag('help')) {
-    stderr.writeln('FM Agent OS — ACP v1 stdio Daemon (agent_os_daemon)');
+    stderr.writeln(
+      'FM Agent OS (束石 / Tsuka-Ishi) — ACP v1 stdio Daemon (agent_os_daemon)',
+    );
     stderr.writeln(parser.usage);
     return;
   }

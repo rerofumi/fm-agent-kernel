@@ -1,6 +1,6 @@
 # `agent_os_daemon` 詳細リファレンス
 
-`agent_os_daemon`（ビルド成果物: `build/agent_os_daemon.exe`）は、FM Agent OS の本体となる **ACP v1（JSON-RPC 2.0 over `stdio`）サーバー** です。
+`agent_os_daemon`（ビルド成果物: `build/agent_os_daemon.exe`）は、エージェント基盤システム『束石 (Tsuka-Ishi)』／FM Agent OS の本体となる **ACP v1（JSON-RPC 2.0 over `stdio`）サーバー** です。
 `acp_cli_client` や `acp_kanban_app` のバックエンドとして自動起動されるほか、Zed 等の外部 ACP v1 クライアントから直接起動して利用することもできます。
 
 ---
