@@ -4,7 +4,7 @@
 
 既存の汎用ハーネス向け `skills/fm-dev-*` とは別ディレクトリとして分離されており、`--skills-dir` に本ディレクトリを指定してマウントします。
 
-## 収録スキル一覧（7 スキル）
+## 収録スキル一覧（上流 7 スキル＋カンバン向けブリッジ 1 スキル）
 
 | Skill | 対象プロセス | `required_capabilities` | 役割 |
 | --- | --- | --- | --- |
@@ -15,6 +15,7 @@
 | `ao-dev-reviewer` | Ring 3 `explorer` | `[read, vcsRead]` | 独立計画レビュー（Read-Only 強制、`Critical / Must-fix / Suggest` 判定、自己完結） |
 | `ao-dev-worker` | Ring 3 `workspace_worker` | `[read, writeCow, exec, vcsRead]` | 隔離実装・テスト作成・API smoke（内側デバッグループ、4行証跡、早期 help、自己完結） |
 | `ao-dev-acceptance` | Ring 3 減権 `verifier` / `explorer` | `[read, vcsRead]` | 独立受け入れ判定（`writeCow` 剥奪、`env_manifest` 照合、`E1` 独立再実行、REQ 判定表返却、自己完結） |
+| `ao-dev-kanban` | カンバン `card:*`（Light / Full 専用ブリッジ） | `[read, vcsRead]` | カンバン前提の単一ブリッジスキル（`Kind: plan/wp/acceptance/replan`、`sys_spawn` 禁止、1カード1ファイル receipt＋2回コンパイルで上流書式と完全互換） |
 
 ## 使い方（FM Agent OS へのマウント）
 
