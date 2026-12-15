@@ -1,6 +1,6 @@
 # Cheatsheet Links — 外部一次資料・出典台帳
 
-すべての URL は記載の確認日（`2026-11-19`〜`2026-11-28`）時点で最終到達先（HTTP `200 OK`）を実確認済みの正規 URL である。ローカル実測のみの項目には架空 URL を付与せず、各トピック本文にコマンドと観測結果を記録している。
+すべての URL は記載の確認日（`2026-11-19`〜`2026-12-15`）時点で最終到達先（HTTP `200 OK`）を実確認済みの正規 URL である。ローカル実測のみの項目には架空 URL を付与せず、各トピック本文にコマンドと観測結果を記録している。
 
 ## 1. Dart SDK・Pub Workspaces・Windows FFI
 
@@ -115,3 +115,26 @@
 | https://docs.ollama.com/api/chat | 公式 API リファレンス | `2026-12-01` | [llm_reasoning_effort.md](./llm_reasoning_effort.md) | Ollama `POST /api/chat` トップレベル `think: boolean \| string \| null` および非思考モデル 400 仕様の確認 |
 | https://portal.nousresearch.com/api/openapi | 公式 OpenAPI 仕様 | `2026-12-01` | [llm_reasoning_effort.md](./llm_reasoning_effort.md) | Nous Portal 推論 API 上に `reasoning_effort` / `reasoning` パラメータが未定義であることの確認 |
 | https://agentclientprotocol.com/protocol/v1/session-config-options | 公式プロトコル仕様 | `2026-12-01` | [llm_reasoning_effort.md](./llm_reasoning_effort.md), [acp_protocol.md](./acp_protocol.md) | ACP v1 `configOptions` の標準予約カテゴリ `thought_level` および `session/set_config_option` 全配列返却仕様の確認 |
+
+## 9. LLM 画像入力（Vision Multimodal）・画像コンテナ仕様（PNG / JPEG / WebP / Exif）
+
+| 出典 URL | 出典種別 | 確認日 | 関連ローカル資料 | 参照理由 |
+| --- | --- | :---: | --- | --- |
+| https://developers.openai.com/api/reference/resources/responses/methods/create.md | 公式 API リファレンス | `2026-12-15` | [llm_vision_multimodal.md](./llm_vision_multimodal.md) | OpenAI Responses API (`POST /v1/responses`) の `ResponseInputImage`（`type: "input_image"`, `image_url` 文字列型, `detail` スキーマ）および画像のみ `content` 配列仕様の確認 |
+| https://developers.openai.com/api/docs/guides/images-vision.md | 公式ドキュメント | `2026-12-15` | [llm_vision_multimodal.md](./llm_vision_multimodal.md) | OpenAI Vision のモデル別リサイズ挙動（`gpt-5.5+`/`gpt-6*` での `auto`=`original` vs `high` 2,500 パッチ予算）、32px パッチ計算式および 512px タイル計算式（`85 + 170 * tiles`）の確認 |
+| https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create.md | 公式 API リファレンス | `2026-12-15` | [llm_vision_multimodal.md](./llm_vision_multimodal.md) | OpenAI Chat Completions (`POST /v1/chat/completions`) の `ChatCompletionContentPartImage`（`type: "image_url"`, `image_url: {url, detail}` オブジェクト構造）の確認 |
+| https://openrouter.ai/docs/guides/overview/multimodal/image-understanding | 公式ドキュメント | `2026-12-15` | [llm_vision_multimodal.md](./llm_vision_multimodal.md) | OpenRouter 画像入力の Data URL 形式、対応 MIME（`image/png`, `image/jpeg`, `image/webp`, `image/gif`）、テキスト先・画像後の推奨配置順の確認 |
+| https://openrouter.ai/docs/api/api-reference/chat/create-a-chat-completion | 公式 API リファレンス | `2026-12-15` | [llm_vision_multimodal.md](./llm_vision_multimodal.md) | OpenRouter `POST /api/v1/chat/completions` の `ChatContentImage` スキーマおよび `detail` 値域の確認 |
+| https://openrouter.ai/docs/api/api-reference/models/list-all-models-and-their-properties | 公式 API 仕様 | `2026-12-15` | [llm_vision_multimodal.md](./llm_vision_multimodal.md) | OpenRouter `GET /api/v1/models` の `ModelArchitecture.input_modalities`（必須配列・`"image"` 値）仕様の確認 |
+| https://aistudio.google.com/docs/image-understanding | 公式ドキュメント | `2026-12-15` | [llm_vision_multimodal.md](./llm_vision_multimodal.md) | Gemini 画像入力の 20MB インライン上限、トークン計算規則（`<=384px` 固定 258 tokens・`768x768` タイルあたり 258 tokens）および `media_resolution` 仕様の確認 |
+| https://ai.google.dev/api/caching | 公式 API リファレンス | `2026-12-15` | [llm_vision_multimodal.md](./llm_vision_multimodal.md) | Gemini `v1beta` `Part` / `Blob` の Proto3 JSON 正規フィールド名（`inlineData: {mimeType, data}` 生 Base64）および `cachedContent` 併用仕様の確認 |
+| https://docs.ollama.com/capabilities/vision | 公式ドキュメント | `2026-12-15` | [llm_vision_multimodal.md](./llm_vision_multimodal.md) | Ollama REST API の `images` 生 Base64 文字列配列要件（`data:` URI プレフィックス無し）の確認 |
+| https://docs.ollama.com/api/chat | 公式 API リファレンス | `2026-12-15` | [llm_vision_multimodal.md](./llm_vision_multimodal.md) | Ollama `POST /api/chat` の `messages[].images`（`array<string>`）および `content` スキーマの確認 |
+| https://docs.ollama.com/api/tags | 公式 API リファレンス | `2026-12-15` | [llm_vision_multimodal.md](./llm_vision_multimodal.md) | Ollama `GET /api/tags` レスポンススキーマの確認 |
+| https://github.com/ollama/ollama/blob/main/docs/api.md | 公式 API 仕様 | `2026-12-15` | [llm_vision_multimodal.md](./llm_vision_multimodal.md) | Ollama `POST /api/show` レスポンスの `capabilities: ["completion", "vision"]` 配列仕様および `/api/chat` 画像入力例の確認 |
+| https://github.com/ollama/ollama/blob/main/server/routes.go | 公式実装ソース | `2026-12-15` | [llm_vision_multimodal.md](./llm_vision_multimodal.md) | Ollama サーバーの WebP デコーダ登録、内部 768 tokens/image 計算、`/api/show` `publicCapabilities()`、および `/api/chat` 非 Vision ランナー失敗時の HTTP 500 挙動の確認 |
+| https://www.w3.org/TR/png-3/ | 標準仕様 (W3C) | `2026-12-15` | [llm_vision_multimodal.md](./llm_vision_multimodal.md) | W3C PNG 3rd Edition のチャンク構造、`IHDR`、`eXIf`、`tEXt`/`zTXt`/`iTXt`（XMP 格納）、CRC-32 計算範囲、`IEND` 仕様の確認 |
+| https://www.w3.org/Graphics/JPEG/itu-t81.pdf | 標準仕様 (ITU-T) | `2026-12-15` | [llm_vision_multimodal.md](./llm_vision_multimodal.md) | ITU-T T.81 (JPEG) のマーカー構造、`SOFn`（`0xC4` `DHT` / `0xC8` `JPG` / `0xCC` `DAC` 除外、height→width 順）、`APP1`/`COM`、`SOS` 以降エントロピー領域仕様の確認 |
+| https://home.jeita.or.jp/tsc/std-pdf/CP3451C.pdf | 標準仕様 (JEITA/CIPA) | `2026-12-15` | [llm_vision_multimodal.md](./llm_vision_multimodal.md) | Exif 2.3 (JEITA CP-3451C / CIPA DC-008) の `"Exif\0\0"` + TIFF ヘッダ（`II`/`MM`, `0x002A`）、0th IFD `Orientation` (`0x0112`, `SHORT` `1..8`, 左詰めインライン値) 仕様の確認 |
+| https://www.rfc-editor.org/rfc/rfc9649.html | 標準仕様 (IETF RFC) | `2026-12-15` | [llm_vision_multimodal.md](./llm_vision_multimodal.md) | RFC 9649 (WebP) の RIFF ファイルサイズ定義、奇数チャンク 1B `0x00` パディング、`VP8L` (`0x2F`)、`VP8X` フラグビットマスク（`ANIM=0x02`, `XMP=0x04`, `EXIF=0x08`）、`EXIF`/`XMP ` チャンク仕様の確認 |
+| https://www.rfc-editor.org/rfc/rfc6386.html | 標準仕様 (IETF RFC) | `2026-12-15` | [llm_vision_multimodal.md](./llm_vision_multimodal.md) | RFC 6386 (VP8 Bitstream) §9.1 の Keyframe タグ、スタートコード `9D 01 2A`、14-bit 幅・高さ（`& 0x3FFF`）仕様の確認 |
