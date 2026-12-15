@@ -946,12 +946,43 @@ class AcpCliRunner {
     final trimmed = line.trim();
     final slashAction = await slashCommands.tryHandle(trimmed);
     if (slashAction != null) {
-      return slashAction;
+      if (!slashAction.sendAttachmentsOnly) {
+        return slashAction;
+      }
+      return _dispatchTurn(
+        '',
+        peer: peer,
+        state: state,
+        renderer: renderer,
+        permissionHandler: permissionHandler,
+        slashCommands: slashCommands,
+        stdinRouter: stdinRouter,
+      );
     }
 
+    return _dispatchTurn(
+      trimmed,
+      peer: peer,
+      state: state,
+      renderer: renderer,
+      permissionHandler: permissionHandler,
+      slashCommands: slashCommands,
+      stdinRouter: stdinRouter,
+    );
+  }
+
+  Future<CliLineAction> _dispatchTurn(
+    String message, {
+    required JsonRpcPeer peer,
+    required CliSessionState state,
+    required CliSessionRenderer renderer,
+    required CliPermissionHandler permissionHandler,
+    required CliSlashCommandHandler slashCommands,
+    required StdinLineRouter? stdinRouter,
+  }) async {
     if (state.targetKind == CliTargetKind.group) {
       return _dispatchGroupChatTurn(
-        trimmed,
+        message,
         peer: peer,
         state: state,
         renderer: renderer,
@@ -967,15 +998,33 @@ class AcpCliRunner {
     slashCommands.attachMidTurnHandler(stdinRouter);
 
     try {
-      final raw = await peer.sendRequest('session/prompt', <String, dynamic>{
-        'sessionId': state.sessionId,
-        'prompt': <Map<String, dynamic>>[
+      final imagePayload = await _buildImagePayload(state);
+      final payloadError = imagePayload.error;
+      if (payloadError != null) {
+        renderer.finishTurnDisplay();
+        _out.writeln('[Attach Error] $payloadError');
+        return const CliLineAction(failed: true);
+      }
+      final blocks = <Map<String, dynamic>>[
+        if (message.isNotEmpty)
           <String, dynamic>{
             'type': 'text',
-            'text': trimmed,
+            'text': message,
           },
-        ],
+        ...imagePayload.blocks,
+      ];
+      if (blocks.isEmpty) {
+        renderer.finishTurnDisplay();
+        _out.writeln(
+          '[Attach Error] (EINVAL: EMPTY_MESSAGE) Message or image is required.',
+        );
+        return const CliLineAction(failed: true);
+      }
+      final raw = await peer.sendRequest('session/prompt', <String, dynamic>{
+        'sessionId': state.sessionId,
+        'prompt': blocks,
       });
+      state.attachments.clear();
       renderer.finishTurnDisplay();
       final map = cliAsStringMap(raw);
       final stopReason = (map['stopReason'] as String?) ?? 'end_turn';
@@ -1001,8 +1050,58 @@ class AcpCliRunner {
     }
   }
 
+  /// Re-validates and encodes the pending CLI attachments right before sending
+  /// ([D-006], [D-008]). Returns an empty block list when nothing is attached.
+  Future<({List<Map<String, dynamic>> blocks, String? error})>
+      _buildImagePayload(CliSessionState state) async {
+    if (state.attachments.isEmpty) {
+      return (blocks: const <Map<String, dynamic>>[], error: null);
+    }
+    final blocks = <Map<String, dynamic>>[];
+    for (final attachment in state.attachments) {
+      final path = attachment.path;
+      if (FileSystemEntity.typeSync(path) != FileSystemEntityType.file) {
+        return (
+          blocks: const <Map<String, dynamic>>[],
+          error: '(ENOENT: ATTACHMENT_CHANGED) Attached file is no longer available: $path',
+        );
+      }
+      int actualLength;
+      try {
+        actualLength = File(path).lengthSync();
+      } on FileSystemException {
+        return (
+          blocks: const <Map<String, dynamic>>[],
+          error: '(EIO: FILE_UNREADABLE) Cannot read image file: $path',
+        );
+      }
+      if (actualLength != attachment.byteLength) {
+        return (
+          blocks: const <Map<String, dynamic>>[],
+          error:
+              '(EINVAL: ATTACHMENT_CHANGED) Attached file changed since /attach (${attachment.byteLength} → $actualLength bytes): $path. Re-run /attach.',
+        );
+      }
+      List<int> bytes;
+      try {
+        bytes = await File(path).readAsBytes();
+      } on FileSystemException {
+        return (
+          blocks: const <Map<String, dynamic>>[],
+          error: '(EIO: FILE_UNREADABLE) Cannot read image file: $path',
+        );
+      }
+      blocks.add(<String, dynamic>{
+        'type': 'image',
+        'mimeType': attachment.mimeType,
+        'data': base64Encode(bytes),
+      });
+    }
+    return (blocks: blocks, error: null);
+  }
+
   Future<CliLineAction> _dispatchGroupChatTurn(
-    String trimmed, {
+    String message, {
     required JsonRpcPeer peer,
     required CliSessionState state,
     required CliSessionRenderer renderer,
@@ -1016,15 +1115,31 @@ class AcpCliRunner {
     slashCommands.attachMidTurnHandler(stdinRouter);
 
     try {
+      final imagePayload = await _buildImagePayload(state);
+      final payloadError = imagePayload.error;
+      if (payloadError != null) {
+        renderer.finishTurnDisplay();
+        _out.writeln('[Attach Error] $payloadError');
+        return const CliLineAction(failed: true);
+      }
       final raw = await peer.sendRequest(
         '_fm_agent_os/group_chat_send',
         <String, dynamic>{
           if (state.sessionId != null) 'sessionId': state.sessionId,
           if (state.agentHomeDir != null) 'agentHomeDir': state.agentHomeDir,
           'cwd': state.cwd,
-          'message': trimmed,
+          'message': message,
+          if (imagePayload.blocks.isNotEmpty)
+            'images': <Map<String, dynamic>>[
+              for (final b in imagePayload.blocks)
+                <String, dynamic>{
+                  'mimeType': b['mimeType'],
+                  'data': b['data'],
+                },
+            ],
         },
       );
+      state.attachments.clear();
       renderer.finishTurnDisplay();
       final map = cliAsStringMap(raw);
 

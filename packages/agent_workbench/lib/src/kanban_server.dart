@@ -1,12 +1,18 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:agent_wire/agent_wire.dart';
 
 import 'kanban_acp_bridge.dart';
 import 'kanban_csrf.dart';
 import 'kanban_ui_assets.dart';
+
+/// Thrown when a `/api/*` request body exceeds [KanbanServer.maxJsonBodyBytes] ([D-014]).
+class _JsonBodyTooLargeException implements Exception {
+  const _JsonBodyTooLargeException();
+}
 
 /// Local loopback-only HTTP + WebSocket server for `acp_kanban_app` ([D-322], [D-323], [D-917]).
 class KanbanServer {
@@ -35,6 +41,15 @@ class KanbanServer {
       <StreamSubscription<ProcessSignal>>[];
 
   bool _shuttingDown = false;
+
+  /// Maximum accepted JSON request body size for all `/api/*` mutating requests ([D-014]).
+  ///
+  /// Derived from the daemon-side contract (the single source of truth):
+  /// `InlineImageIngestor.maxTotalCleanBase64CharsPerTurn` = 16,777,216 base64 chars
+  /// (== `maxTotalDecodedBytesPerTurn` 12,582,912 bytes) plus 2 MiB of JSON envelope
+  /// headroom. `agent_workbench` must not import `agent_drivers` (E3-4), so the number
+  /// is restated here and kept in sync with the server contract.
+  static const int maxJsonBodyBytes = 16777216 + 2 * 1024 * 1024; // 18,874,368 (18 MiB)
 
   int get port => _httpServer.port;
   String get url => 'http://127.0.0.1:${_httpServer.port}/';
@@ -217,6 +232,16 @@ class KanbanServer {
       });
     } on WireJsonRpcException catch (e) {
       await _sendRpcError(request.response, e);
+    } on _JsonBodyTooLargeException {
+      request.response.persistentConnection = false;
+      await _sendJson(
+        request.response,
+        HttpStatus.requestEntityTooLarge,
+        <String, dynamic>{
+          'error':
+              'Request body exceeds the maximum allowed size ($maxJsonBodyBytes bytes).',
+        },
+      );
     } on FormatException catch (e) {
       await _sendJson(
         request.response,
@@ -519,12 +544,14 @@ class KanbanServer {
       // --- Phase 4 Workbench API routes ([D-917] §3.2) ---
 
       case '/api/chat/send':
-        final message = (body['message'] as String?)?.trim() ?? '';
-        if (message.isEmpty) {
-          throw const FormatException('Missing required "message".');
+        final message = (_optionalString(body, 'message') ?? '').trim();
+        final images = _readImagePayloads(body);
+        if (message.isEmpty && images.isEmpty) {
+          throw const FormatException('Missing required "message" or "images".');
         }
         final res = await _bridge.sendChatPrompt(
           message: message,
+          images: images,
           targetPersonaId: body['targetPersonaId'] as String?,
           contextId: (body['contextId'] as String?) ?? 'chat:main',
           modelOverride: (body['model'] as String?) ??
@@ -742,8 +769,9 @@ class KanbanServer {
 
       case '/api/chat/group/send':
         final message = (_optionalString(body, 'message') ?? '').trim();
-        if (message.isEmpty) {
-          throw const FormatException('Missing required "message".');
+        final images = _readImagePayloads(body);
+        if (message.isEmpty && images.isEmpty) {
+          throw const FormatException('Missing required "message" or "images".');
         }
         var maxBotTurns = 6;
         if (body.containsKey('maxBotTurns') && body['maxBotTurns'] != null) {
@@ -760,6 +788,7 @@ class KanbanServer {
         }
         final res = await _bridge.sendGroupChat(
           message: message,
+          images: images,
           maxBotTurns: maxBotTurns,
           defaultResponderPersonaId:
               _optionalString(body, 'defaultResponderPersonaId'),
@@ -976,8 +1005,57 @@ class KanbanServer {
     return raw;
   }
 
+  /// Reads `images` from the request body, keeping only the allowed
+  /// `{'mimeType', 'data'}` keys ([D-013]).
+  List<Map<String, dynamic>> _readImagePayloads(Map<String, dynamic> body) {
+    if (!body.containsKey('images') || body['images'] == null) {
+      return const <Map<String, dynamic>>[];
+    }
+    final rawImages = body['images'];
+    if (rawImages is! List) {
+      throw const FormatException('Field "images" must be an array.');
+    }
+    final images = <Map<String, dynamic>>[];
+    for (final entry in rawImages) {
+      if (entry is! Map) {
+        throw const FormatException(
+          'Each entry of "images" must be an object.',
+        );
+      }
+      final mimeType = entry['mimeType'];
+      final data = entry['data'];
+      if (mimeType is! String || data is! String) {
+        throw const FormatException(
+          'Each entry of "images" must have string "mimeType" and "data".',
+        );
+      }
+      images.add(<String, dynamic>{'mimeType': mimeType, 'data': data});
+    }
+    return images;
+  }
+
   Future<Map<String, dynamic>> _readJsonBody(HttpRequest request) async {
-    final raw = await utf8.decoder.bind(request).join();
+    if (request.contentLength > maxJsonBodyBytes) {
+      // Drain without buffering so the 413 response is not lost to a TCP reset.
+      await request.drain<void>();
+      throw const _JsonBodyTooLargeException();
+    }
+    final builder = BytesBuilder(copy: false);
+    var overflowed = false;
+    await for (final chunk in request) {
+      if (overflowed) {
+        continue;
+      }
+      builder.add(chunk);
+      if (builder.length > maxJsonBodyBytes) {
+        overflowed = true;
+        builder.clear();
+      }
+    }
+    if (overflowed) {
+      throw const _JsonBodyTooLargeException();
+    }
+    final raw = utf8.decode(builder.takeBytes());
     if (raw.trim().isEmpty) {
       return <String, dynamic>{};
     }

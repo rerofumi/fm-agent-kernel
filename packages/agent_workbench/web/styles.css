@@ -564,6 +564,15 @@ main#workbench-layout.workbench.single-pane {
   align-items: center;
   flex-wrap: wrap;
 }
+.chat-attachment-bar { display: flex; flex-direction: column; gap: 4px; }
+.chat-attachment-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.chat-attachment-preview { display: flex; gap: 6px; flex-wrap: wrap; }
+.chat-attachment-item { display: flex; align-items: center; gap: 4px; border: 1px solid var(--border); border-radius: 6px; padding: 2px 4px; }
+.chat-attachment-thumb { width: 56px; height: 56px; object-fit: cover; border-radius: 4px; }
+.chat-attachment-remove { background: transparent; border: 1px solid var(--border); border-radius: 4px; cursor: pointer; }
+.chat-form.is-dragover { outline: 1px dashed var(--accent); }
+.chat-attachment-chips { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 2px; }
+.chat-attachment-chip { font-size: 11px; color: var(--muted); border: 1px solid var(--border); border-radius: 10px; padding: 0 6px; }
 
 /* Right Pane: 5 Tabs */
 .right-tab-header { padding: 6px 8px; }

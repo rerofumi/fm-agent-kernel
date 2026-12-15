@@ -79,6 +79,7 @@ build\acp_kanban_app.exe `
    - **シングルチャット**: プロファイル別に独立したチャット履歴を保持（リロード・再起動後に復元、`card:*` 実行ストリームは混入しません）。モデル優先順は `GUI 1on1 設定 > preferredModel > fallbackModel > --model > --default-model > local-ollama/gemma4:12b`。要件分析からの他プロファイル相談（`sys_ask_persona`）・作業依頼（`sys_dispatch_card`）に対応。
    - **グループチャット（全員参加）**: シングルチャットと視覚テーマを分離したハイブリッド進行制御（基本は `@mention` 連鎖、指名なしで停止時にラウンドロビンで口挟み確認し発言または無言 `PASS` で自然収束、`maxBotTurns` 上限強制・手動停止対応）。各 Bot は自身の `preferredModel > fallbackModel > --model > --default-model > local-ollama/gemma4:12b` で動作し、ターン開始直後やテキスト出力なしのツール／サブプロセス実行中も現在ターン所有者・作業中アイコンを即時表示（終了・キャンセル時に自動クリア）。
    - **要件分析＆タスク分解・完了通知**: チャット入力から分解案プレビューを起動でき、カード完了・停止・レビュー時には最新レビュー／差し戻しコメント入りのタスク通知カードから差分確認・承認・差し戻し・回答 Resume・**ワンクリック「続けて」再開**・次タスク開始を操作可能。未初期化 Bot ホームの Bootstrap（誕生）対話もここで完結。
+   - **画像添付と履歴メタ表示**: チャット入力欄の「画像を添付」ボタン（ファイル選択）またはフォームへのドラッグ＆ドロップでローカル画像（PNG / JPEG / WebP、拡張子フォールバック対応）を添付可能。上限は **最大 4 枚 / 1 枚 5 MiB（5,242,880 バイト） / 合計 12 MiB（12,582,912 バイト）**（正本は daemon 側 `InlineImageIngestor`）で、超過・空ファイル・未対応形式は選択時にトーストで拒否理由を表示します。送信前は `FileReader.readAsDataURL` による `data:` URL サムネイルプレビュー（既存 CSP `img-src 'self' data:` の範囲内で CSP 不変更）・ファイル名・バイト数・削除（`×`）ボタンを表示し、本文が空でも画像があれば送信可能です。送信成功時のみ本文と添付をクリアし、失敗時は双方を保持します。送信済みメッセージの履歴では `metadata.images` に基づくメタ情報（枚数・MIME・寸法・バイト数）のチップ表示のみを行い、画像バイトの再表示は行いません。
 3. **右ペイン: 5 タブ動的ワークスペース**
    - **カンバン**: 横 1 列 6 カラム構成（`Backlog` / `Ready` / `In Progress` / `Blocked`［`needs_input`・`blocked`・`conflict`・`failed` を独立集約］ / `Review` / `Done`）。登録後チケットの常時ダイアログ編集（実行者／レビュアーの実効予定モデル＆選出理由表示、レビュアーはカード `assignedModel` を継承せず自身のプロファイル優先順で解決）、UI・チャット双方からの順列（`sortOrder`）変更、手動タスク追加＆要件分析・タスク分解プレビュー一括起票、職務分掌ガード付き状態遷移、Stacked Changes 依存積層（`parentTaskId`）、`jj diff` 確認・`squash` 確定に対応。
      - **ループ上限一時停止＆ワンアクション「続けて」再開**: ステップ／システムコール上限到達時は `failed` 化せずワークスペースと会話履歴を保持したまま `needs_input`（`STEP_LIMIT_REACHED`）で一時停止し、カード本体・詳細ダイアログ・チャット通知の 3 箇所からテキスト入力なしでワンクリック再開可能（再起動をまたいでも継続可）。
@@ -94,6 +95,7 @@ build\acp_kanban_app.exe `
 
 - **バインド制限**: `127.0.0.1`（ループバック）のみ待受。外部ネットワークへの公開は行いません。
 - **CSRF / 同一オリジン保護**: `GET /` 配信時にトークンを HTML へ埋め込み、すべての `/api/*`（GET 含む）および `/ws` アップグレードで Origin と CSRF トークンを検証します。外部 CDN や外部 URL へのアクセスはゼロです。
+- **変更系リクエスト本文サイズ上限**: `/api/*` の変更系（`POST`）リクエスト本文には **18,874,368 バイト（18 MiB）** の上限（daemon 側 1 ターン上限 12 MiB / base64 16,777,216 文字に JSON エンベロープ余裕 2 MiB を加えた値）を設け、超過した場合は daemon へ送らず **HTTP `413`（Payload Too Large）** で拒否します。
 
 ### 主なエンドポイント
 
@@ -101,7 +103,7 @@ build\acp_kanban_app.exe `
 | :--- | :--- | :--- |
 | **UI / WS** | `GET /`, `GET /ws` | Web UI 本体配信、リアルタイム状態・イベント差分配信 |
 | **参照系 (GET)** | `/api/state`, `/api/settings/runtime`, `/api/workspace/browse`, `/api/chat/history`, `/api/personas`, `/api/personas/inspect`, `/api/shared_boards`, `/api/shared_boards/get`, `/api/growth/timeline`, `/api/growth/status` | 全体状態・分離ループ上限設定・ディレクトリ参照・チャット履歴・ペルソナ一覧/詳細・共有テキストボード・成長履歴/内省進行状態の取得 |
-| **ワークスペース・チャット (POST)** | `/api/workspace/switch`, `/api/chat/send`, `/api/chat/cancel`, `/api/chat/group/send`, `/api/chat/group/cancel` | 無再起動プロジェクト／Bot ホーム切替、シングル・グループチャット送信/中断 |
+| **ワークスペース・チャット (POST)** | `/api/workspace/switch`, `/api/chat/send`, `/api/chat/cancel`, `/api/chat/group/send`, `/api/chat/group/cancel` | 無再起動プロジェクト／Bot ホーム切替、シングル・グループチャット送信/中断。`/api/chat/send`・`/api/chat/group/send` は任意の `images`（`{mimeType, data}` オブジェクト配列、`data` は `data:` 接頭辞なしの生 base64、許可キーのみ転送）を受理し、`message` は任意（`message` と `images` が両方空、または `images` 非配列・要素非オブジェクト・`mimeType`/`data` 非文字列は daemon へ送らず HTTP `400`） |
 | **カンバン・タスク (POST)** | `/api/board/create`, `/api/board/update`, `/api/board/reorder`, `/api/board/decompose`, `/api/board/batch_create`, `/api/board/transition`, `/api/board/answer`, `/api/board/review`, `/api/cards`, `/api/cards/run`, `/api/cards/edit` | カード起票・常時編集・順列変更・要件分析分解プレビュー・一括起票・状態遷移・`needs_input` 回答／ワンアクション「続けて」再開・手動自動レビュー実行／再実行・タスク実行/編集 |
 | **共有テキスト・ペルソナ (POST)** | `/api/shared_boards/save`, `/api/shared_boards/activate`, `/api/shared_boards/delete`, `/api/personas/create`, `/api/personas/update`, `/api/personas/delete`, `/api/personas/reload` | 共有テキストボード保存/切替/削除、プロファイル CRUD・再読込 |
 | **実行制御・VCS (POST)** | `/api/model`, `/api/reasoning_effort`, `/api/settings/runtime`, `/api/permissions/policy`, `/api/permissions/respond`, `/api/signal`, `/api/diff`, `/api/squash`, `/api/shutdown` | 1on1 モデル切替＆自動リセット・推論強度切替・チャット／カンバン分離ループ上限更新・自動承認 ON/OFF 切替・承認応答・シグナル・差分・`squash`・終了 |

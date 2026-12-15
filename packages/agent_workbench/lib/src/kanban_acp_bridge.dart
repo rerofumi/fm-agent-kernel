@@ -510,6 +510,7 @@ class KanbanAcpBridge {
   /// guaranteeing real-time chat is never blocked by background card execution ([D-916] §2.2).
   Future<Map<String, dynamic>> sendChatPrompt({
     required String message,
+    List<Map<String, dynamic>> images = const <Map<String, dynamic>>[],
     String? targetPersonaId,
     String contextId = 'chat:main',
     String? modelOverride,
@@ -517,7 +518,7 @@ class KanbanAcpBridge {
   }) async {
     _requireSessionId();
     final trimmedMessage = message.trim();
-    if (trimmedMessage.isEmpty) {
+    if (trimmedMessage.isEmpty && images.isEmpty) {
       throw const WireJsonRpcException(
         WireJsonRpcErrorCodes.invalidParams,
         'Chat message must not be empty.',
@@ -599,7 +600,14 @@ class KanbanAcpBridge {
       <String, dynamic>{
         'sessionId': chatSid,
         'prompt': <Map<String, dynamic>>[
-          <String, dynamic>{'type': 'text', 'text': trimmedMessage},
+          if (trimmedMessage.isNotEmpty)
+            <String, dynamic>{'type': 'text', 'text': trimmedMessage},
+          for (final img in images)
+            <String, dynamic>{
+              'type': 'image',
+              'mimeType': img['mimeType'] as String,
+              'data': img['data'] as String,
+            },
         ],
         '_meta': meta,
       },

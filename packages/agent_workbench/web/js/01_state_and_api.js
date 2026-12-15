@@ -99,6 +99,34 @@ const ICON_PRESETS = [
   { value: 'preset:spark', label: 'Spark', glyph: 'SP' }
 ];
 
+// Image attachment limits mirror the daemon contract
+// (`InlineImageIngestor` in packages/agent_drivers: maxImagesPerTurn = 4,
+// maxDecodedBytesPerImage = 5242880, maxTotalDecodedBytesPerTurn = 12582912).
+// The browser cannot import the Dart package, so the numbers are restated
+// here and must stay in sync with it.
+const CHAT_ATTACHMENT_MAX_COUNT = 4;
+const CHAT_ATTACHMENT_MAX_BYTES = 5242880;
+const CHAT_ATTACHMENT_MAX_TOTAL_BYTES = 12582912;
+const CHAT_ATTACHMENT_MIME_BY_EXT = {
+  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp'
+};
+// Pending (pre-send) attachments: { key, name, size, mimeType, dataUrl }.
+const pendingChatAttachments = [];
+// In-flight FileReader counters to enforce limits synchronously across multi-select / rapid drops.
+let pendingChatAttachmentReadCount = 0;
+let pendingChatAttachmentReadBytes = 0;
+
+function resolveChatAttachmentMimeType(file) {
+  const declared = String((file && file.type) || '').trim().toLowerCase();
+  if (declared === 'image/png' || declared === 'image/jpeg' || declared === 'image/webp') {
+    return declared;
+  }
+  const name = String((file && file.name) || '').toLowerCase();
+  const dot = name.lastIndexOf('.');
+  const ext = dot >= 0 ? name.slice(dot + 1) : '';
+  return CHAT_ATTACHMENT_MIME_BY_EXT[ext] || '';
+}
+
 function escapeHtml(raw) {
   return String(raw == null ? '' : raw)
     .replace(/&/g, '&amp;')

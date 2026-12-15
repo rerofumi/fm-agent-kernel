@@ -133,13 +133,14 @@ extension KanbanAcpBridgeRenewalRpc on KanbanAcpBridge {
   /// Sends a group chat turn via `_fm_agent_os/group_chat_send` ([D-1415], [D-1416]).
   Future<Map<String, dynamic>> sendGroupChat({
     required String message,
+    List<Map<String, dynamic>> images = const <Map<String, dynamic>>[],
     int maxBotTurns = 6,
     String? defaultResponderPersonaId,
     bool interrupt = false,
   }) async {
     final sid = _requireSessionId();
     final trimmedMessage = message.trim();
-    if (trimmedMessage.isEmpty) {
+    if (trimmedMessage.isEmpty && images.isEmpty) {
       throw const WireJsonRpcException(
         WireJsonRpcErrorCodes.invalidParams,
         'Group chat message must not be empty.',
@@ -155,6 +156,14 @@ extension KanbanAcpBridgeRenewalRpc on KanbanAcpBridge {
           if (isBotMode) 'agentHomeDir': _botHome,
           'cwd': _cwd,
           'message': trimmedMessage,
+          if (images.isNotEmpty)
+            'images': <Map<String, dynamic>>[
+              for (final img in images)
+                <String, dynamic>{
+                  'mimeType': img['mimeType'] as String,
+                  'data': img['data'] as String,
+                },
+            ],
           'maxBotTurns': maxBotTurns,
           if (trimmedDefaultResponder != null &&
               trimmedDefaultResponder.isNotEmpty)

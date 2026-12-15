@@ -341,6 +341,28 @@ function bindWorkbenchEvents() {
       submitChatMessage();
     }
   });
+  const chatFormEl = document.getElementById('chat-form');
+  if (chatFormEl) {
+    chatFormEl.addEventListener('dragover', (ev) => {
+      ev.preventDefault();
+      chatFormEl.classList.add('is-dragover');
+    });
+    chatFormEl.addEventListener('dragleave', () => {
+      chatFormEl.classList.remove('is-dragover');
+    });
+    chatFormEl.addEventListener('drop', (ev) => {
+      ev.preventDefault();
+      chatFormEl.classList.remove('is-dragover');
+      addChatAttachmentFiles(ev.dataTransfer && ev.dataTransfer.files);
+    });
+  }
+  document.getElementById('btn-chat-attach')?.addEventListener('click', () => {
+    document.getElementById('chat-attach-input')?.click();
+  });
+  document.getElementById('chat-attach-input')?.addEventListener('change', (ev) => {
+    addChatAttachmentFiles(ev.target.files);
+    ev.target.value = '';
+  });
   document.getElementById('chat-cancel-btn')?.addEventListener('click', async () => {
     try {
       if (activeChatMode === 'group') {

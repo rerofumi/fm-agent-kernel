@@ -112,6 +112,11 @@ build\acp_cli_client.exe context inspect `
 | `--no-color` | | `false` | ANSI カラー出力を無効化 |
 | `--help` | `-h` | `false` | ヘルプを表示して終了（終了コード `0`） |
 
+```powershell
+# バッチ実行での画像添付例（/attach と /send を 1 行ずつ記述可能）
+build\acp_cli_client.exe --cwd <jj_repo> --batch-commands "/attach sample.png`n/send"
+```
+
 ### 2.3 終了コード契約
 
 | 終了コード | 意味 |
@@ -128,6 +133,7 @@ build\acp_cli_client.exe context inspect `
 
 - **未知の `/` コマンドは Fail-Closed**: 先頭が `/` で始まる入力行が既知のスラッシュコマンドに一致しない場合（タイポ等）、LLM（`session/prompt` / `group_chat_send`）へは一切送信せず、`[Command Error] Unknown slash command "..."` を表示して失敗（`failed: true`）とします。
 - **Bot モード専用コマンドの Single モード拒否**: `/use`, `/personas`, `/kanban`, `/board` を Single Agent モードで入力した場合も LLM へ送信せず、`[Mode Error] Command "..." is only available in Multi-Persona Bot mode ...` を表示して失敗（`failed: true`）とします。
+- **画像添付コマンドの両モード対応**: `/attach`, `/attachments`, `/detach`, `/send` は Bot モード専用コマンド（`_botOnlyCommands`）に含まれず、Single Agent モード／Multi-Persona Bot モードの双方で利用できます（未知 `/` コマンドの Fail-Closed 規則の例外ではなく、既知コマンドとして処理されます）。
 
 ### 3.2 Bot 対話・ペルソナ・履歴・ワークスペースコマンド
 
@@ -197,6 +203,24 @@ build\acp_cli_client.exe context inspect `
 - `persona_event` で `persona_deleted` を受信した場合は、`--quiet` 指定時であっても対象ペルソナのセッションキャッシュを即座に破棄し、アクティブだった場合は `group` へフォールバックします。
 - `--quiet`（`-q`）指定時はバックグラウンド通知雑音を抑止します。
 
+### 3.7 画像添付コマンド（両モード）
+
+1:1（Single / Bot direct）およびグループチャット（`group`）の双方で、ローカル画像ファイルを添付して送信できます。添付バッファはセッション内メモリにのみ保持され、`/attach` 時点ではパスとメタ情報のみを保持し、送信時にファイルを再検証・base64 エンコードします。
+
+| コマンド | 動作 |
+| :--- | :--- |
+| `/attach <path>` | ローカル画像ファイルを添付バッファに追加（事前検査に合格した場合のみ追加） |
+| `/attachments` | 現在添付中の画像一覧（1 始まりの番号・正規化絶対パス・MIME・バイト数）と件数（`n/4`）を表示（base64 や画像バイトは非出力） |
+| `/detach [index]` | 引数なしで全添付をクリア、1 始まりの整数 `<index>` 指定で該当 1 件のみ解除 |
+| `/send` | テキスト本文なしで添付画像のみのターンを送信（現在のターゲットに従い `session/prompt` または `_fm_agent_os/group_chat_send` を送出） |
+
+- **引数解析規則（`/attach`）**: `/attach` の後続全体を `trim` し、空白での分割は行いません（スペースを含むパスをそのまま受理）。前後が同一の引用符 1 対（`"..."` または `'...'`）のときのみ外側の 1 対を剥がします。バックスラッシュ（`\`）はエスケープ解釈しません。相対パスはプロセスのカレントディレクトリ（CWD）基準で正規化絶対パスへ解決します。
+- **上限と対応形式**（正本は daemon 側の `InlineImageIngestor` / `ImageAttachmentRef.allowedMimeTypes` を直接参照）: 1 ターンあたり **1〜4 枚**、1 枚あたり最大 **5 MiB（5,242,880 バイト）**、1 ターン合計最大 **12 MiB（12,582,912 バイト）**。対応形式は `image/png`, `image/jpeg`, `image/webp`（拡張子 `.png`, `.jpg`, `.jpeg`, `.webp`）。
+- **送信・空行規則・状態遷移**: 通常のテキスト行を入力すると、添付中の画像と一緒に送信されます。画像のみのターンは `/send` で送信します（REPL・バッチの空行読み飛ばし規則は従来どおり変更しません）。送信が成功した場合のみ添付バッファを自動クリアし、事前検査エラー・送信時失効・RPC 失敗時は添付バッファを保持します。
+- **事前検査エラーコード**（いずれも `[Attach Error] (<ERRNO>: <CODE>) <message>` を出力し、RPC を送らず `failed: true` を返却）:
+  - `MISSING_PATH`（パス省略）/ `INVALID_PATH`（空または不正な引用符）/ `TOO_MANY_IMAGES`（4 枚超過）/ `FILE_NOT_FOUND`（不在または通常ファイルでない）/ `EMPTY_FILE`（0 バイト）/ `IMAGE_TOO_LARGE`（5 MiB 超過）/ `INVALID_IMAGE_FORMAT`（非対応拡張子）/ `TURN_IMAGE_BYTES_EXCEEDED`（ターン合計 12 MiB 超過）/ `FILE_UNREADABLE`（読取不可）/ `NO_ATTACHMENTS`（添付なしで `/send`）/ `INVALID_INDEX`（`/detach` の不正・範囲外番号）/ `ATTACHMENT_CHANGED`（送信時のファイル消失またはサイズ変更）
+- **サーバ拒否表示と base64 非露出**: daemon 側で拒否された場合（`-32602` / `EINVAL`、`-32000` / `EDQUOT` 等）は既存の `[Prompt Error <code>] ...` / `[Group Chat Error <code>] ...` 形式で表示し、添付バッファを保持します。CLI の出力（`--verbose` を含む）および `/attachments` に base64 や画像バイトは一切含まれません。
+
 ---
 
 ## 4. 承認ポリシー（`--permission-policy` / `/permission`）
@@ -214,3 +238,4 @@ build\acp_cli_client.exe context inspect `
 1. **同一 Bot ホームへの複数 `agent_os_daemon` 同時起動禁止**: 共有テキストボード等の書き込み直列化は単一の `agent_os_daemon` プロセス内のミューテックス（`SharedBoardCoordinator._boardMutex`）でのみ行われます。同一の Bot ホームに対して複数の `agent_os_daemon`（複数の `acp_cli_client` / `acp_kanban_app` / 外部 ACP クライアント）を同時に起動しないでください。複数 daemon 共有構成は整合性保証およびサポートの対象外です（詳細は [docs/cheatsheet/shared_board_cli_ops.md](./cheatsheet/shared_board_cli_ops.md) を参照）。
 2. **`/board read` の出力とログ露出注意**: `/board read` は共有テキストボード本文をそのまま標準出力へ出力します。本文を CI ログや共有端末ログに残したくない場合は出力リダイレクト先やログ収集の取り扱いに注意してください。
 3. **記録アクター（`human/human`）の非監査性**: CLI から実行する共有ボード・カンバン操作の `actorType` / `actorId` は現状 `human` / `human` 固定であり、実行ユーザー本人を認証・証明するものではないため監査証跡としては使用しないでください。
+4. **添付画像バイトの非露出**: `/attach` 等で添付・送信した画像のバイト列および base64 データは、CLI の出力（`--verbose` 指定時を含む）に一切出力されません。

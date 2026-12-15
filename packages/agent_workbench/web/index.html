@@ -119,6 +119,15 @@
         </div>
 
         <form id="chat-form" class="chat-form">
+          <div id="chat-attachment-bar" class="chat-attachment-bar">
+            <input id="chat-attach-input" type="file" accept="image/png,image/jpeg,image/webp" multiple class="hidden" />
+            <div class="chat-attachment-row">
+              <button id="btn-chat-attach" type="button" class="subtle small">画像を添付</button>
+              <span id="chat-attachment-hint" class="muted-text">最大 4 枚 / 1 枚 5 MiB / 合計 12 MiB（ファイル選択またはドラッグ＆ドロップ）</span>
+            </div>
+            <div id="chat-attachment-preview" class="chat-attachment-preview hidden"></div>
+            <div id="chat-attachment-note" class="muted-text" aria-live="polite"></div>
+          </div>
           <textarea id="chat-input" rows="3" placeholder="メッセージを入力... (Ctrl+Enter で送信)"></textarea>
           <div class="chat-controls">
             <button id="chat-send-btn" type="submit" class="primary">送信</button>

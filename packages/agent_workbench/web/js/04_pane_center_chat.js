@@ -662,6 +662,9 @@ function renderCenterChat() {
     body.className = 'msg-body';
     body.textContent = entry.text || '';
     item.appendChild(body);
+    if (entry.metadata && Array.isArray(entry.metadata.images) && entry.metadata.images.length > 0) {
+      item.appendChild(buildChatImageMetaChips(entry.metadata.images));
+    }
     streamEl.appendChild(item);
   }
   streamEl.scrollTop = streamEl.scrollHeight;
@@ -773,11 +776,164 @@ function renderChatStreamIndicator() {
   bar.classList.remove('hidden');
 }
 
+function buildChatImageMetaChips(images) {
+  const row = document.createElement('div');
+  row.className = 'chat-attachment-chips';
+  const countChip = document.createElement('span');
+  countChip.className = 'chat-attachment-chip';
+  countChip.textContent = '🖼 ' + images.length + ' 枚';
+  row.appendChild(countChip);
+  for (const img of images) {
+    const chip = document.createElement('span');
+    chip.className = 'chat-attachment-chip';
+    const parts = [];
+    if (img && img.mimeType) parts.push(String(img.mimeType));
+    if (img && typeof img.width === 'number' && typeof img.height === 'number') {
+      parts.push(img.width + 'x' + img.height);
+    }
+    if (img && typeof img.byteLength === 'number') {
+      parts.push('(' + img.byteLength + ' bytes)');
+    }
+    chip.textContent = parts.join(' ');
+    row.appendChild(chip);
+  }
+  return row;
+}
+
+function updateChatAttachmentNote() {
+  const note = document.getElementById('chat-attachment-note');
+  if (!note) return;
+  const count = pendingChatAttachments.length;
+  note.textContent = count > 0 ? (count + ' 枚添付中') : '';
+}
+
+function renderChatAttachmentPreview() {
+  const preview = document.getElementById('chat-attachment-preview');
+  if (!preview) return;
+  preview.replaceChildren();
+  if (pendingChatAttachments.length === 0) {
+    preview.classList.add('hidden');
+    updateChatAttachmentNote();
+    return;
+  }
+  preview.classList.remove('hidden');
+  for (const attachment of pendingChatAttachments) {
+    const item = document.createElement('div');
+    item.className = 'chat-attachment-item';
+    const dataUrl = String(attachment.dataUrl || '');
+    if (/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(dataUrl)) {
+      const thumb = document.createElement('img');
+      thumb.className = 'chat-attachment-thumb';
+      thumb.src = dataUrl;
+      thumb.alt = attachment.name;
+      item.appendChild(thumb);
+    }
+    const label = document.createElement('span');
+    label.className = 'muted-text';
+    label.textContent = attachment.name + ' (' + attachment.size + ' bytes)';
+    item.appendChild(label);
+    const removeBtn = document.createElement('button');
+    removeBtn.type = 'button';
+    removeBtn.className = 'chat-attachment-remove';
+    removeBtn.textContent = '×';
+    removeBtn.addEventListener('click', () => {
+      const idx = pendingChatAttachments.findIndex(a => a.key === attachment.key);
+      if (idx >= 0) {
+        pendingChatAttachments.splice(idx, 1);
+      }
+      renderChatAttachmentPreview();
+    });
+    item.appendChild(removeBtn);
+    preview.appendChild(item);
+  }
+  updateChatAttachmentNote();
+}
+
+function clearChatAttachments() {
+  pendingChatAttachments.length = 0;
+  renderChatAttachmentPreview();
+}
+
+function addChatAttachmentFiles(fileList) {
+  if (!fileList || fileList.length === 0) return;
+  let keySeq = Date.now();
+  for (const file of Array.from(fileList)) {
+    const name = String((file && file.name) || 'image');
+    if (pendingChatAttachments.length + pendingChatAttachmentReadCount >= CHAT_ATTACHMENT_MAX_COUNT) {
+      showToast('画像は最大 4 枚まで添付できます', 'error');
+      break;
+    }
+    const mimeType = resolveChatAttachmentMimeType(file);
+    if (!mimeType) {
+      showToast('未対応の画像形式です（PNG / JPEG / WebP のみ）: ' + name, 'error');
+      continue;
+    }
+    const size = typeof file.size === 'number' ? file.size : 0;
+    if (size > CHAT_ATTACHMENT_MAX_BYTES) {
+      showToast('画像は 1 枚 5 MiB 以下にしてください: ' + name, 'error');
+      continue;
+    }
+    if (size === 0) {
+      showToast('空のファイルは添付できません: ' + name, 'error');
+      continue;
+    }
+    const confirmedBytes = pendingChatAttachments.reduce((sum, a) => sum + a.size, 0);
+    if (confirmedBytes + pendingChatAttachmentReadBytes + size > CHAT_ATTACHMENT_MAX_TOTAL_BYTES) {
+      showToast('添付画像の合計は 12 MiB 以下にしてください: ' + name, 'error');
+      continue;
+    }
+    pendingChatAttachmentReadCount += 1;
+    pendingChatAttachmentReadBytes += size;
+    keySeq += 1;
+    const key = 'att_' + keySeq;
+    const reader = new FileReader();
+    reader.addEventListener('load', () => {
+      pendingChatAttachmentReadCount = Math.max(0, pendingChatAttachmentReadCount - 1);
+      pendingChatAttachmentReadBytes = Math.max(0, pendingChatAttachmentReadBytes - size);
+      const rawDataUrl = String(reader.result || '');
+      const comma = rawDataUrl.indexOf(',');
+      const base64 = comma >= 0 ? rawDataUrl.slice(comma + 1) : '';
+      if (!/^[A-Za-z0-9+/=]+$/.test(base64)) {
+        showToast('画像の読み込みに失敗しました: ' + name, 'error');
+        return;
+      }
+      if (pendingChatAttachments.length >= CHAT_ATTACHMENT_MAX_COUNT) {
+        showToast('画像は最大 4 枚まで添付できます', 'error');
+        return;
+      }
+      const confirmedAfter = pendingChatAttachments.reduce((sum, a) => sum + a.size, 0);
+      if (confirmedAfter + size > CHAT_ATTACHMENT_MAX_TOTAL_BYTES) {
+        showToast('添付画像の合計は 12 MiB 以下にしてください: ' + name, 'error');
+        return;
+      }
+      pendingChatAttachments.push({
+        key,
+        name,
+        size,
+        mimeType,
+        dataUrl: 'data:' + mimeType + ';base64,' + base64
+      });
+      renderChatAttachmentPreview();
+    });
+    reader.addEventListener('error', () => {
+      pendingChatAttachmentReadCount = Math.max(0, pendingChatAttachmentReadCount - 1);
+      pendingChatAttachmentReadBytes = Math.max(0, pendingChatAttachmentReadBytes - size);
+      showToast('画像の読み込みに失敗しました: ' + name, 'error');
+    });
+    reader.readAsDataURL(file);
+  }
+}
+
 async function submitChatMessage() {
   const input = document.getElementById('chat-input');
   if (!input) return;
   const message = input.value.trim();
-  if (!message) return;
+  const attachments = pendingChatAttachments.slice();
+  if (!message && attachments.length === 0) return;
+  const images = attachments.map(a => ({
+    mimeType: a.mimeType,
+    data: a.dataUrl.slice(a.dataUrl.indexOf(',') + 1)
+  }));
 
   if (activeChatMode === 'group') {
     if (!state.botMode) {
@@ -791,20 +947,24 @@ async function submitChatMessage() {
     groupTurnCurrent = 0;
     const interrupt = groupChatRunning;
     groupChatRunning = true;
-    input.value = '';
     renderCenterChat();
     try {
-      const res = await api('/api/chat/group/send', 'POST', {
+      const payload = {
         message,
         maxBotTurns: maxTurns,
         defaultResponderPersonaId: selectedPersonaId || 'default',
         interrupt
-      });
+      };
+      if (images.length) payload.images = images;
+      const res = await api('/api/chat/group/send', 'POST', payload);
+      input.value = '';
+      clearChatAttachments();
       groupTurnCurrent = typeof res.botTurnsExecuted === 'number' ? res.botTurnsExecuted : groupTurnCurrent;
       showToast('グループ議論終了: ' + (res.stopReason || 'done'), 'ok');
     } catch (err) {
       showToast('グループチャットエラー: ' + err.message, 'error');
     } finally {
+      renderChatAttachmentPreview();
       groupChatRunning = false;
       await refreshActiveChatHistory();
     }
@@ -816,27 +976,37 @@ async function submitChatMessage() {
   const ctxId = state.botMode ? ('chat:direct:' + targetPid) : 'chat:direct:mode_a';
   const streamKey = currentChatStreamKey();
   const list = getOrCreateTimeline(streamKey);
+  const localEntryId = 'local_u_' + Date.now();
   list.push({
-    entryId: 'local_u_' + Date.now(),
+    entryId: localEntryId,
     streamContextId: streamKey,
     kind: 'user_message',
-    text: message,
+    text: message || ('[Attached ' + attachments.length + ' image(s)]'),
     timestampUtc: new Date().toISOString()
   });
-  input.value = '';
   const act = getPersonaActivity(targetPid);
   act.speaking = true;
   renderLeftBotList();
   renderCenterChat();
 
   try {
-    await api('/api/chat/send', 'POST', {
+    const payload = {
       message,
       targetPersonaId: state.botMode ? targetPid : undefined,
       contextId: ctxId
-    });
+    };
+    if (images.length) payload.images = images;
+    await api('/api/chat/send', 'POST', payload);
+    input.value = '';
+    clearChatAttachments();
   } catch (err) {
     showToast('チャット送信エラー: ' + err.message, 'error');
+    const idx = list.findIndex(e => e.entryId === localEntryId);
+    if (idx >= 0) {
+      list.splice(idx, 1);
+    }
+    renderChatAttachmentPreview();
+    renderCenterChat();
   } finally {
     clearPersonaChatActivity(targetPid);
     streamingBubbleByKey.delete(streamKey + '::' + targetPid);

@@ -45,15 +45,40 @@ class CliPersonaSessionEntry {
   int totalTokensUsed;
 }
 
+/// One locally attached image pending for the next outgoing turn ([D-001]).
+///
+/// Holds only path and metadata; file bytes are read at send time so that
+/// post-attach file changes are detected instead of silently sending stale bytes.
+class CliAttachment {
+  const CliAttachment({
+    required this.path,
+    required this.mimeType,
+    required this.byteLength,
+  });
+
+  /// Normalized absolute path (`p.normalize(p.absolute(...))`).
+  final String path;
+
+  /// `image/png` | `image/jpeg` | `image/webp`.
+  final String mimeType;
+
+  /// File length captured at `/attach` time (bytes).
+  final int byteLength;
+}
+
 /// Outcome of dispatching a single REPL/batch input line ([D-1324], [D-1603]).
 class CliLineAction {
   const CliLineAction({
     this.shouldQuit = false,
     this.failed = false,
+    this.sendAttachmentsOnly = false,
   });
 
   final bool shouldQuit;
   final bool failed;
+
+  /// Signals `/send`: dispatch a turn carrying only the attached images ([D-005]).
+  final bool sendAttachmentsOnly;
 }
 
 /// Safely converts a dynamic JSON map to `Map<String, dynamic>`.
@@ -120,6 +145,9 @@ class CliSessionState {
   /// Cached 1:1 persona sessions keyed by `personaId.toLowerCase()` ([D-1603], [D-1604]).
   final Map<String, CliPersonaSessionEntry> directSessionsByLowerPersona =
       <String, CliPersonaSessionEntry>{};
+
+  /// Locally attached images pending for the next outgoing turn ([D-001]).
+  final List<CliAttachment> attachments = <CliAttachment>[];
 
   bool get isBotMode => cliMode.isBotMode;
 

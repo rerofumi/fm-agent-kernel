@@ -774,4 +774,344 @@ void main() {
       expect(diffJson['diff'], contains(xssScript));
     });
   });
+
+  group(
+      'Kanban Web UI Image Attachments E1 [WP-3] [REQ-05][REQ-06] [D-018..D-023]',
+      () {
+    late Directory tempDir;
+    late StreamController<List<int>> c2d;
+    late StreamController<List<int>> d2c;
+    late WireJsonRpcPeer daemonPeer;
+    late WireJsonRpcPeer clientPeer;
+    late KanbanAcpBridge bridge;
+    late KanbanServer server;
+    late List<Map<String, dynamic>> recordedPrompts;
+
+    String readWebFile(String relative) {
+      return embedder.normalizeLineEndingsToLf(
+        File(p.join(webDir.path, relative)).readAsStringSync(),
+      );
+    }
+
+    Future<({int status, String body, Map<String, dynamic>? json})> call(
+      String method,
+      String path, {
+      Object? body,
+    }) async {
+      final client = HttpClient();
+      try {
+        final req = await client.openUrl(
+          method,
+          Uri.parse('http://127.0.0.1:${server.port}$path'),
+        );
+        req.headers.set('X-CSRF-Token', server.csrfToken);
+        if (body != null) {
+          req.headers.contentType = ContentType.json;
+          req.write(jsonEncode(body));
+        }
+        final res = await req.close();
+        final text = await utf8.decoder.bind(res).join();
+        Map<String, dynamic>? decoded;
+        try {
+          final raw = jsonDecode(text);
+          if (raw is Map) {
+            decoded = Map<String, dynamic>.from(raw);
+          }
+        } catch (_) {}
+        return (status: res.statusCode, body: text, json: decoded);
+      } finally {
+        client.close(force: true);
+      }
+    }
+
+    setUp(() async {
+      tempDir = Directory.systemTemp.createTempSync('fm_wp3_ui_');
+      c2d = StreamController<List<int>>();
+      d2c = StreamController<List<int>>();
+      recordedPrompts = <Map<String, dynamic>>[];
+
+      daemonPeer = WireJsonRpcPeer(
+        input: c2d.stream,
+        output: d2c.sink,
+        onRequest: (method, params) async {
+          switch (method) {
+            case 'initialize':
+              return <String, dynamic>{'protocolVersion': 1};
+            case 'session/new':
+              return <String, dynamic>{
+                'sessionId': 'sess_img_ui',
+                'configOptions': const <Map<String, dynamic>>[],
+                '_meta': const <String, dynamic>{'fm_agent_os/runPhase': 'task'},
+              };
+            case '_fm_agent_os/persona_list':
+              return <String, dynamic>{
+                'botMode': false,
+                'needsBootstrap': false,
+                'personas': const <Map<String, dynamic>>[
+                  <String, dynamic>{
+                    'personaId': 'default',
+                    'displayName': 'Default',
+                  },
+                ],
+              };
+            case '_fm_agent_os/board_list':
+              return <String, dynamic>{
+                'mode': 'mode_a',
+                'cards': const <Map<String, dynamic>>[],
+                'isIdle': true,
+                'activeCardRuns': 0,
+              };
+            case '_fm_agent_os/processes':
+              return <String, dynamic>{
+                'lead': <String, dynamic>{'jjChangeId': 'chg_img'},
+                'processes': const <Map<String, dynamic>>[],
+              };
+            case '_fm_agent_os/growth_timeline':
+              return <String, dynamic>{
+                'commits': const <Map<String, dynamic>>[],
+                'conflictPendingJobs': const <Map<String, dynamic>>[],
+                'sharedSkillProposals': const <Map<String, dynamic>>[],
+              };
+            case '_fm_agent_os/chat_history':
+              return <String, dynamic>{
+                'mode': params['mode'] ?? 'single',
+                'entries': <Map<String, dynamic>>[
+                  <String, dynamic>{
+                    'entryId': 'entry_img_1',
+                    'streamContextId': 'chat:direct:mode_a',
+                    'kind': 'user_message',
+                    'text': 'hello',
+                    'timestampUtc': '2026-12-15T00:00:00Z',
+                    'metadata': <String, dynamic>{
+                      'images': <Map<String, dynamic>>[
+                        <String, dynamic>{
+                          'mimeType': 'image/png',
+                          'width': 800,
+                          'height': 600,
+                          'byteLength': 1234,
+                        },
+                      ],
+                    },
+                  },
+                ],
+              };
+            case 'session/prompt':
+              recordedPrompts.add(Map<String, dynamic>.from(params));
+              return <String, dynamic>{'stopReason': 'end_turn'};
+            default:
+              throw WireJsonRpcException(
+                WireJsonRpcErrorCodes.methodNotFound,
+                'Method not found: $method',
+              );
+          }
+        },
+      );
+
+      clientPeer = WireJsonRpcPeer(input: d2c.stream, output: c2d.sink);
+      bridge = KanbanAcpBridge.fromPeer(
+        peer: clientPeer,
+        cwd: tempDir.path,
+        daemonPid: 77778,
+      );
+      await bridge.connect();
+      server = await KanbanServer.start(
+        bridge: bridge,
+        port: 0,
+        out: StringBuffer(),
+        err: StringBuffer(),
+      );
+    });
+
+    tearDown(() async {
+      await server.shutdown();
+      await bridge.dispose();
+      await daemonPeer.close(closeOutput: true);
+      if (!c2d.isClosed) await c2d.close();
+      if (!d2c.isClosed) await d2c.close();
+      await safeDeleteDir(tempDir);
+    });
+
+    test('7.1 #1: index.html defines the attachment bar DOM anchors', () {
+      final html = readWebFile('index.html');
+      for (final anchor in const <String>[
+        'id="chat-attachment-bar"',
+        'id="chat-attach-input"',
+        'id="btn-chat-attach"',
+        'id="chat-attachment-hint"',
+        'id="chat-attachment-preview"',
+        'id="chat-attachment-note"',
+        'type="file"',
+        'accept="image/png,image/jpeg,image/webp"',
+        'multiple',
+      ]) {
+        expect(html, contains(anchor), reason: anchor);
+      }
+    });
+
+    test('7.1 #2: kanbanIndexHtml keeps purity with the attachment bar', () {
+      expect(
+        RegExp(r'https?://', caseSensitive: false)
+            .allMatches(kanbanIndexHtml),
+        isEmpty,
+      );
+      expect(kanbanIndexHtml, isNot(contains('xmlns=')));
+      expect(
+        RegExp(
+          r'\bon(?:click|error|load|submit|change|input|keydown|keyup|mouseover)\s*=',
+          caseSensitive: false,
+        ).allMatches(kanbanIndexHtml),
+        isEmpty,
+      );
+      expect(kanbanIndexHtml, contains('id="chat-attachment-bar"'));
+    });
+
+    test('7.1 #3: 01_state_and_api.js defines attachment constants and MIME resolver',
+        () {
+      final js = readWebFile('js/01_state_and_api.js');
+      for (final token in const <String>[
+        'CHAT_ATTACHMENT_MAX_COUNT = 4',
+        'CHAT_ATTACHMENT_MAX_BYTES = 5242880',
+        'CHAT_ATTACHMENT_MAX_TOTAL_BYTES = 12582912',
+        'function resolveChatAttachmentMimeType(file)',
+      ]) {
+        expect(js, contains(token), reason: token);
+      }
+    });
+
+    test('7.1 #4: 04_pane_center_chat.js has attachment functions and history chips',
+        () {
+      final js = readWebFile('js/04_pane_center_chat.js');
+      for (final token in const <String>[
+        'function addChatAttachmentFiles(',
+        'function renderChatAttachmentPreview(',
+        'function clearChatAttachments(',
+        'FileReader',
+        'readAsDataURL',
+        "dataUrl.indexOf(',')",
+        'chat-attachment-chip',
+        'metadata.images',
+      ]) {
+        expect(js, contains(token), reason: token);
+      }
+    });
+
+    test('7.1 #5: kanbanUiScript keeps forbidden patterns out and no blob URLs',
+        () {
+      expect(
+        RegExp(r'\.(?:innerHTML|outerHTML)\b|\binsertAdjacentHTML\b|\bDOMParser\b')
+            .allMatches(kanbanUiScript),
+        isEmpty,
+      );
+      expect(kanbanUiScript, isNot(contains('URL.createObjectURL')));
+    });
+
+    test('7.1 #6: 08_ws_and_init.js wires attach button, input, and D&D', () {
+      final js = readWebFile('js/08_ws_and_init.js');
+      for (final token in const <String>[
+        'chat-attach-input',
+        'btn-chat-attach',
+        "'dragover'",
+        "'drop'",
+        'addChatAttachmentFiles(',
+      ]) {
+        expect(js, contains(token), reason: token);
+      }
+    });
+
+    test('7.1 #7: kanbanUiStyles has attachment styles without breaking checks',
+        () {
+      for (final token in const <String>[
+        'chat-attachment-bar',
+        'chat-attachment-preview',
+        'chat-attachment-thumb',
+        'chat-attachment-chip',
+      ]) {
+        expect(kanbanUiStyles, contains(token), reason: token);
+      }
+      expect(
+        kanbanUiStyles,
+        isNot(contains('grid-template-columns: repeat(3')),
+      );
+      expect(kanbanUiStyles, contains('flex-wrap: nowrap'));
+    });
+
+    test('7.1 #8: embed_web_assets expectedWebJsFiles stays 8 files', () {
+      expect(embedder.expectedWebJsFiles.length, equals(8));
+      expect(
+        embedder.expectedWebJsFiles,
+        equals(const <String>[
+          '01_state_and_api.js',
+          '02_markdown_renderer.js',
+          '03_pane_left_and_header.js',
+          '04_pane_center_chat.js',
+          '05_pane_right_kanban.js',
+          '06_pane_right_boards_profiles.js',
+          '07_pane_right_growth_logs.js',
+          '08_ws_and_init.js',
+        ]),
+      );
+    });
+
+    test('7.1 #9: kanban_ui_assets.dart bundle matches web sources', () {
+      final bundle = embedder.buildEmbeddedWebAssets(webDir);
+      expect(bundle.styles, equals(kanbanUiStyles));
+      expect(bundle.script, equals(kanbanUiScript));
+      expect(bundle.indexHtml, equals(kanbanIndexHtml));
+    });
+
+    test('7.2 #1: GET / delivers the attachment UI anchors', () async {
+      final res = await call('GET', '/');
+      expect(res.status, equals(200), reason: res.body);
+      for (final anchor in const <String>[
+        'id="chat-attachment-bar"',
+        'id="chat-attach-input"',
+        'id="btn-chat-attach"',
+        'id="chat-attachment-preview"',
+        'id="chat-attachment-note"',
+      ]) {
+        expect(res.body, contains(anchor), reason: anchor);
+      }
+    });
+
+    test('7.2 #2: GET /api/chat/history?mode=single keeps metadata.images meta',
+        () async {
+      final res = await call('GET', '/api/chat/history?mode=single');
+      expect(res.status, equals(200), reason: res.body);
+      expect(res.body, isNot(contains('base64')));
+      final entries = res.json!['entries'] as List<dynamic>;
+      final entry = Map<String, dynamic>.from(entries.first as Map);
+      final metadata = Map<String, dynamic>.from(entry['metadata'] as Map);
+      final images = metadata['images'] as List<dynamic>;
+      final image = Map<String, dynamic>.from(images.first as Map);
+      expect(image['mimeType'], equals('image/png'));
+      expect(image['width'], equals(800));
+      expect(image['height'], equals(600));
+      expect(image['byteLength'], equals(1234));
+    });
+
+    test('7.2 #3: POST /api/chat/send accepts the UI images payload',
+        () async {
+      final b64 = base64Encode(<int>[0x89, 0x50, 0x4E, 0x47, 1, 2, 3, 4]);
+      final res = await call(
+        'POST',
+        '/api/chat/send',
+        body: <String, dynamic>{
+          'message': '',
+          'images': <Map<String, dynamic>>[
+            <String, dynamic>{'mimeType': 'image/png', 'data': b64},
+          ],
+          'targetPersonaId': 'mode_a',
+          'contextId': 'chat:direct:mode_a',
+        },
+      );
+      expect(res.status, equals(200), reason: res.body);
+      expect(recordedPrompts.length, equals(1));
+      final prompt = recordedPrompts.single['prompt'] as List<dynamic>;
+      expect(prompt.length, equals(1));
+      final block = Map<String, dynamic>.from(prompt.single as Map);
+      expect(block['type'], equals('image'));
+      expect(block['mimeType'], equals('image/png'));
+      expect(block['data'], equals(b64));
+    });
+  });
 }
