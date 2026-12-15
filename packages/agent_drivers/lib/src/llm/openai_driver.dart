@@ -159,11 +159,35 @@ class OpenAiDriver implements LlmDriver {
           }
         case ProjectedRole.user:
           seenNonSystem = true;
-          inputItems.add(<String, dynamic>{
-            'type': 'message',
-            'role': 'user',
-            'content': msg.content,
-          });
+          if (msg.images.isEmpty) {
+            inputItems.add(<String, dynamic>{
+              'type': 'message',
+              'role': 'user',
+              'content': msg.content,
+            });
+          } else {
+            final parts = <Map<String, dynamic>>[];
+            if (msg.content.isNotEmpty) {
+              parts.add(<String, dynamic>{
+                'type': 'input_text',
+                'text': msg.content,
+              });
+            }
+            for (final img in msg.images) {
+              final bytes = request.requireImageBytes(img);
+              final b64 = base64Encode(bytes);
+              parts.add(<String, dynamic>{
+                'type': 'input_image',
+                'image_url': 'data:${img.mimeType};base64,$b64',
+                'detail': 'high',
+              });
+            }
+            inputItems.add(<String, dynamic>{
+              'type': 'message',
+              'role': 'user',
+              'content': parts,
+            });
+          }
         case ProjectedRole.assistant:
           seenNonSystem = true;
           final replayed = stripReasoningReplay
@@ -354,6 +378,8 @@ class OpenAiDriver implements LlmDriver {
             statusCode: response.statusCode,
             errorBody: errorBody,
             endpointStr: endpointStr,
+            hasImageInput: request.hasImageInput,
+            preflightVisionCapability: request.preflightVisionCapability,
           );
         }
       } else {
@@ -361,6 +387,8 @@ class OpenAiDriver implements LlmDriver {
           statusCode: response.statusCode,
           errorBody: errorBody,
           endpointStr: endpointStr,
+          hasImageInput: request.hasImageInput,
+          preflightVisionCapability: request.preflightVisionCapability,
         );
       }
     }
@@ -754,17 +782,21 @@ class OpenAiDriver implements LlmDriver {
     );
   }
 
-  /// Maps non-2xx HTTP responses to structured [LlmDriverException] with secret redaction ([D-403]).
+  /// Maps non-2xx HTTP responses to structured [LlmDriverException] with secret redaction ([D-403], [D-1712]).
   LlmDriverException mapHttpError({
     required int statusCode,
     required String errorBody,
     required String endpointStr,
+    bool hasImageInput = false,
+    VisionCapability preflightVisionCapability = VisionCapability.unknown,
   }) {
     return _transport.mapHttpError(
       statusCode: statusCode,
       errorBody: errorBody,
       endpointStr: endpointStr,
       unauthorizedReason: 'AUTH_FAILED',
+      hasImageInput: hasImageInput,
+      preflightVisionCapability: preflightVisionCapability,
     );
   }
 

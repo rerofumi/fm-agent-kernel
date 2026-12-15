@@ -152,7 +152,7 @@ Running `mise run build` produces **3 executables** in `build/`:
 
 | Executable | Description |
 | :--- | :--- |
-| **`build/agent_os_daemon.exe`** | The FM Agent OS kernel daemon (ACP v1 `stdio` server). Automatically launched by the CLI and Web Workbench, or usable directly from external ACP v1 clients such as Zed. |
+| **`build/agent_os_daemon.exe`** | The FM Agent OS kernel daemon (ACP v1 `stdio` server). Supports ACP v1 multimodal image input (inline base64 PNG/JPEG/WebP, pure-Dart lossless EXIF stripping, context-scoped virtual memory & `sys_mem_pagein` re-projection). Automatically launched by the CLI and Web Workbench, or usable directly from external ACP v1 clients such as Zed. |
 | **`build/acp_cli_client.exe`** | Interactive terminal REPL, deterministic batch runner, and offline `context inspect` diagnostic CLI client. Supports two modes: **Single Agent mode (Mode A)** for standard repositories and **Multi-Persona Bot mode (Mode B/C)** via Bot Home auto-detection or `--bot-home` (`--mode` override, `/use` group/1:1 switching, `/kanban`, `/board`, `/personas`, `/history`, `/workspace`, and generic `/rpc`). |
 | **`build/acp_kanban_app.exe`** | Loopback-only (`127.0.0.1`) **3-pane local Web Workbench** providing Single/Group Bot Chat, 6-column Kanban (with dedicated `Blocked`), Shared Text Boards, Profile CRUD, Growth Monitor, Logs/Processes, and dynamic project/Bot-Home switching in your browser. |
 
@@ -207,6 +207,7 @@ build\acp_cli_client.exe context inspect --bot-home <bot_home_jj_repo> --cwd <ta
 - **Applying changes**: After saving `settings.json`, `FM Agent OS` appears in Zed's Agent Panel (`Ctrl+?`) without restarting. Zed automatically passes the active project directory as `cwd`.
 - **Prerequisites**: The project opened in Zed must be a Jujutsu (`.jj`) repository, and `jj` must be available in `PATH`.
 - **API keys & options**: Provide cloud LLM API keys either in `env` above, in `<target_jj_repo>/.agent_os/.env`, or as OS environment variables. For multi-persona Mode B, append `"--bot-home", "C:\\path\\to\\bot_home"` to `args`. See [docs/ref_kernel.md](./docs/ref_kernel.md) for all daemon CLI flags.
+- **Image input (ACP v1)**: `agent_os_daemon.exe` advertises `promptCapabilities.image: true` and supports inline base64 image input from ACP v1 clients such as Zed (PNG/JPEG/WebP, pure-Dart lossless EXIF stripping, context-scoped blob storage, and `sys_mem_pagein` past-image re-projection; image attachment UI in `acp_cli_client.exe` / `acp_kanban_app.exe` is not implemented).
 
 ---
 

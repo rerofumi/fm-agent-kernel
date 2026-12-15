@@ -17,6 +17,7 @@ export 'src/mailbox.dart';
 export 'src/mcp_contract.dart';
 export 'src/memory/context_pager.dart';
 export 'src/memory/dirty_page_swapper.dart';
+export 'src/memory/media_types.dart';
 export 'src/memory/page_types.dart';
 export 'src/memory/token_estimator.dart';
 export 'src/pcb.dart';

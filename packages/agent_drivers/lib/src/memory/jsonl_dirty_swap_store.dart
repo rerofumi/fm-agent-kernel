@@ -62,8 +62,14 @@ class JsonlDirtySwapStore implements DirtySwapBackend {
 
     final linesBuffer = StringBuffer();
     for (final record in records) {
-      final redacted =
-          redactor.redactJson(record.toJson()) as Map<String, dynamic>;
+      final redacted = Map<String, dynamic>.from(
+        redactor.redactJson(record.toJson()) as Map,
+      );
+      if (record.images.isNotEmpty) {
+        redacted['images'] = record.images
+            .map((img) => img.redactCaption(redactor).toJson())
+            .toList(growable: false);
+      }
       linesBuffer.writeln(jsonEncode(redacted));
     }
     final payload = linesBuffer.toString();

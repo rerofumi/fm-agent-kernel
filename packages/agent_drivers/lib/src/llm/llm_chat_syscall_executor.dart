@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:agent_kernel/agent_kernel.dart';
 
@@ -7,6 +8,7 @@ import 'llm_retry_policy.dart';
 import 'llm_router.dart';
 import 'provider_execution_queue.dart';
 import 'reasoning_effort_mapper.dart';
+import 'vision_capability_resolver.dart';
 
 /// Callback notified of incremental [LlmStreamEvent] chunks emitted by `sys_llm_chat`.
 typedef LlmStreamObserver = void Function(
@@ -215,10 +217,15 @@ class LlmChatSyscallExecutor {
     this.retryPolicy = const LlmRetryPolicy(),
     this.onRetry,
     this.retrySleep,
+    this.mediaBlobStore,
+    this.contextIdProvider,
+    VisionCapabilityResolver? visionCapabilityResolver,
   })  : effectiveExecutionQueue = executionQueue ?? router.executionQueue,
         effectiveLlmHooks = List<LlmHook>.unmodifiable(llmHooks),
         effectiveCacheMissMonitor =
             cacheMissMonitor ?? PromptCacheMissMonitor(),
+        effectiveVisionCapabilityResolver = visionCapabilityResolver ??
+            VisionCapabilityResolver(router: router),
         effectivePager =
             (dirtySwapBackend != null && contextPager.dirtySwapBackend == null)
                 ? ContextPager(
@@ -244,6 +251,9 @@ class LlmChatSyscallExecutor {
   final LlmRetryPolicy retryPolicy;
   final LlmRetryObserver? onRetry;
   final Future<void> Function(Duration delay)? retrySleep;
+  final MediaBlobStore? mediaBlobStore;
+  final String Function()? contextIdProvider;
+  final VisionCapabilityResolver effectiveVisionCapabilityResolver;
 
   int _llmSeqCounter = 0;
   final Map<Pid, ModelIdentifier> _lastModelByPid = <Pid, ModelIdentifier>{};
@@ -313,6 +323,45 @@ class LlmChatSyscallExecutor {
     final isModelSwitch = prevModel != null && prevModel != parsed.model;
     final prevWindowSpec = _lastWindowSpecByPid[pid];
 
+    // Stage 1 preflight vision capability check before any paging/eviction or HTTP ([D-1712]).
+    var preflightVisionCapability = VisionCapability.unknown;
+    final activeStepImages = pcb.memory.ephemeralSegment.activeProjectedImages;
+    if (activeStepImages.isNotEmpty) {
+      try {
+        preflightVisionCapability =
+            await effectiveVisionCapabilityResolver.resolve(
+          parsed.model,
+          cancelToken: execContext.context.cancelToken,
+        );
+      } on LlmDriverException catch (e) {
+        return SyscallResult<Map<String, dynamic>>.failure(e.error);
+      }
+      if (preflightVisionCapability == VisionCapability.unsupported) {
+        final err = SyscallError(
+          code: SyscallErrorCode.einval,
+          reason: 'VISION_NOT_SUPPORTED',
+          message:
+              'Model "${parsed.model.canonicalId}" does not support image (vision) input.',
+          recoverable: false,
+        );
+        final llmSeq = ++_llmSeqCounter;
+        final pagingSnapshot = _PagingTelemetrySnapshot.fromState(
+          memory: pcb.memory,
+        );
+        await _logLlmIoAudit(
+          llmSeq: llmSeq,
+          execContext: execContext,
+          parsed: parsed,
+          ok: false,
+          errorCode: err.code.codeName,
+          durationMs: 0,
+          paging: pagingSnapshot,
+          requestDebug: _buildImageMetaDebug(activeStepImages),
+        );
+        return SyscallResult<Map<String, dynamic>>.failure(err);
+      }
+    }
+
     // Step 2: Validate maxContextTokens cap and resolve effective context window.
     final windowResult = await _resolveContextWindow(
       pcb: pcb,
@@ -369,6 +418,7 @@ class LlmChatSyscallExecutor {
     );
     if (beforeOutcome.isBlocked) {
       final err = beforeOutcome.blockedError!;
+      final blockedImages = _collectProjectedImages(beforeOutcome.projected);
       await _logLlmIoAudit(
         llmSeq: llmSeq,
         execContext: execContext,
@@ -377,16 +427,94 @@ class LlmChatSyscallExecutor {
         errorCode: err.code.codeName,
         durationMs: 0,
         paging: pagingSnapshot,
-        requestDebug: <String, dynamic>{
-          'messageCount': beforeOutcome.projected.messages.length,
-          'toolsCount': beforeOutcome.projected.tools.length,
-          'blockedByHook': beforeOutcome.blockedByHookName,
-        },
+        requestDebug: _buildRequestDebug(
+          beforeOutcome.projected,
+          blockedImages,
+          blockedByHook: beforeOutcome.blockedByHookName,
+        ),
       );
       caseAGuard?.rollback();
       return SyscallResult<Map<String, dynamic>>.failure(err);
     }
     final projected = beforeOutcome.projected;
+    final projectedImages = _collectProjectedImages(projected);
+
+    // Resolve projected image blobs strictly in memory immediately before dispatch ([D-1705]).
+    Map<String, Uint8List> resolvedImages = const <String, Uint8List>{};
+    if (projectedImages.isNotEmpty) {
+      if (execContext.pcb.profile == ProcessProfileId.webResearcher) {
+        caseAGuard?.rollback();
+        const err = SyscallError(
+          code: SyscallErrorCode.eperm,
+          reason: 'MEDIA_ACCESS_DENIED',
+          message:
+              'WebResearcher process is not permitted to access image blobs.',
+          recoverable: false,
+        );
+        await _logLlmIoAudit(
+          llmSeq: llmSeq,
+          execContext: execContext,
+          parsed: parsed,
+          ok: false,
+          errorCode: err.code.codeName,
+          durationMs: 0,
+          paging: pagingSnapshot,
+          requestDebug: _buildRequestDebug(projected, projectedImages),
+        );
+        return const SyscallResult<Map<String, dynamic>>.failure(err);
+      }
+      if (mediaBlobStore == null) {
+        caseAGuard?.rollback();
+        const err = SyscallError(
+          code: SyscallErrorCode.eio,
+          reason: 'MEDIA_BLOB_STORE_UNAVAILABLE',
+          message:
+              'MediaBlobStore is not configured for image input resolution.',
+          recoverable: false,
+        );
+        await _logLlmIoAudit(
+          llmSeq: llmSeq,
+          execContext: execContext,
+          parsed: parsed,
+          ok: false,
+          errorCode: err.code.codeName,
+          durationMs: 0,
+          paging: pagingSnapshot,
+          requestDebug: _buildRequestDebug(projected, projectedImages),
+        );
+        return const SyscallResult<Map<String, dynamic>>.failure(err);
+      }
+      final contextId =
+          contextIdProvider?.call() ?? 'session:${execContext.context.sessionId}';
+      final resolvedMap = <String, Uint8List>{};
+      for (final ref in projectedImages) {
+        if (resolvedMap.containsKey(ref.mediaId)) {
+          continue;
+        }
+        final readRes = await mediaBlobStore!.readBlob(
+          contextId: contextId,
+          sha256: ref.sha256,
+          mimeType: ref.mimeType,
+        );
+        if (!readRes.ok) {
+          caseAGuard?.rollback();
+          final err = readRes.error!;
+          await _logLlmIoAudit(
+            llmSeq: llmSeq,
+            execContext: execContext,
+            parsed: parsed,
+            ok: false,
+            errorCode: err.code.codeName,
+            durationMs: 0,
+            paging: pagingSnapshot,
+            requestDebug: _buildRequestDebug(projected, projectedImages),
+          );
+          return SyscallResult<Map<String, dynamic>>.failure(err);
+        }
+        resolvedMap[ref.mediaId] = readRes.value!;
+      }
+      resolvedImages = resolvedMap;
+    }
 
     // Step 6: Execute driver under ProviderExecutionQueue permit and observe cache miss warnings.
     final chatRequest = LlmChatRequest(
@@ -399,6 +527,8 @@ class LlmChatSyscallExecutor {
       maxTokens: parsed.maxTokens,
       stream: parsed.stream,
       reasoningEffort: parsed.reasoningEffort,
+      resolvedImages: resolvedImages,
+      preflightVisionCapability: preflightVisionCapability,
     );
     final invokeOutcome = await _invokeDriverWithQueue(
       execContext: execContext,
@@ -417,10 +547,7 @@ class LlmChatSyscallExecutor {
         durationMs: invokeOutcome.durationMs,
         paging: pagingSnapshot,
         requestDebug: invokeOutcome.includeRequestDebug
-            ? <String, dynamic>{
-                'messageCount': projected.messages.length,
-                'toolsCount': projected.tools.length,
-              }
+            ? _buildRequestDebug(projected, projectedImages)
             : null,
         responseDebug: invokeOutcome.retryAttempts > 0
             ? <String, dynamic>{
@@ -463,10 +590,7 @@ class LlmChatSyscallExecutor {
         durationMs: usage.durationMs,
         toolCallsCount: afterOutcome.response.toolCalls.length,
         paging: pagingSnapshot,
-        requestDebug: <String, dynamic>{
-          'messageCount': projected.messages.length,
-          'toolsCount': projected.tools.length,
-        },
+        requestDebug: _buildRequestDebug(projected, projectedImages),
         responseDebug: <String, dynamic>{
           'finishReason': afterOutcome.response.finishReason,
           'blockedByHook': afterOutcome.blockedByHookName,
@@ -503,10 +627,7 @@ class LlmChatSyscallExecutor {
       durationMs: usage.durationMs,
       toolCallsCount: effectiveResponse.toolCalls.length,
       paging: pagingSnapshot,
-      requestDebug: <String, dynamic>{
-        'messageCount': projected.messages.length,
-        'toolsCount': projected.tools.length,
-      },
+      requestDebug: _buildRequestDebug(projected, projectedImages),
       responseDebug: <String, dynamic>{
         'finishReason': effectiveResponse.finishReason,
         'thoughtChars': effectiveResponse.thoughtText?.length ?? 0,
@@ -637,8 +758,8 @@ class LlmChatSyscallExecutor {
     _CaseAPageDeltaGuard? caseAGuard;
 
     if (pendingPageDelta != null) {
-      if (pcb.memory.ephemeralSegment.currentUserInput != null) {
-        // Case A (Step 1): append into Segment 2 dynamicContextSummary so Step 1 commit matches byte-for-byte.
+      if (pcb.memory.ephemeralSegment.hasInitialUserTurnPending) {
+        // Case A (Step 1, including image-only turns): append into Segment 2 dynamicContextSummary ([D-1703] Guard 2).
         final prevSummary = pcb.memory.ephemeralSegment.dynamicContextSummary;
         final existingSummary = prevSummary?.trim();
         pcb.memory.ephemeralSegment.dynamicContextSummary =
@@ -1242,6 +1363,7 @@ class LlmChatSyscallExecutor {
       updatedMessages[updatedMessages.length - 1] = ProjectedMessage(
         role: existingTail.role,
         content: combined,
+        images: existingTail.images,
         segmentIndex: 2,
       );
     } else {
@@ -1259,11 +1381,55 @@ class LlmChatSyscallExecutor {
       tools: prompt.tools,
     );
   }
+
+  static List<ImageAttachmentRef> _collectProjectedImages(
+    ProjectedPrompt prompt,
+  ) {
+    final images = <ImageAttachmentRef>[];
+    for (final msg in prompt.messages) {
+      if (msg.images.isNotEmpty) {
+        images.addAll(msg.images);
+      }
+    }
+    return images;
+  }
+
+  static Map<String, dynamic> _buildImageMetaDebug(
+    List<ImageAttachmentRef> images,
+  ) {
+    var totalBytes = 0;
+    final mediaIds = <String>[];
+    for (final img in images) {
+      totalBytes += img.byteLength;
+      mediaIds.add(img.mediaId);
+    }
+    return <String, dynamic>{
+      'imageCount': images.length,
+      'imageTotalBytes': totalBytes,
+      'mediaIds': mediaIds,
+    };
+  }
+
+  static Map<String, dynamic> _buildRequestDebug(
+    ProjectedPrompt projected,
+    List<ImageAttachmentRef> projectedImages, {
+    String? blockedByHook,
+  }) {
+    final debug = <String, dynamic>{
+      'messageCount': projected.messages.length,
+      'toolsCount': projected.tools.length,
+      'blockedByHook': ?blockedByHook,
+    };
+    if (projectedImages.isNotEmpty) {
+      debug.addAll(_buildImageMetaDebug(projectedImages));
+    }
+    return debug;
+  }
 }
 
 /// Builds the kernel `sys_llm_chat` [SyscallDefinition] wired to [router], [auditLogger],
 /// [contextWindowSource], [freshnessChecker], [contextPager], and [llmHooks]
-/// ([D-002], [D-007], [D-010], [D-203], [D-207]..[D-209], [D-215], [D-220], [D-1306]).
+/// ([D-002], [D-007], [D-010], [D-203], [D-207]..[D-209], [D-215], [D-220], [D-1306], [D-1705], [D-1712]).
 SyscallDefinition buildLlmChatSyscallDefinition({
   required LlmRouter router,
   required AuditLogger auditLogger,
@@ -1281,6 +1447,9 @@ SyscallDefinition buildLlmChatSyscallDefinition({
   LlmRetryPolicy retryPolicy = const LlmRetryPolicy(),
   LlmRetryObserver? onRetry,
   Future<void> Function(Duration delay)? retrySleep,
+  MediaBlobStore? mediaBlobStore,
+  String Function()? contextIdProvider,
+  VisionCapabilityResolver? visionCapabilityResolver,
 }) {
   return LlmChatSyscallExecutor(
     router: router,
@@ -1299,5 +1468,8 @@ SyscallDefinition buildLlmChatSyscallDefinition({
     retryPolicy: retryPolicy,
     onRetry: onRetry,
     retrySleep: retrySleep,
+    mediaBlobStore: mediaBlobStore,
+    contextIdProvider: contextIdProvider,
+    visionCapabilityResolver: visionCapabilityResolver,
   ).buildDefinition();
 }

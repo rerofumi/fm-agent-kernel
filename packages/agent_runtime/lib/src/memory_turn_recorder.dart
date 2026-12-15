@@ -70,15 +70,24 @@ class MemoryTurnRecorder {
     return true;
   }
 
-  /// Step 2: Commits the Segment 2 ephemeral user prompt (and optional dynamic
-  /// context summary) into Segment 1 once the first `sys_llm_chat` succeeds,
-  /// clearing Segment 2 afterwards.
+  /// Step 2: Commits the Segment 2 ephemeral user prompt and attached images
+  /// (plus optional dynamic context summary) into Segment 1 once the first
+  /// `sys_llm_chat` succeeds, clearing Segment 2 afterwards ([D-1313], [D-1703] Guard 3).
+  ///
+  /// On subsequent ReAct steps (`alreadyCommitted == true`), never appends a
+  /// duplicate user turn to Segment 1; if `pagedInImages` were projected on
+  /// this step via `sys_mem_pagein`, immediately clears `pagedInImages` and
+  /// invalidates the prompt-token anchor so KV Prefix Cache stays intact.
   bool commitInitialUserPromptIfNeeded(
     VirtualContextMemory memory, {
     required bool alreadyCommitted,
     required String fallbackUserInput,
   }) {
     if (alreadyCommitted) {
+      if (memory.ephemeralSegment.pagedInImages.isNotEmpty) {
+        memory.ephemeralSegment.clearPagedInImages();
+        memory.invalidateTokenAnchor();
+      }
       return true;
     }
     final dynSummary = memory.ephemeralSegment.dynamicContextSummary?.trim();
@@ -87,9 +96,13 @@ class MemoryTurnRecorder {
     final committedInput = (dynSummary != null && dynSummary.isNotEmpty)
         ? (baseInput.isNotEmpty ? '$dynSummary\n\n$baseInput' : dynSummary)
         : baseInput;
-    memory.appendUserTurn(committedInput);
-    memory.ephemeralSegment.dynamicContextSummary = null;
-    memory.ephemeralSegment.currentUserInput = null;
+    final committedImages = memory.ephemeralSegment.currentUserImages;
+    final hadPagedIn = memory.ephemeralSegment.pagedInImages.isNotEmpty;
+    memory.appendUserTurn(committedInput, images: committedImages);
+    memory.ephemeralSegment.clearAllEphemeral();
+    if (committedImages.isNotEmpty || hadPagedIn) {
+      memory.invalidateTokenAnchor();
+    }
     return true;
   }
 

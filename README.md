@@ -152,7 +152,7 @@ mise run check
 
 | 生成ファイル | 役割 |
 | :--- | :--- |
-| **`build/agent_os_daemon.exe`** | FM Agent OS のカーネル本体（ACP v1 `stdio` デーモン）。チャット（既定 `64`）／カンバン（既定 `200`、`--kanban-max-steps` 指定可）の分離ループ上限と動的設定、4 利用文脈別のモデル解決優先順（`preferredModel > fallbackModel > --model > --default-model`）、隔離ワークスペースからの親 `.agent_os/{.env,models.json}` 解決を備え、CLI・Web アプリ・Zed 等の外部 ACP クライアントから利用できます。 |
+| **`build/agent_os_daemon.exe`** | FM Agent OS のカーネル本体（ACP v1 `stdio` デーモン）。チャット（既定 `64`）／カンバン（既定 `200`、`--kanban-max-steps` 指定可）の分離ループ上限と動的設定、4 利用文脈別のモデル解決優先順（`preferredModel > fallbackModel > --model > --default-model`）、隔離ワークスペースからの親 `.agent_os/{.env,models.json}` 解決、ACP v1 マルチモーダル画像入力（PNG/JPEG/WebP インライン base64・純 Dart 無劣化 EXIF 除去・コンテキスト単位仮想メモリ＆`sys_mem_pagein` 再投影）を備え、CLI・Web アプリ・Zed 等の外部 ACP クライアントから利用できます。 |
 | **`build/acp_cli_client.exe`** | ターミナル向けの対話 REPL・バッチ実行・オフライン診断（`context inspect`）用 CLI クライアント。通常リポジトリ向けの **Single Agent モード（モード A）** と、Bot ホーム自動検出／`--bot-home` による **Multi-Persona Bot モード（モード B/C：`--mode` 切替、`/use` グループ／1:1 切替、`/kanban`・`/board`・`/personas`・`/history`・`/workspace`・汎用 `/rpc`）** の 2 モードに対応しています。 |
 | **`build/acp_kanban_app.exe`** | ローカル限定（`127.0.0.1`）の **3 ペイン統合 Web ワークベンチ**。ブラウザから Bot シングル／グループチャット（1on1 モデル選択・自動リセット、無言ツール／サブプロセス実行中アイコン・現在ターン表示）・横 1 列 6 カラムカンバン（ステップ上限一時停止＆3 箇所ワンアクション「続けて」再開、自動レビュー確実遷移・未遷移時フォールバック保存・手動再レビュー・`discussionLog` 履歴表示）・GUI 自動承認スイッチ（`allow_once` 動的 ON/OFF）・ループ上限の無再起動 GUI 設定・共有テキストボード・プロファイル CRUD・自己改善モニター・ログ／プロセスを操作できます。 |
 
@@ -207,6 +207,7 @@ build\acp_cli_client.exe context inspect --bot-home <bot_home_jjリポジトリ>
 - **設定の反映**: `settings.json` を保存すると再起動なしで Zed の Agent Panel（`Ctrl+?`）から `FM Agent OS` を選択できるようになります。作業ディレクトリ（`cwd`）は Zed で開いているプロジェクトのパスが自動で渡されます。
 - **前提条件**: Zed で開く対象プロジェクトは Jujutsu（`.jj`）リポジトリである必要があり、`jj` コマンドが `PATH` に通っている必要があります。
 - **API キー・オプション指定**: クラウド LLM の API キーは上記の `env` に直接記述するか、対象リポジトリ内の `.agent_os/.env`（または OS 環境変数）に設定してください。マルチペルソナ（モード B）で使う場合は `args` に `"--bot-home", "C:\\path\\to\\bot_home"` を追加します。その他の CLI オプションは [docs/ref_kernel.md](./docs/ref_kernel.md) を参照してください。
+- **画像入力（ACP v1）**: `agent_os_daemon.exe` は `promptCapabilities.image: true` を宣言しており、Zed 等の ACP v1 クライアントからのインライン base64 画像入力（PNG/JPEG/WebP、純 Dart 無劣化 EXIF 除去、コンテキスト単位 Blob 管理および `sys_mem_pagein` による過去画像再投影）に対応しています（`acp_cli_client.exe` / `acp_kanban_app.exe` の画像添付 UI は未実装）。
 
 ---
 

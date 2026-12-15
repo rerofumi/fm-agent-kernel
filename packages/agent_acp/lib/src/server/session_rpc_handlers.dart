@@ -35,6 +35,7 @@ class SessionRpcHandlers {
       'agentCapabilities': <String, dynamic>{
         'promptCapabilities': <String, dynamic>{
           'embeddedContext': true,
+          'image': true,
         },
       },
       'authMethods': const <Object>[],
@@ -393,11 +394,13 @@ class SessionRpcHandlers {
       message: 'Invalid params: prompt must be a list of ContentBlock objects.',
     );
 
-    final userInput = extractPromptText(rawPrompt);
-    if (userInput.isEmpty) {
+    final extracted = extractPromptInput(rawPrompt);
+    final userInput = extracted.text;
+    final rawImageBlocks = extracted.rawImages;
+    if (userInput.isEmpty && rawImageBlocks.isEmpty) {
       throw const JsonRpcException(
         JsonRpcErrorCodes.invalidParams,
-        'Invalid params: prompt must contain at least one non-empty text block.',
+        'Invalid params: prompt must contain at least one non-empty text or image block.',
       );
     }
 
@@ -577,7 +580,7 @@ class SessionRpcHandlers {
             ),
           );
         }
-      } else if (!isDirectFixedChat) {
+      } else if (!isDirectFixedChat && userInput.isNotEmpty) {
         // Legacy `chat:main` / `session:*` compatibility fallback: allow leading `@<personaId>` mention routing.
         final routeRes = resolveChatTargetPersona(
           userInput: userInput,
@@ -647,8 +650,31 @@ class SessionRpcHandlers {
       }
     }
 
+    // Fail-closed image validation, EXIF stripping, and context-scoped atomic blob persistence
+    // strictly after `effectiveSession` routing and before any timeline/turn side effects ([D-1706], [D-1709]).
+    var ingestedImages = const <ImageAttachmentRef>[];
+    if (rawImageBlocks.isNotEmpty) {
+      final ingestor = InlineImageIngestor(
+        blobStore: effectiveSession.bootstrap.mediaBlobStore,
+        redactor: effectiveSession.bootstrap.redactor,
+      );
+      final ingestRes = await ingestor.ingestBatch(
+        contextId: effectiveSession.managed.sessionKey.contextId,
+        inputs: rawImageBlocks
+            .map(InlineImageInput.fromRawBlock)
+            .toList(growable: false),
+      );
+      if (!ingestRes.ok) {
+        throwSyscallRpcError(
+          ingestRes.error!,
+          redactor: effectiveSession.bootstrap.redactor,
+        );
+      }
+      ingestedImages = ingestRes.value!;
+    }
+
     // Automatic persistent chat timeline recording across Mode A (`chat:direct:mode_a`)
-    // and Mode B/C (`chat:direct:<personaId>`) ([D-1406], [D-1415]).
+    // and Mode B/C (`chat:direct:<personaId>`) ([D-1406], [D-1415], [D-1706]).
     final effectiveRoots = effectiveSession.bootstrap.executionRoots;
     final effectivePersonaId = effectiveRoots.isBotMode
         ? effectiveSession.managed.sessionKey.personaId
@@ -681,8 +707,17 @@ class SessionRpcHandlers {
               .toIso8601String(),
           personaId: 'human',
           displayName: 'User',
-          text: userInput,
+          text: userInput.isEmpty
+              ? '[Attached ${ingestedImages.length} image(s)]'
+              : userInput,
           cwd: effectiveRoots.targetWorkspaceDir,
+          metadata: ingestedImages.isEmpty
+              ? const <String, dynamic>{}
+              : <String, dynamic>{
+                  'images': ingestedImages
+                      .map((e) => e.toJson())
+                      .toList(growable: false),
+                },
         ),
       );
     } else {
@@ -692,6 +727,7 @@ class SessionRpcHandlers {
     final runRes = await host.taskBoundTurnRunner.runTurn(
       session: effectiveSession.managed,
       userInput: effectiveUserInput,
+      userImages: ingestedImages,
       taskId: taskId,
       executionMode: executionMode,
       explicitPriority: explicitPriority,
@@ -1269,6 +1305,44 @@ class SessionRpcHandlers {
       byName[spec.name.trim()] = spec;
     }
     return byName.values.toList(growable: false);
+  }
+
+  /// Extracts combined text and raw `type == 'image'` blocks from ACP `session/prompt` ([D-1706]).
+  static ({String text, List<Map<String, dynamic>> rawImages})
+      extractPromptInput(List<dynamic> rawPrompt) {
+    final parts = <String>[];
+    final rawImages = <Map<String, dynamic>>[];
+    for (final item in rawPrompt) {
+      if (item is! Map) {
+        throw const JsonRpcException(
+          JsonRpcErrorCodes.invalidParams,
+          'Invalid params: each prompt element must be a ContentBlock object.',
+        );
+      }
+      final block = Map<String, dynamic>.from(item);
+      final type = block['type'];
+      if (type == 'text') {
+        final text = block['text'];
+        if (text is String && text.trim().isNotEmpty) {
+          parts.add(text);
+        }
+      } else if (type == 'resource') {
+        final rawRes = block['resource'];
+        if (rawRes is Map) {
+          final text = rawRes['text'];
+          final uri = rawRes['uri'];
+          if (text is String && text.trim().isNotEmpty) {
+            parts.add(uri is String ? '[$uri]\n$text' : text);
+          }
+        }
+      } else if (type == 'image') {
+        rawImages.add(block);
+      }
+    }
+    return (
+      text: parts.join('\n').trim(),
+      rawImages: List<Map<String, dynamic>>.unmodifiable(rawImages),
+    );
   }
 
   static String extractPromptText(List<dynamic> rawPrompt) {

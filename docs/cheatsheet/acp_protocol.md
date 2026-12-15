@@ -23,9 +23,9 @@
 
 | メソッド名 | 種別 / 方向 | 主要パラメータ (`params`) | 応答 (`result`)・備考 |
 | --- | --- | --- | --- |
-| `initialize` | Request<br>Client → Agent | `protocolVersion: 1`, `clientCapabilities: {...}`, `clientInfo: {name, version}` | `protocolVersion: 1`, `agentCapabilities: {...}`, `agentInfo: {name, version}`, `authMethods: []` |
+| `initialize` | Request<br>Client → Agent | `protocolVersion: 1`, `clientCapabilities: {...}`, `clientInfo: {name, version}` | `protocolVersion: 1`, `agentCapabilities: { promptCapabilities: { embeddedContext: true, image: true } }`, `agentInfo: {name, version}`, `authMethods: []` |
 | `session/new` | Request<br>Client → Agent | `cwd: "<abs_path>"`, `mcpServers: [...]`（空配列 `[]` 可） | `sessionId: "sess_..."`, `configOptions: [...]`（モデル・モード選択用、後述） |
-| `session/prompt` | Request<br>Client → Agent | `sessionId: "sess_..."`, `prompt: [{type: "text", text: "..."}]`（`_meta` 付与可） | `stopReason: "end_turn" \| "cancelled" \| "max_tokens" \| "refusal"`（`_meta` 付与可） |
+| `session/prompt` | Request<br>Client → Agent | `sessionId: "sess_..."`, `prompt: [{type: "text", text: "..."}, {type: "image", mimeType: "image/png"\|"image/jpeg"\|"image/webp", data: "<raw_base64>"}]`（画像のみ可・`uri` 指定および `data:` プレフィックスは Fail-Closed 拒否・`_meta` 付与可） | `stopReason: "end_turn" \| "cancelled" \| "max_tokens" \| "refusal"`（`_meta` 付与可）。`session/update` 通知・監査ログ・エラー応答に画像 base64 は 0 バイト保証 |
 | `session/update` | Notification<br>Agent → Client | `sessionId: "sess_..."`, `update: { sessionUpdate: "<kind>", ... }` | 応答なし（Notification）。詳細は 2.1 節 |
 | `session/request_permission` | Request<br>**Agent → Client** | `sessionId: "sess_..."`, `toolCall: {...}`, `options: [{optionId, name, kind}]` | `outcome: { outcome: "selected", optionId: "..." }` または `{ outcome: "cancelled" }` |
 | `session/cancel` | Notification<br>Client → Agent | `sessionId: "sess_..."` | 進行中の推論・`sys_exec`・承認待ちを中断し、進行中の `session/prompt` を `stopReason: "cancelled"` で完了させる |

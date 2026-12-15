@@ -52,6 +52,27 @@ final class SessionKey {
   /// Canonical string form `<personaId>::<contextId>`.
   String get canonicalKey => '$personaId::$contextId';
 
+  /// Encodes [contextId] into a deterministic, collision-free, single directory segment
+  /// `<safeContextPrefix>__<sha256_12>` (only `[a-zA-Z0-9_-]`, never `.` or `..` or separators; [D-1702]).
+  static String encodeContextDirectoryName(String contextId) {
+    final normalized = contextId.trim();
+    if (normalized.isEmpty) {
+      throw ArgumentError.value(
+        contextId,
+        'contextId',
+        'contextId must not be empty.',
+      );
+    }
+    final safePrefix = _sanitizeStemPart(normalized, maxLen: 32);
+    final hash12 =
+        sha256.convert(utf8.encode(normalized)).toString().substring(0, 12);
+    return '${safePrefix}__$hash12';
+  }
+
+  /// Deterministic, collision-free directory segment for [contextId] under `.agent_os/media/` ([D-1702]).
+  String get encodedContextDirectoryName =>
+      encodeContextDirectoryName(contextId);
+
   /// Deterministic, collision-free filename stem `<safePersona>__<safeCtxPrefix>__<sha256_12>`
   /// used under `<stateRootDir>/.agent_os/sessions/<encodedFileStem>.jsonl`.
   String get encodedFileStem {

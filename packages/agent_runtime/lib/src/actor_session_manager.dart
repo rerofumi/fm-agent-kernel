@@ -573,6 +573,7 @@ class ActorSessionManager {
   Future<SyscallResult<ActorTurnExecutionResult>> runPrompt({
     required String sessionId,
     required String userInput,
+    List<ImageAttachmentRef> userImages = const <ImageAttachmentRef>[],
     ExecutionPriority? explicitPriority,
     bool hasBoundTask = false,
     String? modelOverride,
@@ -640,6 +641,7 @@ class ActorSessionManager {
     try {
       final turnResult = await session.bootstrap.leadAgent.runTurn(
         userInput: userInput,
+        userImages: userImages,
         dynamicContextSummary: dynamicContextSummary,
         modelOverride: modelOverride,
         reasoningEffortOverride: reasoningEffortOverride,

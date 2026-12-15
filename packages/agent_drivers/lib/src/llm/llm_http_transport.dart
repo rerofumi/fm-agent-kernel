@@ -220,14 +220,72 @@ class LlmHttpTransport {
     }
   }
 
-  /// Maps non-2xx HTTP responses to structured [LlmDriverException] with secret redaction.
+  /// Returns `true` when [errorBody] indicates that the target model or endpoint
+  /// does not support image (vision) input ([D-1712] §2.2).
+  static bool isVisionUnsupportedErrorBody(String errorBody) {
+    final lower = errorBody.toLowerCase();
+    if (lower.contains('missing data required for image input') ||
+        lower.contains('does not support vision') ||
+        lower.contains("doesn't support vision") ||
+        lower.contains('vision is not supported') ||
+        lower.contains('vision not supported') ||
+        lower.contains('does not support image') ||
+        lower.contains("doesn't support image") ||
+        lower.contains('image input is not supported') ||
+        lower.contains('image inputs are not supported') ||
+        lower.contains('images are not supported') ||
+        lower.contains('no endpoints found that support image') ||
+        lower.contains('only supports one image')) {
+      return true;
+    }
+    final mentionsModality =
+        lower.contains('modality') || lower.contains('multimodal');
+    final mentionsImageOrVision =
+        lower.contains('image') || lower.contains('vision');
+    final mentionsUnsupported = lower.contains('not support') ||
+        lower.contains('unsupported') ||
+        lower.contains('invalid');
+    return mentionsModality && mentionsImageOrVision && mentionsUnsupported;
+  }
+
+  /// Maps non-2xx HTTP responses to structured [LlmDriverException] with secret redaction ([D-1304], [D-1712]).
   LlmDriverException mapHttpError({
     required int statusCode,
     required String errorBody,
     required String endpointStr,
     String unauthorizedReason = 'AUTH_FAILED',
     bool mapBadRequestAndServerError = true,
+    bool hasImageInput = false,
+    VisionCapability preflightVisionCapability = VisionCapability.unknown,
   }) {
+    final redactedBody = redactor.redactString(errorBody).trim();
+
+    // Stage 2 vision capability error normalization ([D-1712] §2.2).
+    if (hasImageInput) {
+      final isUnknownBadRequest =
+          (statusCode == 400 || statusCode == 422) &&
+          preflightVisionCapability == VisionCapability.unknown;
+      final isExplicitVisionRejection =
+          (statusCode == 400 ||
+              statusCode == 404 ||
+              statusCode == 422 ||
+              statusCode == 500) &&
+          isVisionUnsupportedErrorBody(errorBody);
+      if (isUnknownBadRequest || isExplicitVisionRejection) {
+        return LlmDriverException(
+          SyscallError(
+            code: SyscallErrorCode.eprovider,
+            reason: 'VISION_NOT_SUPPORTED',
+            message: redactedBody.isEmpty
+                ? '$providerDisplayName HTTP $statusCode from $endpointStr: model does not support image (vision) input.'
+                : '$providerDisplayName HTTP $statusCode: $redactedBody',
+            recoverable: false,
+            details: <String, dynamic>{'statusCode': statusCode},
+          ),
+        );
+      }
+    }
+
     final reason = switch (statusCode) {
       401 || 403 => unauthorizedReason,
       429 => 'RATE_LIMITED',
@@ -236,7 +294,6 @@ class LlmHttpTransport {
       >= 500 when mapBadRequestAndServerError => 'PROVIDER_ERROR',
       _ => 'HTTP_$statusCode',
     };
-    final redactedBody = redactor.redactString(errorBody).trim();
     return LlmDriverException(
       SyscallError(
         code: SyscallErrorCode.eprovider,

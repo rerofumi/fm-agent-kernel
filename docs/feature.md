@@ -62,6 +62,10 @@ LLM エージェントに「自由な開発力」を与えつつ、OS カーネ�
   - 起動時に有効プロバイダのチャット対応モデル一覧を並列取得し、`.agent_os/models.json` で有効化・許可リスト・同時実行数を制御。
 - **コンテキストページング & Dirty Page Swap**:
   - プロンプト Prefix を壊さずに古いコンテキストを Clean Page 退避・Dirty Page Swap（`.agent_os/swap/` へ秘密マスク退避＋決定論的構造化 `SummaryPage` 圧縮）し、必要時に `sys_mem_pagein` で再展開。
+- **マルチモーダル画像入力・単一ステップ仮想メモリ投影 & 純 Dart EXIF 除去**:
+  - 全 7 LLM プロバイダで PNG / JPEG / WebP のインライン base64 画像入力（1 枚最大 `5 MiB`、1 ターン最大 `4 枚`・合計 `12 MiB`、`1..4096px`・`16 MP`・`20:1`、`uri` 非対応）に対応し、2 段構えの Vision Capability 判定（カタログ／Ollama `/api/show`／静的ファミリ表による送信前 `EINVAL: VISION_NOT_SUPPORTED` 拒否＋送信後 400/422/500 エラー正規化・リトライ 0 回）でサイレント画像破棄を防止。
+  - ピクセル再エンコードなしの純 Dart チャンクストリッパで EXIF/XMP/テキストメタデータを無劣化除去（`Orientation != 1` はテキスト注記で伝達）し、`<stateRootDir>/.agent_os/media/<encodedContextId>/<sha256>.<ext>`（コンテキストクオータ `100 MiB / 50 枚`、VFS 遮断）へアトミック保存。
+  - 新規画像は当ターン Step 1 の Segment 2 にのみバイナリ投影し、完了直後に Segment 1 へ `[ImageRef]` テキストスタブとしてコミット＆Segment 2 クリアすることで KV Prefix Cache を保護。過去画像の再確認が必要なときはエージェントが `sys_mem_pagein({"mediaId": "..."})` で直後 1 ステップのみ Segment 2 へ再投影可能（全監査ログ・ACP 通知・タイムラインに base64 は 0 バイト）。
 - **プロンプトキャッシュ自動最適化**:
   - OpenRouter / Nous Portal 向け `cache_control: {"type": "ephemeral"}` 自動付与・Sticky Routing（`x-session-id` / `session_id`）・推論モデル `reasoning_details` 正規化マージ。
   - OpenAI `prompt_cache_key` 自動付与。
@@ -114,7 +118,7 @@ LLM エージェントに「自由な開発力」を与えつつ、OS カーネ�
 - **二階層実行予算・ハイブリッドグループチャット・共有テキストボード**:
   - 代表 Bot の調整予算とカード予算（`CardBudget`）／相談ミニバケットを分離管理。
   - 同期 Read-Only 相談（`sys_ask_persona`）、非同期カード投入（`sys_dispatch_card`）、職務分掌付き状態遷移（`sys_board_transition`）、カード一覧／編集／順列変更（`sys_board_list` / `sys_board_update` / `sys_board_reorder`）、共有テキストボード共同読み書き（`sys_shared_board_list` / `sys_shared_board_read` / `sys_shared_board_write`）によるチーム協調。
-  - プロファイル別シングルチャット分離と、全プロファイル参加のハイブリッド進行グループチャット（`@mention` 連鎖＋会話停止時ラウンドロビン口挟み／無言 `PASS` 収束＋回数上限強制）に対応。
+  - プロファイル別シングルチャット分離と、全プロファイル参加のハイブリッド進行グループチャット（`@mention` 連鎖＋会話停止時ラウンドロビン口挟み／無言 `PASS` 収束＋回数上限強制）に対応。グループチャットへの画像添付は `chat:group` スコープの Blob を複数ペルソナ間でゼロコピー共有し、未読画像を各ペルソナのターン Step 1 へ投影（Vision 非対応ペルソナ混在時もラウンドを破壊せず安全スキップ・継続）。
 
 ---
 

@@ -1560,6 +1560,7 @@ class IsolateWorkerHost {
     child.isCompleting = true;
     child.timers.stopAll();
     child.activeSyscall = null;
+    child.pcb.memory.ephemeralSegment.clearAllEphemeral();
     syscallGate.approvalGate.clearForPid(child.pid);
 
     WorkspaceCleanupResult? cleanupRes;

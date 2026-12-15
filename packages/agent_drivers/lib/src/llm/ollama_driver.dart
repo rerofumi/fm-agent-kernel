@@ -197,6 +197,38 @@ class OllamaDriver implements LlmDriver {
     );
   }
 
+  /// Synchronously returns warm cached [VisionCapability] for [modelName] without HTTP ([D-1712]).
+  VisionCapability cachedVisionCapability(String modelName) {
+    return _metadataClient.cachedVisionCapability(
+      resolveRootUri(),
+      modelName,
+    );
+  }
+
+  /// Resolves [VisionCapability] for [modelName] via [OllamaMetadataClient] ([D-1712]).
+  ///
+  /// Reuses the 10-minute positive `showPayload` cache (`0` HTTP) and never consults
+  /// `thinkingNegativeUntilUtc`.
+  Future<VisionCapability> resolveVisionCapability(
+    String modelName, {
+    CancellationToken? cancelToken,
+  }) {
+    final effectiveTimeout =
+        requestTimeout < showProbeTimeout ? requestTimeout : showProbeTimeout;
+    final apiKey =
+        providerId == LlmProviderId.ollamaCloud ? _resolveApiKey() : null;
+    final headers = (apiKey != null && apiKey.isNotEmpty)
+        ? <String, String>{'Authorization': 'Bearer $apiKey'}
+        : null;
+    return _metadataClient.resolveVisionCapability(
+      resolveRootUri(),
+      modelName,
+      headers: headers,
+      timeout: effectiveTimeout,
+      cancelToken: cancelToken,
+    );
+  }
+
   Future<OllamaThinkingCapability?> _resolveThinkingCapability(
     String modelName, {
     String? apiKey,
@@ -233,10 +265,22 @@ class OllamaDriver implements LlmDriver {
             'content': msg.content,
           });
         case ProjectedRole.user:
-          messages.add(<String, dynamic>{
-            'role': 'user',
-            'content': msg.content,
-          });
+          if (msg.images.isEmpty) {
+            messages.add(<String, dynamic>{
+              'role': 'user',
+              'content': msg.content,
+            });
+          } else {
+            final encodedImages = <String>[
+              for (final img in msg.images)
+                base64Encode(request.requireImageBytes(img)),
+            ];
+            messages.add(<String, dynamic>{
+              'role': 'user',
+              'content': msg.content,
+              'images': encodedImages,
+            });
+          }
         case ProjectedRole.assistant:
           final entry = <String, dynamic>{
             'role': 'assistant',
@@ -388,6 +432,8 @@ class OllamaDriver implements LlmDriver {
         endpointStr: endpointStr,
         unauthorizedReason: 'UNAUTHORIZED',
         mapBadRequestAndServerError: false,
+        hasImageInput: request.hasImageInput,
+        preflightVisionCapability: request.preflightVisionCapability,
       );
     }
 
@@ -429,12 +475,15 @@ class OllamaDriver implements LlmDriver {
       }
 
       if (chunk['error'] != null) {
+        final errorText = chunk['error'].toString();
+        final isVisionErr = request.hasImageInput &&
+            LlmHttpTransport.isVisionUnsupportedErrorBody(errorText);
         throw LlmDriverException(
           SyscallError(
             code: SyscallErrorCode.eprovider,
-            reason: 'PROVIDER_ERROR',
-            message: _redactor.redactString(chunk['error'].toString()),
-            recoverable: true,
+            reason: isVisionErr ? 'VISION_NOT_SUPPORTED' : 'PROVIDER_ERROR',
+            message: _redactor.redactString(errorText),
+            recoverable: !isVisionErr,
           ),
         );
       }

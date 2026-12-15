@@ -22,3 +22,4 @@ export 'src/llm/openrouter_driver.dart';
 export 'src/llm/provider_endpoint_registry.dart';
 export 'src/llm/provider_execution_queue.dart';
 export 'src/llm/reasoning_effort_mapper.dart';
+export 'src/llm/vision_capability_resolver.dart';

@@ -57,11 +57,11 @@ build\agent_os_daemon.exe `
 
 | メソッド | 種別 | 説明 |
 | :--- | :--- | :--- |
-| `initialize` | Request | プロトコルバージョン（`1`）・サーバー機能ネゴシエーション |
+| `initialize` | Request | プロトコルバージョン（`1`）・サーバー機能ネゴシエーション（`agentCapabilities.promptCapabilities`: `{"embeddedContext": true, "image": true}`） |
 | `session/new` | Request | 新規セッション作成（初回呼出時にモデルカタログ解決を実施） |
 | `session/set_config_option` | Request | モデル切替（`value: "default"` でセッション明示選択を解除し自動解決へ復帰）および `category: "thought_level"` による推論強度切替 |
 | `session/set_mode` | Request | セッションモード切替 |
-| `session/prompt` | Request | ユーザープロンプト実行（`_meta["fm_agent_os/reasoningEffortOverride"]` によるターン限定推論強度上書き対応） |
+| `session/prompt` | Request | ユーザープロンプト実行（`type: "text"` / `"resource"` に加えインライン生 base64 の `type: "image"` ContentBlock に対応：PNG/JPEG/WebP、1 枚最大 `5 MiB`、1 ターン最大 `4 枚`・合計 `12 MiB`、`1..4096px`・`16 MP`・`20:1`、純 Dart 無劣化 EXIF 除去、画像のみターン可、`uri` 指定および `data:` プレフィックスは `EINVAL` 拒否。メンションルーティング確定後・副作用前に検証＆`<stateRootDir>/.agent_os/media/<encodedContextId>/<sha256>.<ext>` へ保存しコンテキストクオータ `100 MiB / 50 枚` 超過時は `EDQUOT: MEDIA_QUOTA_EXCEEDED` を返却。`_meta["fm_agent_os/reasoningEffortOverride"]` によるターン限定推論強度上書き対応） |
 | `session/cancel` | Notification | 実行中ターンの協調キャンセル |
 
 ### FM Agent OS 拡張 RPC メソッド（`_fm_agent_os/*`）
@@ -97,8 +97,8 @@ build\agent_os_daemon.exe `
 | | `_fm_agent_os/board_run_review` | `Review` カードに対する手動自動レビュー実行／再実行 |
 | **ワークスペース・共有テキスト・チャット** | `_fm_agent_os/workspace_browse` / `workspace_switch` | ホストディレクトリ参照および無再起動での `cwd` / `botHome` 動的切替・再バインド |
 | | `_fm_agent_os/shared_board_list` / `shared_board_get` / `shared_board_save` / `shared_board_set_active` / `shared_board_delete` | Bot ホーム共有テキストボード（Markdown）の一覧・取得・保存・アクティブ切替・削除 |
-| | `_fm_agent_os/chat_history` | シングル／グループチャットの永続履歴取得 |
-| | `_fm_agent_os/group_chat_send` / `group_chat_cancel` | ハイブリッド進行（`@mention` 連鎖＋ラウンドロビン口挟み／`PASS` 収束＋上限強制）グループチャット送信・中断 |
+| | `_fm_agent_os/chat_history` | シングル／グループチャットの永続履歴取得（画像付き発言は `metadata.images` にメタ参照のみ記録・base64 非出力、画像のみ発言の `text` は `"[Attached N image(s)]"`） |
+| | `_fm_agent_os/group_chat_send` / `group_chat_cancel` | ハイブリッド進行（`@mention` 連鎖＋ラウンドロビン口挟み／`PASS` 収束＋上限強制）グループチャット送信・中断。`images` 配列（インライン生 base64、テキスト併記／画像のみ可）を受理し `<agentHomeDir>/.agent_os/media/<encoded('chat:group')>/` へ無汚染保存して複数ペルソナ間でゼロコピー共有（Vision 非対応ペルソナ混在時はラウンドロビン候補を非消費スキップし、有効な対応応答者が 0 人の場合は `VISION_NOT_SUPPORTED` エラーで安全停止） |
 
 ---
 

@@ -2,9 +2,10 @@ import '../audit_logger.dart';
 import '../json_map_reader.dart';
 import '../pcb.dart';
 import '../syscall_error.dart';
+import 'media_types.dart';
 import 'page_types.dart';
 
-/// JSONL record representing a single Dirty Page persisted to the Swap Store ([D-317]).
+/// JSONL record representing a single Dirty Page persisted to the Swap Store ([D-317], [D-1708]).
 class DirtySwapRecord {
   DirtySwapRecord({
     required this.swapBatchId,
@@ -19,17 +20,38 @@ class DirtySwapRecord {
     required this.content,
     this.thoughtText,
     List<Map<String, dynamic>> toolCalls = const <Map<String, dynamic>>[],
+    List<ImageAttachmentRef> images = const <ImageAttachmentRef>[],
     this.canonicalCallId,
     this.toolName,
     this.isError = false,
     required this.originalTokens,
     required this.swappedAtUtc,
-  }) : toolCalls = List<Map<String, dynamic>>.unmodifiable(
-         toolCalls.map((e) => Map<String, dynamic>.unmodifiable(e)),
-       );
+  })  : toolCalls = List<Map<String, dynamic>>.unmodifiable(
+          toolCalls.map((e) => Map<String, dynamic>.unmodifiable(e)),
+        ),
+        images = List<ImageAttachmentRef>.unmodifiable(images);
 
   factory DirtySwapRecord.fromJson(Map<String, dynamic> json) {
     final reader = JsonMapReader(json);
+    final rawImages = json['images'];
+    final parsedImages = <ImageAttachmentRef>[];
+    if (rawImages != null) {
+      if (rawImages is! List) {
+        throw const FormatException(
+          'DirtySwapRecord.images must be a list when present.',
+        );
+      }
+      for (final entry in rawImages) {
+        if (entry is! Map) {
+          throw const FormatException(
+            'DirtySwapRecord.images entries must be JSON objects.',
+          );
+        }
+        parsedImages.add(
+          ImageAttachmentRef.fromJson(Map<String, dynamic>.from(entry)),
+        );
+      }
+    }
     return DirtySwapRecord(
       swapBatchId: reader.requireString('swapBatchId'),
       summaryPageId: reader.requireString('summaryPageId'),
@@ -43,6 +65,7 @@ class DirtySwapRecord {
       content: reader.stringOr('content', ''),
       thoughtText: reader.optionalString('thoughtText'),
       toolCalls: reader.mapList('toolCalls'),
+      images: parsedImages,
       canonicalCallId: reader.optionalString('canonicalCallId'),
       toolName: reader.optionalString('toolName'),
       isError: reader.boolOr('isError', false),
@@ -63,6 +86,7 @@ class DirtySwapRecord {
   final String content;
   final String? thoughtText;
   final List<Map<String, dynamic>> toolCalls;
+  final List<ImageAttachmentRef> images;
   final String? canonicalCallId;
   final String? toolName;
   final bool isError;
@@ -83,6 +107,8 @@ class DirtySwapRecord {
       'content': content,
       'thoughtText': thoughtText,
       'toolCalls': toolCalls,
+      if (images.isNotEmpty)
+        'images': images.map((e) => e.toJson()).toList(growable: false),
       'canonicalCallId': canonicalCallId,
       'toolName': toolName,
       'isError': isError,
@@ -158,16 +184,20 @@ class DeterministicDirtyPageSummarizer implements DirtyPageSummarizer {
             : '${evictedPageIds.first}..${evictedPageIds.last}';
 
     final userRequests = <String>[];
+    final attachedImages = <ImageAttachmentRef>[];
     final syscallSummaries = <String>[];
     final assistantConclusions = <String>[];
     final callsById = <String, CanonicalToolCall>{};
 
     for (final turn in turns) {
       switch (turn) {
-        case CanonicalUserTurn(:final text):
+        case CanonicalUserTurn(:final text, :final images):
           final clean = clip(redact(text));
           if (clean.isNotEmpty) {
             userRequests.add('"$clean"');
+          }
+          if (images.isNotEmpty) {
+            attachedImages.addAll(images);
           }
         case CanonicalSummaryTurn(:final text):
           final clean = clip(redact(text));
@@ -200,6 +230,16 @@ class DeterministicDirtyPageSummarizer implements DirtyPageSummarizer {
     ];
     if (userRequests.isNotEmpty) {
       lines.add('- User requests: ${userRequests.take(3).join('; ')}');
+    }
+    if (attachedImages.isNotEmpty) {
+      final imageSummaries = attachedImages
+          .map(
+            (img) => '${img.mediaId} (${img.mimeType} ${img.width}x${img.height})',
+          )
+          .join(', ');
+      lines.add(
+        '- Attached images: $imageSummaries — re-inspect via sys_mem_pagein({"mediaId": "${attachedImages.first.mediaId}"})',
+      );
     }
     if (syscallSummaries.isNotEmpty) {
       lines.add('- Executed syscalls: ${syscallSummaries.join(', ')}');
@@ -294,7 +334,7 @@ class DirtyPageSwapper {
     required DateTime swappedAtUtc,
   }) {
     switch (turn) {
-      case CanonicalUserTurn(:final text):
+      case CanonicalUserTurn(:final text, :final images):
         return DirtySwapRecord(
           swapBatchId: swapBatchId,
           summaryPageId: summaryPageId,
@@ -304,6 +344,7 @@ class DirtyPageSwapper {
           createdAtTurn: createdAtTurn,
           turnType: 'user',
           content: text,
+          images: images,
           originalTokens: originalTokens,
           swappedAtUtc: swappedAtUtc,
         );

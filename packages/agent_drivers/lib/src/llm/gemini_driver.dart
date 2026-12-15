@@ -336,12 +336,33 @@ class GeminiDriver implements LlmDriver {
         case ProjectedRole.system:
           i++;
         case ProjectedRole.user:
-          contents.add(<String, dynamic>{
-            'role': 'user',
-            'parts': <Map<String, dynamic>>[
-              <String, dynamic>{'text': msg.content},
-            ],
-          });
+          if (msg.images.isEmpty) {
+            contents.add(<String, dynamic>{
+              'role': 'user',
+              'parts': <Map<String, dynamic>>[
+                <String, dynamic>{'text': msg.content},
+              ],
+            });
+          } else {
+            final parts = <Map<String, dynamic>>[];
+            if (msg.content.isNotEmpty) {
+              parts.add(<String, dynamic>{'text': msg.content});
+            }
+            for (final img in msg.images) {
+              final bytes = request.requireImageBytes(img);
+              final b64 = base64Encode(bytes);
+              parts.add(<String, dynamic>{
+                'inlineData': <String, dynamic>{
+                  'mimeType': img.mimeType,
+                  'data': b64,
+                },
+              });
+            }
+            contents.add(<String, dynamic>{
+              'role': 'user',
+              'parts': parts,
+            });
+          }
           i++;
         case ProjectedRole.assistant:
           final parts = _buildModelParts(msg);
@@ -560,6 +581,8 @@ class GeminiDriver implements LlmDriver {
         errorBody: errorBody,
         endpointStr: endpointStr,
         unauthorizedReason: 'AUTH_FAILED',
+        hasImageInput: request.hasImageInput,
+        preflightVisionCapability: request.preflightVisionCapability,
       );
     }
 

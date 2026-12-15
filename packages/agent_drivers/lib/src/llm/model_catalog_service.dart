@@ -17,6 +17,7 @@ class ModelCatalogEntry {
     String? displayName,
     String? description,
     this.isManual = false,
+    this.supportsVision,
   })  : displayName = displayName ?? id,
         description = description ?? id;
 
@@ -27,6 +28,9 @@ class ModelCatalogEntry {
   final String displayName;
   final String description;
   final bool isManual;
+
+  /// Whether this model supports image (vision) input as reported by the provider catalog ([D-1712]).
+  final bool? supportsVision;
 
   ModelIdentifier get identifier =>
       ModelIdentifier(provider: provider, modelName: modelName);
@@ -39,12 +43,20 @@ class ModelCatalogEntry {
         other.modelName == modelName &&
         other.displayName == displayName &&
         other.description == description &&
-        other.isManual == isManual;
+        other.isManual == isManual &&
+        other.supportsVision == supportsVision;
   }
 
   @override
-  int get hashCode =>
-      Object.hash(id, provider, modelName, displayName, description, isManual);
+  int get hashCode => Object.hash(
+        id,
+        provider,
+        modelName,
+        displayName,
+        description,
+        isManual,
+        supportsVision,
+      );
 }
 
 /// Fetches chat-capable models once at startup with in-memory caching,
@@ -128,6 +140,26 @@ class ModelCatalogService {
   bool hasAttemptedProvider(LlmProviderId provider) =>
       _attemptedProviders.contains(provider);
 
+  /// Synchronously looks up cached vision support for [model] without issuing any HTTP calls ([D-1712]).
+  bool? cachedSupportsVision(ModelIdentifier model) {
+    final entries = _fetchedCache[model.provider];
+    if (entries == null || entries.isEmpty) {
+      return null;
+    }
+    final target = model.modelName.trim();
+    final targetLower = target.toLowerCase();
+    ModelCatalogEntry? ciMatch;
+    for (final entry in entries) {
+      if (entry.modelName == target) {
+        return entry.supportsVision;
+      }
+      if (ciMatch == null && entry.modelName.toLowerCase() == targetLower) {
+        ciMatch = entry;
+      }
+    }
+    return ciMatch?.supportsVision;
+  }
+
   /// Resolves the available chat models under [policy], fetching each enabled
   /// `autoFetch: true` provider at most once in parallel ([D-409], [D-407]).
   Future<List<ModelCatalogEntry>> resolveOptions(ModelPolicy policy) async {
@@ -160,6 +192,15 @@ class ModelCatalogService {
         continue;
       }
       final cfg = policy.configFor(provider);
+      final cachedEntries =
+          _fetchedCache[provider] ?? const <ModelCatalogEntry>[];
+      final cachedVisionByExact = <String, bool?>{
+        for (final entry in cachedEntries) entry.modelName: entry.supportsVision,
+      };
+      final cachedVisionByLower = <String, bool?>{
+        for (final entry in cachedEntries)
+          entry.modelName.toLowerCase(): entry.supportsVision,
+      };
       final manualEntries = <ModelCatalogEntry>[
         for (final modelName in cfg.models)
           ModelCatalogEntry(
@@ -169,10 +210,12 @@ class ModelCatalogService {
             displayName: '${provider.id}/$modelName',
             description: 'Configured ${provider.id} model',
             isManual: true,
+            supportsVision: cachedVisionByExact[modelName] ??
+                cachedVisionByLower[modelName.toLowerCase()],
           ),
       ];
       final fetchedEntries = cfg.autoFetch
-          ? (_fetchedCache[provider] ?? const <ModelCatalogEntry>[])
+          ? cachedEntries
           : const <ModelCatalogEntry>[];
       resolved.addAll(
         policy.mergeCatalogEntries<ModelCatalogEntry>(
@@ -270,10 +313,12 @@ class ModelCatalogService {
         continue;
       }
       final capabilities = item['capabilities'];
+      bool? supportsVision;
       if (capabilities is List) {
         if (!capabilities.contains('completion')) {
           continue;
         }
+        supportsVision = capabilities.contains('vision');
       } else if (rawName.toLowerCase().contains('embed')) {
         continue;
       }
@@ -284,6 +329,7 @@ class ModelCatalogService {
           modelName: rawName,
           displayName: '${provider.id}/$rawName',
           description: 'Fetched from ${provider.id}',
+          supportsVision: supportsVision,
         ),
       );
     }
@@ -313,6 +359,10 @@ class ModelCatalogService {
           continue;
         }
       }
+      final bool? supportsVision =
+          (arch is Map && arch['input_modalities'] is List)
+              ? (arch['input_modalities'] as List).contains('image')
+              : null;
       final name = item['name']?.toString().trim();
       entries.add(
         ModelCatalogEntry(
@@ -323,6 +373,7 @@ class ModelCatalogService {
               ? '${LlmProviderId.openRouter.id}/$id ($name)'
               : '${LlmProviderId.openRouter.id}/$id',
           description: 'Fetched from openrouter',
+          supportsVision: supportsVision,
         ),
       );
     }
@@ -437,6 +488,10 @@ class ModelCatalogService {
       } else if (lower.contains('embed') || lower.contains('rerank')) {
         continue;
       }
+      final bool? supportsVision =
+          (arch is Map && arch['input_modalities'] is List)
+              ? (arch['input_modalities'] as List).contains('image')
+              : null;
       entries.add(
         ModelCatalogEntry(
           id: '${LlmProviderId.nousPortal.id}/$id',
@@ -444,6 +499,7 @@ class ModelCatalogService {
           modelName: id,
           displayName: '${LlmProviderId.nousPortal.id}/$id',
           description: 'Fetched from nous-portal',
+          supportsVision: supportsVision,
         ),
       );
     }

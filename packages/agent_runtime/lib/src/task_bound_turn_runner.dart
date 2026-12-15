@@ -39,6 +39,7 @@ class TaskBoundTurnRunner {
   Future<SyscallResult<TaskBoundTurnResult>> runTurn({
     required ManagedActorSession session,
     required String userInput,
+    List<ImageAttachmentRef> userImages = const <ImageAttachmentRef>[],
     String? taskId,
     String executionMode = 'single',
     ExecutionPriority? explicitPriority,
@@ -137,6 +138,7 @@ class TaskBoundTurnRunner {
       execRes = await actorManager.runPrompt(
         sessionId: session.sessionId,
         userInput: userInput,
+        userImages: userImages,
         explicitPriority: explicitPriority,
         hasBoundTask: boundTask != null,
         modelOverride: effectiveModelOverride,

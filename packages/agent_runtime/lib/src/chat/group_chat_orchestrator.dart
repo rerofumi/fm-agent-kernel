@@ -220,11 +220,13 @@ class GroupChatOrchestrator {
     return List<String>.unmodifiable(rotated);
   }
 
-  /// Runs a full `U-01` group discussion round triggered by [userText] ([D-1407]).
+  /// Runs a full `U-01` group discussion round triggered by [userText] and/or [rawImages] ([D-1407], [D-1713]).
   Future<SyscallResult<GroupChatResult>> sendGroupMessage({
     required String cwd,
     required String? agentHomeDir,
     required String userText,
+    List<Map<String, dynamic>> rawImages = const <Map<String, dynamic>>[],
+    MediaBlobStore? mediaBlobStore,
     int maxBotTurns = defaultMaxBotTurns,
     String? defaultResponderPersonaId,
     bool interrupt = false,
@@ -235,7 +237,7 @@ class GroupChatOrchestrator {
     KernelBootstrapConfig? Function(KernelBootstrapConfig baseConfig)?
         customizeConfig,
   }) async {
-    // 1. Strict zero-side-effect pre-validation ([D-1407]).
+    // 1. Strict zero-side-effect pre-validation ([D-1407], [D-1713]).
     if (agentHomeDir == null || agentHomeDir.trim().isEmpty) {
       return const SyscallResult<GroupChatResult>.failure(
         SyscallError(
@@ -258,12 +260,12 @@ class GroupChatOrchestrator {
       );
     }
     final cleanUserText = userText.trim();
-    if (cleanUserText.isEmpty) {
+    if (cleanUserText.isEmpty && rawImages.isEmpty) {
       return const SyscallResult<GroupChatResult>.failure(
         SyscallError(
           code: SyscallErrorCode.einval,
           reason: 'EMPTY_MESSAGE',
-          message: 'Group chat message text must be non-empty.',
+          message: 'Group chat message text or images must be non-empty.',
           recoverable: true,
         ),
       );
@@ -288,6 +290,29 @@ class GroupChatOrchestrator {
       }
       cancelActiveDiscussion(normHome, reason: 'interrupted_by_new_message');
       await existingRound.completion.future;
+    }
+
+    // 2. Fail-Closed zero-side-effect image validation, EXIF stripping, and atomic
+    //    `chat:group` blob persistence BEFORE timeline append, active-round registration,
+    //    event emission, or persona session launch ([D-1713] §4.1).
+    final effectiveBlobStore =
+        mediaBlobStore ?? FileMediaBlobStore(stateRootDir: normHome);
+    var ingestedImages = const <ImageAttachmentRef>[];
+    if (rawImages.isNotEmpty) {
+      final ingestor = InlineImageIngestor(
+        blobStore: effectiveBlobStore,
+        redactor: _redactor,
+      );
+      final ingestRes = await ingestor.ingestBatch(
+        contextId: groupStreamContextId,
+        inputs: rawImages
+            .map(InlineImageInput.fromRawBlock)
+            .toList(growable: false),
+      );
+      if (!ingestRes.ok) {
+        return SyscallResult<GroupChatResult>.failure(ingestRes.error!);
+      }
+      ingestedImages = ingestRes.value!;
     }
 
     final cancelSource = CancellationTokenSource();
@@ -317,12 +342,17 @@ class GroupChatOrchestrator {
     var passCount = 0;
     String? stopReason;
     SyscallError? fatalError;
+    String? fatalPersonaId;
+    String? fatalModelId;
 
     try {
       final participants = listPersonaIdsInBotHome(normHome);
       final priorEntries = await store.loadRecent(groupStreamContextId, limit: 30);
 
-      // Persist & broadcast the user's message.
+      // Persist & broadcast the user's message (with image metadata refs when attached).
+      final timelineUserText = cleanUserText.isEmpty
+          ? '[Attached ${ingestedImages.length} image(s)]'
+          : cleanUserText;
       final userEntry = await store.append(
         ChatTimelineEntry(
           entryId: _nextEntryId('grp_user'),
@@ -331,8 +361,15 @@ class GroupChatOrchestrator {
           timestampUtc: _clock().toUtc().toIso8601String(),
           personaId: 'human',
           displayName: 'User',
-          text: cleanUserText,
+          text: timelineUserText,
           cwd: normCwd,
+          metadata: ingestedImages.isEmpty
+              ? const <String, dynamic>{}
+              : <String, dynamic>{
+                  'images': ingestedImages
+                      .map((e) => e.toJson())
+                      .toList(growable: false),
+                },
         ),
       );
       appendedEntries.add(userEntry);
@@ -350,8 +387,11 @@ class GroupChatOrchestrator {
 
       final transcript = <ChatTimelineEntry>[...priorEntries, userEntry];
       final lastSeenIndexByPersona = <String, int>{};
+      // Separated from `lastSeenIndexByPersona` so `[PASS]` rollbacks and
+      // `VISION_NOT_SUPPORTED` skips never mark unread images as committed ([D-1713], RV-002).
+      final lastCommittedImageIndexByPersona = <String, int>{};
 
-      // Build initial mention queue.
+      // Build initial mention queue from original `cleanUserText` ONLY (never from placeholder).
       final mentionQueue = Queue<String>();
       final userMentions = extractValidMentions(
         text: cleanUserText,
@@ -376,11 +416,14 @@ class GroupChatOrchestrator {
       }
 
       String? lastSpeaker;
+      final triedSpeakersInRound = <String>{};
+      var enqueuedFallbackParticipants = false;
 
       // U-01 Hybrid state machine loop.
       while (!cancelSource.token.isCancelled && botTurnCount < maxBotTurns) {
         if (mentionQueue.isNotEmpty) {
           final speaker = mentionQueue.removeFirst();
+          triedSpeakersInRound.add(speaker.toLowerCase());
           final wasExplicitlyMentioned =
               lastSpeaker != null || userMentions.isNotEmpty;
 
@@ -409,6 +452,13 @@ class GroupChatOrchestrator {
 
           final unseenStart = lastSeenIndexByPersona[speaker] ??
               (transcript.length > 10 ? transcript.length - 10 : 0);
+          final unreadImages = await _collectUnreadImagesForPersona(
+            session: session,
+            personaId: speaker,
+            transcript: transcript,
+            lastCommittedImageIndexByPersona: lastCommittedImageIndexByPersona,
+            blobStore: effectiveBlobStore,
+          );
           final prompt = AgentPrompts.buildGroupMentionTurnPrompt(
             speakerPersonaId: speaker,
             participants: participants,
@@ -421,6 +471,7 @@ class GroupChatOrchestrator {
           final turnRes = await sessionManager.runPrompt(
             sessionId: session.sessionId,
             userInput: prompt,
+            userImages: unreadImages,
             explicitPriority: ExecutionPriority.high,
             modelOverride: modelOverride,
             reasoningEffortOverride: reasoningEffortOverride,
@@ -435,10 +486,68 @@ class GroupChatOrchestrator {
             if (cancelSource.token.isCancelled ||
                 err?.code == SyscallErrorCode.ecancelled) {
               stopReason = 'cancelled';
-            } else {
-              fatalError = err;
-              stopReason = 'error';
+              break;
             }
+            if (unreadImages.isNotEmpty &&
+                err?.reason == 'VISION_NOT_SUPPORTED') {
+              final failedModel =
+                  (turnRes.ok ? turnRes.value!.turnResult.model?.canonicalId : null) ??
+                  modelOverride ??
+                  session.bootstrap.modelResolver.effectiveModelString();
+              if (userMentions.isEmpty &&
+                  botTurnCount == 0 &&
+                  mentionQueue.isEmpty &&
+                  !enqueuedFallbackParticipants) {
+                enqueuedFallbackParticipants = true;
+                for (final candidate in participants) {
+                  if (!triedSpeakersInRound.contains(candidate.toLowerCase())) {
+                    mentionQueue.add(candidate);
+                  }
+                }
+              }
+              if (mentionQueue.isNotEmpty || botTurnCount > 0) {
+                // Keep `lastCommittedImageIndexByPersona[speaker]` unchanged ([D-1713], RV-002).
+                lastSeenIndexByPersona[speaker] = transcript.length;
+                final skipNotice = await store.append(
+                  ChatTimelineEntry(
+                    entryId: _nextEntryId('grp_sys'),
+                    streamContextId: groupStreamContextId,
+                    kind: ChatTimelineEntryKind.systemNotice,
+                    timestampUtc: _clock().toUtc().toIso8601String(),
+                    personaId: speaker,
+                    text:
+                        '@$speaker ($failedModel) は画像入力（Vision）非対応モデルのため発言をスキップしました (VISION_NOT_SUPPORTED)。',
+                    cwd: normCwd,
+                    metadata: <String, dynamic>{
+                      'reason': 'VISION_NOT_SUPPORTED',
+                      'personaId': speaker,
+                      'model': failedModel,
+                    },
+                  ),
+                );
+                appendedEntries.add(skipNotice);
+                transcript.add(skipNotice);
+                _emit(
+                  GroupChatEvent(
+                    eventKind: 'system_notice',
+                    agentHomeDir: normHome,
+                    entry: skipNotice,
+                    personaId: speaker,
+                    botTurnCount: botTurnCount,
+                    maxBotTurns: maxBotTurns,
+                    timestampUtc: skipNotice.timestampUtc,
+                  ),
+                );
+                continue;
+              }
+              fatalError = err;
+              fatalPersonaId = speaker;
+              fatalModelId = failedModel;
+              stopReason = 'error';
+              break;
+            }
+            fatalError = err;
+            stopReason = 'error';
             break;
           }
 
@@ -461,6 +570,7 @@ class GroupChatOrchestrator {
           botTurnCount += 1;
           lastSpeaker = speaker;
           lastSeenIndexByPersona[speaker] = transcript.length;
+          lastCommittedImageIndexByPersona[speaker] = transcript.length;
 
           _emit(
             GroupChatEvent(
@@ -526,6 +636,13 @@ class GroupChatOrchestrator {
 
             final unseenStart = lastSeenIndexByPersona[candidate] ??
                 (transcript.length > 10 ? transcript.length - 10 : 0);
+            final unreadImages = await _collectUnreadImagesForPersona(
+              session: session,
+              personaId: candidate,
+              transcript: transcript,
+              lastCommittedImageIndexByPersona: lastCommittedImageIndexByPersona,
+              blobStore: effectiveBlobStore,
+            );
             final intentPrompt = AgentPrompts.buildGroupRoundRobinIntentPrompt(
               _formatTranscript(transcript.sublist(unseenStart)),
               candidatePersonaId: candidate,
@@ -535,6 +652,7 @@ class GroupChatOrchestrator {
             final turnRes = await sessionManager.runPrompt(
               sessionId: session.sessionId,
               userInput: intentPrompt,
+              userImages: unreadImages,
               explicitPriority: ExecutionPriority.high,
               modelOverride: modelOverride,
               reasoningEffortOverride: reasoningEffortOverride,
@@ -551,16 +669,32 @@ class GroupChatOrchestrator {
               if (cancelSource.token.isCancelled ||
                   err?.code == SyscallErrorCode.ecancelled) {
                 stopReason = 'cancelled';
-              } else {
-                fatalError = err;
-                stopReason = 'error';
+                break;
               }
+              if (unreadImages.isNotEmpty &&
+                  err?.reason == 'VISION_NOT_SUPPORTED') {
+                // Non-consuming skip in `checking_intent`: do NOT advance
+                // `lastCommittedImageIndexByPersona[candidate]` ([D-1713] §4.3, RV-002).
+                lastSeenIndexByPersona[candidate] = transcript.length;
+                _emitSpeakingState(
+                  agentHomeDir: normHome,
+                  personaId: candidate,
+                  activity: 'skipped_vision_unsupported',
+                  botTurnCount: botTurnCount,
+                  maxBotTurns: maxBotTurns,
+                );
+                continue;
+              }
+              fatalError = err;
+              stopReason = 'error';
               break;
             }
 
             final turnResult = turnRes.value!.turnResult;
             if (turnResult.suppressedPass) {
               // [PASS]: zero timeline writes, zero botTurnCount consumption, zero chunks emitted.
+              // Keep `lastCommittedImageIndexByPersona[candidate]` unchanged because
+              // `pcb.memory` rolled back to pre-turn state ([D-1713], RV-002).
               passCount += 1;
               lastSeenIndexByPersona[candidate] = transcript.length;
               _emitSpeakingState(
@@ -594,6 +728,7 @@ class GroupChatOrchestrator {
             lastSpeaker = candidate;
             someoneSpokeInRound = true;
             lastSeenIndexByPersona[candidate] = transcript.length;
+            lastCommittedImageIndexByPersona[candidate] = transcript.length;
 
             _emit(
               GroupChatEvent(
@@ -663,6 +798,9 @@ class GroupChatOrchestrator {
               'stopReason': stopReason,
               'botTurnCount': botTurnCount,
               'maxBotTurns': maxBotTurns,
+              'errorReason': ?fatalError?.reason,
+              'personaId': ?fatalPersonaId,
+              'model': ?fatalModelId,
             },
           ),
         );
@@ -770,6 +908,111 @@ class GroupChatOrchestrator {
     return '${prefix}_${ms}_${_entrySeq}_$rand';
   }
 
+  Future<List<ImageAttachmentRef>> _collectUnreadImagesForPersona({
+    required ManagedActorSession session,
+    required String personaId,
+    required List<ChatTimelineEntry> transcript,
+    required Map<String, int> lastCommittedImageIndexByPersona,
+    required MediaBlobStore blobStore,
+  }) async {
+    final imageUnseenStart = lastCommittedImageIndexByPersona[personaId] ??
+        (transcript.length > 10 ? transcript.length - 10 : 0);
+    if (imageUnseenStart >= transcript.length) {
+      return const <ImageAttachmentRef>[];
+    }
+
+    // 1. Collect candidate image refs chronologically from userMessage entries.
+    final candidates = <ImageAttachmentRef>[];
+    for (var i = imageUnseenStart; i < transcript.length; i++) {
+      final entry = transcript[i];
+      if (entry.kind != ChatTimelineEntryKind.userMessage) {
+        continue;
+      }
+      final rawImgs = entry.metadata['images'];
+      if (rawImgs is! List) {
+        continue;
+      }
+      for (final item in rawImgs) {
+        if (item is Map) {
+          try {
+            candidates.add(
+              ImageAttachmentRef.fromJson(Map<String, dynamic>.from(item)),
+            );
+          } on FormatException {
+            // Ignore malformed metadata defensively.
+          }
+        }
+      }
+    }
+    if (candidates.isEmpty) {
+      return const <ImageAttachmentRef>[];
+    }
+
+    // 2. Gather mediaIds already committed in this persona's Segment 1 or DirtySwap history.
+    final committedMediaIds = <String>{};
+    for (final turn in session.bootstrap.pcb.memory.historySegment.turns) {
+      if (turn is CanonicalUserTurn) {
+        for (final img in turn.images) {
+          committedMediaIds.add(img.mediaId);
+        }
+      }
+    }
+    final swapBackend = session.bootstrap.dirtySwapBackend;
+    if (swapBackend != null) {
+      final pidsToCheck = <Pid>{session.bootstrap.pcb.pid};
+      for (final page in session.bootstrap.pcb.memory.pageTable.pages) {
+        final swapPid = page.swapMeta?.pid;
+        if (swapPid != null) {
+          pidsToCheck.add(swapPid);
+        }
+      }
+      for (final pid in pidsToCheck) {
+        final swapRes = await swapBackend.readSwappedPages(
+          sessionId: session.sessionId,
+          pid: pid,
+          pcb: session.bootstrap.pcb,
+        );
+        if (swapRes.ok && swapRes.value != null) {
+          for (final rec in swapRes.value!) {
+            for (final img in rec.images) {
+              committedMediaIds.add(img.mediaId);
+            }
+          }
+        }
+      }
+    }
+
+    // 3. Deduplicate by mediaId (latest preferred), verify blob exists in `chat:group`,
+    //    cap at 4 images per step, and restore chronological order ([D-1713] §4.2, RV-002).
+    final seenMediaIds = <String>{};
+    final latestUnreadReversed = <ImageAttachmentRef>[];
+    for (var i = candidates.length - 1; i >= 0; i--) {
+      final ref = candidates[i];
+      if (committedMediaIds.contains(ref.mediaId)) {
+        continue;
+      }
+      if (!seenMediaIds.add(ref.mediaId)) {
+        continue;
+      }
+      final existsRes = await blobStore.existsBlob(
+        contextId: groupStreamContextId,
+        sha256: ref.sha256,
+        mimeType: ref.mimeType,
+      );
+      if (existsRes.ok && existsRes.value == true) {
+        latestUnreadReversed.add(ref);
+        if (latestUnreadReversed.length >=
+            EphemeralTailSegment.maxProjectedImagesPerStep) {
+          break;
+        }
+      }
+    }
+    if (latestUnreadReversed.isEmpty) {
+      return const <ImageAttachmentRef>[];
+    }
+    return List<ImageAttachmentRef>.unmodifiable(latestUnreadReversed.reversed);
+  }
+
   static String _formatTranscript(List<ChatTimelineEntry> entries) {
     if (entries.isEmpty) {
       return '';
@@ -782,7 +1025,29 @@ class GroupChatOrchestrator {
         ChatTimelineEntryKind.taskNotification => '[Task Notification]',
         ChatTimelineEntryKind.systemNotice => '[System]',
       };
-      buf.writeln('$speaker: ${entry.text}');
+      var line = '$speaker: ${entry.text}';
+      final rawImgs = entry.metadata['images'];
+      if (rawImgs is List && rawImgs.isNotEmpty) {
+        final imgDescs = <String>[];
+        for (final item in rawImgs) {
+          if (item is Map) {
+            try {
+              final ref = ImageAttachmentRef.fromJson(
+                Map<String, dynamic>.from(item),
+              );
+              imgDescs.add(
+                '${ref.mediaId} (${ref.mimeType} ${ref.width}x${ref.height})',
+              );
+            } on FormatException {
+              // Ignore malformed metadata defensively.
+            }
+          }
+        }
+        if (imgDescs.isNotEmpty) {
+          line = '$line [Attached images: ${imgDescs.join(', ')}]';
+        }
+      }
+      buf.writeln(line);
     }
     return buf.toString().trimRight();
   }

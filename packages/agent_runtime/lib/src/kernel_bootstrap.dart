@@ -63,6 +63,8 @@ class KernelBootstrap {
     required this.webFetchDriver,
     required this.llmRouter,
     required this.ollamaMetadataClient,
+    required this.mediaBlobStore,
+    required this.visionCapabilityResolver,
     required this.contextWindowSource,
     required this.pageFreshnessChecker,
     required this.contextPager,
@@ -146,6 +148,8 @@ class KernelBootstrap {
   final WebFetchDriver webFetchDriver;
   final LlmRouter llmRouter;
   final OllamaMetadataClient ollamaMetadataClient;
+  final MediaBlobStore mediaBlobStore;
+  final VisionCapabilityResolver visionCapabilityResolver;
   final ContextWindowSource contextWindowSource;
   final PageFreshnessChecker pageFreshnessChecker;
   final ContextPager contextPager;
@@ -571,6 +575,25 @@ class KernelBootstrap {
     final effectiveWindowSource = llmBundle.contextWindowResolver;
     final effectiveOllamaMetadataClient = llmBundle.ollamaMetadataClient;
 
+    // Context-scoped MediaBlobStore & 2-stage VisionCapabilityResolver ([D-1702], [D-1712]).
+    // Intentionally never passed to child IsolateWorkerHost / WebResearcher ([D-1702] §1.3).
+    final MediaBlobStore effectiveMediaBlobStore =
+        config.mediaBlobStore ?? FileMediaBlobStore(stateRootDir: stateRootDir);
+    String effectiveContextIdProvider() {
+      final provided = config.sessionContextIdProvider?.call()?.trim();
+      return (provided != null && provided.isNotEmpty)
+          ? provided
+          : 'session:$effectiveSessionId';
+    }
+
+    final VisionCapabilityResolver effectiveVisionCapabilityResolver =
+        config.visionCapabilityResolver ??
+            VisionCapabilityResolver(
+              modelCatalogService: config.modelCatalogService,
+              router: effectiveRouter,
+              ollamaMetadataClient: effectiveOllamaMetadataClient,
+            );
+
     // 7. Register SkillUsageTrackerHook ([D-806] §5.4).
     final existingTracker =
         config.hooks.whereType<SkillUsageTrackerHook>().firstOrNull;
@@ -734,6 +757,8 @@ class KernelBootstrap {
         dirtySwapBackend: effectiveDirtySwapBackend,
         redactor: effectiveRedactor,
         skillSyscallDriver: skillSyscallDriver,
+        mediaBlobStore: effectiveMediaBlobStore,
+        contextIdProvider: effectiveContextIdProvider,
       ),
     );
     if (enableStructuredStop) {
@@ -794,6 +819,9 @@ class KernelBootstrap {
         executionQueue: config.providerExecutionQueue,
         retryPolicy: config.llmRetryPolicy,
         onRetry: config.onLlmRetry,
+        mediaBlobStore: effectiveMediaBlobStore,
+        contextIdProvider: effectiveContextIdProvider,
+        visionCapabilityResolver: effectiveVisionCapabilityResolver,
         onPagingReport: (report, {Pid pid = 1}) {
           if (pid == 1) {
             bootstrap._lastPagingReport = report;
@@ -863,6 +891,7 @@ class KernelBootstrap {
         keepAlive: config.keepAlive,
         requestTimeout: config.requestTimeout,
         ollamaMetadataClient: effectiveOllamaMetadataClient,
+        modelCatalogService: config.modelCatalogService,
         contextWindowSource: effectiveWindowSource,
         contextWindowConfig: config.contextWindowConfig,
         repoLockRegistry: config.repoLockRegistry,
@@ -926,6 +955,8 @@ class KernelBootstrap {
       webFetchDriver: webFetchDriver,
       llmRouter: effectiveRouter,
       ollamaMetadataClient: effectiveOllamaMetadataClient,
+      mediaBlobStore: effectiveMediaBlobStore,
+      visionCapabilityResolver: effectiveVisionCapabilityResolver,
       contextWindowSource: effectiveWindowSource,
       pageFreshnessChecker: effectiveFreshnessChecker,
       contextPager: effectiveContextPager,

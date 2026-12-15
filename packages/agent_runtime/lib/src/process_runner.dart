@@ -28,10 +28,19 @@ class AgentTurnStartedEvent extends AgentLoopEvent {
     required super.turnIndex,
     required this.model,
     required this.userInput,
-  });
+  }) : userImages = const <ImageAttachmentRef>[];
+
+  AgentTurnStartedEvent.withImages({
+    required super.sessionId,
+    required super.turnIndex,
+    required this.model,
+    required this.userInput,
+    List<ImageAttachmentRef> userImages = const <ImageAttachmentRef>[],
+  }) : userImages = List<ImageAttachmentRef>.unmodifiable(userImages);
 
   final ModelIdentifier model;
   final String userInput;
+  final List<ImageAttachmentRef> userImages;
 }
 
 class AgentThoughtDeltaEvent extends AgentLoopEvent {
@@ -448,6 +457,7 @@ class LeadAgent {
   /// Executes one complete user input turn (fixing model and reasoning effort at turn boundary across all ReAct steps).
   Future<AgentTurnResult> runTurn({
     required String userInput,
+    List<ImageAttachmentRef> userImages = const <ImageAttachmentRef>[],
     String? dynamicContextSummary,
     String? modelOverride,
     String? reasoningEffortOverride,
@@ -565,17 +575,27 @@ class LeadAgent {
         ? null
         : combinedSummaryParts.join('\n\n');
 
-    // Place current prompt and dynamic context in Segment 2 (ephemeral tail) for Step 1.
+    // Place current prompt, images, and dynamic context in Segment 2 (ephemeral tail) for Step 1 ([D-1703], [D-1706]).
     pcb.memory.ephemeralSegment.dynamicContextSummary = effectiveDynamicSummary;
     pcb.memory.ephemeralSegment.currentUserInput = userInput;
+    pcb.memory.ephemeralSegment.currentUserImages = userImages;
+    pcb.memory.ephemeralSegment.clearPagedInImages();
 
     _emit(
-      AgentTurnStartedEvent(
-        sessionId: sessionId,
-        turnIndex: turnIndex,
-        model: resolvedModel,
-        userInput: userInput,
-      ),
+      userImages.isEmpty
+          ? AgentTurnStartedEvent(
+              sessionId: sessionId,
+              turnIndex: turnIndex,
+              model: resolvedModel,
+              userInput: userInput,
+            )
+          : AgentTurnStartedEvent.withImages(
+              sessionId: sessionId,
+              turnIndex: turnIndex,
+              model: resolvedModel,
+              userInput: userInput,
+              userImages: userImages,
+            ),
     );
 
     final syscallContext = SyscallContext(
@@ -1077,8 +1097,7 @@ class LeadAgent {
       _leadingPassStreamBuffer.clear();
       _activeTurnModel = null;
       _activeTurnReasoningEffort = null;
-      pcb.memory.ephemeralSegment.dynamicContextSummary = null;
-      pcb.memory.ephemeralSegment.currentUserInput = null;
+      pcb.memory.ephemeralSegment.clearAllEphemeral();
       if (pcb.state != ProcessState.terminated) {
         pcb.state = ProcessState.ready;
       }
@@ -1145,6 +1164,7 @@ abstract interface class ProcessRunner {
 
   Future<AgentTurnResult> submitPrompt({
     required String userInput,
+    List<ImageAttachmentRef> userImages = const <ImageAttachmentRef>[],
     String? dynamicContextSummary,
     String? modelOverride,
     String? reasoningEffortOverride,
@@ -1190,6 +1210,7 @@ class GreenTaskProcessRunner implements ProcessRunner {
   @override
   Future<AgentTurnResult> submitPrompt({
     required String userInput,
+    List<ImageAttachmentRef> userImages = const <ImageAttachmentRef>[],
     String? dynamicContextSummary,
     String? modelOverride,
     String? reasoningEffortOverride,
@@ -1232,6 +1253,7 @@ class GreenTaskProcessRunner implements ProcessRunner {
       try {
         final result = await leadAgent.runTurn(
           userInput: userInput,
+          userImages: userImages,
           dynamicContextSummary: dynamicContextSummary,
           modelOverride: modelOverride,
           reasoningEffortOverride: reasoningEffortOverride,

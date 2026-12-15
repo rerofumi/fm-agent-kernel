@@ -32,9 +32,14 @@ CanonicalTurn redactTurnPreservingSignatures(
   SecretRedactor redactor,
 ) {
   return switch (turn) {
-    CanonicalUserTurn() => CanonicalUserTurn(
-        text: redactor.redactString(turn.text),
-      ),
+    CanonicalUserTurn() => turn.images.isEmpty
+        ? CanonicalUserTurn(text: redactor.redactString(turn.text))
+        : CanonicalUserTurn.withImages(
+            text: redactor.redactString(turn.text),
+            images: turn.images
+                .map((img) => img.redactCaption(redactor))
+                .toList(growable: false),
+          ),
     CanonicalAssistantTurn() => CanonicalAssistantTurn(
         originProvider: turn.originProvider,
         originModel: turn.originModel,

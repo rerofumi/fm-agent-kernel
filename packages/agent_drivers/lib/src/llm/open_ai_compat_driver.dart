@@ -148,10 +148,34 @@ abstract class OpenAiCompatDriver implements LlmDriver {
             'content': msg.content,
           });
         case ProjectedRole.user:
-          encodedMessages.add(<String, dynamic>{
-            'role': 'user',
-            'content': msg.content,
-          });
+          if (msg.images.isEmpty) {
+            encodedMessages.add(<String, dynamic>{
+              'role': 'user',
+              'content': msg.content,
+            });
+          } else {
+            final parts = <Map<String, dynamic>>[];
+            if (msg.content.isNotEmpty) {
+              parts.add(<String, dynamic>{
+                'type': 'text',
+                'text': msg.content,
+              });
+            }
+            for (final img in msg.images) {
+              final bytes = request.requireImageBytes(img);
+              final b64 = base64Encode(bytes);
+              parts.add(<String, dynamic>{
+                'type': 'image_url',
+                'image_url': <String, dynamic>{
+                  'url': 'data:${img.mimeType};base64,$b64',
+                },
+              });
+            }
+            encodedMessages.add(<String, dynamic>{
+              'role': 'user',
+              'content': parts,
+            });
+          }
         case ProjectedRole.assistant:
           final entry = <String, dynamic>{
             'role': 'assistant',
@@ -283,6 +307,8 @@ abstract class OpenAiCompatDriver implements LlmDriver {
         statusCode: response.statusCode,
         errorBody: errorBody,
         endpointStr: endpointStr,
+        hasImageInput: request.hasImageInput,
+        preflightVisionCapability: request.preflightVisionCapability,
       );
     }
 
@@ -501,17 +527,21 @@ abstract class OpenAiCompatDriver implements LlmDriver {
     }
   }
 
-  /// Maps non-2xx HTTP responses to structured [LlmDriverException] with secret redaction ([D-403]).
+  /// Maps non-2xx HTTP responses to structured [LlmDriverException] with secret redaction ([D-403], [D-1712]).
   LlmDriverException mapHttpError({
     required int statusCode,
     required String errorBody,
     required String endpointStr,
+    bool hasImageInput = false,
+    VisionCapability preflightVisionCapability = VisionCapability.unknown,
   }) {
     return transport.mapHttpError(
       statusCode: statusCode,
       errorBody: errorBody,
       endpointStr: endpointStr,
       unauthorizedReason: unauthorizedReason,
+      hasImageInput: hasImageInput,
+      preflightVisionCapability: preflightVisionCapability,
     );
   }
 

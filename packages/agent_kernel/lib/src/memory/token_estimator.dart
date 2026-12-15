@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:math' as math;
 
+import 'media_types.dart';
 import 'page_types.dart';
 
 /// UTF-8 byte-based token estimator avoiding CJK/JSON underestimation ([D-206], `OM-202`, [D-1309]).
@@ -32,11 +33,28 @@ class TokenEstimator {
     return total;
   }
 
+  /// Conservatively estimates visual prompt tokens for [image] using the 512px tile ceiling
+  /// (`255..2805` tokens per image; [D-1703]).
+  int estimateImageTokens(ImageAttachmentRef image) {
+    var scaledW = image.width.toDouble();
+    var scaledH = image.height.toDouble();
+    final maxSide = math.max(scaledW, scaledH);
+    if (maxSide > 2048.0) {
+      final scale = 2048.0 / maxSide;
+      scaledW *= scale;
+      scaledH *= scale;
+    }
+    final tilesX = math.max(1, (scaledW / 512.0).ceil());
+    final tilesY = math.max(1, (scaledH / 512.0).ceil());
+    return 85 + 170 * (tilesX * tilesY);
+  }
+
   /// Estimates tokens for a single Segment 1 [CanonicalTurn].
   int estimateTurnTokens(CanonicalTurn turn) {
     switch (turn) {
-      case CanonicalUserTurn(:final text):
-        return estimateTextTokens(text) + messageOverheadTokens;
+      case CanonicalUserTurn():
+        return estimateTextTokens(turn.renderProjectedContent()) +
+            messageOverheadTokens;
       case CanonicalAssistantTurn():
         var total = estimateTextTokens(turn.content) + messageOverheadTokens;
         if (turn.thoughtText != null && turn.thoughtText!.isNotEmpty) {
@@ -58,13 +76,18 @@ class TokenEstimator {
     }
   }
 
-  /// Estimates tokens for Segment 2 [EphemeralTailSegment].
+  /// Estimates tokens for Segment 2 [EphemeralTailSegment] including active single-step projected images ([D-1703]).
   int estimateEphemeralSegmentTokens(EphemeralTailSegment ephemeral) {
-    final tail = ephemeral.renderTailContent();
-    if (tail == null || tail.isEmpty) {
+    final tailText = ephemeral.renderProjectedTailText();
+    final tailImages = ephemeral.activeProjectedImages;
+    if ((tailText == null || tailText.isEmpty) && tailImages.isEmpty) {
       return 0;
     }
-    return estimateTextTokens(tail) + messageOverheadTokens;
+    var total = estimateTextTokens(tailText ?? '') + messageOverheadTokens;
+    for (final image in tailImages) {
+      total += estimateImageTokens(image);
+    }
+    return total;
   }
 
   /// Estimates total heuristic prompt tokens across Segments 0, 1, and 2.

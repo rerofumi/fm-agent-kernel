@@ -206,19 +206,67 @@ class ChatTimelineStore {
     });
   }
 
+  static const Set<String> _preservedImageRefKeys = <String>{
+    'mediaId',
+    'sha256',
+    'mimeType',
+    'byteLength',
+    'width',
+    'height',
+    'sourceKind',
+    'metadataStripped',
+    'exifOrientation',
+  };
+
   ChatTimelineEntry _redactEntry(ChatTimelineEntry entry) {
     final redactedText = redactor.redactString(entry.text);
     final redactedDisplayName = entry.displayName == null
         ? null
         : redactor.redactString(entry.displayName!);
-    final rawRedactedMeta = redactor.redactJson(entry.metadata);
-    final redactedMeta = rawRedactedMeta is Map
-        ? Map<String, dynamic>.from(rawRedactedMeta)
-        : entry.metadata;
+    final redactedMeta = _redactMetadataPreservingImageRefs(entry.metadata);
     return entry.copyWith(
       text: redactedText,
       displayName: redactedDisplayName,
       metadata: redactedMeta,
     );
+  }
+
+  Map<String, dynamic> _redactMetadataPreservingImageRefs(
+    Map<String, dynamic> metadata,
+  ) {
+    if (!metadata.containsKey('images')) {
+      final rawRedactedMeta = redactor.redactJson(metadata);
+      return rawRedactedMeta is Map
+          ? Map<String, dynamic>.from(rawRedactedMeta)
+          : metadata;
+    }
+
+    final out = <String, dynamic>{};
+    for (final entry in metadata.entries) {
+      if (entry.key == 'images' && entry.value is List) {
+        final rawList = entry.value as List;
+        out['images'] = rawList.map<dynamic>((item) {
+          if (item is! Map) {
+            return redactor.redactJson(item);
+          }
+          final itemOut = <String, dynamic>{};
+          for (final kv in item.entries) {
+            final k = kv.key.toString();
+            final v = kv.value;
+            if (_preservedImageRefKeys.contains(k)) {
+              itemOut[k] = v;
+            } else if (k == 'caption' && v is String) {
+              itemOut[k] = redactor.redactString(v);
+            } else {
+              itemOut[k] = redactor.redactJson(v);
+            }
+          }
+          return itemOut;
+        }).toList(growable: false);
+      } else {
+        out[entry.key] = redactor.redactJson(entry.value);
+      }
+    }
+    return out;
   }
 }

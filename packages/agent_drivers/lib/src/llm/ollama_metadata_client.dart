@@ -220,6 +220,83 @@ class OllamaMetadataClient {
     return null;
   }
 
+  /// Synchronously returns a warm, unexpired positive [VisionCapability]
+  /// from `showPayload['capabilities']` without issuing HTTP or consulting
+  /// `thinkingNegativeUntilUtc` ([D-1712]).
+  VisionCapability cachedVisionCapability(
+    Uri baseUri,
+    String modelName,
+  ) {
+    final key = _cacheKey(baseUri, modelName);
+    final entry = _cache[key];
+    if (entry == null) {
+      return VisionCapability.unknown;
+    }
+    final now = _nowUtc();
+    final expiresAt = entry.positiveExpiresAtUtc;
+    final payload = entry.showPayload;
+    if (payload == null || expiresAt == null || !now.isBefore(expiresAt)) {
+      return VisionCapability.unknown;
+    }
+    return _parseVisionCapabilityFromShowPayload(payload);
+  }
+
+  /// Resolves [VisionCapability] for an Ollama model from `/api/show` ([D-1712]).
+  ///
+  /// - **Never consults** `thinkingNegativeUntilUtc` so non-thinking vision models
+  ///   (e.g. `gemma3`, `llava`) reuse the unexpired 10-minute `showPayload` cache
+  ///   with `0` extra HTTP calls.
+  /// - Issues a single `POST /api/show` only when `showPayload` is absent or expired.
+  /// - On transport/non-2xx failure, does NOT pollute `showPayload` and returns
+  ///   [VisionCapability.unknown].
+  Future<VisionCapability> resolveVisionCapability(
+    Uri baseUri,
+    String modelName, {
+    Map<String, String>? headers,
+    Duration? timeout,
+    CancellationToken? cancelToken,
+  }) async {
+    final key = _cacheKey(baseUri, modelName);
+    final now = _nowUtc();
+    final existing = _cache[key];
+    if (existing != null &&
+        existing.showPayload != null &&
+        existing.positiveExpiresAtUtc != null &&
+        now.isBefore(existing.positiveExpiresAtUtc!)) {
+      return _parseVisionCapabilityFromShowPayload(existing.showPayload!);
+    }
+
+    final payload = await _executeShowProbe(
+      baseUri: baseUri,
+      modelName: modelName,
+      headers: headers,
+      timeout: timeout ?? defaultTimeout,
+      cancelToken: cancelToken,
+    );
+
+    final afterNow = _nowUtc();
+    if (payload != null) {
+      final entry = _cache.putIfAbsent(key, _OllamaModelShowCacheEntry.new);
+      entry.showPayload = payload;
+      entry.positiveExpiresAtUtc = afterNow.add(positiveCacheTtl);
+      return _parseVisionCapabilityFromShowPayload(payload);
+    }
+
+    return VisionCapability.unknown;
+  }
+
+  static VisionCapability _parseVisionCapabilityFromShowPayload(
+    Map<String, dynamic> payload,
+  ) {
+    final capabilities = payload['capabilities'];
+    if (capabilities is List) {
+      return capabilities.contains('vision')
+          ? VisionCapability.supported
+          : VisionCapability.unsupported;
+    }
+    return VisionCapability.unknown;
+  }
+
   /// Clears all cached `/api/show` entries ([D-1305]).
   void invalidateAll() {
     _cache.clear();

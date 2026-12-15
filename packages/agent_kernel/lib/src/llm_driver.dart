@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'cancellation.dart';
 import 'context_memory.dart';
 import 'prompt_cache_miss_monitor.dart';
@@ -223,9 +225,9 @@ class LlmDoneEvent extends LlmStreamEvent {
   final LlmChatResponse response;
 }
 
-/// Provider-agnostic request passed to [LlmDriver] ([D-008], [D-1003]).
+/// Provider-agnostic request passed to [LlmDriver] ([D-008], [D-1003], [D-1705]).
 class LlmChatRequest {
-  const LlmChatRequest({
+  LlmChatRequest({
     required this.sessionId,
     required this.sessionUuid,
     required this.model,
@@ -235,7 +237,9 @@ class LlmChatRequest {
     this.maxTokens,
     this.stream = true,
     this.reasoningEffort,
-  });
+    Map<String, Uint8List> resolvedImages = const <String, Uint8List>{},
+    this.preflightVisionCapability = VisionCapability.unknown,
+  }) : resolvedImages = Map<String, Uint8List>.unmodifiable(resolvedImages);
 
   final String sessionId;
   final String sessionUuid;
@@ -246,6 +250,34 @@ class LlmChatRequest {
   final int? maxTokens;
   final bool stream;
   final ReasoningEffort? reasoningEffort;
+
+  /// Pre-resolved image blob bytes keyed by `mediaId` for the current step only ([D-1705]).
+  final Map<String, Uint8List> resolvedImages;
+
+  /// Result of Stage 1 preflight vision capability check ([D-1712]).
+  final VisionCapability preflightVisionCapability;
+
+  /// True when this request includes any projected image attachment or resolved image bytes ([D-1705]).
+  bool get hasImageInput =>
+      resolvedImages.isNotEmpty ||
+      prompt.messages.any((m) => m.images.isNotEmpty);
+
+  /// Returns the pre-resolved bytes for [ref] or throws [LlmDriverException] (`ENOENT: MEDIA_BLOB_NOT_FOUND`).
+  Uint8List requireImageBytes(ImageAttachmentRef ref) {
+    final bytes = resolvedImages[ref.mediaId];
+    if (bytes == null) {
+      throw LlmDriverException(
+        SyscallError(
+          code: SyscallErrorCode.enoent,
+          reason: 'MEDIA_BLOB_NOT_FOUND',
+          message:
+              'Image blob bytes for "${ref.mediaId}" were not resolved prior to request encoding.',
+          recoverable: false,
+        ),
+      );
+    }
+    return bytes;
+  }
 }
 
 /// Abstract LLM provider driver interface implemented in `agent_drivers` ([D-008]).

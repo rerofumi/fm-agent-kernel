@@ -118,7 +118,28 @@ class ChatRpcHandlers {
     final reader = AcpRpcParams(params);
     final cwd =
         reader.optionalNonEmptyString('cwd') ?? host.activeWorkspaceCwd ?? homeDir;
-    final message = reader.requireString('message');
+    final message = reader.optionalString(
+          'message',
+          trim: false,
+          message: 'Invalid params: message must be a string.',
+        ) ??
+        '';
+    final rawImagesParam = reader.optionalList(
+      'images',
+      message: 'Invalid params: images must be a list of image objects.',
+    );
+    final rawImages = <Map<String, dynamic>>[];
+    if (rawImagesParam != null) {
+      for (final item in rawImagesParam) {
+        if (item is! Map) {
+          throw const JsonRpcException(
+            JsonRpcErrorCodes.invalidParams,
+            'Invalid params: each images entry must be an object.',
+          );
+        }
+        rawImages.add(Map<String, dynamic>.from(item));
+      }
+    }
     final maxBotTurns = reader.optionalInt(
       'maxBotTurns',
       defaultValue: GroupChatOrchestrator.defaultMaxBotTurns,
@@ -146,6 +167,7 @@ class ChatRpcHandlers {
       cwd: cwd,
       agentHomeDir: homeDir,
       userText: message,
+      rawImages: rawImages,
       maxBotTurns: maxBotTurns,
       defaultResponderPersonaId: defaultResponderPersonaId,
       interrupt: interrupt,
@@ -185,6 +207,7 @@ class ChatRpcHandlers {
       'stopReason': result.stopReason,
       'passCount': result.passCount,
       'speakers': speakers,
+      if (result.error != null) 'error': result.error!.toJson(),
       'timestampUtc': now.toIso8601String(),
     });
 
@@ -196,6 +219,7 @@ class ChatRpcHandlers {
       'stopReason': result.stopReason,
       'passCount': result.passCount,
       'speakers': speakers,
+      if (result.error != null) 'error': result.error!.toJson(),
       'appendedEntries': result.appendedEntries
           .map((e) => e.toJson())
           .toList(growable: false),

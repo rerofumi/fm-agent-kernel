@@ -432,6 +432,10 @@ class AcpEventMapper {
             : cmd;
         return 'Execute: $full';
       case 'sys_mem_pagein':
+        final mediaId = args['mediaId'];
+        if (mediaId != null) {
+          return 'Page in media $mediaId';
+        }
         return 'Page in ${args['pageId'] ?? ''}';
       case 'sys_spawn':
         final profile = args['profile'] ?? 'child';

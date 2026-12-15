@@ -155,6 +155,7 @@ build\acp_kanban_app.exe --cwd E:\path\to\your_project
 | **実行時に自動生成** | `ws/` | 並列作業・タスク実行用の隔離 `jj workspace` 配置先。無くても自動作成される。 |
 | **実行時に自動生成** | `kanban/`（Mode A のみ） | Single モード時の永続カンバンデータ。無くても自動作成される。 |
 | **実行時に自動生成** | `sessions/`, `chat_timelines/` | セッションスナップショット・チャット履歴（Mode A は `<cwd>/.agent_os/`、Mode B/C は `<bot_home>/.agent_os/` に自動作成）。 |
+| **実行時に自動生成** | `media/<encodedContextId>/` | コンテキスト単位の EXIF 除去済み画像 Blob（`<sha256>.<ext>`、コンテキスト単位クオータ `100 MiB / 50 枚`。Mode A は `<cwd>/.agent_os/`、Mode B/C は `<bot_home>/.agent_os/` に自動作成、VFS からは遮断）。 |
 | **実行時に自動生成** | `jobs/`（Mode B/C のみ） | Bot Home 側の永続バックグラウンド内省ジョブキュー（`<bot_home>/.agent_os/jobs/` に自動作成）。 |
 
 ### 5.3 実装プロジェクトでの `.gitignore` 推奨設定
@@ -320,4 +321,5 @@ mkdir profiles\reviewer
 | `<botHome>/board/cards/<cardId>/card.md` | モード B/C の永続カンバンカード（`artifacts/` 以外は VFS Read-Only 保護） |
 | `<cwd>/.agent_os/kanban/cards/<cardId>.json` | モード A の永続カンバンカード |
 | `<root>/.agent_os/chat_timelines/` | シングル／グループチャットの永続タイムライン履歴（JSONL） |
+| `<root>/.agent_os/media/<encodedContextId>/<sha256>.<ext>` | コンテキスト単位の EXIF 除去済み画像 Blob（コンテキストあたり最大 `100 MiB` / `50 枚`、`chat:group` は複数ペルソナ間でゼロコピー共有） |
 | `<root>/.agent_os/sessions/` | 再起動またぎ永続 Suspend / Resume セッションスナップショット（JSONL） |

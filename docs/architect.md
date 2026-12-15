@@ -38,9 +38,9 @@ graph TD
 | パッケージ | 責務・境界制約 | 主なコンポーネント |
 | :--- | :--- | :--- |
 | [`packages/agent_wire`](../packages/agent_wire/pubspec.yaml) | エンジン非依存の通信・共通 Wire 基盤（`path` 依存のみ、外部通信・FFI ゼロ） | `JsonRpcPeer`（NDJSON フレーミング・`stdout` 単一境界）、`WireAsyncMutex`、`SecretRedactor`（暗号署名非破壊マスク）、`CommandSplitter`、`McpServerSpec`、`ReasoningEffort` 定数、`SharedDaemonLauncher` |
-| [`packages/agent_kernel`](../packages/agent_kernel/pubspec.yaml) | **Ring 0 TCB カーネルコア**（ホスト書込・外部通信・FFI・`agent_domain` 依存ゼロ） | `SyscallGate`、`ApprovalGate`、`ProcessControlBlock` / `ProtectionRing`（Ring 0/2/3）、`Capability` / `QuotaLedger`、`VfsNamespace`（多層 Path ACL）、`ExecutionPriority`、`ReasoningEffort`、`ContextPager` / `DirtyPageSwapper`、`BoundedMailbox`、`SkillRegistry`、`SyscallHook` / `LlmHook` / `TxHook`、`IoPayloadCapper`、`AuditLogger` |
+| [`packages/agent_kernel`](../packages/agent_kernel/pubspec.yaml) | **Ring 0 TCB カーネルコア**（ホスト書込・外部通信・FFI・`agent_domain` 依存ゼロ） | `SyscallGate`、`ApprovalGate`、`ProcessControlBlock` / `ProtectionRing`（Ring 0/2/3）、`Capability` / `QuotaLedger`、`VfsNamespace`（多層 Path ACL）、`ExecutionPriority`、`ReasoningEffort`、`ContextPager` / `DirtyPageSwapper`、`ImageAttachmentRef` / `MediaBlobStore` IF / `VisionCapability`、`BoundedMailbox`、`SkillRegistry`、`SyscallHook` / `LlmHook` / `TxHook`、`IoPayloadCapper`、`AuditLogger` |
 | [`packages/agent_domain`](../packages/agent_domain/pubspec.yaml) | 純粋上位ドメインモデル層（`dart:io`・ドライバ・ランタイム依存ゼロ） | イミュータブル `BoardCard`・`BoardColumnKind`（6 カラム分類）、`BoardStateMachine`（職務分掌・差し戻し上限）、`CardBudget`、`StackedTaskNode`、`SharedBoardDocument`、`ChatTimelineEntry`、`PersonaManifest`、`ContextAssembler`（6 スロット合成）、`StopReason`、`ExecutionRoots`、`SessionKey`、`SkillMaturityEvaluator` |
-| [`packages/agent_drivers`](../packages/agent_drivers/pubspec.yaml) | OS・VCS・LLM・Web・MCP・Skill・Board・永続ストアの具体ドライバ | `HostFsDriver`（`CasFileEditor` 共有）、`WorkspaceDirectoryBrowser`、`JjDriver`（`JjCliRunner` 唯一 `jj` 実行層・単一 `_mutex`・`JjRepositoryLockRegistry`）、7 LLM プロバイダドライバ・`LlmRouter`・`ReasoningEffortMapper`・`ProviderExecutionQueue`・`ModelCatalogService`・`ModelsConfigLoader`、`ExecPolicyConfigLoader`・`Win32JobExecDriver`、`OllamaWebSearchBackend`・`WebFetchDriver`（`SsrfGuard`）、`McpStdioClient`、`SkillDirectoryLoader`・`SkillMutationDriver`・`GrowthRevertDriver`、`BoardCardStore`、`SharedBoardStore`、`ChatTimelineStore`、`BackgroundJobStore`・`SessionSnapshotStore`、`FileAuditLogSink`、`AntiGitHabitGuardHook` |
+| [`packages/agent_drivers`](../packages/agent_drivers/pubspec.yaml) | OS・VCS・LLM・Web・MCP・Skill・Board・永続ストアの具体ドライバ | `HostFsDriver`（`CasFileEditor` 共有）、`WorkspaceDirectoryBrowser`、`JjDriver`（`JjCliRunner` 唯一 `jj` 実行層・単一 `_mutex`・`JjRepositoryLockRegistry`）、7 LLM プロバイダドライバ・`LlmRouter`・`VisionCapabilityResolver`・`ReasoningEffortMapper`・`ProviderExecutionQueue`・`ModelCatalogService`・`ModelsConfigLoader`、`FileMediaBlobStore`・`InlineImageIngestor`・`PureDartImageSanitizer`、`ExecPolicyConfigLoader`・`Win32JobExecDriver`、`OllamaWebSearchBackend`・`WebFetchDriver`（`SsrfGuard`）、`McpStdioClient`、`SkillDirectoryLoader`・`SkillMutationDriver`・`GrowthRevertDriver`、`BoardCardStore`、`SharedBoardStore`、`ChatTimelineStore`、`BackgroundJobStore`・`SessionSnapshotStore`、`FileAuditLogSink`、`AntiGitHabitGuardHook` |
 | [`packages/agent_runtime`](../packages/agent_runtime/pubspec.yaml) | ユーザー空間ランタイム・単一 DAG 台帳・コンパイル時配線 | `LeadAgent`、`ModelResolver`、`ReasoningEffortResolver`、`KernelBootstrap`、`ActorSessionManager`、`PersonaInspectionService`、`PersonaManagementService`、`TaskBoundTurnRunner`、`ProcessSignalDispatcher`、`WorkspaceTaskLedger`（単一 SSOT DAG 台帳）、`BoardCoordinator`、`BoardEventBus`、`SharedBoardCoordinator`、`TaskDecompositionService`、`GroupChatOrchestrator`、`ChatNotificationBridge`、`StackedTaskManager`、`TrajectoryDistiller`、`RetrospectiveRunner`、`BackgroundJobScheduler`、`IsolateWorkerHost`、`SubAgentWorker`、`ProcessSupervisor`、`AgentPrompts` |
 | [`packages/agent_acp`](../packages/agent_acp/pubspec.yaml) | ACP v1（JSON-RPC 2.0 over `stdio`）サーバー・対話 CLI クライアント | `AcpServer`（7 ドメイン RPC ハンドラ分割）、`AcpApprovalHandler`、`AcpEventMapper`、`bin/agent_os_daemon.dart`、`bin/acp_cli_client.dart`（`AcpCliRunner`） |
 | [`packages/agent_workbench`](../packages/agent_workbench/pubspec.yaml) | Pure-Wire ローカル Web ワークベンチ（エンジン層非依存、`agent_wire` のみ依存） | `bin/acp_kanban_app.dart`、`KanbanServer`、`KanbanAcpBridge`、`KanbanCliRunner`、3 ペイン Web UI アセット（`web/` 全 10 ファイル・内蔵セーフ Markdown レンダラ含む）＋埋め込み生成ツール（`tool/embed_web_assets.dart`） |
@@ -57,7 +57,7 @@ graph TD
 | **CAS 編集・`jj` Tx・マージ／積層** | 10 | `sys_edit_block`, `sys_write_file`, `sys_tx_begin`, `sys_tx_describe`, `sys_tx_squash`, `sys_tx_rollback`, `sys_jj_merge`, `sys_jj_conflicts`, `sys_jj_integrate`, `sys_task_stack` | 書込権限保持プロセス（`squash` は承認必須） |
 | **隔離コマンド実行** | 1 | `sys_exec` | Win32 Job Object 実行（許可ポリシー外は承認必須） |
 | **LLM 推論** | 1 | `sys_llm_chat` | 優先度実行キュー・ページング・Hook 統合 |
-| **仮想コンテキストメモリ** | 1 | `sys_mem_pagein` | 退避済み Clean Page / Dirty Swap / スキル再展開 |
+| **仮想コンテキストメモリ** | 1 | `sys_mem_pagein` | 退避済み Clean Page / Dirty Swap / スキル再展開（`pageId`）、または過去画像の単一ステップ Segment 2 再投影（`mediaId`） |
 | **マルチプロセス・IPC・シグナル** | 6 | `sys_spawn`, `sys_wait`, `sys_exit`, `sys_send`, `sys_recv`, `sys_kill` | Ring 2 による Ring 3 制御・有界 IPC |
 | **ユーザー承認要求** | 1 | `sys_request_approval` | `CapRight.requestApproval` 保持プロセス専用 |
 | **構造化停止** | 2 | `sys_request_input`, `sys_report_blocked` | 永続 Suspend / Resume 対応 |
@@ -78,8 +78,8 @@ graph TD
 LLM へ送信するプロンプトは以下の 3 セグメントで構成し、Prefix の単調伸長を維持することでキャッシュヒット率を最大化します。
 
 1. **Segment 0（不変 Prefix）**: システムプロンプト、ペルソナ人格・ルール、固定ツールスキーマ（MCP ツール含む）。Gemini では `v1beta/cachedContents` の自動キャッシュ対象。
-2. **Segment 1（準安定コンテキスト）**: ワークスペース要約・`SIGCONT` 追加制約・会話履歴・Clean Page / Dirty Page Swap サマリ。`[Context Page Directory]` は差分ワンショットで安定コミット。
-3. **Segment 2（動的テール）**: 直近のターン・ツール結果・劣化通知。
+2. **Segment 1（準安定コンテキスト）**: ワークスペース要約・`SIGCONT` 追加制約・会話履歴・Clean Page / Dirty Page Swap サマリ・過去添付画像の `[ImageRef]` テキストスタブ。`[Context Page Directory]` は差分ワンショットで安定コミット。
+3. **Segment 2（動的テール）**: 直近のターン・ツール結果・劣化通知・単一ステップ限定の画像バイナリ投影（当ターン Step 1 の新規画像または `sys_mem_pagein({"mediaId": ...})` で予約された過去画像。Step 1 完了直後に Segment 1 へ `[ImageRef]` スタブとしてコミットし、Segment 2 画像は自動クリアして KV Prefix Cache を保護）。
 
 ### コンテキストページング & Dirty Page Swap
 
@@ -112,6 +112,7 @@ LLM へ送信するプロンプトは以下の 3 セグメントで構成し、P
     ├── ws/                        # 一時 jj workspace
     ├── kanban/cards/<cardId>.json # モード A 永続カンバンカード
     ├── chat_timelines/            # モード A 永続チャットタイムライン
+    ├── media/<encodedContextId>/  # モード A コンテキスト単位の画像 Blob（EXIF 除去済み、<sha256>.<ext>）
     └── sessions/                  # 再起動またぎ永続 Suspend / Resume スナップショット
 
 <bot_home>/                        # モード B / C の Bot ホーム（.jj リポジトリ）
@@ -126,6 +127,7 @@ LLM へ送信するプロンプトは以下の 3 セグメントで構成し、P
 └── .agent_os/
     ├── chat_timelines/            # プロファイル別シングル／グループチャット永続履歴
     ├── jobs/                      # 永続バックグラウンド内省ジョブキュー
+    ├── media/<encodedContextId>/  # コンテキスト単位の画像 Blob（EXIF 除去済み・chat:group は複数ペルソナ共有）
     └── sessions/                  # 永続セッションスナップショット
 ```
 
@@ -166,7 +168,7 @@ LLM へ送信するプロンプトは以下の 3 セグメントで構成し、P
 より詳細な実測知見や設計履歴は以下を参照してください。
 
 - 技術調査・実測リファレンス索引: [docs/cheatsheet/index.md](./cheatsheet/index.md)
-  - [LLM プロバイダ・キャッシュ実測知見](./cheatsheet/llm_providers_and_cache.md) / [拡張プロバイダ](./cheatsheet/llm_providers_extended.md) / [推論強度・ACP `thought_level`](./cheatsheet/llm_reasoning_effort.md)
+  - [LLM プロバイダ・キャッシュ実測知見](./cheatsheet/llm_providers_and_cache.md) / [拡張プロバイダ](./cheatsheet/llm_providers_extended.md) / [推論強度・ACP `thought_level`](./cheatsheet/llm_reasoning_effort.md) / [画像入力（Vision Multimodal）Wire・コンテナ処理](./cheatsheet/llm_vision_multimodal.md)
   - [ACP プロトコル仕様・拡張境界](./cheatsheet/acp_protocol.md)
   - [Dart AOT `Isolate`・コンテキストページング](./cheatsheet/dart_isolate_and_context_paging.md)
   - [Web 調査・SSRF 完全遮断・`SKILL.md`](./cheatsheet/web_research_ssrf_and_skills.md)

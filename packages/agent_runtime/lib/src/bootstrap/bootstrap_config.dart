@@ -112,6 +112,9 @@ class ModelRuntimeConfig {
     this.dirtySwapBackend,
     this.ollamaMetadataClient,
     this.llmRetryPolicy = const LlmRetryPolicy(),
+    this.mediaBlobStore,
+    this.modelCatalogService,
+    this.visionCapabilityResolver,
   });
 
   /// Explicit CLI `--model` override (Priority 3 in 6-stage [ModelResolver]).
@@ -146,6 +149,9 @@ class ModelRuntimeConfig {
   final DirtySwapBackend? dirtySwapBackend;
   final OllamaMetadataClient? ollamaMetadataClient;
   final LlmRetryPolicy llmRetryPolicy;
+  final MediaBlobStore? mediaBlobStore;
+  final ModelCatalogService? modelCatalogService;
+  final VisionCapabilityResolver? visionCapabilityResolver;
 
   /// Convenience aliases matching `[D-1303]` naming.
   String? get ollamaBaseUrl => localOllamaBaseUrl;
@@ -179,6 +185,9 @@ class ModelRuntimeConfig {
     DirtySwapBackend? dirtySwapBackend,
     OllamaMetadataClient? ollamaMetadataClient,
     LlmRetryPolicy? llmRetryPolicy,
+    MediaBlobStore? mediaBlobStore,
+    ModelCatalogService? modelCatalogService,
+    VisionCapabilityResolver? visionCapabilityResolver,
   }) {
     return ModelRuntimeConfig(
       startupModel: startupModel ?? this.startupModel,
@@ -208,6 +217,10 @@ class ModelRuntimeConfig {
       dirtySwapBackend: dirtySwapBackend ?? this.dirtySwapBackend,
       ollamaMetadataClient: ollamaMetadataClient ?? this.ollamaMetadataClient,
       llmRetryPolicy: llmRetryPolicy ?? this.llmRetryPolicy,
+      mediaBlobStore: mediaBlobStore ?? this.mediaBlobStore,
+      modelCatalogService: modelCatalogService ?? this.modelCatalogService,
+      visionCapabilityResolver:
+          visionCapabilityResolver ?? this.visionCapabilityResolver,
     );
   }
 }
@@ -558,6 +571,9 @@ class KernelBootstrapConfig {
     DirtySwapBackend? dirtySwapBackend,
     OllamaMetadataClient? ollamaMetadataClient,
     LlmRetryPolicy llmRetryPolicy = const LlmRetryPolicy(),
+    MediaBlobStore? mediaBlobStore,
+    ModelCatalogService? modelCatalogService,
+    VisionCapabilityResolver? visionCapabilityResolver,
     List<McpServerSpec> mcpServers = const <McpServerSpec>[],
     McpServerManager? mcpServerManager,
     StackedTaskManager? stackedTaskManager,
@@ -627,6 +643,9 @@ class KernelBootstrapConfig {
           dirtySwapBackend: dirtySwapBackend,
           ollamaMetadataClient: ollamaMetadataClient,
           llmRetryPolicy: llmRetryPolicy,
+          mediaBlobStore: mediaBlobStore,
+          modelCatalogService: modelCatalogService,
+          visionCapabilityResolver: visionCapabilityResolver,
         ),
         quotaAndSteps = QuotaAndStepConfig(
           enableStage2Multiprocess: enableStage2Multiprocess,
@@ -740,6 +759,11 @@ class KernelBootstrapConfig {
   OllamaMetadataClient? get ollamaMetadataClient =>
       modelRuntime.ollamaMetadataClient;
   LlmRetryPolicy get llmRetryPolicy => modelRuntime.llmRetryPolicy;
+  MediaBlobStore? get mediaBlobStore => modelRuntime.mediaBlobStore;
+  ModelCatalogService? get modelCatalogService =>
+      modelRuntime.modelCatalogService;
+  VisionCapabilityResolver? get visionCapabilityResolver =>
+      modelRuntime.visionCapabilityResolver;
 
   // --- QuotaAndStepConfig compatibility getters ---
   bool get enableStage2Multiprocess => quotaAndSteps.enableStage2Multiprocess;
@@ -850,6 +874,9 @@ class KernelBootstrapConfig {
     DirtySwapBackend? dirtySwapBackend,
     OllamaMetadataClient? ollamaMetadataClient,
     LlmRetryPolicy? llmRetryPolicy,
+    MediaBlobStore? mediaBlobStore,
+    ModelCatalogService? modelCatalogService,
+    VisionCapabilityResolver? visionCapabilityResolver,
     // QuotaAndStepConfig fields
     bool? enableStage2Multiprocess,
     bool? enableStage3Team,
@@ -946,6 +973,9 @@ class KernelBootstrapConfig {
         dirtySwapBackend: dirtySwapBackend,
         ollamaMetadataClient: ollamaMetadataClient,
         llmRetryPolicy: llmRetryPolicy,
+        mediaBlobStore: mediaBlobStore,
+        modelCatalogService: modelCatalogService,
+        visionCapabilityResolver: visionCapabilityResolver,
       ),
       quotaAndSteps: baseQuota.copyWith(
         enableStage2Multiprocess: enableStage2Multiprocess,

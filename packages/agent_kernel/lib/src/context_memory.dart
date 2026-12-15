@@ -5,9 +5,11 @@ import 'dart:math' as math;
 import 'package:crypto/crypto.dart';
 
 import 'llm_driver.dart';
+import 'memory/media_types.dart';
 import 'memory/page_types.dart';
 import 'memory/token_estimator.dart';
 
+export 'memory/media_types.dart';
 export 'memory/page_types.dart';
 export 'memory/token_estimator.dart';
 
@@ -174,10 +176,15 @@ class VirtualContextMemory implements ContextMemorySegments {
     return currentHeuristicTotal;
   }
 
-  /// Appends a user turn to Segment 1 and registers a Dirty [ContextPage].
-  void appendUserTurn(String text) {
+  /// Appends a user turn to Segment 1 and registers a Dirty [ContextPage] ([D-007], [D-1701]).
+  void appendUserTurn(
+    String text, {
+    List<ImageAttachmentRef> images = const <ImageAttachmentRef>[],
+  }) {
     _currentTurnNumber += 1;
-    final turn = CanonicalUserTurn(text: text);
+    final turn = images.isEmpty
+        ? CanonicalUserTurn(text: text)
+        : CanonicalUserTurn.withImages(text: text, images: images);
     final turnIndex = historySegment.turns.length;
     historySegment.append(turn);
     pageTable.registerHistoryPage(
@@ -263,7 +270,7 @@ enum ProjectedRole {
   tool,
 }
 
-/// Provider-neutral projected message produced by [CanonicalIrProjector].
+/// Provider-neutral projected message produced by [CanonicalIrProjector] ([D-007], [D-1701]).
 class ProjectedMessage {
   ProjectedMessage({
     required this.role,
@@ -273,8 +280,10 @@ class ProjectedMessage {
     List<ProjectedToolCall> toolCalls = const <ProjectedToolCall>[],
     this.toolCallId,
     this.toolName,
+    List<ImageAttachmentRef> images = const <ImageAttachmentRef>[],
     this.segmentIndex = 1,
-  }) : toolCalls = List<ProjectedToolCall>.unmodifiable(toolCalls);
+  })  : toolCalls = List<ProjectedToolCall>.unmodifiable(toolCalls),
+        images = List<ImageAttachmentRef>.unmodifiable(images);
 
   final ProjectedRole role;
   final String content;
@@ -283,6 +292,9 @@ class ProjectedMessage {
   final List<ProjectedToolCall> toolCalls;
   final String? toolCallId;
   final String? toolName;
+
+  /// Images projected with this message (non-empty only for Segment 2 user messages; [D-1701], [D-1703]).
+  final List<ImageAttachmentRef> images;
 
   /// Source segment index (`0` = system, `1` = append-only history, `2` = ephemeral tail).
   final int segmentIndex;
@@ -325,7 +337,15 @@ class CanonicalIrProjector {
     return chars.join();
   }
 
-  /// Projects all 3 segments for [targetProvider] and [targetModel] while preventing State Spill ([D-007]).
+  /// Formats the deterministic `[ImageRef ...]` history stub for [ref] ([D-1703]).
+  static String formatImageRefStub(ImageAttachmentRef ref) =>
+      formatImageAttachmentStub(ref);
+
+  /// Renders Segment 1 text for [turn] without mutating [turn.text] ([D-1703]).
+  static String renderUserTurnContent(CanonicalUserTurn turn) =>
+      turn.renderProjectedContent();
+
+  /// Projects all 3 segments for [targetProvider] and [targetModel] while preventing State Spill ([D-007], [D-1703]).
   ProjectedPrompt project(
     VirtualContextMemory memory, {
     required String targetProvider,
@@ -345,11 +365,11 @@ class CanonicalIrProjector {
     // Segment 1: append-only history with deterministic 9-char tool IDs and signature stripping.
     for (final turn in memory.historySegment.turns) {
       switch (turn) {
-        case CanonicalUserTurn(:final text):
+        case CanonicalUserTurn():
           messages.add(
             ProjectedMessage(
               role: ProjectedRole.user,
-              content: text,
+              content: renderUserTurnContent(turn),
               segmentIndex: 1,
             ),
           );
@@ -399,13 +419,15 @@ class CanonicalIrProjector {
       }
     }
 
-    // Segment 2: ephemeral dynamic context and current input placed strictly at tail.
-    final tailText = memory.ephemeralSegment.renderTailContent();
-    if (tailText != null) {
+    // Segment 2: ephemeral dynamic context, current input, and single-step projected images strictly at tail.
+    final tailText = memory.ephemeralSegment.renderProjectedTailText();
+    final tailImages = memory.ephemeralSegment.activeProjectedImages;
+    if (tailText != null || tailImages.isNotEmpty) {
       messages.add(
         ProjectedMessage(
           role: ProjectedRole.user,
-          content: tailText,
+          content: tailText ?? '',
+          images: tailImages,
           segmentIndex: 2,
         ),
       );

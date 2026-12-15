@@ -174,23 +174,28 @@ class WorkspacePageFreshnessChecker implements PageFreshnessChecker {
   }
 }
 
-/// Builds the Segment 0 [SyscallToolSchema] for `sys_mem_pagein` ([D-202], [D-208]).
+/// Builds the Segment 0 [SyscallToolSchema] for `sys_mem_pagein` ([D-202], [D-208], [D-1711]).
 SyscallToolSchema buildMemPageinToolSchema() {
   return SyscallToolSchema(
     name: 'sys_mem_pagein',
     description:
-        'Reload the latest content of an evicted or stale Clean Page by its pageId '
-        '(e.g. "pg_0003") without mutating earlier conversation history.',
+        'Reload an evicted/stale Clean Page or swapped Dirty Page by pageId (e.g. "pg_0003"), '
+        'OR re-project a previously attached image from conversation history into Segment 2 for the next 1 LLM step by mediaId (e.g. "img_0123456789abcdef"), '
+        'without mutating earlier conversation history.',
     parametersJsonSchema: const <String, dynamic>{
       'type': 'object',
       'properties': <String, dynamic>{
         'pageId': <String, dynamic>{
           'type': 'string',
           'description':
-              'The Clean Page identifier shown in a [PageOut ...] stub or [Context Page Directory] (e.g. "pg_0003").',
+              'Clean Page or SummaryPage identifier shown in [PageOut ...], [SummaryPage ...], or [Context Page Directory] (e.g. "pg_0003"). Mutually exclusive with mediaId.',
+        },
+        'mediaId': <String, dynamic>{
+          'type': 'string',
+          'description':
+              'Image identifier shown in an [ImageRef img_...] history stub (e.g. "img_0123456789abcdef") to visually re-inspect on the next LLM step. Mutually exclusive with pageId.',
         },
       },
-      'required': <String>['pageId'],
       'additionalProperties': false,
     },
   );
@@ -198,7 +203,7 @@ SyscallToolSchema buildMemPageinToolSchema() {
 
 final RegExp _pageIdPattern = RegExp(r'^pg_[0-9]+$');
 
-/// Builds the kernel `sys_mem_pagein` [SyscallDefinition] ([D-202], [D-208], [D-317], [D-806]).
+/// Builds the kernel `sys_mem_pagein` [SyscallDefinition] ([D-202], [D-208], [D-317], [D-806], [D-1711]).
 SyscallDefinition buildMemPageinSyscallDefinition({
   required HostFsDriver hostFsDriver,
   JjDriver? jjDriver,
@@ -206,6 +211,8 @@ SyscallDefinition buildMemPageinSyscallDefinition({
   DirtySwapBackend? dirtySwapBackend,
   SecretRedactor? redactor,
   SkillSyscallDriver skillSyscallDriver = const SkillSyscallDriver(),
+  MediaBlobStore? mediaBlobStore,
+  String Function()? contextIdProvider,
 }) {
   return SyscallDefinition(
     name: 'sys_mem_pagein',
@@ -213,21 +220,71 @@ SyscallDefinition buildMemPageinSyscallDefinition({
     kind: 'read',
     applyIoCap: true,
     validateArgs: (args) => SyscallArgsReader.validate(args, (r) {
-      final pageId = r.requireString(
-        'pageId',
-        trim: true,
-        allowEmpty: false,
-        reason: 'INVALID_PAGE_ID',
-        message:
-            'Argument "pageId" must be a non-empty page identifier like "pg_0001".',
-      );
-      if (!_pageIdPattern.hasMatch(pageId)) {
+      final hasPageId = args.containsKey('pageId') && args['pageId'] != null;
+      final hasMediaId =
+          args.containsKey('mediaId') && args['mediaId'] != null;
+
+      if (hasPageId && hasMediaId) {
+        throw const SyscallArgValidationException(
+          SyscallError(
+            code: SyscallErrorCode.einval,
+            reason: 'AMBIGUOUS_PAGEIN_TARGET',
+            message: 'Specify either pageId or mediaId, not both.',
+            recoverable: true,
+          ),
+        );
+      }
+
+      if (!hasPageId && !hasMediaId) {
         throw const SyscallArgValidationException(
           SyscallError(
             code: SyscallErrorCode.einval,
             reason: 'INVALID_PAGE_ID',
             message:
                 'Argument "pageId" must be a non-empty page identifier like "pg_0001".',
+            recoverable: true,
+          ),
+        );
+      }
+
+      if (hasPageId) {
+        final pageId = r.requireString(
+          'pageId',
+          trim: true,
+          allowEmpty: false,
+          reason: 'INVALID_PAGE_ID',
+          message:
+              'Argument "pageId" must be a non-empty page identifier like "pg_0001".',
+        );
+        if (!_pageIdPattern.hasMatch(pageId)) {
+          throw const SyscallArgValidationException(
+            SyscallError(
+              code: SyscallErrorCode.einval,
+              reason: 'INVALID_PAGE_ID',
+              message:
+                  'Argument "pageId" must be a non-empty page identifier like "pg_0001".',
+              recoverable: true,
+            ),
+          );
+        }
+        return;
+      }
+
+      final mediaId = r.requireString(
+        'mediaId',
+        trim: true,
+        allowEmpty: false,
+        reason: 'INVALID_MEDIA_ID',
+        message:
+            'Argument "mediaId" must be a valid image identifier like "img_0123456789abcdef".',
+      );
+      if (!ImageAttachmentRef.isValidMediaId(mediaId)) {
+        throw const SyscallArgValidationException(
+          SyscallError(
+            code: SyscallErrorCode.einval,
+            reason: 'INVALID_MEDIA_ID',
+            message:
+                'Argument "mediaId" must be a valid image identifier like "img_0123456789abcdef".',
             recoverable: true,
           ),
         );
@@ -239,6 +296,13 @@ SyscallDefinition buildMemPageinSyscallDefinition({
         return null;
       }
       final val = result.value!;
+      if (val['source'] == 'media_blob') {
+        return <String, dynamic>{
+          'mediaId': val['mediaId'],
+          'source': 'media_blob',
+          'mimeType': val['mimeType'],
+        };
+      }
       return <String, dynamic>{
         'pageId': val['pageId'],
         'source': val['source'],
@@ -246,6 +310,17 @@ SyscallDefinition buildMemPageinSyscallDefinition({
       };
     },
     handler: (execContext) async {
+      final rawMediaId = execContext.args['mediaId'];
+      if (rawMediaId != null) {
+        return _handleMediaPagein(
+          execContext: execContext,
+          mediaId: (rawMediaId as String).trim(),
+          dirtySwapBackend: dirtySwapBackend,
+          mediaBlobStore: mediaBlobStore,
+          contextIdProvider: contextIdProvider,
+        );
+      }
+
       final pageId = (execContext.args['pageId'] as String).trim();
       final memory = execContext.pcb.memory;
       final page = memory.pageTable.lookup(pageId);
@@ -726,6 +801,172 @@ String _formatSwappedRecords(
     if (r.content.isNotEmpty) {
       buf.writeln(redact(r.content));
     }
+    if (r.images.isNotEmpty) {
+      for (final img in r.images) {
+        buf.writeln(CanonicalIrProjector.formatImageRefStub(img));
+      }
+    }
   }
   return buf.toString().trimRight();
+}
+
+Future<SyscallResult<Map<String, dynamic>>> _handleMediaPagein({
+  required SyscallExecutionContext execContext,
+  required String mediaId,
+  required DirtySwapBackend? dirtySwapBackend,
+  required MediaBlobStore? mediaBlobStore,
+  required String Function()? contextIdProvider,
+}) async {
+  // 1. Profile & store boundary check (WebResearcher is strictly denied media access; [D-1702], [D-1711]).
+  if (execContext.pcb.profile == ProcessProfileId.webResearcher) {
+    return const SyscallResult<Map<String, dynamic>>.failure(
+      SyscallError(
+        code: SyscallErrorCode.eperm,
+        reason: 'MEDIA_ACCESS_DENIED',
+        message: 'WebResearcher processes are not permitted to access media blobs.',
+        recoverable: false,
+      ),
+    );
+  }
+  if (mediaBlobStore == null) {
+    return const SyscallResult<Map<String, dynamic>>.failure(
+      SyscallError(
+        code: SyscallErrorCode.eio,
+        reason: 'MEDIA_BLOB_STORE_UNAVAILABLE',
+        message: 'MediaBlobStore is not configured for sys_mem_pagein.',
+        recoverable: false,
+      ),
+    );
+  }
+
+  // 2. Own-context history membership authorization (never probe MediaBlobStore before verifying membership).
+  final memory = execContext.pcb.memory;
+  ImageAttachmentRef? matchedRef;
+  for (final turn in memory.historySegment.turns) {
+    if (turn is CanonicalUserTurn) {
+      for (final img in turn.images) {
+        if (img.mediaId == mediaId) {
+          matchedRef = img;
+          break;
+        }
+      }
+    }
+    if (matchedRef != null) {
+      break;
+    }
+  }
+
+  if (matchedRef == null && dirtySwapBackend != null) {
+    final candidatePids = <int>{execContext.pcb.pid};
+    for (final page in memory.pageTable.pages) {
+      final swapMeta = page.swapMeta;
+      if (swapMeta != null) {
+        candidatePids.add(swapMeta.pid);
+      }
+    }
+    for (final pid in candidatePids) {
+      final readRes = await dirtySwapBackend.readSwappedPages(
+        sessionId: execContext.context.sessionId,
+        pid: pid,
+        pcb: pid == execContext.pcb.pid ? execContext.pcb : null,
+      );
+      if (!readRes.ok || readRes.value == null) {
+        continue;
+      }
+      for (final record in readRes.value!) {
+        for (final img in record.images) {
+          if (img.mediaId == mediaId) {
+            matchedRef = img;
+            break;
+          }
+        }
+        if (matchedRef != null) {
+          break;
+        }
+      }
+      if (matchedRef != null) {
+        break;
+      }
+    }
+  }
+
+  if (matchedRef == null) {
+    return SyscallResult<Map<String, dynamic>>.failure(
+      SyscallError(
+        code: SyscallErrorCode.enoent,
+        reason: 'MEDIA_NOT_IN_CONTEXT_HISTORY',
+        message:
+            'Media "$mediaId" does not exist in this session\'s conversation history.',
+        recoverable: true,
+      ),
+    );
+  }
+
+  // 3. Per-step projection limit check (max 4 images; duplicate mediaId is idempotent).
+  final ephemeral = memory.ephemeralSegment;
+  final alreadyScheduled =
+      ephemeral.pagedInImages.any((img) => img.mediaId == mediaId);
+  if (!alreadyScheduled) {
+    final active = ephemeral.activeProjectedImages;
+    final alreadyActive = active.any((img) => img.mediaId == mediaId);
+    if (!alreadyActive &&
+        active.length >= EphemeralTailSegment.maxProjectedImagesPerStep) {
+      return const SyscallResult<Map<String, dynamic>>.failure(
+        SyscallError(
+          code: SyscallErrorCode.edquot,
+          reason: 'STEP_IMAGE_LIMIT_EXCEEDED',
+          message: 'At most 4 images can be projected in a single LLM step.',
+          recoverable: true,
+        ),
+      );
+    }
+  }
+
+  // 4. Verify backing blob still exists on disk and passes symlink/boundary checks.
+  final providedContextId = contextIdProvider?.call().trim();
+  final effectiveContextId =
+      (providedContextId != null && providedContextId.isNotEmpty)
+          ? providedContextId
+          : 'session:${execContext.context.sessionId}';
+
+  final existsRes = await mediaBlobStore.existsBlob(
+    contextId: effectiveContextId,
+    sha256: matchedRef.sha256,
+    mimeType: matchedRef.mimeType,
+  );
+  if (!existsRes.ok) {
+    return SyscallResult<Map<String, dynamic>>.failure(existsRes.error!);
+  }
+  if (existsRes.value != true) {
+    return SyscallResult<Map<String, dynamic>>.failure(
+      SyscallError(
+        code: SyscallErrorCode.enoent,
+        reason: 'MEDIA_BLOB_NOT_FOUND',
+        message:
+            'Backing image blob for "$mediaId" is no longer available on disk.',
+        recoverable: true,
+      ),
+    );
+  }
+
+  // 5. Enqueue for next 1 LLM step Segment 2 projection and return base64-free metadata confirmation.
+  final enqueueRes = ephemeral.enqueuePagedInImage(matchedRef);
+  if (!enqueueRes.ok) {
+    return SyscallResult<Map<String, dynamic>>.failure(enqueueRes.error!);
+  }
+
+  return SyscallResult<Map<String, dynamic>>.success(<String, dynamic>{
+    'mediaId': matchedRef.mediaId,
+    'source': 'media_blob',
+    'mimeType': matchedRef.mimeType,
+    'width': matchedRef.width,
+    'height': matchedRef.height,
+    'byteLength': matchedRef.byteLength,
+    'sha256': matchedRef.sha256,
+    if (matchedRef.exifOrientation != null)
+      'exifOrientation': matchedRef.exifOrientation,
+    'projectedForNextStep': true,
+    'notice':
+        'Image ${matchedRef.mediaId} is scheduled for visual projection in Segment 2 on the next LLM step only and will auto-clear immediately afterwards.',
+  });
 }

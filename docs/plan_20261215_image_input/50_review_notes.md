@@ -223,3 +223,14 @@
    - 無変更の `10_claim.md`、`20_app_requirement.md`、`30_requirement.md`、`40_specification.md`（`14,886` B < 15 KB 実測確認済み）、`42_spec_blob_validation_and_exif.md`、`docs/cheatsheet/{llm_vision_multimodal.md,index.md,link.md}` については、今回の 3 ファイル改訂が要求 ID・設計 ID（`D-1701`〜`D-1713`）・WP 構成（`WP-1`〜`WP-7`）・排他ファイル所有権（全 54 ファイル、重複 `0` 件）を一切変更していないため、初回 `PT-05`（本書 §2 観点 1・2・5・6）の適合証跡をそのまま保持できることを確認した。
 4. **最終結論**:
    - 未解消の `Critical` / `Must-fix` は **`0` 件** であり、計画版 `r1` は `planStatus: ready` として確定し、次工程 `fm-dev-implement`（`WP-1` 実装開始）へ進行可能である。
+
+---
+
+## 6. 実装工程 Help 要請と方針転換記録（`worklog: disabled` 対応）
+
+### `HLP-01`（`WP-4` / `agent_prompts.dart` vs 変更禁止既存テスト `agent_prompts_test.dart`・`context_generation_cache_test.dart`）
+- **症状**: `mise exec -- dart test packages/agent_runtime/test` 実行時に、既存テスト `packages/agent_runtime/test/agent_prompts_test.dart`（`LeadAgent Stage 1/2/3 constants match baseline verbatim and preserve KernelBootstrap aliases`）が `AgentPrompts.leadStage2Instruction` / `leadStage3Instruction` の byte-for-byte 完全一致アサーションで fail した。
+- **試したこと**: `42_spec_ir_memory_and_pagein.md` §4 に従い `agent_prompts.dart` の定数を更新して `packages/agent_runtime/test` 全 33 ファイルを走らせ、当該 1 件のみが仕様と既存 125 テスト変更禁止制約の直接矛盾であることを特定。さらに leader 側で `context_generation_cache_test.dart`（Mode A の `AgentPrompts.buildLeadInstruction(stage: 3)` byte-for-byte 一致検証）も確認した。
+- **疑っている外的要因**: 仕様・計画側の未検出矛盾（計画時に `agent_prompts_test.dart` / `context_generation_cache_test.dart` の verbatim 固定テストと `leadStage2Instruction` / `leadStage3Instruction` 更新指示の衝突を見落としていた）。
+- **無効になった資産**: なし（`agent_prompts.dart` 以外の WP-4 変更 11 ファイル・新規 3 テスト 15 件・Stage 3 E3 はすべて有効）。再現コマンド: `mise exec -- dart test packages/agent_runtime/test/agent_prompts_test.dart`。
+- **方針転換（Lv.2 implement leader 決定）**: **案 A を採用** — `AgentPrompts.leadStage2Instruction` / `leadStage3Instruction` は KV Prefix Cache 互換および既存 125 テスト無変更維持のためベースライン定数のまま維持し、`REQ-04` の LLM 向け `sys_mem_pagein({"mediaId": ...})` 案内は全ステップでツール定義として送信される `buildMemPageinToolSchema()`（`description` / `parametersJsonSchema.properties.mediaId`）および Segment 1 の各 `[ImageRef <mediaId>: ... Call sys_mem_pagein({"mediaId":"<mediaId>"}) ...]` スタブで提供する（ゴール・機能・安全制約への影響なし、既存 125 テスト 100% 無変更維持）。
