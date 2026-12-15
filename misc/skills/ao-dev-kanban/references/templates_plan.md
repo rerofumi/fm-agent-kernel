@@ -2,6 +2,11 @@
 
 本書は `ao-dev-kanban` の `Kind: plan` / `Kind: wp` / `Kind: replan` およびレビュー `fail` 時の二次修正カード起票で用いる標準テンプレート集です。出力書式（`REQ-xx` / `D-xxx` / `WP-x` / `RP-xxx` / `RV-xxx` / `env_manifest.md`）は上流 `ao-dev-*`（2026-12-15 版）と完全互換です。
 
+> **用語分離と本改訂の位置づけ（暫定措置）**:
+> - **カード `done`（独立承認）** と **本流統合済み**（本流 `@` の履歴に `changeId` / 確定 `commitId` が入っていることを `sys_jj_log` / `sys_jj_diff` で機械確認できる状態）は別状態です。
+> - 現時点では `BoardCoordinator` によるカード `done` 時の自動本流統合フックは **未実装（機能拡張待ち）** です。未統合時は依存ゲートを閉じず、人間へ手作業マージ（`jj new` 等）を必須割り当てせず、`blocked` / `needs_input` へエスカレーションしてください。
+> - **本改訂は ②（`done` 時自動本流統合フック）実装までの暫定措置であり、②の起票・実装を前提とします。**
+
 ---
 
 ## 1. 計画文書構成（Light / Full）と必須記載項目
@@ -26,14 +31,14 @@
 
 ### WP 実行順・依存ゲート表（Light `plan.md` §4 / Full `41_work_packages.md`）
 
-> **依存順ルール**: `parentTaskId` は実行ゲートではないため、依存順は **「依存元カード `done` 統合後に後続カードを `ready` 昇格」** で制御します。卒業カード（`Kind: plan`）が `done` 統合されるまで、すべての後続 WP カードは `backlog` のままにし、`ready` に上げません。
+> **依存ゲート厳密化ルール**: `parentTaskId` は実行ゲートではないため、依存順は **「依存元カードが カード `done`（独立承認）かつ 本流統合済み（`sys_jj_log` / `sys_jj_diff` で本流履歴に `changeId` / 確定 `commitId` が入っていることを機械確認）になってから後続カードを `ready` 昇格」** で制御します。卒業カード（`Kind: plan`）がカード `done` かつ 本流統合済みになるまで、すべての後続 WP カードは `backlog` のままにし、`ready` に上げません。現行は `BoardCoordinator` の自動本流統合フックが未実装のため、本流統合が機械確認できない場合は放置せず（手作業マージを必須手順にせず）`blocked` / `needs_input` へエスカレーションします。
 
 ```markdown
-| 実行順 | WP | 対応 REQ / 設計 ID | 依存元（`done` 統合待ち） | 変更対象パス | 自己確認コマンド（allowlist） | 完了条件 |
+| 実行順 | WP | 対応 REQ / 設計 ID | 依存元（カード `done` かつ 本流統合済み待ち） | 変更対象パス | 自己確認コマンド（allowlist） | 完了条件 |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1 | WP-1 | REQ-01 / [D-001] | `Kind: plan` 卒業カード | `/workspace/...` | `dart test ...` | テスト緑＋`progress/<cardId>.md` 作成 |
+| 1 | WP-1 | REQ-01 / [D-001] | `Kind: plan` 卒業カード | `/workspace/...` | `dart test ...` | テスト緑＋`progress/<cardId>.md` 作成→カード `done`＋本流統合済み |
 | 2 | WP-2 | REQ-02 / [D-002] | WP-1 | `/workspace/...` | `dart test ...` | 同上 |
-| 3 | ACC | 全 REQ | WP-1, WP-2 | `90_status.md`, `env_manifest.md`, `plan_index.md` | 独立 `E1`〜`EX` 再検証 | 全 REQ `pass`（または承認済み `EX`） |
+| 3 | ACC | 全 REQ | WP-1, WP-2 | `90_status.md`, `env_manifest.md`, `plan_index.md` | 独立 `E1`〜`EX` 再検証 | 全 REQ `pass`（または承認済み `EX`）→`state: accepting`（本流統合待ち）→本流統合確定で `state: done` |
 ```
 
 ### `env_manifest.md` テンプレート（上流 `env_manifest_and_exec.md` 互換）
@@ -73,9 +78,10 @@ Read skills: ao-dev-kanban
 
 ## 目的・範囲
 - 参照正本: `/workspace/docs/plan_YYYYMMDD_<suffix>/<plan.md または 30_requirement.md + 40_specification.md>`
-- 依存ゲート: `<依存元カードID> が done 統合されてから本カードを ready 昇格すること`
+- 依存ゲート: `<依存元カードID> が カード done（独立承認）かつ 本流統合済み（sys_jj_log / sys_jj_diff で本流履歴に changeId / 確定 commitId が入っていることを機械確認）になってから本カードを ready 昇格すること（parentTaskId をゲートにしない。未確認時は放置せず blocked / needs_input へエスカレーション）`
 - 変更対象範囲: `/workspace/...`（範囲外編集禁止）
 - `Kind: wp` 完了時出力: `/workspace/docs/plan_YYYYMMDD_<suffix>/progress/<cardId>.md`（`90_status.md` 本体は編集禁止）
+- `Kind: acceptance` 完了時状態: 全対象 REQ が `pass`（または承認済み `EX`）でも隔離 WS 内では `state: accepting`（本流統合待ち・対象 `changeId` リスト明記、`plan_index.md` の `completed` は `—` のまま）に留め、本流統合確定後に `state: done`＋`completed` を閉じる
 
 ## 受入条件（AC）
 1) <対象 REQ の確認可能な受入条件と証跡区分 E1〜EX>
@@ -101,7 +107,7 @@ RP-001: <見直す論点の短い題名>
 保存した成果と無効資産: <保持可能な実装・既存 progress/ receipt / 無効化した旧再現コマンド・旧 Acceptance 判定>
 改訂内容: <決め直した IF・振る舞い・確認方法・追加/修正 WP>
 影響 REQ の扱い: <対象 REQ の Acceptance を unverified へ戻す一覧（旧判定は履歴保持）>
-再開条件: 本 replan カードが done 統合された後、差分修正 WP カードを ready 昇格すること
+再開条件: 本 replan カードが カード done（独立承認）かつ 本流統合済み（sys_jj_log で機械確認）となった後、差分修正 WP カードを ready 昇格すること（未統合時はゲートを閉じず blocked / needs_input へエスカレーション）
 ```
 
 ---
@@ -113,10 +119,10 @@ RP-001: <見直す論点の短い題名>
 ### 一次 → 二次への切り替え判断基準（1 つでも該当で二次へ）
 - 同一カードの差し戻しが `maxReworks` 上限に到達、または同一原因の修正に 2 回連続失敗した
 - スコープ・仕様・設計（`REQ-xx` / `D-xxx` / 共有 IF / WP 分割 / `exec_policy`）の見直しが必要（→ `Kind: replan`）
-- 元カードが既に `done` 統合済みで、`Kind: acceptance` や後続 WP で不具合・不足が見つかった（→ 後続修正 `Kind: wp`、仕様変更ありなら `Kind: replan` → 修正 `Kind: wp`）
+- 元カードが既に **カード `done` かつ 本流統合済み** で、`Kind: acceptance` や後続 WP で不具合・不足が見つかった（→ 後続修正 `Kind: wp`、仕様変更ありなら `Kind: replan` → 修正 `Kind: wp`）
 - 独立性・専門性の観点から別ペルソナまたは別カード分離が必要
 
-### 二次修正カード起票テンプレート（`backlog` で作成→依存元 `done` 後に `ready`）
+### 二次修正カード起票テンプレート（`backlog` で作成→依存元のカード `done` かつ 本流統合済み確認後に `ready`）
 
 ```markdown
 Plan: /workspace/docs/plan_YYYYMMDD_<suffix> | Kind: <replan|wp> | REQ-xx | WP-x-fix (または WP-all) | [D-xxx]
@@ -124,12 +130,12 @@ Read skills: ao-dev-kanban
 
 ## 元カード参照・発端（必須）
 - 元カード ID: `<originCardId>`（担当: `<originAssignee>`, レビュアー: `<originReviewer>`）
-- 切り替え理由: <maxReworks到達 / 2回連続失敗 / スコープ・設計変更 / 元カードdone後のacceptance fail>
+- 切り替え理由: <maxReworks到達 / 2回連続失敗 / スコープ・設計変更 / 元カードの本流統合後のacceptance fail>
 - 失敗根拠・所見参照: `<RV-xxx / Acceptance fail 要約と /workspace/...:"anchor">`
 - 無効化した旧資産: `<古いテスト期待値・旧 pass 判定等、なければなし>`
 
 ## 依存ゲート（必須・parentTaskId をゲートにしない）
-- ゲート条件: **元カード `<originCardId>`（および先行 `Kind: replan` がある場合はそのカード）が `done` 統合されるまで本カードを `ready` に昇格させない**（起票時は `autoStart: false` で `backlog` 保存）。
+- ゲート条件: **元カード `<originCardId>`（および先行 `Kind: replan` がある場合はそのカード）が カード `done`（独立承認）かつ 本流統合済み（`sys_jj_log` / `sys_jj_diff` で本流履歴に `changeId` / 確定 `commitId` が入っていることを機械確認）になるまで本カードを `ready` に昇格させない**（起票時は `autoStart: false` で `backlog` 保存。未統合時は放置せず `blocked` / `needs_input` へエスカレーション）。
 
 ## 修正内容・受入条件
 1) <維持する条件と今回の修正スコープ>
