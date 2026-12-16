@@ -185,6 +185,7 @@
               </select>
             </label>
           </div>
+          <div id="kanban-error-banner" class="dialog-error hidden" role="alert"></div>
           <div id="kanban-lanes" class="kanban-lanes">
             <section class="lane" data-lane="backlog">
               <div class="lane-header"><span>Backlog</span><span id="count-backlog" class="lane-count">0</span></div>
@@ -490,6 +491,10 @@
           <label for="ce-parent">親カード (Stacked Parent)</label>
           <select id="ce-parent"><option value="">(なし — ルートカード)</option></select>
         </div>
+        <div class="form-row full" id="ce-depends-on-wrap">
+          <label>先行依存カード (dependsOnCardIds — 本流統合完了まで待機)</label>
+          <div id="ce-depends-on-list" class="dep-checkbox-list"></div>
+        </div>
         <div class="form-row">
           <label for="ce-model">Assigned Model</label>
           <select id="ce-model"><option value="">未指定（担当プロファイルの設定モデルを使用）</option></select>
@@ -644,6 +649,40 @@
       <button id="btn-save-runtime-limits" type="button" class="primary">保存して即時反映</button>
       <div class="spacer"></div>
       <button id="btn-cancel-runtime-limits" type="button">キャンセル</button>
+    </div>
+  </dialog>
+
+  <!-- Dialog 7: Plan Squash Confirmation Dialog ([D-1820]) -->
+  <dialog id="plan-squash-dialog" class="wb-dialog">
+    <h3>プラン一括 Squash の実行確認</h3>
+    <div id="squash-target-meta" class="muted-text"></div>
+    <div class="form-row">
+      <label for="squash-message-input">コミットメッセージ (任意・省略時は自動生成)</label>
+      <input id="squash-message-input" type="text" placeholder="feat(plan): ..." />
+    </div>
+    <div id="squash-error" class="dialog-error hidden"></div>
+    <div class="card-actions dialog-footer">
+      <button id="btn-squash-submit" type="button" class="primary">一括 Squash 確認へ進む</button>
+      <div class="spacer"></div>
+      <button id="btn-squash-cancel" type="button">キャンセル</button>
+    </div>
+  </dialog>
+
+  <!-- Dialog 8: Card Delete Confirmation Dialog ([D-1820]) -->
+  <dialog id="card-delete-dialog" class="wb-dialog">
+    <h3>カード削除の確認</h3>
+    <div id="delete-card-meta" class="muted-text"></div>
+    <div id="delete-abandon-wrap" class="form-row">
+      <label class="checkbox-label">
+        <input id="delete-abandon-checkbox" type="checkbox" checked />
+        未統合ワークスペースの変更を破棄する (abandonChange)
+      </label>
+    </div>
+    <div id="delete-error" class="dialog-error hidden"></div>
+    <div class="card-actions dialog-footer">
+      <button id="btn-delete-confirm" type="button" class="danger">カードを削除</button>
+      <div class="spacer"></div>
+      <button id="btn-delete-cancel" type="button">キャンセル</button>
     </div>
   </dialog>
 

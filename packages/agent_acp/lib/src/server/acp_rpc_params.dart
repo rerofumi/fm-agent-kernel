@@ -468,6 +468,51 @@ class AcpRpcParams {
     return List<String>.unmodifiable(result);
   }
 
+  /// Reads a required list of strings for [key].
+  List<String> requireStringList(
+    String key, {
+    bool allowEmpty = false,
+    bool trimItems = false,
+    bool allowEmptyItems = true,
+    String? message,
+    Object? data,
+  }) {
+    final list = optionalStringList(
+      key,
+      trimItems: trimItems,
+      allowEmptyItems: allowEmptyItems,
+      message: message,
+      data: data,
+    );
+    final label = _label(key);
+    if (list == null) {
+      _invalid(
+        message ?? 'Invalid params: $label must be a list of strings.',
+        data: data,
+      );
+    }
+    if (!allowEmpty && list.isEmpty) {
+      _invalid(
+        message ?? 'Invalid params: $label must not be empty.',
+        data: data,
+      );
+    }
+    return list;
+  }
+
+  /// Reads a required non-empty card identifier from [primaryKey] or [fallbackKey].
+  String requireCardId({
+    String primaryKey = 'cardId',
+    String fallbackKey = 'taskId',
+  }) {
+    final cardId = optionalNonEmptyString(primaryKey) ??
+        optionalNonEmptyString(fallbackKey);
+    if (cardId == null) {
+      _invalid('Invalid params: ${_label(primaryKey)} must be a non-empty string.');
+    }
+    return cardId;
+  }
+
   /// Reads an optional JSON object map for [key]; returns `null` when absent or `null`.
   Map<String, dynamic>? optionalMap(
     String key, {

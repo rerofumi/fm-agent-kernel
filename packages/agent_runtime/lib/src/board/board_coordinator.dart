@@ -11,12 +11,46 @@ import '../chat/chat_notification_bridge.dart';
 import '../stacked_task_manager.dart';
 import 'board_event_bus_runner.dart';
 import 'board_learning_hooks.dart';
+import 'board_mainline_integrator.dart';
 import 'persona_board_syscalls.dart';
+import 'plan_status_mainline_finalizer.dart';
 import 'workspace_task_ledger.dart';
 
 export 'board_event_bus_runner.dart';
 export 'board_learning_hooks.dart';
+export 'board_mainline_integrator.dart';
+export 'plan_status_mainline_finalizer.dart';
 export 'workspace_task_ledger.dart';
+
+/// Result returned by [BoardCoordinator.squashPlanCommits] ([D-1815]).
+class PlanSquashExecutionResult {
+  const PlanSquashExecutionResult({
+    required this.planDir,
+    required this.squashedChangeId,
+    required this.squashedCommitId,
+    required this.squashedCardIds,
+    required this.opId,
+    required this.statusMdUpdated,
+    required this.updatedCards,
+  });
+
+  final String planDir;
+  final String squashedChangeId;
+  final String squashedCommitId;
+  final List<String> squashedCardIds;
+  final String opId;
+  final bool statusMdUpdated;
+  final List<BoardCard> updatedCards;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'planDir': planDir,
+        'squashedChangeId': squashedChangeId,
+        'squashedCommitId': squashedCommitId,
+        'squashedCardIds': List<String>.from(squashedCardIds),
+        'opId': opId,
+        'statusMdUpdated': statusMdUpdated,
+      };
+}
 
 /// Daemon-wide registry sharing a single [BoardCoordinator] per Bot Home (Mode B/C)
 /// or per target repository (Mode A) across all sessions ([D-905] §4.1).
@@ -63,6 +97,8 @@ class BoardCoordinatorRegistry {
     void Function(TeamEvent event)? onTeamEvent,
     void Function(ChatTimelineEntry entry)? onChatNotification,
     bool resolvePubOffline = true,
+    bool autoIntegrateOnDone = true,
+    bool autoArchiveOnIntegrated = true,
   }) {
     final key = scopeKey(
       agentHomeDir: agentHomeDir,
@@ -85,6 +121,8 @@ class BoardCoordinatorRegistry {
         redactor: redactor,
         clock: _clock,
         resolvePubOffline: resolvePubOffline,
+        autoIntegrateOnDone: autoIntegrateOnDone,
+        autoArchiveOnIntegrated: autoArchiveOnIntegrated,
       ),
     );
     coordinator.attachRuntime(
@@ -142,6 +180,8 @@ class BoardCoordinator {
     SecretRedactor? redactor,
     DateTime Function()? clock,
     this.resolvePubOffline = true,
+    bool? autoIntegrateOnDone,
+    bool? autoArchiveOnIntegrated,
     this.onTransitionCommitted,
   })  : repoLockRegistry = repoLockRegistry ?? JjRepositoryLockRegistry(),
         _actorSessionManager = actorSessionManager,
@@ -158,6 +198,8 @@ class BoardCoordinator {
               redactor: redactor,
               clock: clock,
             ) {
+    this.autoIntegrateOnDone = autoIntegrateOnDone ?? this.store.isBotMode;
+    this.autoArchiveOnIntegrated = autoArchiveOnIntegrated ?? true;
     final initialTarget = p.normalize(p.absolute(defaultTargetWorkspaceDir));
     ledger = WorkspaceTaskLedger(
       agentHomeDir: agentHomeDir,
@@ -169,6 +211,8 @@ class BoardCoordinator {
       resolvePubOffline: resolvePubOffline,
       onEmitEvent: _emitEvent,
       primaryJjDriver: primaryJjDriver,
+      autoIntegrateOnDone: this.autoIntegrateOnDone,
+      autoArchiveOnIntegrated: this.autoArchiveOnIntegrated,
     );
     eventBus = BoardEventBusRunner(
       coordinator: this,
@@ -178,6 +222,19 @@ class BoardCoordinator {
       onEmitEvent: _emitEvent,
     );
     ledger.isCardActiveProbe = eventBus.isCardActive;
+    finalizer = PlanStatusMainlineFinalizer(clock: this.clock);
+    integrator = BoardMainlineIntegrator(
+      ledger: ledger,
+      finalizer: finalizer,
+      isDisposed: () => _disposed,
+      autoArchiveEnabled: () => this.autoArchiveOnIntegrated,
+      onEmitEvent: _emitEvent,
+      onAutoDispatchPromotedCard: (promotedId) {
+        if (!_disposed && _actorSessionManager != null) {
+          enqueueAutoDispatch(promotedId);
+        }
+      },
+    );
     chatNotificationBridge = ChatNotificationBridge(
       isBotMode: this.store.isBotMode,
       stateRootDirProvider: (card) =>
@@ -232,6 +289,12 @@ class BoardCoordinator {
   /// Whether newly created card workspaces run `dart pub get --offline` safely when `pubspec.yaml` exists.
   final bool resolvePubOffline;
 
+  /// Whether `transitionCard(toState: done)` automatically triggers asynchronous mainline integration ([D-1809]).
+  late final bool autoIntegrateOnDone;
+
+  /// Whether completed cards meeting all 6 conditions automatically archive `ws-card-*` ([D-1816]).
+  late final bool autoArchiveOnIntegrated;
+
   /// Optional hook invoked AFTER `_cardMutex` is released when a transition commits.
   BoardTransitionCommittedCallback? onTransitionCommitted;
 
@@ -244,6 +307,12 @@ class BoardCoordinator {
   /// Asynchronous `BoardEventBus` dispatch queue & autonomous execution runner ([D-1312]).
   late final BoardEventBusRunner eventBus;
 
+  /// Deterministic `Kind: acceptance` plan status & index finalizer ([D-1814]).
+  late final PlanStatusMainlineFinalizer finalizer;
+
+  /// Asynchronous per-repository priority FIFO mainline integration orchestrator ([D-1809]).
+  late final BoardMainlineIntegrator integrator;
+
   /// Bridge persisting `task_notification` chat timeline entries on card state changes ([D-1406]).
   late final ChatNotificationBridge chatNotificationBridge;
 
@@ -252,6 +321,7 @@ class BoardCoordinator {
 
   ActorSessionManager? _actorSessionManager;
   BackgroundJobScheduler? _jobScheduler;
+  int _squashAuditSeq = 0;
 
   final StreamController<BoardEvent> _eventController =
       StreamController<BoardEvent>.broadcast();
@@ -329,11 +399,23 @@ class BoardCoordinator {
   bool isCardImplementationActive(String cardId) =>
       eventBus.isCardImplementationActive(cardId);
 
-  /// `true` when zero card runs are active and zero dispatch events are queued (`TA-P4-05`).
-  bool get isIdle => eventBus.isIdle;
+  /// Number of repositories currently executing asynchronous mainline integration ([D-1809]).
+  int get integratingCardCount => integrator.activeCount;
 
-  /// Compact status map exposed in `_fm_agent_os/status` (`TA-P4-05`, [D-1511]).
-  Map<String, dynamic> statusSummary() => eventBus.statusSummary();
+  /// Number of cards queued for asynchronous mainline integration ([D-1809]).
+  int get queuedIntegrationCount => integrator.queuedCount;
+
+  /// `true` when zero card runs and zero mainline integrations are active or queued (`TA-P4-05`, [D-1809]).
+  bool get isIdle => eventBus.isIdle && integrator.isIdle;
+
+  /// Compact status map exposed in `_fm_agent_os/status` (`TA-P4-05`, [D-1511], [D-1809]).
+  Map<String, dynamic> statusSummary() => <String, dynamic>{
+        ...eventBus.statusSummary(),
+        'isIdle': isIdle,
+        'integratorIdle': integrator.isIdle,
+        'integratingCardCount': integrator.activeCount,
+        'queuedIntegrationCount': integrator.queuedCount,
+      };
 
   /// Emits a [TeamEvent] to both [teamEvents] stream subscribers and [onTeamEvent].
   void emitTeamEvent(TeamEvent event) {
@@ -344,9 +426,43 @@ class BoardCoordinator {
   }
 
   /// Deterministically waits until all active card runs, chained auto-reviews,
-  /// and queued `BoardEventBus` events settle (`isIdle == true`; `TA-P4-05`).
-  Future<void> waitForIdle({Duration? timeout}) =>
-      eventBus.waitForIdle(timeout: timeout);
+  /// queued `BoardEventBus` events, asynchronous mainline integrations (plus
+  /// chained dependency promotions), and chat notifications settle (`isIdle == true`;
+  /// `TA-P4-05`, [D-1809]).
+  Future<void> waitForIdle({Duration? timeout}) async {
+    final stopwatch = timeout != null ? (Stopwatch()..start()) : null;
+    Duration? remainingTimeout() {
+      if (timeout == null || stopwatch == null) {
+        return null;
+      }
+      final rem = timeout - stopwatch.elapsed;
+      if (rem <= Duration.zero) {
+        throw TimeoutException(
+          'Timed out waiting for BoardCoordinator to become idle.',
+          timeout,
+        );
+      }
+      return rem;
+    }
+
+    while (!isIdle) {
+      if (!eventBus.isIdle) {
+        await eventBus.waitForIdle(timeout: remainingTimeout());
+      }
+      if (!integrator.isIdle) {
+        await integrator.waitForIdle(timeout: remainingTimeout());
+      }
+      await Future<void>.delayed(Duration.zero);
+    }
+
+    final rem = remainingTimeout();
+    final notifFuture = chatNotificationBridge.waitForIdle();
+    if (rem != null) {
+      await notifFuture.timeout(rem);
+    } else {
+      await notifFuture;
+    }
+  }
 
   /// Records a completed `card:*` session turn trajectory while deferring telemetry &
   /// retrospective jobs until board transition confirmation (`[D-911]` §3.1).
@@ -390,6 +506,7 @@ class BoardCoordinator {
     String? originChatContextId,
     String? originPersonaId,
     String? decomposedFromCardId,
+    List<String> dependsOnCardIds = const <String>[],
     BoardActorType actorType = BoardActorType.human,
     String? actorId,
     String dartExecutable = 'dart',
@@ -417,6 +534,7 @@ class BoardCoordinator {
       originChatContextId: originChatContextId,
       originPersonaId: originPersonaId,
       decomposedFromCardId: decomposedFromCardId,
+      dependsOnCardIds: dependsOnCardIds,
       actorType: actorType,
       actorId: actorId,
       dartExecutable: dartExecutable,
@@ -451,6 +569,7 @@ class BoardCoordinator {
     int? sortOrder,
     Object? originChatContextId = WorkspaceTaskLedger.unset,
     Object? originPersonaId = WorkspaceTaskLedger.unset,
+    List<String>? dependsOnCardIds,
     Map<String, dynamic>? rawPatchForGuardCheck,
     BoardActorType actorType = BoardActorType.human,
     String? actorId,
@@ -474,6 +593,7 @@ class BoardCoordinator {
         sortOrder: sortOrder,
         originChatContextId: originChatContextId,
         originPersonaId: originPersonaId,
+        dependsOnCardIds: dependsOnCardIds,
         rawPatchForGuardCheck: rawPatchForGuardCheck,
         actorType: actorType,
         actorId: actorId,
@@ -530,12 +650,13 @@ class BoardCoordinator {
       dartExecutable: dartExecutable,
       pubGetEnvironment: pubGetEnvironment,
     );
-    if (res.ok && autoStartFirst && res.value!.isNotEmpty) {
-      final first = res.value!.first;
-      if (first.state == BoardCardState.ready &&
-          first.assigneePersonaId != null &&
-          _actorSessionManager != null) {
-        enqueueAutoDispatch(first.cardId);
+    if (res.ok && autoStartFirst && res.value!.isNotEmpty && _actorSessionManager != null) {
+      for (final created in res.value!) {
+        if (created.state == BoardCardState.ready &&
+            created.assigneePersonaId != null) {
+          enqueueAutoDispatch(created.cardId);
+          break;
+        }
       }
     }
     return res;
@@ -647,6 +768,15 @@ class BoardCoordinator {
       );
       if (onTransitionCommitted != null) {
         await onTransitionCommitted!(committed);
+      }
+      if (autoIntegrateOnDone &&
+          committed.toState == BoardCardState.done &&
+          !_disposed) {
+        integrator.enqueue(
+          committed.card.cardId,
+          triggeredBy:
+              '${actorType.wireValue}:${WorkspaceTaskLedger.normalizeOptional(actorPersonaId) ?? actorType.wireValue}',
+        );
       }
       if (_actorSessionManager != null &&
           committed.card.assigneePersonaId != null) {
@@ -899,12 +1029,338 @@ class BoardCoordinator {
   }) =>
       ledger.deleteCard(cardId, abandonChange: abandonChange);
 
+  /// Explicitly deletes a leaf card and triggers bottom-up ancestor auto-archive ([D-1816]).
+  Future<SyscallResult<({bool deleted, List<String> cascadedArchivedCardIds})>>
+      deleteCardWithCascade(
+    String cardId, {
+    bool abandonChange = false,
+  }) =>
+      ledger.deleteCardWithCascade(cardId, abandonChange: abandonChange);
+
   /// Archives a `done` leaf card by reclaiming its isolated `jj workspace`.
   Future<SyscallResult<BoardCard>> archiveCard(
     String cardId, {
     bool abandonChange = false,
   }) =>
       ledger.archiveCard(cardId, abandonChange: abandonChange);
+
+  /// Archives a `done` card and chains bottom-up ancestor auto-archiving ([D-1816]).
+  Future<
+      SyscallResult<
+          ({
+            BoardCard card,
+            List<String> archivedCardIds,
+            bool alreadyArchived,
+          })>> archiveCardWithCascade(
+    String cardId, {
+    bool abandonChange = false,
+  }) =>
+      ledger.archiveCardWithCascade(cardId, abandonChange: abandonChange);
+
+  /// Recovers a post-approval integration escalation (or re-runs a `done` card)
+  /// and awaits asynchronous mainline integration ([D-1810]).
+  Future<SyscallResult<BoardCard>> retryIntegrateCard({
+    required String cardId,
+    BoardActorType actorType = BoardActorType.human,
+    String? actorId,
+  }) async {
+    final prep = await ledger.prepareRetryIntegrateCard(
+      cardId: cardId,
+      actorType: actorType,
+      actorId: actorId,
+    );
+    if (!prep.ok) {
+      return SyscallResult<BoardCard>.failure(prep.error!);
+    }
+    final info = prep.value!;
+    if (!info.needsIntegration) {
+      return SyscallResult<BoardCard>.success(info.card);
+    }
+    final actor =
+        '${actorType.wireValue}:${WorkspaceTaskLedger.normalizeOptional(actorId) ?? actorType.wireValue}';
+    return integrator.enqueueAndWait(cardId, triggeredBy: actor);
+  }
+
+  /// Safely validates, requests human approval via [approvalGate] (`RingDecision.askUser`),
+  /// audits via [auditLogger], and squashes all integrated commits of a finalized plan
+  /// into a single mainline commit ([D-1815]).
+  Future<SyscallResult<PlanSquashExecutionResult>> squashPlanCommits({
+    String? planDir,
+    String? cardId,
+    String? message,
+    required ApprovalGate? approvalGate,
+    AuditLogger? auditLogger,
+    required String sessionId,
+    Pid pid = 1,
+    CancellationToken? cancelToken,
+  }) async {
+    final inputsRes = await ledger.readPlanSquashInputs(
+      planDir: planDir,
+      cardId: cardId,
+    );
+    if (!inputsRes.ok) {
+      return SyscallResult<PlanSquashExecutionResult>.failure(inputsRes.error!);
+    }
+    final inputs = inputsRes.value!;
+    final normPlanDir = inputs.normPlanDir;
+    final planFolderName = p.posix.basename(normPlanDir);
+    final jjDriver = inputs.jjDriver;
+
+    final preflightRes = await jjDriver.preflightPlanSquash(
+      planChangeIds: inputs.planChangeIds,
+    );
+    if (!preflightRes.ok) {
+      return SyscallResult<PlanSquashExecutionResult>.failure(
+        preflightRes.error!,
+      );
+    }
+    final preflight = preflightRes.value!;
+    final commitMessage = (message != null && message.trim().isNotEmpty)
+        ? message.trim()
+        : 'feat($planFolderName): squash ${preflight.commitCount} plan commits';
+
+    final argsSummary = <String, dynamic>{
+      'planDir': normPlanDir,
+      'baseCommitId': preflight.shortBaseCommitId,
+      'planTipChangeId': preflight.planTipChangeId,
+      'commitCount': preflight.commitCount,
+    };
+
+    if (approvalGate == null) {
+      const err = SyscallError(
+        code: SyscallErrorCode.eperm,
+        reason: 'APPROVAL_GATE_REQUIRED',
+        message: 'An ApprovalGate is required to authorize board_plan_squash.',
+        recoverable: true,
+      );
+      if (auditLogger != null) {
+        await auditLogger.logSyscall(
+          SyscallAuditRecord(
+            seq: ++_squashAuditSeq,
+            timestamp: clock().toUtc(),
+            sessionId: sessionId,
+            pid: pid,
+            ring: ProtectionRing.ring2,
+            syscallName: 'board_plan_squash',
+            argsSummary: argsSummary,
+            approvalRequired: true,
+            decision: AuditDecision.deniedByPolicy,
+            ok: false,
+            errorCode: err.code.codeName,
+            errorReason: err.reason,
+            truncated: false,
+            durationMs: 0,
+            targetWorkspaceDir: jjDriver.workspaceHostRoot,
+          ),
+        );
+      }
+      return const SyscallResult<PlanSquashExecutionResult>.failure(err);
+    }
+
+    final approvalReq = ApprovalRequest(
+      requestId: 'sq_${clock().toUtc().microsecondsSinceEpoch}_$pid',
+      sessionId: sessionId,
+      pid: pid,
+      syscallName: 'board_plan_squash',
+      title:
+          'Squash plan commits ($planFolderName: ${preflight.commitCount} commits -> 1)',
+      kind: 'edit',
+      argsSummary: argsSummary,
+      content: <Map<String, dynamic>>[
+        <String, dynamic>{
+          'type': 'content',
+          'content': <String, dynamic>{
+            'type': 'text',
+            'text': preflight.diffPreview,
+          },
+        },
+      ],
+      metadata: <String, dynamic>{
+        'planDir': normPlanDir,
+        'commitCount': preflight.commitCount,
+        'planChangeIds': inputs.planChangeIds,
+      },
+    );
+
+    final sw = Stopwatch()..start();
+    // Hold ZERO Level 1 / Level 2 locks while awaiting ApprovalGate.
+    final decision = await approvalGate.evaluate(
+      approvalReq,
+      cancelToken: cancelToken,
+    );
+    if (!decision.isAllowed) {
+      final err = SyscallError(
+        code: SyscallErrorCode.eperm,
+        reason: 'APPROVAL_DENIED',
+        message: decision.cancelled
+            ? 'Plan squash approval was cancelled.'
+            : 'Plan squash was denied by user.',
+        recoverable: true,
+      );
+      if (auditLogger != null) {
+        await auditLogger.logSyscall(
+          SyscallAuditRecord(
+            seq: ++_squashAuditSeq,
+            timestamp: clock().toUtc(),
+            sessionId: sessionId,
+            pid: pid,
+            ring: ProtectionRing.ring2,
+            syscallName: 'board_plan_squash',
+            argsSummary: argsSummary,
+            approvalRequired: true,
+            decision: AuditDecision.deniedByUser,
+            ok: false,
+            errorCode: err.code.codeName,
+            errorReason: err.reason,
+            truncated: false,
+            durationMs: sw.elapsedMilliseconds,
+            targetWorkspaceDir: jjDriver.workspaceHostRoot,
+            resultSummary: <String, dynamic>{
+              'approvalOption': decision.option.wireValue,
+              'cancelled': decision.cancelled,
+            },
+          ),
+        );
+      }
+      return SyscallResult<PlanSquashExecutionResult>.failure(err);
+    }
+
+    // Re-check ledger inputs after lock-free ApprovalGate wait to detect stale card drift.
+    final reInputsRes = await ledger.readPlanSquashInputs(
+      planDir: normPlanDir,
+      cardId: cardId,
+    );
+    if (!reInputsRes.ok ||
+        !_unorderedEqual(
+          reInputsRes.value!.planCards.map((c) => c.cardId).toList(),
+          inputs.planCards.map((c) => c.cardId).toList(),
+        ) ||
+        !_unorderedEqual(
+          reInputsRes.value!.planChangeIds,
+          inputs.planChangeIds,
+        )) {
+      final err = SyscallError(
+        code: SyscallErrorCode.econflict,
+        reason: 'PLAN_SQUASH_STALE_STATE',
+        message:
+            'Plan cards for "$normPlanDir" changed while awaiting approval.',
+        recoverable: true,
+        details: !reInputsRes.ok ? reInputsRes.error!.details : const <String, dynamic>{},
+      );
+      if (auditLogger != null) {
+        await auditLogger.logSyscall(
+          SyscallAuditRecord(
+            seq: ++_squashAuditSeq,
+            timestamp: clock().toUtc(),
+            sessionId: sessionId,
+            pid: pid,
+            ring: ProtectionRing.ring2,
+            syscallName: 'board_plan_squash',
+            argsSummary: argsSummary,
+            approvalRequired: true,
+            decision: AuditDecision.approvedByUser,
+            ok: false,
+            errorCode: err.code.codeName,
+            errorReason: err.reason,
+            truncated: false,
+            durationMs: sw.elapsedMilliseconds,
+            targetWorkspaceDir: jjDriver.workspaceHostRoot,
+          ),
+        );
+      }
+      return SyscallResult<PlanSquashExecutionResult>.failure(err);
+    }
+
+    final execRes = await jjDriver.executePlanSquash(
+      planChangeIds: inputs.planChangeIds,
+      expectedBaseCommitId: preflight.cBaseCommitId,
+      expectedPlanTipChangeId: preflight.planTipChangeId,
+      commitMessage: commitMessage,
+      relStatusMdPath: '$normPlanDir/90_status.md',
+      statusMdUpdater: PlanStatusMainlineFinalizer.updateStatusMdForPlanSquash,
+    );
+    if (!execRes.ok) {
+      if (auditLogger != null) {
+        await auditLogger.logSyscall(
+          SyscallAuditRecord(
+            seq: ++_squashAuditSeq,
+            timestamp: clock().toUtc(),
+            sessionId: sessionId,
+            pid: pid,
+            ring: ProtectionRing.ring2,
+            syscallName: 'board_plan_squash',
+            argsSummary: argsSummary,
+            approvalRequired: true,
+            decision: AuditDecision.approvedByUser,
+            ok: false,
+            errorCode: execRes.error!.code.codeName,
+            errorReason: execRes.error!.reason,
+            truncated: false,
+            durationMs: sw.elapsedMilliseconds,
+            targetWorkspaceDir: jjDriver.workspaceHostRoot,
+            resultSummary: <String, dynamic>{
+              'approvalOption': decision.option.wireValue,
+            },
+          ),
+        );
+      }
+      return SyscallResult<PlanSquashExecutionResult>.failure(execRes.error!);
+    }
+
+    final sq = execRes.value!;
+    final planCardIds =
+        inputs.planCards.map((c) => c.cardId).toList(growable: false);
+    final saveCardsRes = await ledger.recordPlanSquashed(
+      normPlanDir: normPlanDir,
+      planCardIds: planCardIds,
+      squashResult: sq,
+    );
+    if (!saveCardsRes.ok) {
+      return SyscallResult<PlanSquashExecutionResult>.failure(
+        saveCardsRes.error!,
+      );
+    }
+
+    if (auditLogger != null) {
+      await auditLogger.logSyscall(
+        SyscallAuditRecord(
+          seq: ++_squashAuditSeq,
+          timestamp: clock().toUtc(),
+          sessionId: sessionId,
+          pid: pid,
+          ring: ProtectionRing.ring2,
+          syscallName: 'board_plan_squash',
+          argsSummary: argsSummary,
+          approvalRequired: true,
+          decision: AuditDecision.approvedByUser,
+          ok: true,
+          truncated: false,
+          durationMs: sw.elapsedMilliseconds,
+          jjChangeId: sq.squashedChangeId,
+          jjOpId: sq.opId,
+          targetWorkspaceDir: jjDriver.workspaceHostRoot,
+          resultSummary: <String, dynamic>{
+            'approvalOption': decision.option.wireValue,
+            'squashedChangeId': sq.squashedChangeId,
+            'squashedCommitId': sq.squashedCommitId,
+            'squashedCardIds': planCardIds,
+          },
+        ),
+      );
+    }
+
+    return SyscallResult<PlanSquashExecutionResult>.success(
+      PlanSquashExecutionResult(
+        planDir: normPlanDir,
+        squashedChangeId: sq.squashedChangeId,
+        squashedCommitId: sq.squashedCommitId,
+        squashedCardIds: planCardIds,
+        opId: sq.opId,
+        statusMdUpdated: sq.statusMdUpdated,
+        updatedCards: saveCardsRes.value!,
+      ),
+    );
+  }
 
   /// Updates the [CardBudget] limits for [cardId] and persists atomically.
   Future<SyscallResult<BoardCard>> updateCardBudget(
@@ -939,6 +1395,7 @@ class BoardCoordinator {
     }
     _disposed = true;
     eventBus.dispose();
+    await integrator.dispose();
     await chatNotificationBridge.dispose();
     await ledger.dispose();
     await _eventController.close();
@@ -949,5 +1406,11 @@ class BoardCoordinator {
     if (!_disposed && !_eventController.isClosed) {
       _eventController.add(event);
     }
+  }
+
+  static bool _unorderedEqual(List<String> a, List<String> b) {
+    final setA = a.toSet();
+    final setB = b.toSet();
+    return setA.length == setB.length && setA.containsAll(setB);
   }
 }

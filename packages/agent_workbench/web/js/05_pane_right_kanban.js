@@ -2,8 +2,10 @@
 // and Task Decomposition Preview Dialog ([D-1420]).
 
 let draggedCardId = '';
+let pendingSquashTarget = null;
+let pendingDeleteTarget = null;
 
-function populateCardEditorDropdowns() {
+function populateCardEditorDropdowns(selectedDependsOnIds = []) {
   const personas = getEffectivePersonasList();
   const s = state.session || {};
   const models = Array.isArray(s.availableModels) ? s.availableModels : [];
@@ -49,6 +51,43 @@ function populateCardEditorDropdowns() {
       opt.value = cid;
       opt.textContent = cid + ': ' + (c.title || '');
       parentSel.appendChild(opt);
+    }
+  }
+
+  const depListEl = document.getElementById('ce-depends-on-list');
+  if (depListEl) {
+    depListEl.replaceChildren();
+    const selectedSet = new Set(
+      Array.isArray(selectedDependsOnIds)
+        ? selectedDependsOnIds.map(id => String(id).trim()).filter(Boolean)
+        : []
+    );
+    const candidates = (state.cards || []).filter(c => {
+      const cid = cardIdOf(c);
+      return Boolean(cid) && cid !== editingCardId;
+    });
+    if (candidates.length === 0) {
+      const empty = document.createElement('span');
+      empty.className = 'muted-text';
+      empty.textContent = '(選択可能な他カードがありません)';
+      depListEl.appendChild(empty);
+    } else {
+      for (const c of candidates) {
+        const cid = cardIdOf(c);
+        const lbl = document.createElement('label');
+        lbl.className = 'dep-checkbox-item';
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.value = cid;
+        cb.checked = selectedSet.has(cid);
+        lbl.appendChild(cb);
+        lbl.appendChild(
+          document.createTextNode(
+            cid + ': ' + (c.title || cid) + ' [' + (c.state || 'backlog') + ']'
+          )
+        );
+        depListEl.appendChild(lbl);
+      }
     }
   }
 
@@ -114,9 +153,39 @@ function formatDiscussionEventKind(kind) {
       return '実装完了';
     case 'human_comment':
       return 'コメント';
+    case 'integration_started':
+      return '本流統合開始';
+    case 'integrated':
+      return '本流統合完了';
+    case 'integration_skipped_empty':
+      return '変更なし統合完了';
+    case 'integration_conflict':
+      return '本流統合競合';
+    case 'integration_failed':
+      return '本流統合失敗';
+    case 'plan_finalized':
+      return 'プラン確定';
+    case 'plan_finalizer_failed':
+      return 'プラン確定失敗';
+    case 'workspace_archived':
+      return 'WS回収済み';
+    case 'dependency_ready_promoted':
+      return '依存解除→Ready昇格';
+    case 'plan_squashed':
+      return 'プラン一括Squash';
     default:
       return String(kind || '更新');
   }
+}
+
+function getSelectedDependsOnCardIds() {
+  const depListEl = document.getElementById('ce-depends-on-list');
+  if (!depListEl) return [];
+  const selected = [];
+  depListEl.querySelectorAll('input[type="checkbox"]').forEach(cb => {
+    if (cb.checked && cb.value) selected.push(String(cb.value).trim());
+  });
+  return selected;
 }
 
 function getReviewStatusInfo(card) {
@@ -231,6 +300,7 @@ async function reorderCardAction(cardId, position, laneKey) {
 async function startOrResumeCard(card) {
   const cid = cardIdOf(card);
   if (!cid) return;
+  clearKanbanErrorBanner();
   try {
     if (state.botMode) {
       await api('/api/board/transition', 'POST', {
@@ -252,6 +322,9 @@ async function startOrResumeCard(card) {
     showToast('カードを開始しました: ' + cid, 'ok');
     scheduleStateOnlyRefresh();
   } catch (err) {
+    if (err && (err.reason === 'UNMET_CARD_DEPENDENCIES' || err.status === 409)) {
+      showKanbanErrorBanner('依存未充足により開始できません (' + cid + '): ' + err.message);
+    }
     showToast('カード開始エラー: ' + err.message, 'error');
   }
 }
@@ -280,6 +353,21 @@ function renderKanbanBoard() {
     if (countEl) countEl.textContent = String(list.length);
     if (!bodyEl) continue;
     bodyEl.replaceChildren();
+    bodyEl.ondragover = (ev) => {
+      ev.preventDefault();
+    };
+    bodyEl.ondrop = async (ev) => {
+      ev.preventDefault();
+      const fromId = draggedCardId || (ev.dataTransfer && ev.dataTransfer.getData('text/plain'));
+      draggedCardId = '';
+      if (!fromId) return;
+      const fromCard = (state.cards || []).find(item => cardIdOf(item) === fromId);
+      if (!fromCard) return;
+      const fromLane = canonicalLaneForCard(fromCard, state.pendingPermissions);
+      if (fromLane !== laneKey && laneKey === 'ready') {
+        await startOrResumeCard(fromCard);
+      }
+    };
 
     for (const card of list) {
       const cid = cardIdOf(card);
@@ -304,10 +392,17 @@ function renderKanbanBoard() {
       });
       cardEl.addEventListener('drop', async (ev) => {
         ev.preventDefault();
+        ev.stopPropagation();
         cardEl.classList.remove('drag-over');
         const fromId = draggedCardId || (ev.dataTransfer && ev.dataTransfer.getData('text/plain'));
         draggedCardId = '';
         if (!fromId || fromId === cid) return;
+        const fromCard = (state.cards || []).find(item => cardIdOf(item) === fromId);
+        const fromLane = fromCard ? canonicalLaneForCard(fromCard, state.pendingPermissions) : laneKey;
+        if (fromCard && fromLane !== laneKey && laneKey === 'ready') {
+          await startOrResumeCard(fromCard);
+          return;
+        }
         const laneIds = list.map(item => cardIdOf(item)).filter(id => id !== fromId);
         const targetIdx = laneIds.indexOf(cid);
         laneIds.splice(targetIdx >= 0 ? targetIdx : laneIds.length, 0, fromId);
@@ -363,6 +458,33 @@ function renderKanbanBoard() {
         qb.className = 'badge accent';
         qb.textContent = 'queued #' + (card.queuePosition || 1);
         badges.appendChild(qb);
+      }
+
+      const rawCardState = String(card.rawState || card.state || '').toLowerCase();
+      const unmetDeps = Array.isArray(card.unmetDependencyCardIds)
+        ? card.unmetDependencyCardIds
+        : [];
+      if (rawCardState === 'backlog' && unmetDeps.length > 0) {
+        const db = document.createElement('span');
+        db.className = 'badge dep-wait';
+        db.textContent = '⏳ 依存待機 (' + unmetDeps.length + ')';
+        db.title = '待機中の先行カード: ' + unmetDeps.join(', ');
+        badges.appendChild(db);
+      }
+
+      const integBadge = formatIntegrationBadgeInfo(card);
+      if (integBadge) {
+        const ib = document.createElement('span');
+        ib.className = 'badge ' + integBadge.cls;
+        ib.textContent = integBadge.label;
+        badges.appendChild(ib);
+      }
+
+      if (card.workspaceArchived === true) {
+        const wb = document.createElement('span');
+        wb.className = 'badge ws-archived';
+        wb.textContent = '🗄 WS回収済';
+        badges.appendChild(wb);
       }
       cardEl.appendChild(badges);
 
@@ -542,7 +664,8 @@ function openCardEditorDialog(mode, card) {
 
   cardEditorMode = mode === 'edit' && card ? 'edit' : 'create';
   editingCardId = cardEditorMode === 'edit' ? cardIdOf(card) : '';
-  populateCardEditorDropdowns();
+  const c = card || {};
+  populateCardEditorDropdowns(Array.isArray(c.dependsOnCardIds) ? c.dependsOnCardIds : []);
 
   const heading = document.getElementById('card-editor-heading');
   const submitBtn = document.getElementById('btn-ce-submit');
@@ -562,7 +685,6 @@ function openCardEditorDialog(mode, card) {
   if (autoWrap) autoWrap.classList.toggle('hidden', cardEditorMode === 'edit');
   if (modeWrap) modeWrap.classList.toggle('hidden', state.botMode || cardEditorMode === 'edit');
 
-  const c = card || {};
   const b = c.budget || {};
   const setVal = (id, val) => {
     const el = document.getElementById(id);
@@ -612,7 +734,13 @@ function renderCardEditorGovernance(card) {
       ['implementedByPersonaIds', Array.isArray(card.implementedByPersonaIds) && card.implementedByPersonaIds.length > 0 ? card.implementedByPersonaIds.join(', ') : '(none)'],
       ['reworkCount', String(card.reworkCount || 0) + ' / ' + String(card.maxReworks != null ? card.maxReworks : 3)],
       ['sortOrder', card.sortOrder != null ? String(card.sortOrder) : '-'],
-      ['originChatContextId', card.originChatContextId || '-']
+      ['originChatContextId', card.originChatContextId || '-'],
+      ['dependsOnCardIds', Array.isArray(card.dependsOnCardIds) && card.dependsOnCardIds.length > 0 ? card.dependsOnCardIds.join(', ') : '(none)'],
+      ['unmetDependencyCardIds', Array.isArray(card.unmetDependencyCardIds) && card.unmetDependencyCardIds.length > 0 ? card.unmetDependencyCardIds.join(', ') : '(none)'],
+      ['integrationStatus', card.integrationStatus || 'not_integrated'],
+      ['integratedCommitId', card.integratedCommitId || '-'],
+      ['squashedCommitId', card.squashedCommitId || '-'],
+      ['workspaceArchived', String(Boolean(card.workspaceArchived))]
     ];
     for (const [k, v] of rows) {
       const div = document.createElement('div');
@@ -755,6 +883,75 @@ function renderCardEditorGovernance(card) {
       if (editDlg && typeof editDlg.showModal === 'function') editDlg.showModal();
     });
     actionBar.appendChild(editWsBtn);
+
+    if (isPostApprovalIntegrationEscalation(card)) {
+      const retryBtn = document.createElement('button');
+      retryBtn.id = 'btn-ce-retry-integrate';
+      retryBtn.type = 'button';
+      retryBtn.className = 'primary small';
+      retryBtn.textContent = '本流へ再統合';
+      retryBtn.addEventListener('click', async () => {
+        try {
+          await retryIntegrateCardApi(cid);
+          showToast('本流への再統合を実行しました: ' + cid, 'ok');
+          const dlg = document.getElementById('card-editor-dialog');
+          if (dlg && dlg.open) dlg.close();
+          scheduleStateOnlyRefresh();
+        } catch (err) {
+          showToast('再統合エラー: ' + err.message, 'error');
+        }
+      });
+      actionBar.appendChild(retryBtn);
+    }
+
+    if (st === 'done' && !card.workspaceArchived) {
+      const archiveBtn = document.createElement('button');
+      archiveBtn.id = 'btn-ce-archive-ws';
+      archiveBtn.type = 'button';
+      archiveBtn.className = 'subtle small';
+      archiveBtn.textContent = 'WSアーカイブ';
+      archiveBtn.addEventListener('click', async () => {
+        try {
+          const res = await archiveCardApi(cid, false);
+          const count = Array.isArray(res && res.archivedCardIds) ? res.archivedCardIds.length : 1;
+          showToast('WS をアーカイブしました (' + count + '件)', 'ok');
+          const dlg = document.getElementById('card-editor-dialog');
+          if (dlg && dlg.open) dlg.close();
+          scheduleStateOnlyRefresh();
+        } catch (err) {
+          showToast('アーカイブエラー: ' + err.message, 'error');
+        }
+      });
+      actionBar.appendChild(archiveBtn);
+    }
+
+    const acceptanceHeader = parsePlanAcceptanceHeader(card);
+    if (
+      acceptanceHeader &&
+      st === 'done' &&
+      String(card.integrationStatus || '').toLowerCase() === 'integrated' &&
+      !card.squashedCommitId
+    ) {
+      const squashBtn = document.createElement('button');
+      squashBtn.id = 'btn-ce-plan-squash';
+      squashBtn.type = 'button';
+      squashBtn.className = 'warn small';
+      squashBtn.textContent = 'プラン一括 Squash';
+      squashBtn.addEventListener('click', () => {
+        openPlanSquashDialog(acceptanceHeader.planDir, cid);
+      });
+      actionBar.appendChild(squashBtn);
+    }
+
+    const deleteBtn = document.createElement('button');
+    deleteBtn.id = 'btn-ce-delete-card';
+    deleteBtn.type = 'button';
+    deleteBtn.className = 'danger small';
+    deleteBtn.textContent = 'カード削除';
+    deleteBtn.addEventListener('click', () => {
+      openCardDeleteDialog(card);
+    });
+    actionBar.appendChild(deleteBtn);
   }
 
   // Review results & discussionLog timeline ([D-1518] §4.6, strictly DOM textContent)
@@ -842,6 +1039,7 @@ async function submitCardEditorForm() {
   if (bCost !== undefined) budget.maxCostMicroUsd = bCost;
 
   const dlg = document.getElementById('card-editor-dialog');
+  const dependsOnCardIds = getSelectedDependsOnCardIds();
 
   try {
     if (cardEditorMode === 'edit' && editingCardId) {
@@ -854,6 +1052,7 @@ async function submitCardEditorForm() {
         reviewerPersonaId: strOrUndef('ce-reviewer') || null,
         targetWorkspaceDir: strOrUndef('ce-target-workspace'),
         parentTaskId: strOrUndef('ce-parent') || null,
+        dependsOnCardIds,
         assignedModel: strOrUndef('ce-model') || null,
         assignedReasoningEffort: strOrUndef('ce-reasoning-effort') || null,
         maxReworks: numOrUndef('ce-max-reworks'),
@@ -871,6 +1070,7 @@ async function submitCardEditorForm() {
         reviewerPersonaId: strOrUndef('ce-reviewer'),
         targetWorkspaceDir: strOrUndef('ce-target-workspace'),
         parentTaskId: strOrUndef('ce-parent'),
+        dependsOnCardIds: dependsOnCardIds.length > 0 ? dependsOnCardIds : undefined,
         assignedModel: strOrUndef('ce-model'),
         assignedReasoningEffort: strOrUndef('ce-reasoning-effort'),
         maxReworks: numOrUndef('ce-max-reworks'),
@@ -949,7 +1149,10 @@ async function openDecomposePreview({ sourceCardId, requirementText }) {
         acceptanceCriteria: st.acceptanceCriteria || '',
         assigneePersonaId: st.assigneePersonaId || '',
         reviewerPersonaId: st.reviewerPersonaId || '',
-        stackOnTempId: st.stackOnTempId || null
+        stackOnTempId: st.stackOnTempId || null,
+        dependsOnCardIds: Array.isArray(st.dependsOnCardIds)
+          ? st.dependsOnCardIds.map(x => String(x).trim()).filter(Boolean)
+          : []
       }))
     };
     renderDecomposePreviewItems();
@@ -959,6 +1162,110 @@ async function openDecomposePreview({ sourceCardId, requirementText }) {
       errEl.textContent = err.message;
       errEl.classList.remove('hidden');
     }
+  }
+}
+
+function openPlanSquashDialog(planDir, cardId) {
+  const dlg = document.getElementById('plan-squash-dialog');
+  const metaEl = document.getElementById('squash-target-meta');
+  const msgEl = document.getElementById('squash-message-input');
+  const errEl = document.getElementById('squash-error');
+  if (!dlg) return;
+  pendingSquashTarget = { planDir, cardId };
+  if (metaEl) metaEl.textContent = '対象プラン: ' + (planDir || '-') + ' (Acceptance: ' + (cardId || '-') + ')';
+  if (msgEl) msgEl.value = '';
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+  }
+  if (typeof dlg.showModal === 'function' && !dlg.open) {
+    dlg.showModal();
+  }
+}
+
+async function submitPlanSquashDialog() {
+  if (!pendingSquashTarget) return;
+  const dlg = document.getElementById('plan-squash-dialog');
+  const editorDlg = document.getElementById('card-editor-dialog');
+  const msgEl = document.getElementById('squash-message-input');
+  const errEl = document.getElementById('squash-error');
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+  }
+  try {
+    const message = (msgEl && msgEl.value ? msgEl.value : '').trim();
+    const res = await planSquashApi({
+      planDir: pendingSquashTarget.planDir,
+      cardId: pendingSquashTarget.cardId,
+      message: message || undefined
+    });
+    const squashedId = (res && (res.squashedCommitId || res.squashedChangeId)) || 'ok';
+    showToast('プラン一括 Squash が完了しました: ' + squashedId, 'ok');
+    pendingSquashTarget = null;
+    if (dlg && dlg.open) dlg.close();
+    if (editorDlg && editorDlg.open) editorDlg.close();
+    scheduleStateOnlyRefresh();
+  } catch (err) {
+    if (errEl) {
+      errEl.textContent = err.message;
+      errEl.classList.remove('hidden');
+    }
+    showToast('プラン一括 Squash エラー: ' + err.message, 'error');
+  }
+}
+
+function openCardDeleteDialog(card) {
+  const cid = cardIdOf(card);
+  const dlg = document.getElementById('card-delete-dialog');
+  const metaEl = document.getElementById('delete-card-meta');
+  const abandonWrap = document.getElementById('delete-abandon-wrap');
+  const abandonCb = document.getElementById('delete-abandon-checkbox');
+  const errEl = document.getElementById('delete-error');
+  if (!dlg || !cid) return;
+  const isDone = String(card.rawState || card.state || '').toLowerCase() === 'done';
+  pendingDeleteTarget = { cardId: cid, isDone };
+  if (metaEl) metaEl.textContent = 'カード "' + (card.title || cid) + '" (' + cid + ') を削除しますか？';
+  if (abandonWrap) abandonWrap.classList.toggle('hidden', isDone);
+  if (abandonCb) abandonCb.checked = !isDone;
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+  }
+  if (typeof dlg.showModal === 'function' && !dlg.open) {
+    dlg.showModal();
+  }
+}
+
+async function confirmCardDeleteDialog() {
+  if (!pendingDeleteTarget) return;
+  const dlg = document.getElementById('card-delete-dialog');
+  const editorDlg = document.getElementById('card-editor-dialog');
+  const abandonCb = document.getElementById('delete-abandon-checkbox');
+  const errEl = document.getElementById('delete-error');
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+  }
+  try {
+    const abandonChange = pendingDeleteTarget.isDone
+      ? false
+      : Boolean(abandonCb && abandonCb.checked);
+    const cid = pendingDeleteTarget.cardId;
+    await deleteCardApi(cid, abandonChange);
+    removeCardFromState(cid);
+    showToast('カードを削除しました: ' + cid, 'ok');
+    pendingDeleteTarget = null;
+    if (dlg && dlg.open) dlg.close();
+    if (editorDlg && editorDlg.open) editorDlg.close();
+    renderKanbanBoard();
+    scheduleStateOnlyRefresh();
+  } catch (err) {
+    if (errEl) {
+      errEl.textContent = err.message;
+      errEl.classList.remove('hidden');
+    }
+    showToast('カード削除エラー: ' + err.message, 'error');
   }
 }
 
@@ -1076,6 +1383,59 @@ function renderDecomposePreviewItems() {
     metaRow.appendChild(makePersonaSelect('Reviewer', item.reviewerPersonaId, v => { item.reviewerPersonaId = v; }));
     card.appendChild(metaRow);
 
+    const depWrap = document.createElement('div');
+    depWrap.className = 'form-row full';
+    const depLbl = document.createElement('label');
+    depLbl.textContent = '先行依存ステップ / カード (dependsOnCardIds)';
+    depWrap.appendChild(depLbl);
+    const depBox = document.createElement('div');
+    depBox.className = 'dep-checkbox-list';
+    const selectedDepSet = new Set(Array.isArray(item.dependsOnCardIds) ? item.dependsOnCardIds : []);
+    const peerSteps = items.filter(other => other.tempId !== item.tempId);
+    const existingCards = Array.isArray(state.cards) ? state.cards : [];
+    for (const peer of peerSteps) {
+      const lbl = document.createElement('label');
+      lbl.className = 'dep-checkbox-item';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = selectedDepSet.has(peer.tempId);
+      cb.addEventListener('change', () => {
+        const next = new Set(Array.isArray(item.dependsOnCardIds) ? item.dependsOnCardIds : []);
+        if (cb.checked) next.add(peer.tempId);
+        else next.delete(peer.tempId);
+        item.dependsOnCardIds = Array.from(next);
+      });
+      lbl.appendChild(cb);
+      lbl.appendChild(document.createTextNode(peer.tempId + ': ' + (peer.title || peer.tempId)));
+      depBox.appendChild(lbl);
+    }
+    for (const ec of existingCards) {
+      const ecId = cardIdOf(ec);
+      if (!ecId) continue;
+      const lbl = document.createElement('label');
+      lbl.className = 'dep-checkbox-item';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = selectedDepSet.has(ecId);
+      cb.addEventListener('change', () => {
+        const next = new Set(Array.isArray(item.dependsOnCardIds) ? item.dependsOnCardIds : []);
+        if (cb.checked) next.add(ecId);
+        else next.delete(ecId);
+        item.dependsOnCardIds = Array.from(next);
+      });
+      lbl.appendChild(cb);
+      lbl.appendChild(document.createTextNode(ecId + ': ' + (ec.title || ecId)));
+      depBox.appendChild(lbl);
+    }
+    if (peerSteps.length === 0 && existingCards.length === 0) {
+      const none = document.createElement('span');
+      none.className = 'muted-text';
+      none.textContent = '(選択可能な先行ステップなし)';
+      depBox.appendChild(none);
+    }
+    depWrap.appendChild(depBox);
+    card.appendChild(depWrap);
+
     listEl.appendChild(card);
   });
 }
@@ -1097,7 +1457,10 @@ async function commitDecomposePreview() {
       acceptanceCriteria: st.acceptanceCriteria,
       assigneePersonaId: st.assigneePersonaId || undefined,
       reviewerPersonaId: st.reviewerPersonaId || undefined,
-      stackOnTempId: st.stackOnTempId || undefined
+      stackOnTempId: st.stackOnTempId || undefined,
+      dependsOnCardIds: Array.isArray(st.dependsOnCardIds) && st.dependsOnCardIds.length > 0
+        ? st.dependsOnCardIds
+        : undefined
     }));
 
   if (selectedItems.length === 0) {
@@ -1128,5 +1491,109 @@ async function commitDecomposePreview() {
       errEl.textContent = err.message;
       errEl.classList.remove('hidden');
     }
+  }
+}
+
+function openPlanSquashDialog(planDir, cardId) {
+  const dlg = document.getElementById('plan-squash-dialog');
+  const metaEl = document.getElementById('squash-target-meta');
+  const msgEl = document.getElementById('squash-message-input');
+  const errEl = document.getElementById('squash-error');
+  if (!dlg) return;
+  pendingSquashTarget = { planDir, cardId };
+  if (metaEl) metaEl.textContent = '対象プラン: ' + (planDir || '-') + ' (Acceptance: ' + (cardId || '-') + ')';
+  if (msgEl) msgEl.value = '';
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+  }
+  if (typeof dlg.showModal === 'function' && !dlg.open) {
+    dlg.showModal();
+  }
+}
+
+async function submitPlanSquashDialog() {
+  if (!pendingSquashTarget) return;
+  const dlg = document.getElementById('plan-squash-dialog');
+  const editorDlg = document.getElementById('card-editor-dialog');
+  const msgEl = document.getElementById('squash-message-input');
+  const errEl = document.getElementById('squash-error');
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+  }
+  try {
+    const message = (msgEl && msgEl.value ? msgEl.value : '').trim();
+    const res = await planSquashApi({
+      planDir: pendingSquashTarget.planDir,
+      cardId: pendingSquashTarget.cardId,
+      message: message || undefined
+    });
+    const squashedId = (res && (res.squashedCommitId || res.squashedChangeId)) || 'ok';
+    showToast('プラン一括 Squash が完了しました: ' + squashedId, 'ok');
+    pendingSquashTarget = null;
+    if (dlg && dlg.open) dlg.close();
+    if (editorDlg && editorDlg.open) editorDlg.close();
+    scheduleStateOnlyRefresh();
+  } catch (err) {
+    if (errEl) {
+      errEl.textContent = err.message;
+      errEl.classList.remove('hidden');
+    }
+    showToast('プラン一括 Squash エラー: ' + err.message, 'error');
+  }
+}
+
+function openCardDeleteDialog(card) {
+  const cid = cardIdOf(card);
+  const dlg = document.getElementById('card-delete-dialog');
+  const metaEl = document.getElementById('delete-card-meta');
+  const abandonWrap = document.getElementById('delete-abandon-wrap');
+  const abandonCb = document.getElementById('delete-abandon-checkbox');
+  const errEl = document.getElementById('delete-error');
+  if (!dlg || !cid) return;
+  const isDone = String(card.rawState || card.state || '').toLowerCase() === 'done';
+  pendingDeleteTarget = { cardId: cid, isDone };
+  if (metaEl) metaEl.textContent = 'カード "' + (card.title || cid) + '" (' + cid + ') を削除しますか？';
+  if (abandonWrap) abandonWrap.classList.toggle('hidden', isDone);
+  if (abandonCb) abandonCb.checked = !isDone;
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+  }
+  if (typeof dlg.showModal === 'function' && !dlg.open) {
+    dlg.showModal();
+  }
+}
+
+async function confirmCardDeleteDialog() {
+  if (!pendingDeleteTarget) return;
+  const dlg = document.getElementById('card-delete-dialog');
+  const editorDlg = document.getElementById('card-editor-dialog');
+  const abandonCb = document.getElementById('delete-abandon-checkbox');
+  const errEl = document.getElementById('delete-error');
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+  }
+  try {
+    const abandonChange = pendingDeleteTarget.isDone
+      ? false
+      : Boolean(abandonCb && abandonCb.checked);
+    const cid = pendingDeleteTarget.cardId;
+    await deleteCardApi(cid, abandonChange);
+    removeCardFromState(cid);
+    showToast('カードを削除しました: ' + cid, 'ok');
+    pendingDeleteTarget = null;
+    if (dlg && dlg.open) dlg.close();
+    if (editorDlg && editorDlg.open) editorDlg.close();
+    renderKanbanBoard();
+    scheduleStateOnlyRefresh();
+  } catch (err) {
+    if (errEl) {
+      errEl.textContent = err.message;
+      errEl.classList.remove('hidden');
+    }
+    showToast('カード削除エラー: ' + err.message, 'error');
   }
 }

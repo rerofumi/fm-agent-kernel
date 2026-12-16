@@ -6,16 +6,30 @@ import 'package:agent_runtime/agent_runtime.dart';
 import '../json_rpc_peer.dart';
 import 'acp_rpc_params.dart';
 
-/// Handles persistent Kanban board RPC methods ([D-912], [D-1311], [D-1314], [D-1412]).
+/// Handles persistent Kanban board RPC methods ([D-912], [D-1311], [D-1314], [D-1412], [D-1818]).
 ///
 /// Covers: `_fm_agent_os/board_list`, `_fm_agent_os/board_create`,
 /// `_fm_agent_os/board_update`, `_fm_agent_os/board_reorder`,
 /// `_fm_agent_os/board_decompose_preview`, `_fm_agent_os/board_batch_create`,
-/// `_fm_agent_os/board_transition`, and `_fm_agent_os/board_answer_input`.
+/// `_fm_agent_os/board_transition`, `_fm_agent_os/board_answer_input`,
+/// `_fm_agent_os/board_run_review`, `_fm_agent_os/board_retry_integrate`,
+/// `_fm_agent_os/board_archive`, `_fm_agent_os/board_delete`, and
+/// `_fm_agent_os/board_plan_squash`.
 class BoardRpcHandlers {
   const BoardRpcHandlers(this.host);
 
   final AcpServerHost host;
+
+  static Map<String, dynamic> _cardJson(
+    BoardCoordinator coordinator,
+    BoardCard card,
+  ) {
+    return <String, dynamic>{
+      ...card.toJson(),
+      'unmetDependencyCardIds':
+          coordinator.ledger.unmetDependencyCardIds(card.cardId),
+    };
+  }
 
   /// Lists all persistent Kanban board cards sorted by [BoardCard.comparePriority],
   /// automatically restoring & reconciling on first access ([D-912] §4.2, [D-1412]).
@@ -49,10 +63,13 @@ class BoardRpcHandlers {
 
     return <String, dynamic>{
       'mode': mode,
-      'cards': filtered.map((c) => c.toJson()).toList(growable: false),
+      'cards': filtered
+          .map((c) => _cardJson(coordinator, c))
+          .toList(growable: false),
       'isIdle': coordinator.isIdle,
       'activeCardRuns': coordinator.activeCardRunCount,
       'queuedCardEvents': coordinator.queuedCardEventCount,
+      'integratingCardCount': coordinator.integratingCardCount,
     };
   }
 
@@ -99,6 +116,12 @@ class BoardRpcHandlers {
     final originPersonaId = reader.optionalNonEmptyString('originPersonaId');
     final decomposedFromCardId =
         reader.optionalNonEmptyString('decomposedFromCardId');
+    final dependsOnCardIds = reader.optionalStringList(
+          'dependsOnCardIds',
+          trimItems: true,
+          allowEmptyItems: false,
+        ) ??
+        const <String>[];
 
     String? canonicalAssignee = assigneePersonaId;
     String? canonicalReviewer = reviewerPersonaId;
@@ -178,6 +201,7 @@ class BoardRpcHandlers {
       originChatContextId: originChatContextId,
       originPersonaId: originPersonaId,
       decomposedFromCardId: decomposedFromCardId,
+      dependsOnCardIds: dependsOnCardIds,
       actorType: BoardActorType.human,
       actorId: 'human',
     );
@@ -196,7 +220,7 @@ class BoardRpcHandlers {
     }
 
     return <String, dynamic>{
-      'card': card.toJson(),
+      'card': _cardJson(coordinator, card),
       'autoStarted': autoStart &&
           (card.assigneePersonaId != null || !coordinator.isBotMode),
     };
@@ -482,6 +506,16 @@ class BoardRpcHandlers {
       originPersonaArg = reader.optionalNonEmptyString('originPersonaId');
     }
 
+    List<String>? dependsOnCardIds;
+    if (params.containsKey('dependsOnCardIds')) {
+      dependsOnCardIds = reader.optionalStringList(
+            'dependsOnCardIds',
+            trimItems: true,
+            allowEmptyItems: false,
+          ) ??
+          const <String>[];
+    }
+
     final res = await coordinator.updateCard(
       cardId: cardId,
       title: title,
@@ -499,6 +533,7 @@ class BoardRpcHandlers {
       sortOrder: sortOrder,
       originChatContextId: originCtxArg,
       originPersonaId: originPersonaArg,
+      dependsOnCardIds: dependsOnCardIds,
       rawPatchForGuardCheck: params,
       actorType: BoardActorType.human,
       actorId: 'human',
@@ -508,7 +543,7 @@ class BoardRpcHandlers {
     }
 
     return <String, dynamic>{
-      'card': res.value!.toJson(),
+      'card': _cardJson(coordinator, res.value!),
     };
   }
 
@@ -688,6 +723,18 @@ class BoardRpcHandlers {
       final targetWs = ir.optionalNonEmptyString('targetWorkspaceDir');
       final parentTaskId = ir.optionalNonEmptyString('parentTaskId');
       final stackOnTempId = ir.optionalNonEmptyString('stackOnTempId');
+      final dependsOnCardIds = ir.optionalStringList(
+            'dependsOnCardIds',
+            trimItems: true,
+            allowEmptyItems: false,
+          ) ??
+          const <String>[];
+      final dependsOnTempIds = ir.optionalStringList(
+            'dependsOnTempIds',
+            trimItems: true,
+            allowEmptyItems: false,
+          ) ??
+          const <String>[];
       final assignedModel = ir.optionalNonEmptyString('assignedModel');
       final parsedEffort = ir.optionalReasoningEffort(
         'assignedReasoningEffort',
@@ -725,6 +772,8 @@ class BoardRpcHandlers {
           targetWorkspaceDir: targetWs,
           parentTaskId: parentTaskId,
           stackOnTempId: stackOnTempId,
+          dependsOnCardIds: dependsOnCardIds,
+          dependsOnTempIds: dependsOnTempIds,
           assignedModel: assignedModel,
           assignedReasoningEffort: parsedEffort?.effort?.wireValue,
           maxReworks: maxReworks ?? BoardCard.defaultMaxReworks,
@@ -782,7 +831,9 @@ class BoardRpcHandlers {
     }
 
     return <String, dynamic>{
-      'cards': created.map((c) => c.toJson()).toList(growable: false),
+      'cards': created
+          .map((c) => _cardJson(coordinator, c))
+          .toList(growable: false),
       'autoStartedCardId': autoStartedCardId,
     };
   }
@@ -867,5 +918,142 @@ class BoardRpcHandlers {
       'card': res.value!.toJson(),
       'waited': wait,
     };
+  }
+
+  /// Retries mainline integration for an escalated (`conflict` / `needs_input` / `blocked`)
+  /// or unintegrated `done` card ([D-1810], [D-1818]).
+  Future<Map<String, dynamic>> onBoardRetryIntegrate(
+    Map<String, dynamic> params,
+  ) async {
+    final resolved = await host.resolveAndRestoreBoardCoordinator(params);
+    final coordinator = resolved.coordinator;
+    final reader = AcpRpcParams(params);
+    final cardId = reader.requireCardId();
+    final actorId = reader.optionalNonEmptyString('actorId') ?? 'user';
+
+    final res = await coordinator.retryIntegrateCard(
+      cardId: cardId,
+      actorType: BoardActorType.human,
+      actorId: actorId,
+    );
+    if (!res.ok) {
+      throwSyscallRpcError(
+        res.error!,
+        mapEnoentToInvalidParams: true,
+      );
+    }
+
+    return <String, dynamic>{
+      'card': _cardJson(coordinator, res.value!),
+    };
+  }
+
+  /// Archives a `done` card's isolated workspace and chains bottom-up ancestor archiving ([D-1816], [D-1818]).
+  Future<Map<String, dynamic>> onBoardArchive(
+    Map<String, dynamic> params,
+  ) async {
+    final resolved = await host.resolveAndRestoreBoardCoordinator(params);
+    final coordinator = resolved.coordinator;
+    final reader = AcpRpcParams(params);
+    final cardId = reader.requireCardId();
+    final abandonChange = reader.optionalBool(
+      'abandonChange',
+      defaultValue: false,
+    );
+
+    final res = await coordinator.archiveCardWithCascade(
+      cardId,
+      abandonChange: abandonChange,
+    );
+    if (!res.ok) {
+      throwSyscallRpcError(
+        res.error!,
+        mapEnoentToInvalidParams: true,
+      );
+    }
+    final outcome = res.value!;
+    return <String, dynamic>{
+      'card': _cardJson(coordinator, outcome.card),
+      'archivedCardIds': outcome.archivedCardIds,
+      'alreadyArchived': outcome.alreadyArchived,
+    };
+  }
+
+  /// Deletes a leaf card (enforcing `TASK_HAS_DESCENDANTS` / `REFERENCED_BY_DEPENDENT_CARDS`)
+  /// and cascades bottom-up ancestor archiving ([D-1816], [D-1818]).
+  Future<Map<String, dynamic>> onBoardDelete(
+    Map<String, dynamic> params,
+  ) async {
+    final resolved = await host.resolveAndRestoreBoardCoordinator(params);
+    final coordinator = resolved.coordinator;
+    final reader = AcpRpcParams(params);
+    final cardId = reader.requireCardId();
+    final bool? explicitAbandon =
+        params.containsKey('abandonChange') && params['abandonChange'] != null
+            ? reader.requireBool('abandonChange')
+            : null;
+    final existing = coordinator.getCard(cardId);
+    final bool effectiveAbandon =
+        (existing != null && existing.state == BoardCardState.done)
+            ? false
+            : (explicitAbandon ?? true);
+
+    final res = await coordinator.deleteCardWithCascade(
+      cardId,
+      abandonChange: effectiveAbandon,
+    );
+    if (!res.ok) {
+      throwSyscallRpcError(
+        res.error!,
+        mapEnoentToInvalidParams: true,
+      );
+    }
+    return <String, dynamic>{
+      'deletedCardId': cardId,
+      'cascadedArchivedCardIds': res.value!.cascadedArchivedCardIds,
+    };
+  }
+
+  /// Squashes all integrated commits of a finalized plan into a single mainline commit
+  /// with `ApprovalGate` (`session/request_permission`) confirmation and `AuditLogger` recording ([D-1815], [D-1818]).
+  Future<Map<String, dynamic>> onBoardPlanSquash(
+    Map<String, dynamic> params,
+  ) async {
+    final reader = AcpRpcParams(params);
+    reader.requireString(
+      'sessionId',
+      message: 'Invalid params: sessionId is required.',
+    );
+    final planDir = reader.optionalNonEmptyString('planDir');
+    final cardId = reader.optionalNonEmptyString('cardId') ??
+        reader.optionalNonEmptyString('taskId');
+    if (planDir == null && cardId == null) {
+      throw const JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'Invalid params: either planDir or cardId is required.',
+      );
+    }
+    final message = reader.optionalString('message');
+
+    final session = await host.requireOrReloadSession(params);
+    final resolved = await host.resolveAndRestoreBoardCoordinator(params);
+    final coordinator = resolved.coordinator;
+
+    final res = await coordinator.squashPlanCommits(
+      planDir: planDir,
+      cardId: cardId,
+      message: message,
+      approvalGate: session.bootstrap.approvalGate,
+      auditLogger: session.bootstrap.auditLogger,
+      sessionId: session.sessionId,
+      pid: session.bootstrap.pcb.pid,
+    );
+    if (!res.ok) {
+      throwSyscallRpcError(
+        res.error!,
+        mapEnoentToInvalidParams: true,
+      );
+    }
+    return res.value!.toJson();
   }
 }

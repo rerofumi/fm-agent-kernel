@@ -16,6 +16,7 @@ export 'src/fs/host_fs_driver.dart';
 export 'src/fs/workspace_directory_browser.dart';
 export 'src/jj/jj_cli_runner.dart';
 export 'src/jj/jj_driver.dart';
+export 'src/jj/jj_mainline_merge_ops.dart';
 export 'src/jj/jj_repository_identity.dart';
 export 'src/jj/jj_repository_lock_registry.dart';
 export 'src/jj/jj_stacked_merge_ops.dart';

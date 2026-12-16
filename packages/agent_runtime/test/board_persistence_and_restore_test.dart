@@ -75,6 +75,19 @@ void _initBotHome(String botHomePath) {
   _runJjSync(botHomePath, const <String>['commit', '-m', '[genesis:default] init']);
 }
 
+/// Advances the committed mainline (`@-`) with an isolated file commit and rebases
+/// [targetChangeId] onto `@-`, altering its tree so its card workspace becomes stale.
+void _advanceMainlineAndRebaseChangeSync(
+  String repoDir, {
+  required String targetChangeId,
+  required String fileName,
+  required String message,
+}) {
+  File(p.join(repoDir, fileName)).writeAsStringSync('$message\n');
+  _runJjSync(repoDir, <String>['commit', '-m', message, fileName]);
+  _runJjSync(repoDir, <String>['rebase', '-r', targetChangeId, '-d', '@-']);
+}
+
 Future<void> _safeDeleteDir(Directory dir) => safeDeleteDir(dir);
 
 class _DeterministicLlmDriver implements LlmDriver {
@@ -958,8 +971,8 @@ void main() {
             jobScheduler: jobScheduler,
           );
 
-          // Seed an initial card and snapshot main `@` so main `@` is non-empty,
-          // causing `card_ni` to branch from main `@` (reproducing the real Mode B/C topology).
+          // Seed an initial card and snapshot main `@` before creating `card_ni`
+          // (under [D-1804], new root cards branch from committed mainline `@-`).
           final seedRes = await coord1.createCard(
             cardId: 'card_seed',
             title: 'Seed card making main @ non-empty',
@@ -1006,8 +1019,9 @@ void main() {
             equals(origChangeId),
           );
 
-          // Create & mutate sibling cards in the same Bot Home, then snapshot main `@`
-          // so `ws-card-card_ni` becomes genuinely stale (auto-rebased descendant of main `@`).
+          // Create a sibling card in the same Bot Home, snapshot main `@`, then advance
+          // committed mainline `@-` and rebase `card_ni` onto `@-` so its tree changes
+          // and `ws-card-card_ni` becomes genuinely stale (`working copy is stale`).
           final siblingRes = await coord1.createCard(
             cardId: 'card_sibling',
             title: 'Sibling card triggering main @ snapshot',
@@ -1016,6 +1030,12 @@ void main() {
           );
           expect(siblingRes.ok, isTrue, reason: '${siblingRes.error}');
           _runJjSync(botHome, const <String>['status']);
+          _advanceMainlineAndRebaseChangeSync(
+            botHome,
+            targetChangeId: origChangeId,
+            fileName: 'mainline_advance_1.txt',
+            message: 'mainline advance before restore',
+          );
 
           final preRestoreStaleProbe = Process.runSync(
             'jj',
@@ -1121,7 +1141,8 @@ void main() {
                 'restoreAndReconcile must heal stale card workspace: ${postRestoreProbe.stderr}',
           );
 
-          // Make it stale AGAIN after restart (simulating a sibling card created before Resume).
+          // Make it stale AGAIN after restart (create a sibling card, then advance
+          // committed mainline `@-` and rebase `card_ni` onto `@-` before Resume).
           final sibling2Res = await coord2.createCard(
             cardId: 'card_sibling_after_restart',
             title: 'Post-restart sibling making card_ni stale again',
@@ -1130,6 +1151,12 @@ void main() {
           );
           expect(sibling2Res.ok, isTrue, reason: '${sibling2Res.error}');
           _runJjSync(botHome, const <String>['status']);
+          _advanceMainlineAndRebaseChangeSync(
+            botHome,
+            targetChangeId: origChangeId,
+            fileName: 'mainline_advance_2.txt',
+            message: 'mainline advance before resume',
+          );
 
           final preResumeStaleProbe = Process.runSync(
             'jj',

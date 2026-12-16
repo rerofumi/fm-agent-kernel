@@ -25,6 +25,27 @@ class JjCliRunner {
   /// Fallback working directory used when a call omits `workingDirectory`.
   final String? defaultWorkingDirectory;
 
+  /// Canonical validation regex for Jujutsu short/full reverse-hex change IDs ([D-1805]).
+  static final RegExp validJjChangeIdPattern = RegExp(r'^[k-z]{8,32}$');
+
+  /// Validates [rawId] against [validJjChangeIdPattern] before revset interpolation ([D-1805]).
+  static SyscallError? validateChangeId(
+    String rawId, {
+    String fieldName = 'changeId',
+  }) {
+    final trimmed = rawId.trim();
+    if (!validJjChangeIdPattern.hasMatch(trimmed)) {
+      return SyscallError(
+        code: SyscallErrorCode.einval,
+        reason: 'INVALID_CHANGE_ID',
+        message:
+            'Invalid $fieldName "$rawId": must match 8-32 reverse-hex [k-z] characters.',
+        recoverable: true,
+      );
+    }
+    return null;
+  }
+
   /// Custom JSON Lines `-T` template exposing `conflict` and `empty` omitted by `json(self)` ([D-014]).
   static const String commitJsonTemplate =
       r'"{\"change_id\":" ++ json(change_id.short(12)) ++ '
@@ -397,6 +418,7 @@ class JjCliRunner {
     String? rev,
     String? fromRev,
     String? toRev,
+    List<String> paths = const <String>[],
     String? atOp,
     bool ignoreWorkingCopy = true,
     bool autoUpdateStale = false,
@@ -420,6 +442,7 @@ class JjCliRunner {
         '--at-op',
         atOp.trim(),
       ],
+      if (paths.isNotEmpty) ...<String>['--', ...paths],
     ];
     final res = autoUpdateStale
         ? await runWithAutoUpdateStale(
@@ -438,6 +461,47 @@ class JjCliRunner {
     return SyscallResult<String>.success(
       (res.value!.stdout as String).trimRight(),
     );
+  }
+
+  /// Runs `jj diff --git` (lock-free).
+  Future<SyscallResult<String>> diffGit({
+    String? rev,
+    String? fromRev,
+    String? toRev,
+    List<String> paths = const <String>[],
+    String? atOp,
+    bool ignoreWorkingCopy = true,
+    String? workingDirectory,
+    String? repositoryPath,
+  }) async {
+    final args = <String>[
+      'diff',
+      '--git',
+      if (rev != null && rev.trim().isNotEmpty) ...<String>['-r', rev.trim()],
+      if (fromRev != null && fromRev.trim().isNotEmpty) ...<String>[
+        '--from',
+        fromRev.trim(),
+      ],
+      if (toRev != null && toRev.trim().isNotEmpty) ...<String>[
+        '--to',
+        toRev.trim(),
+      ],
+      if (ignoreWorkingCopy) '--ignore-working-copy',
+      if (atOp != null && atOp.trim().isNotEmpty) ...<String>[
+        '--at-op',
+        atOp.trim(),
+      ],
+      if (paths.isNotEmpty) ...<String>['--', ...paths],
+    ];
+    final res = await run(
+      args,
+      workingDirectory: workingDirectory,
+      repositoryPath: repositoryPath,
+    );
+    if (!res.ok) {
+      return SyscallResult<String>.failure(res.error!);
+    }
+    return SyscallResult<String>.success(res.value!.stdout as String);
   }
 
   /// Runs `jj describe [-r <rev>] -m <message>` (lock-free).
@@ -465,6 +529,257 @@ class JjCliRunner {
             workingDirectory: workingDirectory,
             repositoryPath: repositoryPath,
           );
+  }
+
+  /// Runs `jj new [--no-edit] [-m <message>] [parentRevs...]` (lock-free) ([D-1805]).
+  Future<SyscallResult<ProcessResult>> newRevision({
+    required List<String> parentRevs,
+    String? message,
+    bool noEdit = false,
+    bool autoUpdateStale = false,
+    String? workingDirectory,
+    String? repositoryPath,
+  }) {
+    final args = <String>[
+      'new',
+      if (noEdit) '--no-edit',
+      if (message != null) ...<String>['-m', message],
+      ...parentRevs,
+    ];
+    return autoUpdateStale
+        ? runWithAutoUpdateStale(
+            args,
+            workingDirectory: workingDirectory,
+            repositoryPath: repositoryPath,
+          )
+        : run(
+            args,
+            workingDirectory: workingDirectory,
+            repositoryPath: repositoryPath,
+          );
+  }
+
+  /// Runs `jj simplify-parents -r <rev>` (lock-free) ([D-1805]).
+  Future<SyscallResult<ProcessResult>> simplifyParents({
+    required String rev,
+    String? workingDirectory,
+    String? repositoryPath,
+  }) {
+    return run(
+      <String>['simplify-parents', '-r', rev],
+      workingDirectory: workingDirectory,
+      repositoryPath: repositoryPath,
+    );
+  }
+
+  /// Runs `jj op restore <opId>` (lock-free) ([D-1805], [D-1806]).
+  Future<SyscallResult<ProcessResult>> opRestore({
+    required String opId,
+    String? workingDirectory,
+    String? repositoryPath,
+  }) {
+    final trimmed = opId.trim();
+    if (trimmed.isEmpty || trimmed.startsWith('-')) {
+      return Future<SyscallResult<ProcessResult>>.value(
+        const SyscallResult<ProcessResult>.failure(
+          SyscallError(
+            code: SyscallErrorCode.einval,
+            reason: 'INVALID_OP_ID',
+            message: 'opId must be a non-empty non-flag operation ID.',
+            recoverable: true,
+          ),
+        ),
+      );
+    }
+    return run(
+      <String>['op', 'restore', trimmed],
+      workingDirectory: workingDirectory,
+      repositoryPath: repositoryPath,
+    );
+  }
+
+  /// Runs `jj rebase -s <sourceRev> -d <d1> [-d <d2> ...]` (lock-free) ([D-1805]..[D-1808]).
+  Future<SyscallResult<ProcessResult>> rebaseSource({
+    required String sourceRev,
+    required List<String> destinationRevs,
+    String? workingDirectory,
+    String? repositoryPath,
+  }) {
+    if (destinationRevs.isEmpty) {
+      return Future<SyscallResult<ProcessResult>>.value(
+        const SyscallResult<ProcessResult>.failure(
+          SyscallError(
+            code: SyscallErrorCode.einval,
+            reason: 'INVALID_REVISION',
+            message: 'destinationRevs must not be empty.',
+            recoverable: true,
+          ),
+        ),
+      );
+    }
+    final args = <String>[
+      'rebase',
+      '-s',
+      sourceRev,
+      for (final dest in destinationRevs) ...<String>['-d', dest],
+    ];
+    return run(
+      args,
+      workingDirectory: workingDirectory,
+      repositoryPath: repositoryPath,
+    );
+  }
+
+  /// Runs `jj rebase -r <rev> -d <d1> [-d <d2> ...]` (single-revision move, lock-free) ([D-1805]).
+  Future<SyscallResult<ProcessResult>> rebaseRevision({
+    required String rev,
+    required List<String> destinationRevs,
+    String? workingDirectory,
+    String? repositoryPath,
+  }) {
+    if (destinationRevs.isEmpty) {
+      return Future<SyscallResult<ProcessResult>>.value(
+        const SyscallResult<ProcessResult>.failure(
+          SyscallError(
+            code: SyscallErrorCode.einval,
+            reason: 'INVALID_REVISION',
+            message: 'destinationRevs must not be empty.',
+            recoverable: true,
+          ),
+        ),
+      );
+    }
+    final args = <String>[
+      'rebase',
+      '-r',
+      rev,
+      for (final dest in destinationRevs) ...<String>['-d', dest],
+    ];
+    return run(
+      args,
+      workingDirectory: workingDirectory,
+      repositoryPath: repositoryPath,
+    );
+  }
+
+  /// Runs `jj squash --from <fromRevset> --into <intoRev> (-u | -m <msg>) [-- <paths...>]` (lock-free) ([D-1808]).
+  Future<SyscallResult<ProcessResult>> squashRangeInto({
+    required String fromRevset,
+    required String intoRev,
+    List<String> paths = const <String>[],
+    String? message,
+    bool useDestinationMessage = true,
+    String? workingDirectory,
+    String? repositoryPath,
+  }) {
+    final args = <String>[
+      'squash',
+      '--from',
+      fromRevset,
+      '--into',
+      intoRev,
+      if (message != null)
+        ...<String>['-m', message]
+      else if (useDestinationMessage)
+        '-u',
+      if (paths.isNotEmpty) ...<String>['--', ...paths],
+    ];
+    return run(
+      args,
+      workingDirectory: workingDirectory,
+      repositoryPath: repositoryPath,
+    );
+  }
+
+  /// Evaluates [JjWorkspaceOps.conflictsJsonTemplate] for [rev] and returns structured conflict info ([D-1805], [D-1806]).
+  Future<
+      SyscallResult<
+          ({
+            String changeId,
+            String commitId,
+            bool hasConflicts,
+            List<String> conflictedFiles,
+          })>> readConflictedFiles({
+    required String rev,
+    bool ignoreWorkingCopy = true,
+    bool autoUpdateStale = false,
+    String? workingDirectory,
+    String? repositoryPath,
+  }) async {
+    final logRes = await logJson(
+      revset: rev,
+      template: JjWorkspaceOps.conflictsJsonTemplate,
+      ignoreWorkingCopy: ignoreWorkingCopy,
+      autoUpdateStale: autoUpdateStale,
+      workingDirectory: workingDirectory,
+      repositoryPath: repositoryPath,
+    );
+    if (!logRes.ok) {
+      return SyscallResult<
+          ({
+            String changeId,
+            String commitId,
+            bool hasConflicts,
+            List<String> conflictedFiles,
+          })>.failure(logRes.error!);
+    }
+    final rows = logRes.value!;
+    if (rows.isEmpty) {
+      return SyscallResult<
+          ({
+            String changeId,
+            String commitId,
+            bool hasConflicts,
+            List<String> conflictedFiles,
+          })>.failure(
+        SyscallError(
+          code: SyscallErrorCode.enoent,
+          reason: 'JJ_TARGET_NOT_FOUND',
+          message: 'Revision "$rev" matched 0 commits.',
+          recoverable: true,
+        ),
+      );
+    }
+    if (rows.length > 1) {
+      return SyscallResult<
+          ({
+            String changeId,
+            String commitId,
+            bool hasConflicts,
+            List<String> conflictedFiles,
+          })>.failure(
+        SyscallError(
+          code: SyscallErrorCode.einval,
+          reason: 'AMBIGUOUS_REVISION',
+          message:
+              'Revision "$rev" matched ${rows.length} commits; expected single revision.',
+          recoverable: true,
+        ),
+      );
+    }
+    final row = rows.first;
+    final changeId = (row['change_id'] as String?)?.trim() ?? '';
+    final commitId = (row['commit_id'] as String?)?.trim() ?? '';
+    final hasConflicts = row['conflict'] == true;
+    final rawFiles =
+        row['files'] is List ? row['files'] as List : const <dynamic>[];
+    final files = List<String>.unmodifiable(
+      JjWorkspaceOps.normalizeConflictedVirtualPaths(rawFiles),
+    );
+    return SyscallResult<
+        ({
+          String changeId,
+          String commitId,
+          bool hasConflicts,
+          List<String> conflictedFiles,
+        })>.success(
+      (
+        changeId: changeId,
+        commitId: commitId,
+        hasConflicts: hasConflicts,
+        conflictedFiles: files,
+      ),
+    );
   }
 
   /// Runs `jj new [parents...] [-m <message>]` (lock-free).

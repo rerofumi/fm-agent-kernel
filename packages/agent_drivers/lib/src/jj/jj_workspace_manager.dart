@@ -60,7 +60,13 @@ class JjWorkspaceManager {
     }
 
     final isEmpty = wc['empty'] == true;
-    if (isEmpty) {
+    final hasConflict = wc['conflict'] == true;
+    final parents =
+        wc['parents'] is List ? (wc['parents'] as List) : const <Object?>[];
+
+    // A 2+ parent merge commit @ has `empty == true` when clean, so descending
+    // to `@- & ~root()` would drop secondary merge ancestors ([D-1804]).
+    if (isEmpty && parents.length <= 1 && !hasConflict) {
       final parentRes = await cliRunner.logLines(
         revset: '@- & ~root()',
         template: r'change_id.short(12) ++ "\n"',
@@ -71,6 +77,71 @@ class JjWorkspaceManager {
     }
 
     return SyscallResult<String>.success(wcChangeId);
+  }
+
+  /// Resolves the latest committed mainline base `change_id`, excluding any
+  /// uncommitted single-parent WIP edit `H` on `@` ([D-1804]).
+  ///
+  /// Rules:
+  /// 1. If `@` has `>= 2` parents and no conflicts, `@` itself is the committed merge tip.
+  /// 2. Otherwise, returns `@- & ~root()` when present.
+  /// 3. In a 0-commit repo where `@-` is `root()`, returns `@` if empty, or `'root()'`
+  ///    if `@` holds uncommitted WIP `H` so new cards branch as siblings of `H`.
+  Future<SyscallResult<String>> resolveLatestCommittedMainlineBaseLocked({
+    bool ignoreWorkingCopy = true,
+  }) async {
+    final wcRes = await cliRunner.logJson(
+      revset: '@',
+      ignoreWorkingCopy: ignoreWorkingCopy,
+      autoUpdateStale: !ignoreWorkingCopy,
+    );
+    if (!wcRes.ok) {
+      return SyscallResult<String>.failure(wcRes.error!);
+    }
+    if (wcRes.value!.isEmpty) {
+      return const SyscallResult<String>.failure(
+        SyscallError(
+          code: SyscallErrorCode.eio,
+          reason: 'JJ_EMPTY_STATUS',
+          message: 'jj log -r @ returned no commit metadata.',
+          recoverable: false,
+        ),
+      );
+    }
+    final wc = wcRes.value!.first;
+    final wcChangeId = (wc['change_id'] as String?)?.trim() ?? '';
+    if (wcChangeId.isEmpty) {
+      return const SyscallResult<String>.failure(
+        SyscallError(
+          code: SyscallErrorCode.eio,
+          reason: 'JJ_EMPTY_STATUS',
+          message: 'jj log -r @ returned an empty change_id.',
+          recoverable: false,
+        ),
+      );
+    }
+
+    final isEmpty = wc['empty'] == true;
+    final hasConflict = wc['conflict'] == true;
+    final parents =
+        wc['parents'] is List ? (wc['parents'] as List) : const <Object?>[];
+
+    if (parents.length >= 2 && !hasConflict) {
+      return SyscallResult<String>.success(wcChangeId);
+    }
+
+    final parentRes = await cliRunner.logLines(
+      revset: '@- & ~root()',
+      template: r'change_id.short(12) ++ "\n"',
+    );
+    if (!parentRes.ok) {
+      return SyscallResult<String>.failure(parentRes.error!);
+    }
+    if (parentRes.value!.isNotEmpty) {
+      return SyscallResult<String>.success(parentRes.value!.first);
+    }
+
+    return SyscallResult<String>.success(isEmpty ? wcChangeId : 'root()');
   }
 
   /// Validates and resolves an explicit [baseChangeId] into a short `change_id`.
@@ -297,7 +368,9 @@ class JjWorkspaceManager {
       }
       effectiveBase = baseRes.value!;
     } else {
-      final baseRes = await resolveNonDestructiveBaseChangeIdLocked();
+      final baseRes = await resolveLatestCommittedMainlineBaseLocked(
+        ignoreWorkingCopy: false,
+      );
       if (!baseRes.ok) {
         return SyscallResult<AllocatedWorkspace>.failure(baseRes.error!);
       }

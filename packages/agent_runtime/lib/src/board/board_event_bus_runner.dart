@@ -278,13 +278,28 @@ class BoardEventBusRunner {
           '[board_event_bus] Unhandled error for card "${task.cardId}": $e',
         );
       } finally {
-        _activeCardRunCount -= 1;
         _activeCardIds.remove(task.cardId);
         if (isReviewTask) {
           _activeReviewCardIds.remove(task.cardId);
         } else {
           _activeImplementationCardIds.remove(task.cardId);
         }
+        try {
+          if (!isDisposed() && coordinator.autoArchiveOnIntegrated) {
+            final postCard = ledger.getCard(task.cardId);
+            if (postCard != null &&
+                !postCard.workspaceArchived &&
+                postCard.state == BoardCardState.done &&
+                postCard.integrationStatus.isSatisfiedForDependency) {
+              await ledger.tryAutoArchiveCompletedCard(task.cardId);
+            }
+          }
+        } on Object catch (e) {
+          stderr.writeln(
+            '[board_event_bus] Post-run auto-archive failed for "${task.cardId}": $e',
+          );
+        }
+        _activeCardRunCount -= 1;
         if (task.completionCompleter != null &&
             !task.completionCompleter!.isCompleted) {
           final latest = ledger.getCard(task.cardId);
@@ -330,9 +345,33 @@ class BoardEventBusRunner {
     }
 
     // Step 1: Transition `ready -> in_progress` under brief Level 1 lock, then release BEFORE LLM run.
-    final card = await ledger.markCardInProgressForDispatch(task.cardId);
-    if (card == null || isDisposed()) {
+    final initialCard = await ledger.markCardInProgressForDispatch(task.cardId);
+    if (initialCard == null || isDisposed()) {
       return;
+    }
+
+    // Step 1.5: Rebase unstarted root cards onto the latest committed mainline base ([D-1813]).
+    var card = initialCard;
+    if (card.parentTaskId == null &&
+        card.reworkCount == 0 &&
+        card.implementedByPersonaIds.isEmpty &&
+        !card.workspaceArchived) {
+      final catchUpRes = await ledger.catchUpUnstartedRootCardToMainline(
+        card.cardId,
+      );
+      if (!catchUpRes.ok) {
+        await ledger.recordRunFailure(
+          cardId: card.cardId,
+          personaId: card.assigneePersonaId ??
+              (coordinator.isBotMode ? 'default' : 'mode_a'),
+          contextId: 'card:${card.cardId}',
+          error: catchUpRes.error!,
+        );
+        return;
+      }
+      if (catchUpRes.value != null) {
+        card = catchUpRes.value!;
+      }
     }
 
     final personaId =

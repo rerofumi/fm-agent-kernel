@@ -964,4 +964,342 @@ void main() {
       expect(reworked.value!.card.diagnosticReason, isNull);
     });
   });
+
+  group('Mainline integration model, AoDevCardHeader & system state machine ([D-1801], [D-1802])',
+      () {
+    BoardCard makeCard({
+      String cardId = 'card_ml_01',
+      BoardCardState state = BoardCardState.done,
+      BoardIntegrationStatus integrationStatus =
+          BoardIntegrationStatus.notIntegrated,
+      bool hasConflicts = false,
+      List<String> conflictedFiles = const <String>[],
+      List<String> implementedBy = const <String>['implementer'],
+      List<String> dependsOnCardIds = const <String>[],
+      String? diagnosticReason,
+      PendingInputPrompt? pendingInput,
+      String description = '',
+      String acceptanceCriteria = '',
+      String? squashedChangeId,
+      String? squashedCommitId,
+      String? integratedCommitId,
+    }) {
+      return BoardCard(
+        cardId: cardId,
+        title: 'Mainline integration test card',
+        state: state,
+        targetWorkspaceDir: '/repo/app',
+        workspaceRoot: '/repo/app/.agent_os/ws/card_$cardId',
+        baseChangeId: 'kkkkkkkkkkkk',
+        workingChangeId: 'llllllllllll',
+        commitId: '1111111111111111111111111111111111111111',
+        hasConflicts: hasConflicts,
+        conflictedFiles: conflictedFiles,
+        assigneePersonaId: 'implementer',
+        reviewerPersonaId: 'reviewer',
+        implementedByPersonaIds: implementedBy,
+        dependsOnCardIds: dependsOnCardIds,
+        integrationStatus: integrationStatus,
+        integratedCommitId: integratedCommitId,
+        squashedChangeId: squashedChangeId,
+        squashedCommitId: squashedCommitId,
+        diagnosticReason: diagnosticReason,
+        pendingInput: pendingInput,
+        description: description,
+        acceptanceCriteria: acceptanceCriteria,
+        createdAtUtc: '2026-12-16T00:00:00.000Z',
+      );
+    }
+
+    test('BoardIntegrationStatus wire values, tryParse, and isSatisfiedForDependency',
+        () {
+      expect(BoardIntegrationStatus.values, hasLength(6));
+      for (final s in BoardIntegrationStatus.values) {
+        expect(BoardIntegrationStatus.tryParse(s.wireValue), equals(s));
+        expect(
+          BoardIntegrationStatus.tryParse('  ${s.wireValue.toUpperCase()}  '),
+          equals(s),
+        );
+      }
+      expect(BoardIntegrationStatus.tryParse(null), isNull);
+      expect(BoardIntegrationStatus.tryParse('unknown_status'), isNull);
+
+      expect(BoardIntegrationStatus.integrated.isSatisfiedForDependency, isTrue);
+      expect(
+        BoardIntegrationStatus.skippedEmpty.isSatisfiedForDependency,
+        isTrue,
+      );
+      expect(
+        BoardIntegrationStatus.notIntegrated.isSatisfiedForDependency,
+        isFalse,
+      );
+      expect(
+        BoardIntegrationStatus.integrating.isSatisfiedForDependency,
+        isFalse,
+      );
+      expect(BoardIntegrationStatus.conflict.isSatisfiedForDependency, isFalse);
+      expect(BoardIntegrationStatus.failed.isSatisfiedForDependency, isFalse);
+    });
+
+    test('BoardCard new 12 fields: defaults, dedup, immutability, copyWith, validate, JSON, toStackedTaskNode',
+        () {
+      final card = makeCard(
+        dependsOnCardIds: const <String>['dep_b', 'dep_a', 'dep_b', '  dep_c '],
+        integrationStatus: BoardIntegrationStatus.integrated,
+        integratedCommitId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        squashedChangeId: 'mmmmmmmmmmmm',
+        squashedCommitId: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+      ).copyWith(
+        integrationMergeChangeId: 'nnnnnnnnnnnn',
+        finalizerChangeId: 'oooooooooooo',
+        finalizerCommitId: 'cccccccccccccccccccccccccccccccccccccccc',
+        integratedAtUtc: '2026-12-16T01:00:00.000Z',
+        integratedBy: 'system:auto_integrator',
+        integrationOpId: 'op_999',
+        workspaceArchived: true,
+      );
+
+      expect(card.dependsOnCardIds, equals(const <String>['dep_b', 'dep_a', 'dep_c']));
+      expect(() => card.dependsOnCardIds.add('x'), throwsUnsupportedError);
+      expect(card.validate(), isNull);
+      expect(card.workspaceArchived, isTrue);
+
+      // toStackedTaskNode projects squashedChangeId / squashedCommitId transparently
+      final node = card.toStackedTaskNode();
+      expect(node.workingChangeId, equals('mmmmmmmmmmmm'));
+      expect(
+        node.commitId,
+        equals('bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'),
+      );
+
+      // Sentinel null clearing via copyWith
+      final cleared = card.copyWith(
+        integratedCommitId: null,
+        integrationMergeChangeId: null,
+        finalizerChangeId: null,
+        finalizerCommitId: null,
+        squashedChangeId: null,
+        squashedCommitId: null,
+        integratedAtUtc: null,
+        integratedBy: null,
+        integrationOpId: null,
+        workspaceArchived: false,
+      );
+      expect(cleared.integratedCommitId, isNull);
+      expect(cleared.integrationMergeChangeId, isNull);
+      expect(cleared.finalizerChangeId, isNull);
+      expect(cleared.finalizerCommitId, isNull);
+      expect(cleared.squashedChangeId, isNull);
+      expect(cleared.squashedCommitId, isNull);
+      expect(cleared.integratedAtUtc, isNull);
+      expect(cleared.integratedBy, isNull);
+      expect(cleared.integrationOpId, isNull);
+      expect(cleared.workspaceArchived, isFalse);
+
+      // Self-dependency rejected
+      final selfDep = makeCard(
+        cardId: 'card_self',
+        dependsOnCardIds: const <String>['card_self'],
+      );
+      final selfErr = selfDep.validate();
+      expect(selfErr, isNotNull);
+      expect(selfErr!.code, equals(SyscallErrorCode.einval));
+      expect(selfErr.reason, equals('DEPENDENCY_CYCLE_DETECTED'));
+      expect(() => BoardCard.fromJson(selfDep.toJson()), throwsFormatException);
+
+      // Invalid dependency card ID rejected
+      final badDep = makeCard(dependsOnCardIds: const <String>['../bad']);
+      final badErr = badDep.validate();
+      expect(badErr, isNotNull);
+      expect(badErr!.code, equals(SyscallErrorCode.einval));
+      expect(badErr.reason, equals('INVALID_DEPENDENCY_CARD_ID'));
+
+      // JSON round-trip and legacy fallback
+      final roundTripped = BoardCard.fromJson(
+        jsonDecode(jsonEncode(card.toJson())) as Map<String, dynamic>,
+      );
+      expect(roundTripped.dependsOnCardIds, equals(card.dependsOnCardIds));
+      expect(roundTripped.integrationStatus, equals(BoardIntegrationStatus.integrated));
+      expect(roundTripped.squashedChangeId, equals('mmmmmmmmmmmm'));
+      expect(roundTripped.workspaceArchived, isTrue);
+
+      final legacy = BoardCard.fromJson(<String, dynamic>{
+        'cardId': 'legacy_ml',
+        'title': 'Legacy card',
+        'state': 'backlog',
+        'targetWorkspaceDir': '/repo/app',
+        'workspaceRoot': '/repo/app/.agent_os/ws/card_legacy_ml',
+        'integrationStatus': 'future_unknown_status',
+      });
+      expect(legacy.dependsOnCardIds, isEmpty);
+      expect(legacy.integrationStatus, equals(BoardIntegrationStatus.notIntegrated));
+      expect(legacy.workspaceArchived, isFalse);
+      expect(legacy.squashedCommitId, isNull);
+    });
+
+    test('parseAoDevHeader normalizes planDir and rejects traversal or drive letters',
+        () {
+      final fromAc = makeCard(
+        acceptanceCriteria:
+            '\n  Plan: /workspace/docs/plan_20261216_test/ | Kind: Acceptance  \n- check',
+        description: 'Plan: docs/ignored | Kind: wp',
+      ).parseAoDevHeader();
+      expect(fromAc, isNotNull);
+      expect(fromAc!.planDir, equals('docs/plan_20261216_test'));
+      expect(fromAc.kind, equals('acceptance'));
+      expect(fromAc.isAcceptance, isTrue);
+
+      final fromDesc = makeCard(
+        acceptanceCriteria: '   \n\nNo header here',
+        description: r'Plan: .\docs\plan_win\ | Kind: WP',
+      ).parseAoDevHeader();
+      expect(fromDesc, isNotNull);
+      expect(fromDesc!.planDir, equals('docs/plan_win'));
+      expect(fromDesc.kind, equals('wp'));
+
+      // Rejects .., drive letters, and non-/workspace absolute paths
+      expect(
+        parseAoDevHeader(
+          acceptanceCriteria: 'Plan: docs/../secret | Kind: plan',
+        ),
+        isNull,
+      );
+      expect(
+        parseAoDevHeader(
+          acceptanceCriteria: r'Plan: C:\repo\docs\plan_x | Kind: plan',
+        ),
+        isNull,
+      );
+      expect(
+        parseAoDevHeader(
+          acceptanceCriteria: 'Plan: /etc/passwd | Kind: replan',
+        ),
+        isNull,
+      );
+    });
+
+    test('BoardStateMachine: system-only done -> conflict/needsInput/blocked and SoD-safe recovery',
+        () {
+      final doneCard = makeCard(state: BoardCardState.done);
+
+      // Human and Bot are still strictly blocked from transitioning out of done
+      for (final actor in <BoardActorType>[
+        BoardActorType.human,
+        BoardActorType.bot,
+      ]) {
+        for (final target in <BoardCardState>[
+          BoardCardState.conflict,
+          BoardCardState.needsInput,
+          BoardCardState.blocked,
+          BoardCardState.inProgress,
+        ]) {
+          final res = BoardStateMachine.evaluateTransition(
+            card: doneCard,
+            toState: target,
+            actorType: actor,
+            actorPersonaId: actor == BoardActorType.bot ? 'reviewer' : 'human',
+          );
+          expect(res.ok, isFalse);
+          expect(res.error!.code, equals(SyscallErrorCode.econflict));
+          expect(res.error!.reason, equals('INVALID_BOARD_TRANSITION'));
+        }
+      }
+
+      // System can escalate done -> conflict | needsInput | blocked
+      for (final target in <BoardCardState>[
+        BoardCardState.conflict,
+        BoardCardState.needsInput,
+        BoardCardState.blocked,
+      ]) {
+        final res = BoardStateMachine.evaluateTransition(
+          card: doneCard,
+          toState: target,
+          actorType: BoardActorType.system,
+          actorPersonaId: 'auto_integrator',
+          comment: 'Escalated by auto integrator',
+          pendingInput: target == BoardCardState.needsInput
+              ? PendingInputPrompt(
+                  question: 'Resolve mainline WIP conflict',
+                  escalationReason:
+                      PendingInputPrompt.reasonMainlineWorkingCopyConflict,
+                  requestedAtUtc: '2026-12-16T01:00:00.000Z',
+                )
+              : null,
+        );
+        expect(res.ok, isTrue, reason: 'system done -> ${target.wireValue}');
+        expect(res.value!.toState, equals(target));
+      }
+
+      expect(
+        BoardDiscussionEntry.eventKindIntegrationStarted,
+        equals('integration_started'),
+      );
+      expect(
+        BoardDiscussionEntry.eventKindPlanSquashed,
+        equals('plan_squashed'),
+      );
+      expect(
+        PendingInputPrompt.reasonPlanFinalizerFailed,
+        equals('PLAN_FINALIZER_FAILED'),
+      );
+
+      // System cannot move done -> ready/in_progress
+      final illegalSystem = BoardStateMachine.evaluateTransition(
+        card: doneCard,
+        toState: BoardCardState.ready,
+        actorType: BoardActorType.system,
+      );
+      expect(illegalSystem.ok, isFalse);
+      expect(illegalSystem.error!.reason, equals('INVALID_BOARD_TRANSITION'));
+
+      // Post-approval escalation recovery to done succeeds for system/human when clean,
+      // and clears diagnosticReason + pendingInput.
+      final escalatedConflict = makeCard(
+        state: BoardCardState.conflict,
+        integrationStatus: BoardIntegrationStatus.conflict,
+        diagnosticReason: BoardCard.diagnosticMainlineMergeConflict,
+        pendingInput: PendingInputPrompt(
+          question: 'Stale prompt',
+          requestedAtUtc: '2026-12-16T01:00:00.000Z',
+        ),
+      );
+      expect(escalatedConflict.isPostApprovalIntegrationEscalation, isTrue);
+
+      final sysRecover = BoardStateMachine.evaluateTransition(
+        card: escalatedConflict,
+        toState: BoardCardState.done,
+        actorType: BoardActorType.system,
+        actorPersonaId: 'auto_integrator',
+        comment: 'Conflicts resolved, retrying mainline merge',
+      );
+      expect(sysRecover.ok, isTrue);
+      expect(sysRecover.value!.card.state, equals(BoardCardState.done));
+      expect(sysRecover.value!.card.diagnosticReason, isNull);
+      expect(sysRecover.value!.card.pendingInput, isNull);
+      expect(sysRecover.value!.card.hasConflicts, isFalse);
+      expect(sysRecover.value!.card.conflictedFiles, isEmpty);
+
+      // Unapproved regular conflict/blocked cards MUST NOT bypass review -> done (SoD preserved!)
+      final unapprovedConflict = makeCard(
+        state: BoardCardState.conflict,
+        integrationStatus: BoardIntegrationStatus.notIntegrated,
+      );
+      expect(unapprovedConflict.isPostApprovalIntegrationEscalation, isFalse);
+      for (final actor in <BoardActorType>[
+        BoardActorType.human,
+        BoardActorType.system,
+        BoardActorType.bot,
+      ]) {
+        final denied = BoardStateMachine.evaluateTransition(
+          card: unapprovedConflict,
+          toState: BoardCardState.done,
+          actorType: actor,
+          actorPersonaId: 'reviewer',
+        );
+        expect(denied.ok, isFalse);
+        expect(denied.error!.code, equals(SyscallErrorCode.econflict));
+        expect(denied.error!.reason, equals('INVALID_BOARD_TRANSITION'));
+      }
+    });
+  });
 }

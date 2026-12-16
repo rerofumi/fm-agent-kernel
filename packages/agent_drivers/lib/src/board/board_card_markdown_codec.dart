@@ -96,6 +96,10 @@ final class BoardCardMarkdownCodec {
           ? null
           : effectiveRedactor.redactString(card.decomposedFromCardId!),
       clearDecomposedFromCardId: card.decomposedFromCardId == null,
+      integratedBy: card.integratedBy == null
+          ? null
+          : effectiveRedactor.redactString(card.integratedBy!),
+      clearIntegratedBy: card.integratedBy == null,
     );
   }
 
@@ -192,10 +196,43 @@ final class BoardCardMarkdownCodec {
         ..writeln('  requestedAtUtc: ${_yamlScalar(pending.requestedAtUtc)}');
     }
 
+    buf.writeln(
+      'diagnosticReason: ${_yamlNullableScalar(safe.diagnosticReason)}',
+    );
+    _writeStringList(
+      buf,
+      'dependsOnCardIds',
+      safe.dependsOnCardIds,
+      indent: 0,
+    );
     buf
+      ..writeln('integrationStatus: ${safe.integrationStatus.wireValue}')
       ..writeln(
-        'diagnosticReason: ${_yamlNullableScalar(safe.diagnosticReason)}',
+        'integratedCommitId: ${_yamlNullableScalar(safe.integratedCommitId)}',
       )
+      ..writeln(
+        'integrationMergeChangeId: ${_yamlNullableScalar(safe.integrationMergeChangeId)}',
+      )
+      ..writeln(
+        'finalizerChangeId: ${_yamlNullableScalar(safe.finalizerChangeId)}',
+      )
+      ..writeln(
+        'finalizerCommitId: ${_yamlNullableScalar(safe.finalizerCommitId)}',
+      )
+      ..writeln(
+        'squashedChangeId: ${_yamlNullableScalar(safe.squashedChangeId)}',
+      )
+      ..writeln(
+        'squashedCommitId: ${_yamlNullableScalar(safe.squashedCommitId)}',
+      )
+      ..writeln(
+        'integratedAtUtc: ${_yamlNullableScalar(safe.integratedAtUtc)}',
+      )
+      ..writeln('integratedBy: ${_yamlNullableScalar(safe.integratedBy)}')
+      ..writeln(
+        'integrationOpId: ${_yamlNullableScalar(safe.integrationOpId)}',
+      )
+      ..writeln('workspaceArchived: ${safe.workspaceArchived}')
       ..writeln('createdAtUtc: ${_yamlScalar(safe.createdAtUtc)}')
       ..writeln('updatedAtUtc: ${_yamlScalar(safe.updatedAtUtc)}')
       ..writeln('---')

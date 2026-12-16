@@ -148,15 +148,19 @@ build\acp_cli_client.exe --cwd <jj_repo> --batch-commands "/attach sample.png`n/
 
 | サブコマンド | 動作・主なオプション |
 | :--- | :--- |
-| `/kanban` / `/kanban list [--state <state>] [--cwd-only]` | カード一覧とボード稼働サマリ（`mode`, `cards`, `idle`, `activeRuns`, `queued`）を表示。`--state` は `backlog\|ready\|in_progress\|review\|done\|needs_input\|blocked\|conflict\|paused\|failed`（エイリアス `todo`=`backlog`, `running`=`in_progress`）を事前検証 |
-| `/kanban show <cardId>` | カード詳細メタデータ・競合・予算・保留中質問（`pendingInput`）・説明・受入条件、および **`discussionLog`（時系列の実装・レビュー・承認／差し戻しコメント）全文** を表示 |
-| `/kanban create <title> [options]` | カード作成。オプション: `--title <t>`, `--id <cardId>`, `--description`/`--desc <text>`, `--ac <text>`, `--assignee <personaId>`, `--reviewer <personaId>`, `--model <m>`, `--effort <level>`, `--parent <taskId>`, `--target-cwd <dir>`, `--max-reworks <n>`, `--max-replans <n>`, `--auto-start` |
-| `/kanban update <cardId> [options]` | カード更新（最低 1 オプション必須）。オプション: `--title`, `--description`/`--desc`, `--ac`, `--assignee <id\|none>`, `--reviewer <id\|none>`, `--model <m\|default\|none>`, `--effort <lvl\|default\|none>`, `--parent <id\|none>`, `--max-reworks <n>`, `--max-replans <n>`, `--sort-order <n>` |
+| `/kanban` / `/kanban list [--state <state>] [--cwd-only]` | カード一覧とボード稼働サマリ（`mode`, `cards`, `idle`, `activeRuns`, `queued`）に加え、各カードの統合ステータス（`[integrated:<sha>]` / `[squashed:<sha>]` / `[conflict]` / `[archived]` 等）と `dependsOn` を表示。`--state` は `backlog\|ready\|in_progress\|review\|done\|needs_input\|blocked\|conflict\|paused\|failed`（エイリアス `todo`=`backlog`, `running`=`in_progress`）を事前検証 |
+| `/kanban show <cardId>` | カード詳細メタデータ（`integrationStatus` / `dependsOnCardIds` / `workspaceArchived` 等）・競合・予算・保留中質問（`pendingInput`）・説明・受入条件、および **`discussionLog`（時系列の実装・レビュー・承認／差し戻し・統合コメント）全文** を表示 |
+| `/kanban create <title> [options]` | カード作成。オプション: `--title <t>`, `--id <cardId>`, `--description`/`--desc <text>`, `--ac <text>`, `--assignee <personaId>`, `--reviewer <personaId>`, `--model <m>`, `--effort <level>`, `--parent <taskId>`, `--depends-on <id1,id2>`, `--target-cwd <dir>`, `--max-reworks <n>`, `--max-replans <n>`, `--auto-start` |
+| `/kanban update <cardId> [options]` | カード更新（最低 1 オプション必須）。オプション: `--title`, `--description`/`--desc`, `--ac`, `--assignee <id\|none>`, `--reviewer <id\|none>`, `--model <m\|default\|none>`, `--effort <lvl\|default\|none>`, `--parent <id\|none>`, `--depends-on <id1,id2\|none>`, `--max-reworks <n>`, `--max-replans <n>`, `--sort-order <n>` |
 | `/kanban transition <cardId> <toState> [options]` | 状態遷移。オプション: `--comment <text>`, `--dispatch-next`, `--actor-type <human\|bot\|system>`, `--actor-persona <id>`。実装者自身による `review -> done` 自己承認等は `EPERM`（職務分掌違反）エラー |
 | `/kanban next [--cwd-only]` | 次の `ready` カードをディスパッチ実行 |
 | `/kanban answer <cardId> <answerText> [--option <opt>] [--wait]` | `needs_input` 状態カードの質問に回答して再開 |
 | `/kanban continue <cardId> [--text <note>] [--wait]` | `STEP_LIMIT_REACHED` 等で一時停止したカードの自律実行を継続再開 |
 | `/kanban review <cardId> [--reviewer <personaId>] [--wait]` | `review` 状態カードに対する自動レビューを手動起動・再実行 |
+| `/kanban integrate <cardId>` | コンフリクト／停止解消後のカードまたは未統合 `done` カードの本流再統合（`_fm_agent_os/board_retry_integrate`）を実行 |
+| `/kanban archive <cardId>` | 統合済み葉カードの `ws-card-*` アーカイブ回収（`_fm_agent_os/board_archive`、親連鎖アーカイブ含む）を実行 |
+| `/kanban delete <cardId> [--keep-change]` | 不要な葉カードを削除（`_fm_agent_os/board_delete`、`--keep-change` 指定時は `abandonChange: false` でチェンジを保持） |
+| `/kanban plan-squash <planDirOrCardId> [--message "<msg>"]` | 完了済みプランの本流コミット群を 1 確定コミットへ圧縮（`_fm_agent_os/board_plan_squash`、`session/request_permission` 承認プロンプト経由） |
 
 ### 3.4 共有テキストボードコマンド（`/board`：Bot 専用）
 

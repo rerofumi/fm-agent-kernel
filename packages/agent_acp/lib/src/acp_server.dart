@@ -506,7 +506,20 @@ class AcpServer implements AcpServerHost {
     if (_disposed) {
       return;
     }
-    _peer.sendNotification('_fm_agent_os/board_event', event.toJson());
+    final payload = event.toJson();
+    final effectiveState = event.toState ?? event.card?.state;
+    if (!payload.containsKey('state') && effectiveState != null) {
+      payload['state'] = effectiveState.wireValue;
+    }
+    if (!payload.containsKey('message')) {
+      final detailMsg = event.details['message'];
+      if (detailMsg is String && detailMsg.isNotEmpty) {
+        payload['message'] = detailMsg;
+      } else if (event.card != null && event.card!.discussionLog.isNotEmpty) {
+        payload['message'] = event.card!.discussionLog.last.message;
+      }
+    }
+    _peer.sendNotification('_fm_agent_os/board_event', payload);
   }
 
   @override
@@ -794,6 +807,14 @@ class AcpServer implements AcpServerHost {
         _boardHandlers.onBoardAnswerInput(params),
       '_fm_agent_os/board_run_review' =>
         _boardHandlers.onBoardRunReview(params),
+      '_fm_agent_os/board_retry_integrate' =>
+        _boardHandlers.onBoardRetryIntegrate(params),
+      '_fm_agent_os/board_archive' =>
+        _boardHandlers.onBoardArchive(params),
+      '_fm_agent_os/board_delete' =>
+        _boardHandlers.onBoardDelete(params),
+      '_fm_agent_os/board_plan_squash' =>
+        _boardHandlers.onBoardPlanSquash(params),
       '_fm_agent_os/workspace_browse' =>
         _workspaceHandlers.onWorkspaceBrowse(params),
       '_fm_agent_os/workspace_switch' =>
@@ -1046,12 +1067,16 @@ class AcpServer implements AcpServerHost {
     }
     var activeRuns = 0;
     var queuedEvents = 0;
+    var integratingCards = 0;
+    var queuedIntegrations = 0;
     var allIdle = true;
     final activeCardIds = <String>{};
     final activeReviewCardIds = <String>{};
     for (final coord in boardRegistry.allCoordinators) {
       activeRuns += coord.activeCardRunCount;
       queuedEvents += coord.queuedCardEventCount;
+      integratingCards += coord.integratingCardCount;
+      queuedIntegrations += coord.queuedIntegrationCount;
       activeCardIds.addAll(coord.activeCardIds);
       activeReviewCardIds.addAll(coord.activeReviewCardIds);
       if (!coord.isIdle) {
@@ -1061,7 +1086,13 @@ class AcpServer implements AcpServerHost {
     return <String, dynamic>{
       'activeCardRuns': activeRuns,
       'queuedCardEvents': queuedEvents,
-      'isIdle': allIdle && activeRuns == 0 && queuedEvents == 0,
+      'integratingCardCount': integratingCards,
+      'queuedIntegrationCount': queuedIntegrations,
+      'isIdle': allIdle &&
+          activeRuns == 0 &&
+          queuedEvents == 0 &&
+          integratingCards == 0 &&
+          queuedIntegrations == 0,
       'activeCardIds': activeCardIds.toList(growable: false),
       'activeReviewCardIds': activeReviewCardIds.toList(growable: false),
     };

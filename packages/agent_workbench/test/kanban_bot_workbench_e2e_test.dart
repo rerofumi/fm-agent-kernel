@@ -1189,12 +1189,13 @@ void main() {
       expect(jjAutoSummary.exitCode, 0);
       expect(jjAutoSummary.stdout as String, contains('e2_auto_output.txt'));
 
-      // Snapshot main `@` (which now contains `board/cards/card_auto_mf02/card.md`)
-      // so `card_ni_mf01` branches directly from non-empty main `@`.
+      // Snapshot main `@` (which now contains `board/cards/card_auto_mf02/card.md`);
+      // under [D-1804], `card_ni_mf01` branches from committed mainline `@-`.
       expect(_runJj(botHome.path, const <String>['status']).exitCode, 0);
 
-      // Part 2 (WP7-MF-01): needs_input card -> create & update sibling cards -> snapshot main @
-      // -> full restart (daemonPid1 != daemonPid2) -> POST /api/board/answer Resume sys_write_file
+      // Part 2 (WP7-MF-01): needs_input card -> create & update sibling cards
+      // -> full restart (daemonPid1 != daemonPid2) -> advance mainline @- & rebase card_ni_mf01
+      // -> POST /api/board/answer Resume sys_write_file
       // succeeds cleanly on the same workingChangeId and appears in POST /api/diff.
       final createNi = await _httpJson(
         http,
@@ -1232,8 +1233,7 @@ void main() {
       }
       expect(niCardBefore!['state'], equals('needs_input'));
 
-      // Create & update sibling cards in the same Bot Home so main `@` receives new card.md files
-      // and snapshots, rebasing existing card workspace commits and making ws-card-card_ni_mf01 stale.
+      // Create sibling cards in the same Bot Home before restart.
       final sib1 = await _httpJson(
         http,
         'POST',
@@ -1312,8 +1312,9 @@ void main() {
       final daemonPid2 = st2['body']['daemonPid'] as int;
       expect(daemonPid2, isNot(equals(daemonPid1)));
 
-      // Create one more sibling card AFTER restart before answering card_ni_mf01,
-      // guaranteeing ws-card-card_ni_mf01 is stale right before POST /api/board/answer!
+      // Create one more sibling card AFTER restart, then advance committed mainline `@-`
+      // and rebase `card_ni_mf01` onto `@-`, guaranteeing `ws-card-card_ni_mf01` has a
+      // changed tree and is genuinely stale right before POST /api/board/answer!
       final sib3 = await _httpJson(
         http,
         'POST',
@@ -1327,6 +1328,24 @@ void main() {
       );
       expect(sib3['status'], HttpStatus.ok);
       expect(_runJj(botHome.path, const <String>['status']).exitCode, 0);
+      _commitFileInJj(
+        botHome,
+        'mainline_advance.txt',
+        'advance before answer resume\n',
+        'mainline advance before answer resume',
+      );
+      final staleTriggerRes = _runJj(botHome.path, <String>[
+        'rebase',
+        '-r',
+        niOrigChangeId,
+        '-d',
+        '@-',
+      ]);
+      expect(
+        staleTriggerRes.exitCode,
+        0,
+        reason: '${staleTriggerRes.stderr}',
+      );
 
       // Explicitly prove `ws-card-card_ni_mf01` is genuinely in `working copy is stale`
       // state right before calling POST /api/board/answer!

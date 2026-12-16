@@ -783,6 +783,7 @@ class KanbanAcpBridge {
     String? reviewerPersonaId,
     String? targetWorkspaceDir,
     String? parentTaskId,
+    List<String>? dependsOnCardIds,
     String? assignedModel,
     String? assignedReasoningEffort,
     bool autoStart = false,
@@ -798,6 +799,10 @@ class KanbanAcpBridge {
     final normalizedEffort = _validateOptionalReasoningEffort(
       assignedReasoningEffort,
     );
+    final normalizedDeps = dependsOnCardIds
+        ?.map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList(growable: false);
     if (!_supportsBoardRpc) {
       return createCard(
         taskId: cardId,
@@ -835,6 +840,7 @@ class KanbanAcpBridge {
             'targetWorkspaceDir': targetWorkspaceDir.trim(),
           if (parentTaskId != null && parentTaskId.trim().isNotEmpty)
             'parentTaskId': parentTaskId.trim(),
+          'dependsOnCardIds': ?normalizedDeps,
           if (assignedModel != null && assignedModel.trim().isNotEmpty)
             'assignedModel': assignedModel.trim(),
           'assignedReasoningEffort': ?normalizedEffort,
@@ -1048,6 +1054,7 @@ class KanbanAcpBridge {
     List<Map<String, dynamic>> processes = <Map<String, dynamic>>[];
     String? boardMode;
     Map<String, dynamic>? boardStatus;
+    int? integratingCardCount;
 
     // 1. Cards: try `_fm_agent_os/board_list` first; transparently fall back to `stack_list` on -32601.
     var loadedFromBoard = false;
@@ -1069,11 +1076,18 @@ class KanbanAcpBridge {
           if (rawBoard['mode'] is String) {
             boardMode = rawBoard['mode'] as String;
           }
-          if (rawBoard['isIdle'] is bool || rawBoard['activeCardRuns'] is num) {
+          if (rawBoard['integratingCardCount'] is num) {
+            integratingCardCount =
+                (rawBoard['integratingCardCount'] as num).toInt();
+          }
+          if (rawBoard['isIdle'] is bool ||
+              rawBoard['activeCardRuns'] is num ||
+              integratingCardCount != null) {
             boardStatus = <String, dynamic>{
               if (rawBoard['isIdle'] is bool) 'isIdle': rawBoard['isIdle'],
               if (rawBoard['activeCardRuns'] is num)
                 'activeCardRuns': (rawBoard['activeCardRuns'] as num).toInt(),
+              'integratingCardCount': ?integratingCardCount,
             };
           }
           loadedFromBoard = true;
@@ -1149,7 +1163,14 @@ class KanbanAcpBridge {
             _daemonPidFromStatus = rawPid.toInt();
           }
           if (rawStatus['board'] is Map) {
-            boardStatus = Map<String, dynamic>.from(rawStatus['board'] as Map);
+            final fromStatus = Map<String, dynamic>.from(
+              rawStatus['board'] as Map,
+            );
+            if (!fromStatus.containsKey('integratingCardCount') &&
+                integratingCardCount != null) {
+              fromStatus['integratingCardCount'] = integratingCardCount;
+            }
+            boardStatus = fromStatus;
           }
           if (rawStatus['runtimeSettings'] is Map) {
             _cachedRuntimeSettings = Map<String, dynamic>.from(
@@ -1271,6 +1292,11 @@ class KanbanAcpBridge {
       'personas': personas,
       'growthSummary': ?growthSummary,
       'boardStatus': ?boardStatus,
+      if (integratingCardCount != null)
+        'integratingCardCount': integratingCardCount
+      else if (boardStatus != null && boardStatus['integratingCardCount'] is num)
+        'integratingCardCount':
+            (boardStatus['integratingCardCount'] as num).toInt(),
       'recentWorkspaces': List<String>.unmodifiable(_recentWorkspaces),
       'activeGroupChat': _isGroupChatActive,
       'permissionPolicy': _permissionPolicy,
@@ -2092,6 +2118,7 @@ class KanbanAcpBridge {
           'personaId': ?personaId,
           'contextId': ?contextId,
           'optionId': policy,
+          'autoApproved': true,
           'toolCall': toolCall,
         });
         return <String, dynamic>{
@@ -2201,6 +2228,12 @@ class KanbanAcpBridge {
         normalizedParams['card'] = _normalizeCard(
           Map<String, dynamic>.from(normalizedParams['card'] as Map),
         );
+      }
+      if (normalizedParams['cards'] is List) {
+        normalizedParams['cards'] = (normalizedParams['cards'] as List)
+            .whereType<Map<dynamic, dynamic>>()
+            .map((e) => _normalizeCard(Map<String, dynamic>.from(e)))
+            .toList(growable: false);
       }
       _emitEvent(<String, dynamic>{
         ...normalizedParams,
@@ -2379,6 +2412,32 @@ class KanbanAcpBridge {
     return rest.isEmpty ? null : rest;
   }
 
+  static List<String> _normalizeStringList(Object? raw) {
+    if (raw is! List) {
+      return const <String>[];
+    }
+    final result = <String>[];
+    final seen = <String>{};
+    for (final item in raw) {
+      if (item == null) {
+        continue;
+      }
+      final trimmed = item.toString().trim();
+      if (trimmed.isNotEmpty && seen.add(trimmed)) {
+        result.add(trimmed);
+      }
+    }
+    return List<String>.unmodifiable(result);
+  }
+
+  static String? _optionalTrimmedString(Object? raw) {
+    if (raw is! String) {
+      return null;
+    }
+    final trimmed = raw.trim();
+    return trimmed.isEmpty ? null : trimmed;
+  }
+
   static Map<String, dynamic> _normalizeCard(Map<String, dynamic> card) {
     final normalized = Map<String, dynamic>.from(card);
     final cardId = normalized['cardId'] as String?;
@@ -2392,6 +2451,32 @@ class KanbanAcpBridge {
         taskId.isNotEmpty) {
       normalized['cardId'] = taskId;
     }
+    normalized['dependsOnCardIds'] =
+        _normalizeStringList(normalized['dependsOnCardIds']);
+    normalized['unmetDependencyCardIds'] =
+        _normalizeStringList(normalized['unmetDependencyCardIds']);
+    normalized['integrationStatus'] =
+        _optionalTrimmedString(normalized['integrationStatus']) ??
+            'not_integrated';
+    normalized['integratedCommitId'] =
+        _optionalTrimmedString(normalized['integratedCommitId']);
+    normalized['integrationMergeChangeId'] =
+        _optionalTrimmedString(normalized['integrationMergeChangeId']);
+    normalized['finalizerChangeId'] =
+        _optionalTrimmedString(normalized['finalizerChangeId']);
+    normalized['finalizerCommitId'] =
+        _optionalTrimmedString(normalized['finalizerCommitId']);
+    normalized['squashedChangeId'] =
+        _optionalTrimmedString(normalized['squashedChangeId']);
+    normalized['squashedCommitId'] =
+        _optionalTrimmedString(normalized['squashedCommitId']);
+    normalized['integratedAtUtc'] =
+        _optionalTrimmedString(normalized['integratedAtUtc']);
+    normalized['integratedBy'] =
+        _optionalTrimmedString(normalized['integratedBy']);
+    normalized['integrationOpId'] =
+        _optionalTrimmedString(normalized['integrationOpId']);
+    normalized['workspaceArchived'] = normalized['workspaceArchived'] == true;
     return normalized;
   }
 

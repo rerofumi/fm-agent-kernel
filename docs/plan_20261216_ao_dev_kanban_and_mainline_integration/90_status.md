@@ -1,5 +1,5 @@
 tier: Full
-state: planned
+state: done
 worklog: disabled
 
 # 進捗管理正本（90_status.md）— `plan_20261216_ao_dev_kanban_and_mainline_integration`
@@ -24,16 +24,16 @@ worklog: disabled
 
 | 項目 | 内容 |
 | --- | --- |
-| 現在の工程 / 担当 | `plan`（計画中） / Lv.2 plan leader（トップ agent `conversation://f3add3ce-a563-4e4e-ba35-ce2006000f00`） |
-| 担当 leader の実行参照 | `conversation://f3add3ce-a563-4e4e-ba35-ce2006000f00` |
-| 呼び出し元 / 返却先 | 利用者（`fm-dev-plan` 形式依頼） / 利用者 |
-| 工程の結果 | **`ready`**（初回計画版 `r1`：`REQ-01`〜`REQ-09`、`D-1801`〜`D-1822`、`WP-1`〜`WP-6` 策定完了。独立計画レビュー `PT-05` の `Must-fix` 全 7 件 `RV-001`〜`RV-007` 解消・独立差分再確認 `PT-05b` にて `ready` 判定確認済み、未解消 `Critical` / `Must-fix` / 区分 B すべて `0` 件） |
-| 基準ソース版 | Git HEAD / `jj @-` `e97dfab651c5261ec5485c395b8645cfd62336c4`（`changeId=tvqskoyq`, `main*`）、計画開始時 `jj @` `947faf17`（`changeId=tqlovyyp`）、`opId=f08c38392b9c`、製品・スキルコード変更 `0` 件、既存テスト `138` ファイル |
-| 採用計画 | 未採用（`implement` 開始時に初回計画版 `r1` を採用） |
-| 利用可能な計画版 | **初回計画版 `r1`（`ready` 確定版）**（復元・照合参照: 基準コミット `e97dfab651c5261ec5485c395b8645cfd62336c4`、`docs/plan_20261216_ao_dev_kanban_and_mainline_integration/env_manifest.md`、`docs/plan_20261216_ao_dev_kanban_and_mainline_integration/60_review_packet.md`、`docs/plan_20261216_ao_dev_kanban_and_mainline_integration/50_review_notes.md` §5） |
+| 現在の工程 / 担当 | `implement`（実装中） / Lv.2 implement leader（トップ agent `conversation://88bf720a-29f2-4dc9-af11-6f84e3b9bcb5`） |
+| 担当 leader の実行参照 | `conversation://88bf720a-29f2-4dc9-af11-6f84e3b9bcb5` |
+| 呼び出し元 / 返却先 | Lv.1 process（兼任トップ agent） / Lv.1 process |
+| 工程の結果 | **`complete`**（`WP-1`〜`WP-6` + `WP-2b` 実装完了、独立受け入れ `ACC-01` にて `REQ-01`〜`REQ-09` 全 9 件 `pass`、完了処理 `REL-01` 完了。未回収作業 `0` 件） |
+| 基準ソース版 | 実装開始基準コミット `jj @-` `110e893a`（`changeId=tqlovyyp`, "kanban task improvement plan"；計画策定時ベース `e97dfab651c5261ec5485c395b8645cfd62336c4` に計画文書一式をコミット済み）。開始時 `jj @` `35f4c742`（`changeId=pqlzmkrt`, empty） |
+| 採用計画 | **初回計画版 `r1`（`ready` 確定版）**（復元・照合参照: コミット `110e893a` [`changeId=tqlovyyp`]、`docs/plan_20261216_ao_dev_kanban_and_mainline_integration/env_manifest.md`、`docs/plan_20261216_ao_dev_kanban_and_mainline_integration/60_review_packet.md`、`docs/plan_20261216_ao_dev_kanban_and_mainline_integration/50_review_notes.md` §5） |
+| 利用可能な計画版 | **初回計画版 `r1`（`ready` 確定版）**（採用済み） |
 | 改訂案 | なし |
 | 再計画要求 | なし |
-| 現在の作業 / 次の作業 | 計画工程の全作業完了（`PT-01`〜`PT-05b` すべて回収・履歴節 `H-01`〜`H-08` へ移記済み、稼働中子 agent `0` 件） / 利用者へ `ready` を返却（次工程 `fm-dev-implement` では Wave 1 として `WP-1`, `WP-4`, `WP-5` から並列実装開始可能） |
+| 現在の作業 / 次の作業 | 全工程完了（`WP-1`〜`WP-6` + `WP-2b`・`ACC-01`・`REL-01` すべて回収・履歴節 `H-09`〜`H-17` へ移記済み、稼働中子 agent `0` 件、`.planworks/` 残留 `0` 件） / 利用者へ `complete` を返却（`jj commit` / `push` は利用者判断で実施） |
 | 保留理由 / 再開条件 | なし |
 | 反復累積カウント | REQ 差し戻し・確認再実行: 全 REQ 0/3 / ゴール全体 RP: 0/2 |
 
@@ -57,21 +57,21 @@ worklog: disabled
 
 | 作業ID | 作業 / 対象文書・問い | 担当役 / 子agent実行参照 | 開始条件 | 状況 | 成果・次の条件 |
 | --- | --- | --- | --- | --- | --- |
-| （計画工程の未了作業なし） | `PT-01`〜`PT-05b` 全作業完了・履歴節 `H-01`〜`H-08` へ移記済み | — | 初回計画版 `r1` `ready` 確定済み | 完了 | 次工程 `fm-dev-implement` にて Wave 1（`WP-1`, `WP-4`, `WP-5`）から実装開始可能 |
+| （実装・受け入れ・完了処理の未了作業なし） | `WP-1`〜`WP-6` + `WP-2b`・`ACC-01`・`REL-01` 全作業完了・履歴節 `H-09`〜`H-17` へ移記済み | — | 全対象 REQ `pass`・完了処理完了 | 完了（`done`） | 利用者へ全体完了（`complete`）を返却 |
 
 ## REQ の実装・受け入れ
 
 | ID | Requirement summary | 対象設計ID | 状態 | Verification method | Evidence class | WP | Implementer state | Evidence | Acceptance |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `REQ-01` | カード `done` 時の非同期自動本流マージ（`jj new` マージ・中間 `empty` 掃除・FIFO 直列化・3 重冪等ガード） | `D-1801, D-1803, D-1804, D-1805, D-1809, D-1816` | 今回実装 | `dart test`（空/非空 `@` マージ・空掃除・FIFO・冪等・再起動収束）＋実デーモン `done` 観測＋ロック境界照合（詳細は `30_requirement.md` §2 REQ-01） | `E1`, `E2`, `E3` | `WP-1, WP-2, WP-6` | `todo` | - | `unverified` |
-| `REQ-02` | 本流マージ時のコンフリクト検出・本流保護とコンフリクト解消アクション遷移・再統合（A2） | `D-1802, D-1806, D-1810` | 今回実装 | `dart test`（競合時本流無傷・自動リトライ禁止・`system` 限定遷移・解消後再統合）＋実機競合再統合観測＋状態機械照合（詳細は `30_requirement.md` §2 REQ-02） | `E1`, `E2`, `E3` | `WP-1, WP-2, WP-3, WP-4, WP-6` | `todo` | - | `unverified` |
-| `REQ-03` | 実行依存ゲート `dependsOnCardIds`（未達ブロック・自動 `ready` 昇格）と未着手ルートカード最新本流追従・子 `syncCardAndCascade` | `D-1801, D-1803, D-1804, D-1807, D-1811, D-1812, D-1813` | 今回実装 | `dart test`（循環検証・依存ブロック・一括起票自動昇格＆最新本流 rebase 追従・親子 cascade）＋実機連鎖昇格観測（詳細は `30_requirement.md` §2 REQ-03） | `E1`, `E2` | `WP-1, WP-2, WP-6` | `todo` | - | `unverified` |
-| `REQ-04` | `Kind: acceptance` 2 段階確定と決定論的 `PlanStatusMainlineFinalizer` による本流 `90_status.md` / `plan_index.md` 自動クローズ | `D-1801, D-1802, D-1814` | 今回実装 | `dart test`（`accepting -> done` 6項目＆`plan_index.md` 更新・異常時無書き換え `needs_input` 停止）＋実機クローズ観測（詳細は `30_requirement.md` §2 REQ-04） | `E1`, `E2` | `WP-1, WP-2, WP-6` | `todo` | - | `unverified` |
-| `REQ-05` | プラン完了時の人間承認ゲート（`askUser`）付き複数 WP 一括 `squash` オプション（A3） | `D-1801, D-1803, D-1808, D-1815, D-1818` | 今回実装 | `dart test`（多親プラン一括 `squash`・無関係コミット混入拒否・`askUser` 承認/拒否/`allow_once` 連動）＋実機 API 観測（詳細は `30_requirement.md` §2 REQ-05） | `E1`, `E2` | `WP-1, WP-2, WP-3, WP-4, WP-6` | `todo` | - | `unverified` |
-| `REQ-06` | 隔離ワークスペース `ws-card-*` の AND 条件付き自動アーカイブ回収と `workspaceArchived` 再起動保護 | `D-1801, D-1803, D-1816` | 今回実装 | `dart test`（`abandonChange: false` 自動回収・失敗/子残存保持・親連鎖回収・再起動 `restoreAndReconcile` 非劣化）＋実機 WS 回収観測（詳細は `30_requirement.md` §2 REQ-06） | `E1`, `E2` | `WP-1, WP-2, WP-6` | `todo` | - | `unverified` |
-| `REQ-07` | Bot システムコール・ACP `_fm_agent_os/*` RPC・CLI・`acp_kanban_app` UI 拡張（依存・統合バッジ・再統合・アーカイブ・削除・プラン一括 `squash`） | `D-1810, D-1817, D-1818, D-1819, D-1820` | 今回実装 | `dart test`（syscall/RPC/CLI/REST/CSRF/UI アセット）＋実起動 HTTP/WS ラウンドトリップ観測＋UI 構造照合（詳細は `30_requirement.md` §2 REQ-07） | `E1`, `E2`, `E3` | `WP-2, WP-3, WP-4, WP-6` | `todo` | - | `unverified` |
-| `REQ-08` | `misc/skills/ao-dev-kanban/`（3 ファイル）の完成版改訂（暫定記述解消・新フロー完全整合）と上流 `ao-dev-*` 7 本無改変維持 | `D-1821` | 今回実装 | スキルロード `dart test`＋`ao-dev-kanban` 3 ファイル精読照合＋上流 7 スキル `jj diff` ゼロ確認（詳細は `30_requirement.md` §2 REQ-08） | `E1`, `E3` | `WP-5, WP-6` | `todo` | - | `unverified` |
-| `REQ-09` | 7 パッケージ Pure-Wire 境界（`E3-1`〜`E3-5`）・セキュリティ＆ロック階層境界・後方互換・全テスト＆単体 AOT 3 `.exe` 再ビルド＆実機 `E2` | `D-1801〜D-1805, D-1809, D-1813, D-1815, D-1816, D-1818, D-1820, D-1822` | 今回実装 | `embed_web_assets.dart --check`・全 7 パッケージ `dart analyze` & `dart test`・AOT 3 `.exe` 再ビルド・クリーン `PATH` 実機 `E2`・依存/ロック照合（詳細は `30_requirement.md` §2 REQ-09） | `E1`, `E2`, `E3` | `WP-1, WP-2, WP-3, WP-4, WP-5, WP-6` | `todo` | - | `unverified` |
+| `REQ-01` | カード `done` 時の非同期自動本流マージ（`jj new` マージ・中間 `empty` 掃除・FIFO 直列化・3 重冪等ガード） | `D-1801, D-1803, D-1804, D-1805, D-1809, D-1816` | 今回実装 | `dart test`（空/非空 `@` マージ・空掃除・FIFO・冪等・再起動収束）＋実デーモン `done` 観測＋ロック境界照合（詳細は `30_requirement.md` §2 REQ-01） | `E1`, `E2`, `E3` | `WP-1, WP-2, WP-6` | `implemented` | `jj_mainline_merge_ops_test.dart` (8 pass), `board_mainline_integrator_test.dart` (5 pass), `kanban_mainline_integration_daemon_e2e_test.dart` (pass), クリーン `PATH` `E2` | `pass`（`fm-dev-acceptance` `ACC-01` / `r1` `pqlzmkrt`） |
+| `REQ-02` | 本流マージ時のコンフリクト検出・本流保護とコンフリクト解消アクション遷移・再統合（A2） | `D-1802, D-1806, D-1810` | 今回実装 | `dart test`（競合時本流無傷・自動リトライ禁止・`system` 限定遷移・解消後再統合）＋実機競合再統合観測＋状態機械照合（詳細は `30_requirement.md` §2 REQ-02） | `E1`, `E2`, `E3` | `WP-1, WP-2, WP-3, WP-4, WP-6` | `implemented` | `board_card_and_state_machine_test.dart`, `jj_mainline_merge_ops_test.dart`, `board_mainline_integrator_test.dart`, `kanban_mainline_integration_daemon_e2e_test.dart` | `pass`（`fm-dev-acceptance` `ACC-01` / `r1` `pqlzmkrt`） |
+| `REQ-03` | 実行依存ゲート `dependsOnCardIds`（未達ブロック・自動 `ready` 昇格）と未着手ルートカード最新本流追従・子 `syncCardAndCascade` | `D-1801, D-1803, D-1804, D-1807, D-1811, D-1812, D-1813` | 今回実装 | `dart test`（循環検証・依存ブロック・一括起票自動昇格＆最新本流 rebase 追従・親子 cascade）＋実機連鎖昇格観測（詳細は `30_requirement.md` §2 REQ-03） | `E1`, `E2` | `WP-1, WP-2, WP-6` | `implemented` | `board_card_dependencies_test.dart` (3 pass), `kanban_mainline_integration_daemon_e2e_test.dart`, クリーン `PATH` `E2` | `pass`（`fm-dev-acceptance` `ACC-01` / `r1` `pqlzmkrt`） |
+| `REQ-04` | `Kind: acceptance` 2 段階確定と決定論的 `PlanStatusMainlineFinalizer` による本流 `90_status.md` / `plan_index.md` 自動クローズ | `D-1801, D-1802, D-1814` | 今回実装 | `dart test`（`accepting -> done` 6項目＆`plan_index.md` 更新・異常時無書き換え `needs_input` 停止）＋実機クローズ観測（詳細は `30_requirement.md` §2 REQ-04） | `E1`, `E2` | `WP-1, WP-2, WP-6` | `implemented` | `plan_status_mainline_finalizer_and_squash_test.dart` (3 pass), `kanban_mainline_integration_daemon_e2e_test.dart`, クリーン `PATH` `E2` | `pass`（`fm-dev-acceptance` `ACC-01` / `r1` `pqlzmkrt`） |
+| `REQ-05` | プラン完了時の人間承認ゲート（`askUser`）付き複数 WP 一括 `squash` オプション（A3） | `D-1801, D-1803, D-1808, D-1815, D-1818` | 今回実装 | `dart test`（多親プラン一括 `squash`・無関係コミット混入拒否・`askUser` 承認/拒否/`allow_once` 連動）＋実機 API 観測（詳細は `30_requirement.md` §2 REQ-05） | `E1`, `E2` | `WP-1, WP-2, WP-3, WP-4, WP-6` | `implemented` | `plan_status_mainline_finalizer_and_squash_test.dart`, `acp_board_mainline_integration_rpc_test.dart`, `kanban_mainline_integration_daemon_e2e_test.dart`, クリーン `PATH` `E2` | `pass`（`fm-dev-acceptance` `ACC-01` / `r1` `pqlzmkrt`） |
+| `REQ-06` | 隔離ワークスペース `ws-card-*` の AND 条件付き自動アーカイブ回収と `workspaceArchived` 再起動保護 | `D-1801, D-1803, D-1816` | 今回実装 | `dart test`（`abandonChange: false` 自動回収・失敗/子残存保持・親連鎖回収・再起動 `restoreAndReconcile` 非劣化）＋実機 WS 回収観測（詳細は `30_requirement.md` §2 REQ-06） | `E1`, `E2` | `WP-1, WP-2, WP-6` | `implemented` | `board_workspace_auto_archive_test.dart` (3 pass), `kanban_mainline_integration_daemon_e2e_test.dart`, クリーン `PATH` `E2` | `pass`（`fm-dev-acceptance` `ACC-01` / `r1` `pqlzmkrt`） |
+| `REQ-07` | Bot システムコール・ACP `_fm_agent_os/*` RPC・CLI・`acp_kanban_app` UI 拡張（依存・統合バッジ・再統合・アーカイブ・削除・プラン一括 `squash`） | `D-1810, D-1817, D-1818, D-1819, D-1820` | 今回実装 | `dart test`（syscall/RPC/CLI/REST/CSRF/UI アセット）＋実起動 HTTP/WS ラウンドトリップ観測＋UI 構造照合（詳細は `30_requirement.md` §2 REQ-07） | `E1`, `E2`, `E3` | `WP-2, WP-3, WP-4, WP-6` | `implemented` | `persona_board_syscalls_dependencies_test.dart`, `acp_board_mainline_integration_rpc_test.dart`, `cli_kanban_mainline_commands_test.dart`, `kanban_mainline_integration_bridge_and_ui_test.dart` (8 pass), `kanban_mainline_integration_daemon_e2e_test.dart` | `pass`（`fm-dev-acceptance` `ACC-01` / `r1` `pqlzmkrt`） |
+| `REQ-08` | `misc/skills/ao-dev-kanban/`（3 ファイル）の完成版改訂（暫定記述解消・新フロー完全整合）と上流 `ao-dev-*` 7 本無改変維持 | `D-1821` | 今回実装 | スキルロード `dart test`＋`ao-dev-kanban` 3 ファイル精読照合＋上流 7 スキル `jj diff` ゼロ確認（詳細は `30_requirement.md` §2 REQ-08） | `E1`, `E3` | `WP-5, WP-6` | `implemented` | `ao_dev_kanban_skill_audit_test.dart` (5 pass), 上流 7 スキル `jj diff` 0 件 | `pass`（`fm-dev-acceptance` `ACC-01` / `r1` `pqlzmkrt`） |
+| `REQ-09` | 7 パッケージ Pure-Wire 境界（`E3-1`〜`E3-5`）・セキュリティ＆ロック階層境界・後方互換・全テスト＆単体 AOT 3 `.exe` 再ビルド＆実機 `E2` | `D-1801〜D-1805, D-1809, D-1813, D-1815, D-1816, D-1818, D-1820, D-1822` | 今回実装 | `embed_web_assets.dart --check`・全 7 パッケージ `dart analyze` & `dart test`・AOT 3 `.exe` 再ビルド・クリーン `PATH` 実機 `E2`・依存/ロック照合（詳細は `30_requirement.md` §2 REQ-09） | `E1`, `E2`, `E3` | `WP-1, WP-2, WP-3, WP-4, WP-5, WP-6` | `implemented` | `mise run web:check` OK, `mise run analyze` 0 issues, `dart test -j 4` 1,005 pass (150 files), `stage3_architecture_and_purity_test.dart` pass, AOT 3 `.exe` SHA-256 (`env_manifest.md`), クリーン `PATH` `E2` | `pass`（`fm-dev-acceptance` `ACC-01` / `r1` `pqlzmkrt`） |
 
 ## 履歴
 
@@ -115,4 +115,49 @@ H-08 / PT-05b（RV-001〜RV-007 解消の独立差分再確認 / 50_review_notes
 担当 / 実行参照 / 対象版: fm-dev-reviewer / conversation://7f7f3e75-ae80-411c-bd18-992ea2e44a67 / Git HEAD e97dfab651c5261ec5485c395b8645cfd62336c4・初回計画版 r1
 結果 / 証跡への参照: 完了（総合ゲート判定 ready: 未解消 Critical 0 件 / 未解消 Must-fix 0 件［RV-001〜RV-007 全 7 件解消確認済み］ / Suggest 2 件［RV-008, RV-009 通常モード見送り記録保持］）。改訂 4 文書（42_spec_*.md 3 本, 41_work_packages.md）を現行実コード・既存テスト・mise.toml・jj 0.48.0 仕様と独立再突合し、旧誤記トークン 13 種残存 0 件・新規退行 0 件・全 47 ファイル排他所有権不変・無変更文書の適合保持を確認。詳細は docs/plan_20261216_ao_dev_kanban_and_mainline_integration/50_review_notes.md §5 を参照。
 未了・次の引き渡し: Lv.2 plan leader が 60_review_packet.md・env_manifest.md・90_status.md・docs/plan_index.md を整備し、利用者へ ready を返却。次工程 fm-dev-implement にて Wave 1（WP-1, WP-4, WP-5）から実装開始可能。
+
+H-09 / WP-5（misc/skills/ao-dev-kanban/ 3 ファイル完成版改訂＆スキル監査テスト / REQ-08, REQ-09, D-1821）:
+担当 / 実行参照 / 対象版: fm-dev-develop / conversation://ce1f2ee2-ceec-4b1b-8560-4fcc9df5347f / 計画版 r1・親 110e893a 上の作業コピー pqlzmkrt
+結果 / 証跡への参照: 完了（implemented）。所有 #43〜#46 を改訂・新規作成。dart analyze 0 issues、ao_dev_kanban_skill_audit_test.dart 5 pass、上流 7 スキル jj diff 0 件。
+未了・次の引き渡し: WP-6 統合検証および独立 Acceptance へ引き渡し。
+
+H-10 / WP-4（agent_workbench Pure-Wire ブリッジ・CSRF 保護 REST 4 ルート・3 ペイン Web UI 拡張＆embed_web_assets.dart 同期 / REQ-02, REQ-05, REQ-07, REQ-09, D-1820）:
+担当 / 実行参照 / 対象版: fm-dev-develop / conversation://2c852029-0258-44fd-a534-f5c220db421b / 計画版 r1・作業コピー pqlzmkrt
+結果 / 証跡への参照: 完了（implemented）。所有 #33〜#42 実装・kanban_ui_assets.dart 同期（542,886 bytes, LF）。embed_web_assets --check OK、dart analyze 0 issues、新規 8/8 & 既存 10 ファイル 86/86 pass。既存 kanban_bot_workbench_e2e_test.dart:1334 の [D-1804] stale 誘発前提変化を報告（WP-2b で解消）。
+未了・次の引き渡し: WP-6 結合 E2E および独立 Acceptance へ引き渡し。
+
+H-11 / WP-1（agent_domain 拡張・system 限定状態機械・Frontmatter コーデック・jj 0.48.0 本流マージ＆一括 Squash ドライバ / REQ-01〜06, REQ-09, D-1801〜D-1808）:
+担当 / 実行参照 / 対象版: fm-dev-develop / conversation://c1f3e054-856e-476e-ac87-b322aa782153 / 計画版 r1・作業コピー pqlzmkrt
+結果 / 証跡への参照: 完了（implemented）。所有 #1〜#11 実装。dart analyze 0 issues、ドメイン・新規 59 pass & 既存 agent_drivers 306 pass、stage3_architecture_and_purity_test.dart 8 pass。
+未了・次の引き渡し: WP-2 へ公開 API 引き渡し。
+
+H-12 / WP-2（agent_runtime 本流統合キュー・依存ゲート・PlanStatusMainlineFinalizer・承認連動 Squash・6 条件自動 WS 回収 / REQ-01〜07, REQ-09, D-1809〜D-1816）:
+担当 / 実行参照 / 対象版: fm-dev-develop / conversation://4487f105-71fb-44b4-8111-608b3aa0b4f9 / 計画版 r1・作業コピー pqlzmkrt
+結果 / 証跡への参照: 完了（implemented）。所有 #12〜#22 実装。dart analyze 0 issues、新規 4 テスト 14/14 pass & 既存 191 pass。排他外 board_persistence_and_restore_test.dart:1027 の [D-1804] stale 誘発前提変化を報告（WP-2b で解消）。
+未了・次の引き渡し: WP-2b テスト整合・WP-3 実装へ引き渡し。
+
+H-13 / WP-2b（既存 2 テスト board_persistence_and_restore_test.dart / kanban_bot_workbench_e2e_test.dart の WP7-MF-01 stale 誘発手順の [D-1804] 整合修正）:
+担当 / 実行参照 / 対象版: fm-dev-develop / conversation://8a86a360-285b-483f-8f02-1fc5222e35e0 / 計画版 r1・作業コピー pqlzmkrt
+結果 / 証跡への参照: 完了（implemented）。製品コード無改変で確定本流 @- 前進＋jj rebase -r による stale 誘発へ整合。dart analyze 0 issues、対象 2 テスト全 14 件 pass（0 fail / 0 skip）。
+未了・次の引き渡し: WP-6 全体テスト検証へ引き渡し。
+
+H-14 / WP-3（Bot システムコール・ACP _fm_agent_os/board_* RPC・acp_cli_client /kanban 拡張 / REQ-02, REQ-05, REQ-07, REQ-09, D-1810, D-1817〜D-1819）:
+担当 / 実行参照 / 対象版: fm-dev-develop / conversation://b02e8583-068e-4423-bb01-453781148644 / 計画版 r1・作業コピー pqlzmkrt
+結果 / 証跡への参照: 完了（implemented）。所有 #23〜#32 実装。dart analyze 0 issues、persona_board_syscalls_dependencies_test.dart + agent_acp 全テスト 155 pass（0 fail / 0 skip）。
+未了・次の引き渡し: WP-6 最終結合へ引き渡し。
+
+H-15 / WP-6（実デーモン×Workbench E2E・現行文書 as-built 更新・全 7 パッケージ検査・単体 AOT 3 .exe 再ビルド＆クリーン PATH E2 確認 / REQ-01〜09, D-1822）:
+担当 / 実行参照 / 対象版: fm-dev-develop / conversation://82987c0d-ccf8-4d8f-9709-483dbae1ab3b / 計画版 r1・作業コピー pqlzmkrt
+結果 / 証跡への参照: 完了（implemented）。kanban_mainline_integration_daemon_e2e_test.dart 新規作成、docs/{ref_app,ref_cli,ref_kernel,feature}.md 更新、mise run web:check OK、mise run analyze 0 issues、全 7 パッケージ dart test -j 4 1,005 pass（150 ファイル）、AOT 3 .exe 再ビルド＆SHA-256 採取（env_manifest.md 反映）、クリーン PATH 実機 E2 完了、E3 無改変差分 0 件。
+未了・次の引き渡し: state: accepting へ移行し独立受け入れ ACC-01 へ引き渡し。
+
+H-16 / ACC-01（独立受け入れ判定・env_manifest.md 独立照合 / REQ-01〜REQ-09）:
+担当 / 実行参照 / 対象版: fm-dev-acceptance / conversation://92c45328-e7b6-40f9-be99-8fc736764c12 / 計画版 r1・作業コピー pqlzmkrt (9501de9c)
+結果 / 証跡への参照: 完了（全対象 REQ-01〜REQ-09 全 9 件 pass、Critical/Must-fix/Suggest 0 件）。read-only で env_manifest.md（テスト 150 件・AOT 3 .exe SHA-256 一致）・E3 境界＆無改変・E1 web:check/analyze/指定 16 ファイル 91 pass/全 7 パッケージ 1,005 pass・E2 クリーン PATH AOT 実機スモークを独立再検証済み。
+未了・次の引き渡し: 完了処理 REL-01（fm-dev-release）へ引き渡し。
+
+H-17 / REL-01（完了処理・as-built 文書最終整合・cheatsheet 知見追記・一時領域清掃・引き渡し準備）:
+担当 / 実行参照 / 対象版: fm-dev-release / conversation://28dc8b7b-4488-4513-98b9-817e9439c2ff / 計画版 r1・作業コピー pqlzmkrt (7ba96196)
+結果 / 証跡への参照: 完了。docs/{feature,ref_app,ref_cli,ref_kernel}.md と実装の整合・リンク確認 OK、docs/cheatsheet/jj_mainline_card_merge_and_plan_squash.md §6 項目 4 へ jj 0.48.0 stale 誘発知見を追記、空 .planworks/ 削除確認（残留 0 件）、AOT 3 .exe SHA-256 一致確認、製品コード・テスト変更なし。
+未了・次の引き渡し: なし（90_status.md を state: done、docs/plan_index.md を done / 2026-12-16 へ同期して全体完了 complete を返却）。
 ```

@@ -5,6 +5,167 @@ import 'stacked_task.dart';
 
 const Object _boardCardUnset = Object();
 
+/// Lifecycle status of integrating a completed card's workspace change back into mainline ([D-1801]).
+enum BoardIntegrationStatus {
+  notIntegrated('not_integrated'),
+  integrating('integrating'),
+  integrated('integrated'),
+  skippedEmpty('skipped_empty'),
+  conflict('conflict'),
+  failed('failed');
+
+  const BoardIntegrationStatus(this.wireValue);
+
+  final String wireValue;
+
+  /// Whether this integration status satisfies downstream card dependencies (REQ-03).
+  bool get isSatisfiedForDependency =>
+      this == BoardIntegrationStatus.integrated ||
+      this == BoardIntegrationStatus.skippedEmpty;
+
+  /// Parses wire value into [BoardIntegrationStatus], returning `null` if unknown.
+  static BoardIntegrationStatus? tryParse(String? raw) {
+    if (raw == null) {
+      return null;
+    }
+    final normalized = raw.trim().toLowerCase();
+    for (final value in BoardIntegrationStatus.values) {
+      if (value.wireValue == normalized) {
+        return value;
+      }
+    }
+    return null;
+  }
+}
+
+/// Parsed `Plan: <planDir> | Kind: <kind>` header from an `ao-dev-kanban` card ([D-1801]).
+@immutable
+class AoDevCardHeader {
+  const AoDevCardHeader({
+    required this.planDir,
+    required this.kind,
+  });
+
+  /// Normalized relative POSIX plan directory (e.g. `docs/plan_20261216_...`).
+  final String planDir;
+
+  /// Normalized lowercase card kind: `plan`, `wp`, `acceptance`, or `replan`.
+  final String kind;
+
+  bool get isPlan => kind == 'plan';
+  bool get isWp => kind == 'wp';
+  bool get isAcceptance => kind == 'acceptance';
+  bool get isReplan => kind == 'replan';
+
+  static final RegExp _headerPattern = RegExp(
+    r'^Plan:\s*([^|\r\n]+?)\s*\|\s*Kind:\s*(plan|wp|acceptance|replan)\b',
+    caseSensitive: false,
+  );
+  static final RegExp _driveLetterPattern = RegExp(r'^[a-zA-Z]:');
+
+  /// Extracts and normalizes an [AoDevCardHeader] from [acceptanceCriteria] (first non-empty line),
+  /// falling back to [description] (first non-empty line). Returns `null` if absent or invalid.
+  static AoDevCardHeader? parse({
+    String acceptanceCriteria = '',
+    String description = '',
+  }) {
+    final firstAcLine = _firstNonEmptyLine(acceptanceCriteria);
+    if (firstAcLine != null) {
+      final parsed = _parseLine(firstAcLine);
+      if (parsed != null) {
+        return parsed;
+      }
+    }
+    final firstDescLine = _firstNonEmptyLine(description);
+    if (firstDescLine != null) {
+      return _parseLine(firstDescLine);
+    }
+    return null;
+  }
+
+  static String? _firstNonEmptyLine(String raw) {
+    if (raw.isEmpty) {
+      return null;
+    }
+    for (final line in raw.split(RegExp(r'\r?\n'))) {
+      final trimmed = line.trim();
+      if (trimmed.isNotEmpty) {
+        return trimmed;
+      }
+    }
+    return null;
+  }
+
+  static AoDevCardHeader? _parseLine(String trimmedLine) {
+    final match = _headerPattern.firstMatch(trimmedLine);
+    if (match == null) {
+      return null;
+    }
+    final normPlanDir = normalizePlanDir(match.group(1)!);
+    if (normPlanDir == null) {
+      return null;
+    }
+    final kind = match.group(2)!.toLowerCase();
+    return AoDevCardHeader(planDir: normPlanDir, kind: kind);
+  }
+
+  /// Normalizes a raw `Plan:` path into relative POSIX form and rejects `..` or drive letters.
+  static String? normalizePlanDir(String rawPlanDir) {
+    var normalized = rawPlanDir.trim().replaceAll('\\', '/');
+    if (normalized.isEmpty ||
+        _driveLetterPattern.hasMatch(normalized) ||
+        normalized.startsWith('//')) {
+      return null;
+    }
+    if (normalized == '/workspace') {
+      return null;
+    }
+    if (normalized.startsWith('/workspace/')) {
+      normalized = normalized.substring('/workspace/'.length);
+    } else if (normalized.startsWith('/')) {
+      return null;
+    }
+    while (normalized.startsWith('./')) {
+      normalized = normalized.substring(2);
+    }
+    while (normalized.endsWith('/')) {
+      normalized = normalized.substring(0, normalized.length - 1);
+    }
+    if (normalized.isEmpty) {
+      return null;
+    }
+    final segments = normalized.split('/');
+    for (final segment in segments) {
+      if (segment.isEmpty || segment == '.' || segment == '..') {
+        return null;
+      }
+    }
+    return normalized;
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is AoDevCardHeader &&
+      other.planDir == planDir &&
+      other.kind == kind;
+
+  @override
+  int get hashCode => Object.hash(planDir, kind);
+
+  @override
+  String toString() => 'AoDevCardHeader(planDir: $planDir, kind: $kind)';
+}
+
+/// Pure top-level helper for parsing `Plan: <dir> | Kind: <kind>` headers ([D-1801]).
+AoDevCardHeader? parseAoDevHeader({
+  String acceptanceCriteria = '',
+  String description = '',
+}) =>
+    AoDevCardHeader.parse(
+      acceptanceCriteria: acceptanceCriteria,
+      description: description,
+    );
+
 /// Extended Kanban board card lifecycle state ([D-902]).
 ///
 /// Canonical 10 states cover the 5 standard workflow lanes (`backlog`, `ready`,
@@ -392,6 +553,13 @@ class PendingInputPrompt {
   static const String reasonMaxReplansExceeded = 'MAX_REPLANS_EXCEEDED';
   static const String reasonQuotaExceeded = 'QUOTA_EXCEEDED';
   static const String reasonStepLimitReached = 'STEP_LIMIT_REACHED';
+  static const String reasonMainlineWorkingCopyConflict =
+      'MAINLINE_WORKING_COPY_CONFLICT';
+  static const String reasonMainlineIntegrationFailed =
+      'MAINLINE_INTEGRATION_FAILED';
+  static const String reasonPlanFinalizerFailed = 'PLAN_FINALIZER_FAILED';
+  static const String reasonIntegrationInterruptedOnRestart =
+      'INTEGRATION_INTERRUPTED_ON_RESTART';
 
   final String question;
   final List<String> options;
@@ -525,6 +693,21 @@ class BoardDiscussionEntry {
   static const String eventKindReviewError = 'review_error';
   static const String eventKindReviewRetriggered = 'review_retriggered';
 
+  /// Standard `eventKind` values for mainline integration, finalization,
+  /// dependency auto-promotion, workspace archiving, and plan squash ([D-1801]).
+  static const String eventKindIntegrationStarted = 'integration_started';
+  static const String eventKindIntegrated = 'integrated';
+  static const String eventKindIntegrationSkippedEmpty =
+      'integration_skipped_empty';
+  static const String eventKindIntegrationConflict = 'integration_conflict';
+  static const String eventKindIntegrationFailed = 'integration_failed';
+  static const String eventKindPlanFinalized = 'plan_finalized';
+  static const String eventKindPlanFinalizerFailed = 'plan_finalizer_failed';
+  static const String eventKindWorkspaceArchived = 'workspace_archived';
+  static const String eventKindDependencyReadyPromoted =
+      'dependency_ready_promoted';
+  static const String eventKindPlanSquashed = 'plan_squashed';
+
   final String timestampUtc;
   final String actorType;
   final String actorId;
@@ -639,6 +822,18 @@ class BoardCard {
     this.originChatContextId,
     this.originPersonaId,
     this.decomposedFromCardId,
+    Iterable<String> dependsOnCardIds = const <String>[],
+    this.integrationStatus = BoardIntegrationStatus.notIntegrated,
+    this.integratedCommitId,
+    this.integrationMergeChangeId,
+    this.finalizerChangeId,
+    this.finalizerCommitId,
+    this.squashedChangeId,
+    this.squashedCommitId,
+    this.integratedAtUtc,
+    this.integratedBy,
+    this.integrationOpId,
+    this.workspaceArchived = false,
     required this.createdAtUtc,
     String? updatedAtUtc,
   })  : workspaceName = (workspaceName == null || workspaceName.isEmpty)
@@ -649,6 +844,9 @@ class BoardCard {
           _deduplicatePersonaIds(implementedByPersonaIds),
         ),
         discussionLog = List<BoardDiscussionEntry>.unmodifiable(discussionLog),
+        dependsOnCardIds = List<String>.unmodifiable(
+          _deduplicateDependencyIds(dependsOnCardIds),
+        ),
         updatedAtUtc = updatedAtUtc ?? createdAtUtc;
 
   static const int defaultMaxReworks = 3;
@@ -658,11 +856,21 @@ class BoardCard {
   static const String diagnosticAutoReviewDecisionPending =
       'AUTO_REVIEW_DECISION_PENDING';
   static const String diagnosticAutoReviewFailedPrefix = 'AUTO_REVIEW_FAILED: ';
+  static const String diagnosticMainlineMergeConflict =
+      'MAINLINE_MERGE_CONFLICT';
 
   /// Returns `true` when [reason] is an automated-review diagnostic marker (`AUTO_REVIEW_*`)
   /// that should be cleared upon the next valid state transition or review retrigger ([D-1506]).
   static bool isAutoReviewDiagnosticReason(String? reason) =>
       reason != null && reason.startsWith('AUTO_REVIEW_');
+
+  /// Returns `true` when [reason] is a mainline integration escalation marker ([D-1802]).
+  static bool isIntegrationDiagnosticReason(String? reason) =>
+      reason == diagnosticMainlineMergeConflict ||
+      reason == PendingInputPrompt.reasonMainlineWorkingCopyConflict ||
+      reason == PendingInputPrompt.reasonMainlineIntegrationFailed ||
+      reason == PendingInputPrompt.reasonPlanFinalizerFailed ||
+      reason == PendingInputPrompt.reasonIntegrationInterruptedOnRestart;
 
   final String cardId;
   final String title;
@@ -713,8 +921,59 @@ class BoardCard {
   /// Source card ID when decomposed via task decomposition preview (U-02) ([D-1401]).
   final String? decomposedFromCardId;
 
+  /// Upstream card IDs that must reach `done` and mainline integration before this card can start ([D-1801]).
+  final List<String> dependsOnCardIds;
+
+  /// Mainline integration lifecycle status ([D-1801]).
+  final BoardIntegrationStatus integrationStatus;
+
+  /// Final 40-char commit SHA merged into mainline (or squashed commit SHA) ([D-1801]).
+  final String? integratedCommitId;
+
+  /// 12-char `change_id` of the 2-parent merge commit created during parallel integration ([D-1801]).
+  final String? integrationMergeChangeId;
+
+  /// 12-char `change_id` of the atomic close commit created by `PlanStatusMainlineFinalizer` ([D-1801]).
+  final String? finalizerChangeId;
+
+  /// 40-char commit SHA of the `PlanStatusMainlineFinalizer` commit ([D-1801]).
+  final String? finalizerCommitId;
+
+  /// 12-char `change_id` of the target commit created by plan-level squash ([D-1801]).
+  final String? squashedChangeId;
+
+  /// 40-char commit SHA of the plan-level squashed commit ([D-1801]).
+  final String? squashedCommitId;
+
+  /// ISO-8601 UTC timestamp when mainline integration completed ([D-1801]).
+  final String? integratedAtUtc;
+
+  /// Actor identity that performed the mainline integration ([D-1801]).
+  final String? integratedBy;
+
+  /// Jujutsu `op_id` recorded at mainline integration / finalization / squash ([D-1801]).
+  final String? integrationOpId;
+
+  /// Whether `ws-card-<cardId>` has been forgotten and deleted after integration ([D-1801]).
+  final bool workspaceArchived;
+
   final String createdAtUtc;
   final String updatedAtUtc;
+
+  /// Parses `Plan: <dir> | Kind: <kind>` header from this card's acceptance criteria or description ([D-1801]).
+  AoDevCardHeader? parseAoDevHeader() => AoDevCardHeader.parse(
+        acceptanceCriteria: acceptanceCriteria,
+        description: description,
+      );
+
+  /// Whether this card was escalated from a post-approval (`done`) mainline integration step ([D-1802]).
+  bool get isPostApprovalIntegrationEscalation =>
+      (state == BoardCardState.conflict ||
+          state == BoardCardState.needsInput ||
+          state == BoardCardState.blocked) &&
+      (integrationStatus == BoardIntegrationStatus.conflict ||
+          integrationStatus == BoardIntegrationStatus.failed ||
+          isIntegrationDiagnosticReason(diagnosticReason));
 
   /// Deterministic 6-column classification for horizontal Kanban board (U-03, [D-1401]).
   BoardColumnKind resolveColumn() {
@@ -798,6 +1057,25 @@ class BoardCard {
         );
       }
     }
+    for (final depId in dependsOnCardIds) {
+      if (!StackedTaskRegistry.validTaskIdPattern.hasMatch(depId)) {
+        return SyscallError(
+          code: SyscallErrorCode.einval,
+          reason: 'INVALID_DEPENDENCY_CARD_ID',
+          message:
+              'Invalid dependency cardId "$depId": must match [a-zA-Z0-9_-]{1,48}.',
+          recoverable: true,
+        );
+      }
+      if (depId == cardId) {
+        return SyscallError(
+          code: SyscallErrorCode.einval,
+          reason: 'DEPENDENCY_CYCLE_DETECTED',
+          message: 'Card "$cardId" cannot depend on itself.',
+          recoverable: true,
+        );
+      }
+    }
     if (reworkCount < 0 ||
         maxReworks < 0 ||
         replanCount < 0 ||
@@ -867,16 +1145,26 @@ class BoardCard {
     );
   }
 
-  /// Projects this card to a Stage 3 [StackedTaskNode] for shared registry sync ([D-905], [D-1003]).
+  /// Projects this card to a Stage 3 [StackedTaskNode] for shared registry sync ([D-905], [D-1003], [D-1801]).
   StackedTaskNode toStackedTaskNode({Pid? activePid}) {
+    final effectiveWorkingChangeId =
+        (squashedChangeId != null && squashedChangeId!.trim().isNotEmpty)
+            ? squashedChangeId!.trim()
+            : workingChangeId;
+    final effectiveCommitId =
+        (squashedCommitId != null && squashedCommitId!.trim().isNotEmpty)
+            ? squashedCommitId!.trim()
+            : (commitId.trim().isNotEmpty
+                ? commitId
+                : (integratedCommitId?.trim() ?? ''));
     return StackedTaskNode(
       taskId: cardId,
       title: title,
       description: description,
       parentTaskId: parentTaskId,
       baseChangeId: baseChangeId,
-      workingChangeId: workingChangeId,
-      commitId: commitId,
+      workingChangeId: effectiveWorkingChangeId,
+      commitId: effectiveCommitId,
       workspaceName: workspaceName,
       workspaceRoot: workspaceRoot,
       assignedModel: assignedModel,
@@ -937,6 +1225,27 @@ class BoardCard {
     bool clearOriginPersonaId = false,
     Object? decomposedFromCardId = _boardCardUnset,
     bool clearDecomposedFromCardId = false,
+    Iterable<String>? dependsOnCardIds,
+    BoardIntegrationStatus? integrationStatus,
+    Object? integratedCommitId = _boardCardUnset,
+    bool clearIntegratedCommitId = false,
+    Object? integrationMergeChangeId = _boardCardUnset,
+    bool clearIntegrationMergeChangeId = false,
+    Object? finalizerChangeId = _boardCardUnset,
+    bool clearFinalizerChangeId = false,
+    Object? finalizerCommitId = _boardCardUnset,
+    bool clearFinalizerCommitId = false,
+    Object? squashedChangeId = _boardCardUnset,
+    bool clearSquashedChangeId = false,
+    Object? squashedCommitId = _boardCardUnset,
+    bool clearSquashedCommitId = false,
+    Object? integratedAtUtc = _boardCardUnset,
+    bool clearIntegratedAtUtc = false,
+    Object? integratedBy = _boardCardUnset,
+    bool clearIntegratedBy = false,
+    Object? integrationOpId = _boardCardUnset,
+    bool clearIntegrationOpId = false,
+    bool? workspaceArchived,
     String? updatedAtUtc,
   }) {
     final String? resolvedParentTaskId = clearParentTaskId
@@ -995,6 +1304,51 @@ class BoardCard {
         : (identical(decomposedFromCardId, _boardCardUnset)
             ? this.decomposedFromCardId
             : decomposedFromCardId as String?);
+    final String? resolvedIntegratedCommitId = clearIntegratedCommitId
+        ? null
+        : (identical(integratedCommitId, _boardCardUnset)
+            ? this.integratedCommitId
+            : integratedCommitId as String?);
+    final String? resolvedIntegrationMergeChangeId = clearIntegrationMergeChangeId
+        ? null
+        : (identical(integrationMergeChangeId, _boardCardUnset)
+            ? this.integrationMergeChangeId
+            : integrationMergeChangeId as String?);
+    final String? resolvedFinalizerChangeId = clearFinalizerChangeId
+        ? null
+        : (identical(finalizerChangeId, _boardCardUnset)
+            ? this.finalizerChangeId
+            : finalizerChangeId as String?);
+    final String? resolvedFinalizerCommitId = clearFinalizerCommitId
+        ? null
+        : (identical(finalizerCommitId, _boardCardUnset)
+            ? this.finalizerCommitId
+            : finalizerCommitId as String?);
+    final String? resolvedSquashedChangeId = clearSquashedChangeId
+        ? null
+        : (identical(squashedChangeId, _boardCardUnset)
+            ? this.squashedChangeId
+            : squashedChangeId as String?);
+    final String? resolvedSquashedCommitId = clearSquashedCommitId
+        ? null
+        : (identical(squashedCommitId, _boardCardUnset)
+            ? this.squashedCommitId
+            : squashedCommitId as String?);
+    final String? resolvedIntegratedAtUtc = clearIntegratedAtUtc
+        ? null
+        : (identical(integratedAtUtc, _boardCardUnset)
+            ? this.integratedAtUtc
+            : integratedAtUtc as String?);
+    final String? resolvedIntegratedBy = clearIntegratedBy
+        ? null
+        : (identical(integratedBy, _boardCardUnset)
+            ? this.integratedBy
+            : integratedBy as String?);
+    final String? resolvedIntegrationOpId = clearIntegrationOpId
+        ? null
+        : (identical(integrationOpId, _boardCardUnset)
+            ? this.integrationOpId
+            : integrationOpId as String?);
 
     return BoardCard(
       cardId: cardId,
@@ -1030,6 +1384,18 @@ class BoardCard {
       originChatContextId: resolvedOriginChatContextId,
       originPersonaId: resolvedOriginPersonaId,
       decomposedFromCardId: resolvedDecomposedFromCardId,
+      dependsOnCardIds: dependsOnCardIds ?? this.dependsOnCardIds,
+      integrationStatus: integrationStatus ?? this.integrationStatus,
+      integratedCommitId: resolvedIntegratedCommitId,
+      integrationMergeChangeId: resolvedIntegrationMergeChangeId,
+      finalizerChangeId: resolvedFinalizerChangeId,
+      finalizerCommitId: resolvedFinalizerCommitId,
+      squashedChangeId: resolvedSquashedChangeId,
+      squashedCommitId: resolvedSquashedCommitId,
+      integratedAtUtc: resolvedIntegratedAtUtc,
+      integratedBy: resolvedIntegratedBy,
+      integrationOpId: resolvedIntegrationOpId,
+      workspaceArchived: workspaceArchived ?? this.workspaceArchived,
       createdAtUtc: createdAtUtc,
       updatedAtUtc: updatedAtUtc ?? this.updatedAtUtc,
     );
@@ -1048,6 +1414,18 @@ class BoardCard {
       'originChatContextId': originChatContextId,
       'originPersonaId': originPersonaId,
       'decomposedFromCardId': decomposedFromCardId,
+      'dependsOnCardIds': List<String>.from(dependsOnCardIds),
+      'integrationStatus': integrationStatus.wireValue,
+      'integratedCommitId': integratedCommitId,
+      'integrationMergeChangeId': integrationMergeChangeId,
+      'finalizerChangeId': finalizerChangeId,
+      'finalizerCommitId': finalizerCommitId,
+      'squashedChangeId': squashedChangeId,
+      'squashedCommitId': squashedCommitId,
+      'integratedAtUtc': integratedAtUtc,
+      'integratedBy': integratedBy,
+      'integrationOpId': integrationOpId,
+      'workspaceArchived': workspaceArchived,
       'parentTaskId': parentTaskId,
       'targetWorkspaceDir': targetWorkspaceDir,
       'workspaceName': workspaceName,
@@ -1244,6 +1622,23 @@ class BoardCard {
       throw const FormatException('BoardCard.hasConflicts must be a boolean.');
     }
 
+    final rawWorkspaceArchived = json['workspaceArchived'];
+    if (rawWorkspaceArchived != null && rawWorkspaceArchived is! bool) {
+      throw const FormatException(
+        'BoardCard.workspaceArchived must be a boolean.',
+      );
+    }
+
+    final rawIntegrationStatus = json['integrationStatus'];
+    if (rawIntegrationStatus != null && rawIntegrationStatus is! String) {
+      throw const FormatException(
+        'BoardCard.integrationStatus must be a string or null.',
+      );
+    }
+    final parsedIntegrationStatus =
+        BoardIntegrationStatus.tryParse(rawIntegrationStatus as String?) ??
+            BoardIntegrationStatus.notIntegrated;
+
     final rawAssignedEffort =
         json['assignedReasoningEffort'] ?? json['assigned_reasoning_effort'];
     final parsedAssignedEffort = ReasoningEffort.parseOptional(
@@ -1294,6 +1689,18 @@ class BoardCard {
       originChatContextId: readNullableString('originChatContextId'),
       originPersonaId: readNullableString('originPersonaId'),
       decomposedFromCardId: readNullableString('decomposedFromCardId'),
+      dependsOnCardIds: readStringList('dependsOnCardIds'),
+      integrationStatus: parsedIntegrationStatus,
+      integratedCommitId: readNullableString('integratedCommitId'),
+      integrationMergeChangeId: readNullableString('integrationMergeChangeId'),
+      finalizerChangeId: readNullableString('finalizerChangeId'),
+      finalizerCommitId: readNullableString('finalizerCommitId'),
+      squashedChangeId: readNullableString('squashedChangeId'),
+      squashedCommitId: readNullableString('squashedCommitId'),
+      integratedAtUtc: readNullableString('integratedAtUtc'),
+      integratedBy: readNullableString('integratedBy'),
+      integrationOpId: readNullableString('integrationOpId'),
+      workspaceArchived: (rawWorkspaceArchived as bool?) ?? false,
       createdAtUtc: createdAtUtc,
       updatedAtUtc: updatedAtUtc,
     );
@@ -1302,6 +1709,18 @@ class BoardCard {
       throw FormatException('${err.reason}: ${err.message}');
     }
     return card;
+  }
+
+  static List<String> _deduplicateDependencyIds(Iterable<String> rawIds) {
+    final result = <String>[];
+    final seen = <String>{};
+    for (final raw in rawIds) {
+      final trimmed = raw.trim();
+      if (seen.add(trimmed)) {
+        result.add(trimmed);
+      }
+    }
+    return result;
   }
 
   static List<String> _deduplicatePersonaIds(Iterable<String> rawIds) {
@@ -1447,7 +1866,10 @@ class BoardStateMachine {
       final allowedForDone = actorType == BoardActorType.human
           ? _humanAllowedDoneSourceStates
           : const <BoardCardState>{BoardCardState.review};
-      if (!allowedForDone.contains(fromState)) {
+      final isPostApprovalRecovery = card.isPostApprovalIntegrationEscalation &&
+          (actorType == BoardActorType.human ||
+              actorType == BoardActorType.system);
+      if (!allowedForDone.contains(fromState) && !isPostApprovalRecovery) {
         return SyscallResult<BoardTransitionOutcome>.failure(
           SyscallError(
             code: SyscallErrorCode.econflict,
@@ -1519,9 +1941,13 @@ class BoardStateMachine {
       );
       final updated = card.copyWith(
         state: BoardCardState.done,
+        hasConflicts: false,
+        conflictedFiles: const <String>[],
         clearPendingInput: true,
         clearDiagnosticReason:
-            BoardCard.isAutoReviewDiagnosticReason(card.diagnosticReason),
+            BoardCard.isAutoReviewDiagnosticReason(card.diagnosticReason) ||
+                BoardCard.isIntegrationDiagnosticReason(card.diagnosticReason) ||
+                card.isPostApprovalIntegrationEscalation,
         updatedAtUtc: ts,
         discussionLog: <BoardDiscussionEntry>[...card.discussionLog, entry],
       );
@@ -1629,14 +2055,19 @@ class BoardStateMachine {
     }
 
     // 3. Validate non-done transition edge legality.
+    final isSystemPostDoneEscalation = fromState == BoardCardState.done &&
+        actorType == BoardActorType.system &&
+        _systemAllowedPostDoneTargets.contains(toState);
     final allowedTargets = _allowedNonDoneTransitions[fromState];
-    if (allowedTargets == null || !allowedTargets.contains(toState)) {
+    if (!isSystemPostDoneEscalation &&
+        (allowedTargets == null || !allowedTargets.contains(toState))) {
       return SyscallResult<BoardTransitionOutcome>.failure(
         SyscallError(
           code: SyscallErrorCode.econflict,
           reason: 'INVALID_BOARD_TRANSITION',
-          message:
-              'Transition "${fromState.wireValue}" -> "${toState.wireValue}" is not permitted for card "${card.cardId}".',
+          message: fromState == BoardCardState.done
+              ? 'Card "${card.cardId}" is already in terminal state "done".'
+              : 'Transition "${fromState.wireValue}" -> "${toState.wireValue}" is not permitted for card "${card.cardId}".',
           recoverable: true,
           details: <String, dynamic>{
             'cardId': card.cardId,
@@ -1776,6 +2207,13 @@ class BoardStateMachine {
       ),
     );
   }
+
+  static const Set<BoardCardState> _systemAllowedPostDoneTargets =
+      <BoardCardState>{
+    BoardCardState.conflict,
+    BoardCardState.needsInput,
+    BoardCardState.blocked,
+  };
 
   static const Set<BoardCardState> _humanAllowedDoneSourceStates =
       <BoardCardState>{

@@ -431,6 +431,12 @@ List<SyscallToolSchema> buildPersonaBoardToolSchemas({
             'type': 'string',
             'description': 'Optional Stacked Changes parent card ID.',
           },
+          'dependsOnCardIds': <String, dynamic>{
+            'type': 'array',
+            'items': <String, dynamic>{'type': 'string'},
+            'description':
+                'Optional upstream card IDs that must reach "done" and mainline integration before this card leaves "backlog".',
+          },
           'assignedModel': <String, dynamic>{
             'type': 'string',
             'description':
@@ -581,6 +587,12 @@ List<SyscallToolSchema> buildExtendedBoardToolSchemas() {
           },
           'parentTaskId': <String, dynamic>{
             'type': <String>['string', 'null'],
+          },
+          'dependsOnCardIds': <String, dynamic>{
+            'type': <String>['array', 'null'],
+            'items': <String, dynamic>{'type': 'string'},
+            'description':
+                'Optional replacement list of upstream card IDs ([] or null clears dependencies; omit to leave unchanged).',
           },
           'assignedModel': <String, dynamic>{
             'type': <String>['string', 'null'],
@@ -1163,6 +1175,14 @@ List<SyscallDefinition> buildPersonaBoardSyscallDefinitions({
             reason: 'INVALID_CARD_BUDGET',
             message: 'Argument "budget" must be an object when provided.',
           );
+          reader.optionalStringList(
+            'dependsOnCardIds',
+            trimItems: true,
+            allowEmptyItems: false,
+            reason: 'INVALID_ARGS',
+            message:
+                'Argument "dependsOnCardIds" must be an array of non-empty strings when provided.',
+          );
           final rawReasoningEffort = args['assignedReasoningEffort'];
           if (rawReasoningEffort != null) {
             final parsedEffort = ReasoningEffort.parseOptional(
@@ -1334,6 +1354,12 @@ List<SyscallDefinition> buildPersonaBoardSyscallDefinitions({
           }
 
           final autoStart = reader.optionalBool('autoStart', defaultValue: true);
+          final dependsOnCardIds = reader.optionalStringList(
+                'dependsOnCardIds',
+                trimItems: true,
+                allowEmptyItems: false,
+              ) ??
+              const <String>[];
           final rawPosition = reader.optionalString(
             'position',
             trim: true,
@@ -1360,6 +1386,28 @@ List<SyscallDefinition> buildPersonaBoardSyscallDefinitions({
               workspaceHostRootProvider();
           final originChat = resolveOriginChat();
 
+          final unmetForAutoStart = <String>[];
+          if (autoStart && dependsOnCardIds.isNotEmpty) {
+            final seenDeps = <String>{};
+            for (final depId in dependsOnCardIds) {
+              if (!seenDeps.add(depId)) {
+                continue;
+              }
+              final dep = coordinator.getCard(depId);
+              if (dep != null &&
+                  !coordinator.ledger.isDependencySatisfiedLocked(dep)) {
+                unmetForAutoStart.add(depId);
+              }
+            }
+          }
+          final deferredUntilDependenciesIntegrated =
+              autoStart && unmetForAutoStart.isNotEmpty;
+          final effectiveAutoStart =
+              deferredUntilDependenciesIntegrated ? false : autoStart;
+          final effectiveInitialState = deferredUntilDependenciesIntegrated
+              ? BoardCardState.backlog
+              : null;
+
           final createRes = await coordinator.createCard(
             cardId: reader.optionalString(
               'cardId',
@@ -1377,7 +1425,8 @@ List<SyscallDefinition> buildPersonaBoardSyscallDefinitions({
             reviewerPersonaId: resolvedReviewer,
             assignedModel: assignedModel,
             assignedReasoningEffort: assignedReasoningEffort,
-            autoStart: autoStart,
+            initialState: effectiveInitialState,
+            autoStart: effectiveAutoStart,
             maxReworks: reader.optionalInt(
                   'maxReworks',
                   min: 0,
@@ -1396,6 +1445,7 @@ List<SyscallDefinition> buildPersonaBoardSyscallDefinitions({
             position: rawPosition?.toLowerCase(),
             originChatContextId: originChat.streamContextId,
             originPersonaId: originChat.originPersonaId,
+            dependsOnCardIds: dependsOnCardIds,
             actorType: BoardActorType.bot,
             actorId: callerPersonaId,
           );
@@ -1406,6 +1456,8 @@ List<SyscallDefinition> buildPersonaBoardSyscallDefinitions({
           }
 
           final card = createRes.value!;
+          final unmetAfterCreate =
+              coordinator.ledger.unmetDependencyCardIds(card.cardId);
           emitTeam(
             TeamEvent(
               kind: TeamEventKind.cardDispatched,
@@ -1414,19 +1466,30 @@ List<SyscallDefinition> buildPersonaBoardSyscallDefinitions({
               contextId: 'card:${card.cardId}',
               runPhase: 'task',
               summary:
-                  'Dispatched card "${card.cardId}" (${card.title}) to @$resolvedAssignee (autoStart=$autoStart).',
+                  'Dispatched card "${card.cardId}" (${card.title}) to @$resolvedAssignee (autoStart=$effectiveAutoStart).',
               timestampUtc: effectiveClock().toUtc().toIso8601String(),
               details: <String, dynamic>{
                 'cardId': card.cardId,
-                'autoStarted': autoStart,
+                'autoStarted': effectiveAutoStart,
+                if (deferredUntilDependenciesIntegrated)
+                  'deferredUntilDependenciesIntegrated': true,
+                if (unmetAfterCreate.isNotEmpty)
+                  'unmetDependencyCardIds': unmetAfterCreate,
                 'reviewerPersonaId': ?resolvedReviewer,
               },
             ),
           );
 
           return SyscallResult<Map<String, dynamic>>.success(<String, dynamic>{
-            'card': card.toJson(),
-            'autoStarted': autoStart,
+            'card': <String, dynamic>{
+              ...card.toJson(),
+              'unmetDependencyCardIds': unmetAfterCreate,
+            },
+            'autoStarted': effectiveAutoStart,
+            if (deferredUntilDependenciesIntegrated) ...<String, dynamic>{
+              'deferredUntilDependenciesIntegrated': true,
+              'unmetDependencyCardIds': unmetAfterCreate,
+            },
           });
         },
       ),
@@ -1709,7 +1772,18 @@ List<SyscallDefinition> buildPersonaBoardSyscallDefinitions({
                   'targetWorkspaceDir': c.targetWorkspaceDir,
                   'parentTaskId': c.parentTaskId,
                   'hasConflicts': c.hasConflicts,
+                  'conflictedFiles': List<String>.from(c.conflictedFiles),
                   'diagnosticReason': c.diagnosticReason,
+                  'dependsOnCardIds': List<String>.from(c.dependsOnCardIds),
+                  'unmetDependencyCardIds':
+                      coordinator.ledger.unmetDependencyCardIds(c.cardId),
+                  'integrationStatus': c.integrationStatus.wireValue,
+                  'integratedCommitId': c.integratedCommitId,
+                  'integrationMergeChangeId': c.integrationMergeChangeId,
+                  'finalizerCommitId': c.finalizerCommitId,
+                  'squashedChangeId': c.squashedChangeId,
+                  'squashedCommitId': c.squashedCommitId,
+                  'workspaceArchived': c.workspaceArchived,
                 },
               )
               .toList(growable: false);
@@ -1756,6 +1830,14 @@ List<SyscallDefinition> buildPersonaBoardSyscallDefinitions({
             reason: 'INVALID_CARD_LIMITS',
           );
           reader.optionalMap('budget', reason: 'INVALID_CARD_BUDGET');
+          reader.optionalStringList(
+            'dependsOnCardIds',
+            trimItems: true,
+            allowEmptyItems: false,
+            reason: 'INVALID_ARGS',
+            message:
+                'Argument "dependsOnCardIds" must be an array of non-empty strings when provided.',
+          );
         });
       },
       evaluatePolicy: (_, _) async => RingDecision.allow,
@@ -1936,6 +2018,16 @@ List<SyscallDefinition> buildPersonaBoardSyscallDefinitions({
             }
           }
 
+          List<String>? dependsOnCardIds;
+          if (exec.args.containsKey('dependsOnCardIds')) {
+            dependsOnCardIds = reader.optionalStringList(
+                  'dependsOnCardIds',
+                  trimItems: true,
+                  allowEmptyItems: false,
+                ) ??
+                const <String>[];
+          }
+
           final updateRes = await coordinator.updateCard(
             cardId: cardId,
             title: reader.optionalString('title', trim: false),
@@ -1960,6 +2052,7 @@ List<SyscallDefinition> buildPersonaBoardSyscallDefinitions({
               reason: 'INVALID_CARD_LIMITS',
             ),
             budgetLimits: budgetLimits,
+            dependsOnCardIds: dependsOnCardIds,
             rawPatchForGuardCheck: exec.args,
             actorType: BoardActorType.bot,
             actorId: callerPersonaId,
@@ -1969,8 +2062,13 @@ List<SyscallDefinition> buildPersonaBoardSyscallDefinitions({
               updateRes.error!,
             );
           }
+          final updatedCard = updateRes.value!;
           return SyscallResult<Map<String, dynamic>>.success(<String, dynamic>{
-            'card': updateRes.value!.toJson(),
+            'card': <String, dynamic>{
+              ...updatedCard.toJson(),
+              'unmetDependencyCardIds':
+                  coordinator.ledger.unmetDependencyCardIds(updatedCard.cardId),
+            },
           });
         },
       ),

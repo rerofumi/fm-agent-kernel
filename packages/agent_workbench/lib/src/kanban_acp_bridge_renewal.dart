@@ -195,7 +195,30 @@ extension KanbanAcpBridgeRenewalRpc on KanbanAcpBridge {
         : <String, dynamic>{'ok': true, 'cancelled': true};
   }
 
-  /// Updates an existing board card via `_fm_agent_os/board_update` ([D-1412], [D-1416]).
+  static List<String> _validateStringList(
+    Object? raw, {
+    required String fieldName,
+  }) {
+    if (raw is! List) {
+      throw FormatException('Field "$fieldName" must be an array of strings.');
+    }
+    final result = <String>[];
+    final seen = <String>{};
+    for (final entry in raw) {
+      if (entry is! String) {
+        throw FormatException(
+          'Each entry of "$fieldName" must be a string.',
+        );
+      }
+      final trimmed = entry.trim();
+      if (trimmed.isNotEmpty && seen.add(trimmed)) {
+        result.add(trimmed);
+      }
+    }
+    return result;
+  }
+
+  /// Updates an existing board card via `_fm_agent_os/board_update` ([D-1412], [D-1416], [D-1820]).
   Future<Map<String, dynamic>> updateBoardCard(
     Map<String, dynamic> patch,
   ) async {
@@ -212,6 +235,13 @@ extension KanbanAcpBridgeRenewalRpc on KanbanAcpBridge {
         payload['taskId'] is String &&
         (payload['taskId'] as String).trim().isNotEmpty) {
       payload['cardId'] = (payload['taskId'] as String).trim();
+    }
+    if (payload.containsKey('dependsOnCardIds') &&
+        payload['dependsOnCardIds'] != null) {
+      payload['dependsOnCardIds'] = _validateStringList(
+        payload['dependsOnCardIds'],
+        fieldName: 'dependsOnCardIds',
+      );
     }
 
     final raw = await _peer.sendRequest('_fm_agent_os/board_update', payload);
@@ -272,7 +302,7 @@ extension KanbanAcpBridgeRenewalRpc on KanbanAcpBridge {
         : <String, dynamic>{'preview': const <String, dynamic>{}};
   }
 
-  /// Batch-creates board cards from a confirmed decomposition preview via `_fm_agent_os/board_batch_create` ([D-1412], [D-1416]).
+  /// Batch-creates board cards from a confirmed decomposition preview via `_fm_agent_os/board_batch_create` ([D-1412], [D-1416], [D-1820]).
   Future<Map<String, dynamic>> batchCreateBoardCards(
     Map<String, dynamic> params,
   ) async {
@@ -283,6 +313,25 @@ extension KanbanAcpBridgeRenewalRpc on KanbanAcpBridge {
       payload.putIfAbsent('agentHomeDir', () => _botHome);
     }
     payload.putIfAbsent('cwd', () => _cwd);
+    if (payload['items'] is List) {
+      final normalizedItems = <Object?>[];
+      for (final rawItem in (payload['items'] as List)) {
+        if (rawItem is! Map) {
+          normalizedItems.add(rawItem);
+          continue;
+        }
+        final item = Map<String, dynamic>.from(rawItem);
+        if (item.containsKey('dependsOnCardIds') &&
+            item['dependsOnCardIds'] != null) {
+          item['dependsOnCardIds'] = _validateStringList(
+            item['dependsOnCardIds'],
+            fieldName: 'items[].dependsOnCardIds',
+          );
+        }
+        normalizedItems.add(item);
+      }
+      payload['items'] = normalizedItems;
+    }
 
     final raw = await _peer.sendRequest(
       '_fm_agent_os/board_batch_create',
@@ -597,5 +646,133 @@ extension KanbanAcpBridgeRenewalRpc on KanbanAcpBridge {
       );
     }
     return result;
+  }
+
+  /// Retries mainline integration for a resolved post-approval escalated or done card
+  /// via `_fm_agent_os/board_retry_integrate` ([D-1820]).
+  Future<Map<String, dynamic>> boardRetryIntegrate({
+    required String cardId,
+    String actorId = 'user',
+  }) async {
+    final trimmedCardId = cardId.trim();
+    if (trimmedCardId.isEmpty) {
+      throw const FormatException('Missing required "cardId".');
+    }
+    final sid = _requireSessionId();
+    final trimmedActorId = actorId.trim();
+    final raw = await _peer.sendRequest(
+      '_fm_agent_os/board_retry_integrate',
+      <String, dynamic>{
+        'sessionId': sid,
+        if (isBotMode) 'agentHomeDir': _botHome,
+        'cwd': _cwd,
+        'cardId': trimmedCardId,
+        'actorId': trimmedActorId.isNotEmpty ? trimmedActorId : 'user',
+      },
+    );
+    final result = raw is Map
+        ? Map<String, dynamic>.from(raw)
+        : <String, dynamic>{'ok': true};
+    if (result['card'] is Map) {
+      result['card'] = KanbanAcpBridge._normalizeCard(
+        Map<String, dynamic>.from(result['card'] as Map),
+      );
+    }
+    return result;
+  }
+
+  /// Archives a card's isolated Jujutsu workspace via `_fm_agent_os/board_archive` ([D-1820]).
+  Future<Map<String, dynamic>> boardArchive({
+    required String cardId,
+    bool abandonChange = false,
+  }) async {
+    final trimmedCardId = cardId.trim();
+    if (trimmedCardId.isEmpty) {
+      throw const FormatException('Missing required "cardId".');
+    }
+    final sid = _requireSessionId();
+    final raw = await _peer.sendRequest(
+      '_fm_agent_os/board_archive',
+      <String, dynamic>{
+        'sessionId': sid,
+        if (isBotMode) 'agentHomeDir': _botHome,
+        'cwd': _cwd,
+        'cardId': trimmedCardId,
+        'abandonChange': abandonChange,
+      },
+    );
+    final result = raw is Map
+        ? Map<String, dynamic>.from(raw)
+        : <String, dynamic>{'ok': true};
+    if (result['card'] is Map) {
+      result['card'] = KanbanAcpBridge._normalizeCard(
+        Map<String, dynamic>.from(result['card'] as Map),
+      );
+    }
+    return result;
+  }
+
+  /// Deletes a board card via `_fm_agent_os/board_delete` ([D-1820]).
+  Future<Map<String, dynamic>> boardDelete({
+    required String cardId,
+    bool? abandonChange,
+  }) async {
+    final trimmedCardId = cardId.trim();
+    if (trimmedCardId.isEmpty) {
+      throw const FormatException('Missing required "cardId".');
+    }
+    final sid = _requireSessionId();
+    final raw = await _peer.sendRequest(
+      '_fm_agent_os/board_delete',
+      <String, dynamic>{
+        'sessionId': sid,
+        if (isBotMode) 'agentHomeDir': _botHome,
+        'cwd': _cwd,
+        'cardId': trimmedCardId,
+        'abandonChange': ?abandonChange,
+      },
+    );
+    return raw is Map
+        ? Map<String, dynamic>.from(raw)
+        : <String, dynamic>{
+            'deletedCardId': trimmedCardId,
+            'cascadedArchivedCardIds': const <String>[],
+          };
+  }
+
+  /// Squashes all integrated commits of a plan into a single mainline commit
+  /// with human `ApprovalGate` confirmation via `_fm_agent_os/board_plan_squash` ([D-1820]).
+  Future<Map<String, dynamic>> boardPlanSquash({
+    String? planDir,
+    String? cardId,
+    String? message,
+  }) async {
+    final trimmedPlanDir = planDir?.trim();
+    final trimmedCardId = cardId?.trim();
+    final trimmedMessage = message?.trim();
+    if ((trimmedPlanDir == null || trimmedPlanDir.isEmpty) &&
+        (trimmedCardId == null || trimmedCardId.isEmpty)) {
+      throw const FormatException(
+        'Requires at least one of "planDir" or "cardId".',
+      );
+    }
+    final sid = _requireSessionId();
+    final raw = await _peer.sendRequest(
+      '_fm_agent_os/board_plan_squash',
+      <String, dynamic>{
+        'sessionId': sid,
+        if (isBotMode) 'agentHomeDir': _botHome,
+        'cwd': _cwd,
+        if (trimmedPlanDir != null && trimmedPlanDir.isNotEmpty)
+          'planDir': trimmedPlanDir,
+        if (trimmedCardId != null && trimmedCardId.isNotEmpty)
+          'cardId': trimmedCardId,
+        if (trimmedMessage != null && trimmedMessage.isNotEmpty)
+          'message': trimmedMessage,
+      },
+    );
+    return raw is Map
+        ? Map<String, dynamic>.from(raw)
+        : <String, dynamic>{'ok': true};
   }
 }

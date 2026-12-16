@@ -193,6 +193,10 @@
      5. **ワークスペース回収**: 本流統合が `conflict == false` で確定した後に（子カードの未完了 Stacked 依存が無いことを確認して）`jj workspace forget ws-card-<id>` および `.agent_os/ws/card_<id>` ディレクトリ削除（`deleteDirectoryWithRetry`）を行う。`<W_c>` コミットは本流 `::@-` に完全残存する。
 3. **既存 `RetrospectiveRunner`（L566-685）との違い**:
    - `RetrospectiveRunner` は Bot ホーム内の小規模スキル更新（`R_retro`）を常に線形 `jj rebase -r <R_retro> -d <targetParentRev>` で載せ替える設計だが、カンバン開発では複数 WP が同一ベースから並列実装されるため `jj new` 多親マージ（1a/1b/1c）＋プラン完了時の承認付き一括 `squash`（問い4）を組み合わせることで、途中経過の `card.workingChangeId` 不変追跡性と最終履歴のクリーンさを両立できる。
+4. **`jj 0.48.0` で別ワークスペースを `working copy is stale` に遷移させる条件（テスト・再アタッチ検証時の注意）**:
+   - 未着手ルートカードは `JjWorkspaceManager.resolveLatestCommittedMainlineBaseLocked()` により本流 `@` ではなく確定本流 `@-` から分岐するため、本流 `@` 上に他カード等を追加・スナップショットしただけでは別ワークスペース（`ws-card-<id>`）のチェンジは書き換わらない。
+   - また `jj 0.48.0` では、別ワークスペースがチェックアウト中の `<changeId>` に対してツリー変化を伴わない `jj describe -r <changeId>` だけを実行しても、当該別ワークスペースは `working copy is stale` にならない。
+   - テスト等で別ワークスペースの `working copy is stale` → `workspace update-stale` 回復経路を検証する場合は、本流の確定コミット（`@-`）を別ファイルコミット等で前進させたうえで **`jj rebase -r <changeId> -d @-`** 等によりツリー変化を起こす必要がある（`board_persistence_and_restore_test.dart` / `kanban_bot_workbench_e2e_test.dart` の `WP-2b` にて実測採用）。
 
 ---
 

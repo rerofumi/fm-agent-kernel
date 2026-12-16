@@ -111,7 +111,13 @@ LLM エージェントに「自由な開発力」を与えつつ、OS カーネ�
   - 横 1 列 6 カラム（`Backlog` / `Ready` / `In Progress` / `Blocked`［`needs_input`・`blocked`・`conflict`・`failed` を独立集約］ / `Review` / `Done`）で進行状況を可視化。
   - 登録済みカードの常時編集、UI・チャット双方からの順列（`sortOrder`）変更、要件分析によるサブタスク分解プレビュー一括起票に対応。
   - モード B/C は `<botHome>/board/cards/<cardId>/card.md`、モード A は `<cwd>/.agent_os/kanban/cards/<cardId>.json` へ永続化。
-  - デーモン再起動時は未完了カードのワークスペースを保持したまま `in_progress -> paused` へ安全降格して復元。
+  - デーモン再起動時は未完了カードのワークスペースを保持したまま `in_progress -> paused` へ安全降格して復元（`workspaceArchived: true` カードは再アタッチ／`blocked` 降格をスキップし、`integrating` 中断時は本流到達有無に応じて収束または `needs_input` 停止）。
+- **非同期自動本流マージ・コンフリクト隔離・実行依存ゲート・プラン完了確定／一括 Squash・WS 自動回収**:
+  - **非同期自動本流マージ（`BoardMainlineIntegrator`）**: `done` 承認直後に `_cardMutex` 外の `.jj/repo` 単位優先度 FIFO キューで `jj new` ベースの本流マージ・中間 `empty` 自動掃除・3 重冪等統合を実行（空変更は `skipped_empty`）。
+  - **コンフリクト隔離＆再統合**: 本流競合時は自動リトライせず本流 `@` を無傷（`hasConflicts: false`）に保ったまま `BoardActorType.system` 限定遷移で `done -> conflict`（パターン B-1 隔離 WS 保持）または `done -> needs_input`（人間 dirty `@` 単独衝突）へ分離し、解消後に `board_retry_integrate` で再統合可能。
+  - **実行依存ゲート（`dependsOnCardIds`）と最新本流追従**: 作成／更新時の 3 色 DFS 循環検査、依存先の `done` ＋本流統合完了による自動 `backlog -> ready` 昇格、および未着手ルートカードの実行開始時における最新確定本流ベースへの自動 `rebase` 追従（Stacked 子孫へは `syncCardAndCascade` 伝播）。
+  - **`Kind: acceptance` 自動クローズ（`PlanStatusMainlineFinalizer`）＆人間承認付きプラン一括 `squash`**: `Kind: acceptance` カード本流統合直後に決定論的検証（全対象 `changeId` 本流到達・全 `今回実装` REQ `pass`・`state: accepting`）を通過した場合のみ本流 `90_status.md`（`state: done`＋統合状態 6 項目）と `docs/plan_index.md`（`done`＋UTC 日付）をパス限定コミットで自動確定（異常時は 0 バイト無改変で `needs_input` 停止）。完了プランは `ApprovalGate`（`askUser`）承認付きの `board_plan_squash` で 1 確定コミットへ圧縮可能。
+  - **6 条件 AND 自動・親連鎖 `ws-card-*` 回収**: 本流統合確認・非アクティブ・子孫なし等 6 条件を満たした時点で `abandonChange: false` により `ws-card-*` を自動アーカイブ回収し、葉完了時は親祖先もボトムアップ連鎖回収。
 - **カーネル強制の職務分掌ガード**:
   - 実装に関与したペルソナ（`implementedByPersonaIds`）を自動記録し、実装者自身による `review -> done` 自己承認を `EPERM: SEGREGATION_OF_DUTIES_VIOLATION` で拒否。
   - 差し戻し回数上限（`maxReworks`）や再計画上限到達時は `needs_input` へ自動エスカレーション。

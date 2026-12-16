@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 import '../actor_session_manager.dart';
 import '../stacked_task_manager.dart';
 import 'persona_board_syscalls.dart' show resolveExistingPersonaIdInBotHome;
+import 'plan_status_mainline_finalizer.dart';
 
 /// Event kind emitted by [WorkspaceTaskLedger] / `BoardCoordinator` for UI/ACP
 /// and `BoardEventBus` observers ([D-905], [D-910], [D-1323]).
@@ -24,7 +25,12 @@ enum BoardEventKind {
   cardReviewFinished('card_review_finished'),
   cardReviewAttentionRequired('card_review_attention_required'),
   cardInputRequested('card_input_requested'),
-  cardBudgetExceeded('card_budget_exceeded');
+  cardBudgetExceeded('card_budget_exceeded'),
+  cardIntegrationStarted('card_integration_started'),
+  cardIntegrated('card_integrated'),
+  cardIntegrationFailed('card_integration_failed'),
+  cardWorkspaceArchived('card_workspace_archived'),
+  planSquashed('plan_squashed');
 
   const BoardEventKind(this.wireValue);
 
@@ -137,6 +143,8 @@ class BatchCreateCardItem {
     this.targetWorkspaceDir,
     this.parentTaskId,
     this.stackOnTempId,
+    this.dependsOnCardIds = const <String>[],
+    this.dependsOnTempIds = const <String>[],
     this.assignedModel,
     this.assignedReasoningEffort,
     this.maxReworks = BoardCard.defaultMaxReworks,
@@ -155,6 +163,8 @@ class BatchCreateCardItem {
   final String? targetWorkspaceDir;
   final String? parentTaskId;
   final String? stackOnTempId;
+  final List<String> dependsOnCardIds;
+  final List<String> dependsOnTempIds;
   final String? assignedModel;
   final String? assignedReasoningEffort;
   final int maxReworks;
@@ -297,6 +307,8 @@ class WorkspaceTaskLedger {
     required this.onEmitEvent,
     JjDriver? primaryJjDriver,
     this.persistWorkspacesOnDispose = true,
+    this.autoIntegrateOnDone = false,
+    this.autoArchiveOnIntegrated = true,
     this.isCardActiveProbe,
     this.onCardStateChanged,
   }) : _defaultTargetWorkspaceDir =
@@ -330,6 +342,8 @@ class WorkspaceTaskLedger {
   final bool resolvePubOffline;
   final void Function(BoardEvent event) onEmitEvent;
   final bool persistWorkspacesOnDispose;
+  final bool autoIntegrateOnDone;
+  final bool autoArchiveOnIntegrated;
 
   /// Optional runtime probe returning `true` when [cardId] has an active run on `BoardEventBusRunner` ([D-1402]).
   bool Function(String cardId)? isCardActiveProbe;
@@ -477,6 +491,80 @@ class WorkspaceTaskLedger {
     return _cards.values.any((c) => c.parentTaskId == cardId);
   }
 
+  /// Returns `true` when [cardId] has any descendant whose isolated workspace
+  /// is still unarchived (or whose state is not yet `done`) ([D-1816]).
+  bool hasUnarchivedDescendantsLocked(String cardId) {
+    final visited = <String>{cardId};
+    final queue = Queue<String>()..add(cardId);
+    while (queue.isNotEmpty) {
+      final current = queue.removeFirst();
+      final childIds = <String>{
+        ...?_childrenByParent[current],
+        for (final c in _cards.values)
+          if (c.parentTaskId == current) c.cardId,
+      };
+      for (final childId in childIds) {
+        if (!visited.add(childId)) {
+          continue;
+        }
+        final child = _cards[childId];
+        if (child == null) {
+          continue;
+        }
+        if (!child.workspaceArchived || child.state != BoardCardState.done) {
+          return true;
+        }
+        queue.add(childId);
+      }
+    }
+    return false;
+  }
+
+  /// Returns whether [dep] has satisfied all completion & mainline integration
+  /// criteria required before downstream dependent cards may start ([D-1812]).
+  bool isDependencySatisfiedLocked(BoardCard dep) {
+    if (dep.state != BoardCardState.done) {
+      return false;
+    }
+    if (autoIntegrateOnDone) {
+      if (!dep.integrationStatus.isSatisfiedForDependency) {
+        return false;
+      }
+      final header = dep.parseAoDevHeader();
+      if (header != null &&
+          header.isAcceptance &&
+          (dep.finalizerCommitId == null ||
+              dep.finalizerCommitId!.trim().isEmpty)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// Returns unmet dependency card IDs for [cardId] in deterministic order ([D-1812]).
+  List<String> unmetDependencyCardIds(String cardId) {
+    final card = _cards[cardId];
+    if (card == null) {
+      return const <String>[];
+    }
+    return unmetDependencyCardIdsLocked(card);
+  }
+
+  /// Returns unmet dependency card IDs for [card] ([D-1812]).
+  List<String> unmetDependencyCardIdsLocked(BoardCard card) {
+    if (card.dependsOnCardIds.isEmpty) {
+      return const <String>[];
+    }
+    final unmet = <String>[];
+    for (final depId in card.dependsOnCardIds) {
+      final dep = _cards[depId];
+      if (dep == null || !isDependencySatisfiedLocked(dep)) {
+        unmet.add(depId);
+      }
+    }
+    return List<String>.unmodifiable(unmet);
+  }
+
   /// Returns all descendant cards of [rootCardId] in BFS topological order
   /// (children -> grandchildren -> ...).
   List<BoardCard> descendantsInTopologicalOrder(String rootCardId) {
@@ -594,6 +682,7 @@ class WorkspaceTaskLedger {
     String? originChatContextId,
     String? originPersonaId,
     String? decomposedFromCardId,
+    List<String> dependsOnCardIds = const <String>[],
     BoardActorType actorType = BoardActorType.human,
     String? actorId,
     String dartExecutable = 'dart',
@@ -622,6 +711,7 @@ class WorkspaceTaskLedger {
       originChatContextId: originChatContextId,
       originPersonaId: originPersonaId,
       decomposedFromCardId: decomposedFromCardId,
+      dependsOnCardIds: dependsOnCardIds,
       actorType: actorType,
       actorId: actorId,
       allocationMode: WorkspaceAllocationMode.card,
@@ -659,6 +749,7 @@ class WorkspaceTaskLedger {
     String? originChatContextId,
     String? originPersonaId,
     String? decomposedFromCardId,
+    List<String> dependsOnCardIds = const <String>[],
     BoardActorType actorType = BoardActorType.human,
     String? actorId,
     WorkspaceAllocationMode allocationMode = WorkspaceAllocationMode.card,
@@ -825,6 +916,67 @@ class WorkspaceTaskLedger {
         }
       }
 
+      // Zero-side-effect dependency validation & transition gate BEFORE workspace allocation ([D-1811], [D-1812]).
+      final normDepsRes = _normalizeDependencyIds(dependsOnCardIds);
+      if (!normDepsRes.ok) {
+        return SyscallResult<({BoardCard card, String jjOpId})>.failure(
+          normDepsRes.error!,
+        );
+      }
+      final normalizedDeps = normDepsRes.value!;
+      for (final depId in normalizedDeps) {
+        if (depId == effectiveCardId) {
+          return SyscallResult<({BoardCard card, String jjOpId})>.failure(
+            SyscallError(
+              code: SyscallErrorCode.einval,
+              reason: 'DEPENDENCY_CYCLE_DETECTED',
+              message: 'Card "$effectiveCardId" cannot depend on itself.',
+              recoverable: true,
+              details: <String, dynamic>{
+                'cyclePath': <String>[effectiveCardId, effectiveCardId],
+              },
+            ),
+          );
+        }
+        if (!_cards.containsKey(depId)) {
+          return SyscallResult<({BoardCard card, String jjOpId})>.failure(
+            SyscallError(
+              code: SyscallErrorCode.einval,
+              reason: 'DEPENDENCY_CARD_NOT_FOUND',
+              message:
+                  'Dependency card "$depId" referenced by "$effectiveCardId" does not exist.',
+              recoverable: true,
+              details: <String, dynamic>{'dependencyCardId': depId},
+            ),
+          );
+        }
+      }
+
+      final effectiveState = initialState ??
+          (autoStart ? BoardCardState.ready : BoardCardState.backlog);
+      if (effectiveState == BoardCardState.ready ||
+          effectiveState == BoardCardState.inProgress) {
+        final unmet = <String>[
+          for (final depId in normalizedDeps)
+            if (!isDependencySatisfiedLocked(_cards[depId]!)) depId,
+        ];
+        if (unmet.isNotEmpty) {
+          return SyscallResult<({BoardCard card, String jjOpId})>.failure(
+            SyscallError(
+              code: SyscallErrorCode.econflict,
+              reason: 'UNMET_CARD_DEPENDENCIES',
+              message:
+                  'Card "$effectiveCardId" cannot start in "${effectiveState.wireValue}" while dependencies remain incomplete/unintegrated: ${unmet.join(', ')}.',
+              recoverable: true,
+              details: <String, dynamic>{
+                'cardId': effectiveCardId,
+                'unmetDependencyCardIds': unmet,
+              },
+            ),
+          );
+        }
+      }
+
       final rawTarget = normalizeOptional(targetWorkspaceDir) ??
           parentCard?.targetWorkspaceDir ??
           defaultTargetWorkspaceDir;
@@ -933,8 +1085,6 @@ class WorkspaceTaskLedger {
       }
 
       final nowUtc = clock().toUtc().toIso8601String();
-      final effectiveState = initialState ??
-          (autoStart ? BoardCardState.ready : BoardCardState.backlog);
       final effectiveActorId =
           normalizeOptional(actorId) ?? actorType.wireValue;
       final effectiveSortOrder = sortOrder ??
@@ -964,6 +1114,7 @@ class WorkspaceTaskLedger {
         originChatContextId: normalizeOptional(originChatContextId),
         originPersonaId: normalizeOptional(originPersonaId),
         decomposedFromCardId: normalizeOptional(decomposedFromCardId),
+        dependsOnCardIds: normalizedDeps,
         discussionLog: isLegacyTask
             ? const <BoardDiscussionEntry>[]
             : <BoardDiscussionEntry>[
@@ -1037,6 +1188,7 @@ class WorkspaceTaskLedger {
     int? sortOrder,
     Object? originChatContextId = unset,
     Object? originPersonaId = unset,
+    List<String>? dependsOnCardIds,
     Map<String, dynamic>? rawPatchForGuardCheck,
     BoardActorType actorType = BoardActorType.human,
     String? actorId,
@@ -1295,6 +1447,83 @@ class WorkspaceTaskLedger {
         }
       }
 
+      // Validate updated dependsOnCardIds (existence, self-dep, 3-color DFS cycle, unmet gate)
+      // strictly before any VCS adjustment or store.save ([D-1811], [D-1812]).
+      List<String>? normalizedDeps;
+      if (dependsOnCardIds != null) {
+        final normDepsRes = _normalizeDependencyIds(dependsOnCardIds);
+        if (!normDepsRes.ok) {
+          return SyscallResult<BoardCard>.failure(normDepsRes.error!);
+        }
+        normalizedDeps = normDepsRes.value!;
+        for (final depId in normalizedDeps) {
+          if (depId == cardId) {
+            return SyscallResult<BoardCard>.failure(
+              SyscallError(
+                code: SyscallErrorCode.einval,
+                reason: 'DEPENDENCY_CYCLE_DETECTED',
+                message: 'Card "$cardId" cannot depend on itself.',
+                recoverable: true,
+                details: <String, dynamic>{
+                  'cyclePath': <String>[cardId, cardId],
+                },
+              ),
+            );
+          }
+          if (!_cards.containsKey(depId)) {
+            return SyscallResult<BoardCard>.failure(
+              SyscallError(
+                code: SyscallErrorCode.einval,
+                reason: 'DEPENDENCY_CARD_NOT_FOUND',
+                message:
+                    'Dependency card "$depId" referenced by "$cardId" does not exist.',
+                recoverable: true,
+                details: <String, dynamic>{'dependencyCardId': depId},
+              ),
+            );
+          }
+        }
+
+        final virtualAdjacency = <String, List<String>>{
+          for (final c in _cards.values)
+            c.cardId: <String>[
+              ...(c.cardId == cardId ? normalizedDeps : c.dependsOnCardIds),
+              if ((c.cardId == cardId ? nextParentId : c.parentTaskId) != null)
+                (c.cardId == cardId ? nextParentId : c.parentTaskId)!,
+            ],
+        };
+        final cycleErr = _detectDependencyCycle(
+          adjacency: virtualAdjacency,
+          rootIds: virtualAdjacency.keys,
+        );
+        if (cycleErr != null) {
+          return SyscallResult<BoardCard>.failure(cycleErr);
+        }
+
+        if (existing.state == BoardCardState.ready ||
+            existing.state == BoardCardState.inProgress) {
+          final unmet = <String>[
+            for (final depId in normalizedDeps)
+              if (!isDependencySatisfiedLocked(_cards[depId]!)) depId,
+          ];
+          if (unmet.isNotEmpty) {
+            return SyscallResult<BoardCard>.failure(
+              SyscallError(
+                code: SyscallErrorCode.econflict,
+                reason: 'UNMET_CARD_DEPENDENCIES',
+                message:
+                    'Card "$cardId" in state "${existing.state.wireValue}" cannot add unmet dependencies: ${unmet.join(', ')}.',
+                recoverable: true,
+                details: <String, dynamic>{
+                  'cardId': cardId,
+                  'unmetDependencyCardIds': unmet,
+                },
+              ),
+            );
+          }
+        }
+      }
+
       // 5. Execute VCS adjustments for targetWorkspaceDir or parentTaskId changes.
       var nextTargetDir = existing.targetWorkspaceDir;
       var nextWorkspaceName = existing.workspaceName;
@@ -1421,6 +1650,7 @@ class WorkspaceTaskLedger {
             sortOrder: sortOrder ?? existing.sortOrder,
             originChatContextId: nextOriginChat,
             originPersonaId: nextOriginPersona,
+            dependsOnCardIds: normalizedDeps ?? existing.dependsOnCardIds,
             updatedAtUtc: nowUtc,
           )
           .withAppendedDiscussion(
@@ -1827,13 +2057,85 @@ class WorkspaceTaskLedger {
       }
     }
 
-    // Validate parentTaskId / stackOnTempId references, repos, and topological acyclicity.
+    // Validate parentTaskId / stackOnTempId / dependsOnCardIds references, repos, and topological acyclicity.
     final inDegree = List<int>.filled(items.length, 0);
     final dependents = List<List<int>>.generate(items.length, (_) => <int>[]);
+    final addedEdgePairs = <(int, int)>{};
     final resolvedRepoKeyByIndex = List<String>.filled(items.length, '');
+    final mergedRawDepsByIndex = List<List<String>>.filled(
+      items.length,
+      const <String>[],
+    );
 
     for (var i = 0; i < items.length; i++) {
       final item = items[i];
+      final rawMergedDeps = <String>[
+        ...item.dependsOnCardIds,
+        ...item.dependsOnTempIds,
+      ];
+      final seenRaw = <String>{};
+      final cleanedRaw = <String>[];
+      for (final rawDep in rawMergedDeps) {
+        final trimmed = rawDep.trim();
+        if (trimmed.isEmpty) {
+          return SyscallResult<List<BoardCard>>.failure(
+            SyscallError(
+              code: SyscallErrorCode.einval,
+              reason: 'INVALID_DEPENDENCY_CARD_ID',
+              message: 'Batch item #$i contains an empty dependency ID.',
+              recoverable: true,
+            ),
+          );
+        }
+        if (seenRaw.add(trimmed)) {
+          cleanedRaw.add(trimmed);
+        }
+      }
+      mergedRawDepsByIndex[i] = cleanedRaw;
+
+      for (final depRef in cleanedRaw) {
+        final depIdx = tempIdToIndex[depRef];
+        if (depIdx != null) {
+          if (depIdx == i) {
+            return SyscallResult<List<BoardCard>>.failure(
+              SyscallError(
+                code: SyscallErrorCode.einval,
+                reason: 'DEPENDENCY_CYCLE_DETECTED',
+                message: 'Batch item #$i ("$depRef") cannot depend on itself.',
+                recoverable: true,
+                details: <String, dynamic>{
+                  'cyclePath': <String>[depRef, depRef],
+                },
+              ),
+            );
+          }
+        } else {
+          final idErr = BoardCard.validateCardId(depRef);
+          if (idErr != null) {
+            return SyscallResult<List<BoardCard>>.failure(
+              SyscallError(
+                code: SyscallErrorCode.einval,
+                reason: 'INVALID_DEPENDENCY_CARD_ID',
+                message: 'Invalid dependency cardId "$depRef" in batch item #$i.',
+                recoverable: true,
+              ),
+            );
+          }
+          if (!_cards.containsKey(depRef)) {
+            return SyscallResult<List<BoardCard>>.failure(
+              SyscallError(
+                code: SyscallErrorCode.einval,
+                reason: 'DEPENDENCY_CARD_NOT_FOUND',
+                message:
+                    'Dependency card "$depRef" referenced by batch item #$i does not exist.',
+                recoverable: true,
+                details: <String, dynamic>{'dependencyCardId': depRef},
+              ),
+            );
+          }
+        }
+      }
+
       final cleanStackTemp = normalizeOptional(item.stackOnTempId);
       final cleanParentId = normalizeOptional(item.parentTaskId) ??
           (linkSourceAsParent && cleanStackTemp == null ? cleanSourceId : null);
@@ -1862,8 +2164,10 @@ class WorkspaceTaskLedger {
             ),
           );
         }
-        dependents[parentIdx].add(i);
-        inDegree[i] += 1;
+        if (addedEdgePairs.add((parentIdx, i))) {
+          dependents[parentIdx].add(i);
+          inDegree[i] += 1;
+        }
       } else if (cleanParentId != null) {
         existingParent = _cards[cleanParentId];
         if (existingParent == null) {
@@ -1910,7 +2214,7 @@ class WorkspaceTaskLedger {
       }
     }
 
-    // Verify cross-repo compatibility for stackOnTempId edges and Kahn topological sort.
+    // Verify cross-repo compatibility for stackOnTempId edges.
     for (var i = 0; i < items.length; i++) {
       final cleanStackTemp = normalizeOptional(items[i].stackOnTempId);
       if (cleanStackTemp != null) {
@@ -1923,6 +2227,118 @@ class WorkspaceTaskLedger {
               message:
                   'Batch item #$i must target the same Jujutsu repository as stackOnTempId "$cleanStackTemp".',
               recoverable: true,
+            ),
+          );
+        }
+      }
+    }
+
+    // Check stackOnTempId acyclicity first so stack cycles preserve STACK_CYCLE_DETECTED.
+    {
+      final stackInDeg = List<int>.from(inDegree);
+      final stackQueue = Queue<int>();
+      for (var i = 0; i < items.length; i++) {
+        if (stackInDeg[i] == 0) {
+          stackQueue.add(i);
+        }
+      }
+      var visitedCount = 0;
+      while (stackQueue.isNotEmpty) {
+        final idx = stackQueue.removeFirst();
+        visitedCount += 1;
+        for (final dep in dependents[idx]) {
+          stackInDeg[dep] -= 1;
+          if (stackInDeg[dep] == 0) {
+            stackQueue.add(dep);
+          }
+        }
+      }
+      if (visitedCount != items.length) {
+        return const SyscallResult<List<BoardCard>>.failure(
+          SyscallError(
+            code: SyscallErrorCode.einval,
+            reason: 'STACK_CYCLE_DETECTED',
+            message:
+                'Batch card stackOnTempId references contain a dependency cycle.',
+            recoverable: true,
+          ),
+        );
+      }
+    }
+
+    // Add dependsOnCardIds / dependsOnTempIds edges into topological order & check 3-color DFS cycle.
+    String batchNodeId(int idx) =>
+        normalizeOptional(items[idx].tempId) ?? '__batch_item_$idx';
+
+    final virtualAdjacency = <String, List<String>>{
+      for (final c in _cards.values)
+        c.cardId: <String>[
+          ...c.dependsOnCardIds,
+          if (c.parentTaskId != null) c.parentTaskId!,
+        ],
+    };
+    for (var i = 0; i < items.length; i++) {
+      final nodeKey = batchNodeId(i);
+      final edges = <String>[];
+      for (final depRef in mergedRawDepsByIndex[i]) {
+        final depIdx = tempIdToIndex[depRef];
+        if (depIdx != null) {
+          edges.add(batchNodeId(depIdx));
+          if (addedEdgePairs.add((depIdx, i))) {
+            dependents[depIdx].add(i);
+            inDegree[i] += 1;
+          }
+        } else {
+          edges.add(depRef);
+        }
+      }
+      final cleanStackTemp = normalizeOptional(items[i].stackOnTempId);
+      final cleanParentId = normalizeOptional(items[i].parentTaskId) ??
+          (linkSourceAsParent && cleanStackTemp == null ? cleanSourceId : null);
+      if (cleanStackTemp != null) {
+        edges.add(batchNodeId(tempIdToIndex[cleanStackTemp]!));
+      } else if (cleanParentId != null) {
+        edges.add(cleanParentId);
+      }
+      virtualAdjacency[nodeKey] = edges;
+    }
+
+    final depCycleErr = _detectDependencyCycle(
+      adjacency: virtualAdjacency,
+      rootIds: virtualAdjacency.keys,
+    );
+    if (depCycleErr != null) {
+      return SyscallResult<List<BoardCard>>.failure(depCycleErr);
+    }
+
+    // Phase 1 transition-gate check for items explicitly requesting `ready` / `in_progress`.
+    for (var i = 0; i < items.length; i++) {
+      final explicitState = items[i].initialState;
+      if (explicitState == BoardCardState.ready ||
+          explicitState == BoardCardState.inProgress) {
+        final unmet = <String>[];
+        for (final depRef in mergedRawDepsByIndex[i]) {
+          if (tempIdToIndex.containsKey(depRef)) {
+            unmet.add(depRef);
+          } else {
+            final dep = _cards[depRef];
+            if (dep == null || !isDependencySatisfiedLocked(dep)) {
+              unmet.add(depRef);
+            }
+          }
+        }
+        if (unmet.isNotEmpty) {
+          return SyscallResult<List<BoardCard>>.failure(
+            SyscallError(
+              code: SyscallErrorCode.econflict,
+              reason: 'UNMET_CARD_DEPENDENCIES',
+              message:
+                  'Batch item #$i cannot start in "${explicitState!.wireValue}" while dependencies remain incomplete/unintegrated: ${unmet.join(', ')}.',
+              recoverable: true,
+              details: <String, dynamic>{
+                'batchIndex': i,
+                'unmetDependencyCardIds': unmet,
+              },
             ),
           );
         }
@@ -1950,9 +2366,9 @@ class WorkspaceTaskLedger {
       return const SyscallResult<List<BoardCard>>.failure(
         SyscallError(
           code: SyscallErrorCode.einval,
-          reason: 'STACK_CYCLE_DETECTED',
+          reason: 'DEPENDENCY_CYCLE_DETECTED',
           message:
-              'Batch card stackOnTempId references contain a dependency cycle.',
+              'Batch card dependency references contain a cycle.',
           recoverable: true,
         ),
       );
@@ -1964,6 +2380,7 @@ class WorkspaceTaskLedger {
     final createdCards = <BoardCard>[];
     final tempIdToCardId = <String, String>{};
     final createdByOriginalIndex = <int, BoardCard>{};
+    var startedFirst = false;
 
     for (var step = 0; step < topoOrder.length; step++) {
       final idx = topoOrder[step];
@@ -1973,11 +2390,39 @@ class WorkspaceTaskLedger {
           ? tempIdToCardId[cleanStackTemp]
           : (normalizeOptional(item.parentTaskId) ??
               (linkSourceAsParent ? cleanSourceId : null));
-      final isFirst = step == 0;
-      final effectiveState = item.initialState ??
-          (autoStartFirst && isFirst
-              ? BoardCardState.ready
-              : BoardCardState.backlog);
+
+      final resolvedDeps = <String>[];
+      final seenResolvedDeps = <String>{};
+      for (final depRef in mergedRawDepsByIndex[idx]) {
+        final actualId = tempIdToCardId[depRef] ?? depRef;
+        if (seenResolvedDeps.add(actualId)) {
+          resolvedDeps.add(actualId);
+        }
+      }
+      final allDepsSatisfied = resolvedDeps.every((depId) {
+        final dep = _cards[depId];
+        return dep != null && isDependencySatisfiedLocked(dep);
+      });
+
+      final BoardCardState effectiveState;
+      final bool shouldAutoStart;
+      if (item.initialState != null) {
+        effectiveState = item.initialState!;
+        shouldAutoStart = autoStartFirst &&
+            !startedFirst &&
+            effectiveState == BoardCardState.ready &&
+            allDepsSatisfied;
+        if (shouldAutoStart) {
+          startedFirst = true;
+        }
+      } else if (autoStartFirst && !startedFirst && allDepsSatisfied) {
+        effectiveState = BoardCardState.ready;
+        shouldAutoStart = true;
+        startedFirst = true;
+      } else {
+        effectiveState = BoardCardState.backlog;
+        shouldAutoStart = false;
+      }
 
       final createRes = await createCard(
         title: item.title,
@@ -1991,7 +2436,7 @@ class WorkspaceTaskLedger {
         assignedModel: item.assignedModel,
         assignedReasoningEffort: item.assignedReasoningEffort,
         initialState: effectiveState,
-        autoStart: autoStartFirst && isFirst,
+        autoStart: shouldAutoStart,
         maxReworks: item.maxReworks,
         maxReplans: item.maxReplans,
         budget: item.budget,
@@ -1999,6 +2444,7 @@ class WorkspaceTaskLedger {
         originChatContextId: originChatContextId,
         originPersonaId: originPersonaId,
         decomposedFromCardId: cleanSourceId,
+        dependsOnCardIds: resolvedDeps,
         actorType: actorType,
         actorId: actorId,
         dartExecutable: dartExecutable,
@@ -2251,7 +2697,8 @@ class WorkspaceTaskLedger {
       final groupedByRepo = <String, List<BoardCard>>{};
       final displayTargetByKey = <String, String>{};
       for (final card in _cards.values) {
-        if (card.state == BoardCardState.done ||
+        if (card.workspaceArchived ||
+            card.state == BoardCardState.done ||
             card.state == BoardCardState.failed) {
           continue;
         }
@@ -2422,6 +2869,155 @@ class WorkspaceTaskLedger {
         }
       }
 
+      // Step 3.5: Reconcile interrupted `integrating` or legacy `not_integrated` `done` cards
+      // without automatically re-running mainline merge ([D-1812], [D-1816]).
+      final recoveredIntegratedCardIds = <String>[];
+      final doneSnapshot = _cards.values.toList(growable: false);
+      for (final card in doneSnapshot) {
+        if (card.workspaceArchived || card.state != BoardCardState.done) {
+          continue;
+        }
+        if (card.integrationStatus != BoardIntegrationStatus.integrating &&
+            card.integrationStatus != BoardIntegrationStatus.notIntegrated) {
+          continue;
+        }
+        final jjDriver = jjDriverForCard(card);
+        if (jjDriver == null) {
+          continue;
+        }
+
+        final isIntegrating =
+            card.integrationStatus == BoardIntegrationStatus.integrating;
+        String? mainlineHitCommit;
+        if (card.workingChangeId.trim().isNotEmpty &&
+            JjCliRunner.validJjChangeIdPattern
+                .hasMatch(card.workingChangeId.trim())) {
+          final wc = card.workingChangeId.trim();
+          final reachRes = await jjDriver.runSerialized(() async {
+            final cli = jjDriver.cliRunner;
+            final anc = await cli.logJson(
+              revset: '(::@- ~ root()) & (change_id($wc) ~ root())',
+              limit: 1,
+              ignoreWorkingCopy: true,
+            );
+            if (anc.ok && anc.value!.isNotEmpty) {
+              return (anc.value!.first['commit_id'] as String?)?.trim();
+            }
+            final head = await cli.logJson(
+              revset: '@',
+              limit: 1,
+              ignoreWorkingCopy: true,
+            );
+            final parents = (head.ok && head.value!.isNotEmpty)
+                ? (head.value!.first['parents'] as List? ?? const <Object?>[])
+                : const <Object?>[];
+            if (parents.length >= 2) {
+              final mergeAnc = await cli.logJson(
+                revset: '(::@ ~ root()) & (change_id($wc) ~ root())',
+                limit: 1,
+                ignoreWorkingCopy: true,
+              );
+              if (mergeAnc.ok && mergeAnc.value!.isNotEmpty) {
+                return (mergeAnc.value!.first['commit_id'] as String?)?.trim();
+              }
+            }
+            return null;
+          });
+          mainlineHitCommit = reachRes;
+        }
+
+        if (isIntegrating) {
+          final header = card.parseAoDevHeader();
+          var acceptanceFinalized = true;
+          if (header != null && header.isAcceptance) {
+            final statusFile = File(
+              p.joinAll(<String>[
+                jjDriver.workspaceHostRoot,
+                ...header.planDir.split('/'),
+                '90_status.md',
+              ]),
+            );
+            final statusDoneOnDisk = statusFile.existsSync() &&
+                RegExp(r'^(?:-\s*)?state:\s*done\b', multiLine: true)
+                    .hasMatch(await statusFile.readAsString());
+            acceptanceFinalized = statusDoneOnDisk &&
+                (card.finalizerCommitId != null &&
+                    card.finalizerCommitId!.trim().isNotEmpty);
+          }
+
+          if (mainlineHitCommit != null &&
+              mainlineHitCommit.isNotEmpty &&
+              acceptanceFinalized) {
+            final converged = card
+                .copyWith(
+                  integrationStatus: BoardIntegrationStatus.integrated,
+                  integratedCommitId: mainlineHitCommit,
+                  integratedAtUtc: card.integratedAtUtc ?? nowUtc,
+                  integratedBy: card.integratedBy ?? 'system:restore_reconcile',
+                  updatedAtUtc: nowUtc,
+                )
+                .withAppendedDiscussion(
+                  BoardDiscussionEntry(
+                    timestampUtc: nowUtc,
+                    actorType: BoardActorType.system.wireValue,
+                    actorId: 'kernel',
+                    eventKind: BoardDiscussionEntry.eventKindIntegrated,
+                    fromState: card.state.wireValue,
+                    toState: card.state.wireValue,
+                    message:
+                        'Converged interrupted integration on restart (commit=$mainlineHitCommit).',
+                  ),
+                  updatedAtUtc: nowUtc,
+                );
+            _cards[card.cardId] = converged;
+            dirtyIds.add(card.cardId);
+            recoveredIntegratedCardIds.add(card.cardId);
+          } else {
+            final prompt = PendingInputPrompt(
+              question:
+                  '本流統合処理がデーモン再起動により中断されました。状態を確認のうえ再統合 (retry_integrate) を実行してください。',
+              options: const <String>['再統合を実行する'],
+              contextSummary:
+                  'Card "${card.cardId}" was in integration_status=integrating on restart.',
+              escalationReason:
+                  PendingInputPrompt.reasonIntegrationInterruptedOnRestart,
+              requestedAtUtc: nowUtc,
+            );
+            final evalRes = BoardStateMachine.evaluateTransition(
+              card: card,
+              toState: BoardCardState.needsInput,
+              actorType: BoardActorType.system,
+              actorPersonaId: 'kernel',
+              comment:
+                  'Mainline integration was interrupted by daemon restart.',
+              pendingInput: prompt,
+              nowUtc: clock(),
+            );
+            if (evalRes.ok) {
+              final escalated = evalRes.value!.card.copyWith(
+                integrationStatus: BoardIntegrationStatus.failed,
+                diagnosticReason:
+                    PendingInputPrompt.reasonIntegrationInterruptedOnRestart,
+                updatedAtUtc: nowUtc,
+              );
+              _cards[card.cardId] = escalated;
+              dirtyIds.add(card.cardId);
+            }
+          }
+        } else if (mainlineHitCommit != null && mainlineHitCommit.isNotEmpty) {
+          // Legacy `done` card whose working change is already in mainline history.
+          final converged = card.copyWith(
+            integrationStatus: BoardIntegrationStatus.integrated,
+            integratedCommitId: mainlineHitCommit,
+            integratedAtUtc: card.integratedAtUtc ?? nowUtc,
+            integratedBy: card.integratedBy ?? 'system:restore_reconcile',
+            updatedAtUtc: nowUtc,
+          );
+          _cards[card.cardId] = converged;
+          dirtyIds.add(card.cardId);
+        }
+      }
+
       // Step 4: Persist dirty non-corrupted cards.
       for (final cardId in dirtyIds) {
         if (quarantinedCorruptIds.contains(cardId)) {
@@ -2435,6 +3031,16 @@ class WorkspaceTaskLedger {
         final saveRes = await store.save(card);
         if (saveRes.ok && saveRes.value != null) {
           _cards[cardId] = saveRes.value!;
+        }
+      }
+
+      if (autoArchiveOnIntegrated && recoveredIntegratedCardIds.isNotEmpty) {
+        final archiveEvents = <BoardEvent>[];
+        for (final recId in recoveredIntegratedCardIds) {
+          await _tryAutoArchiveCardAndAncestorsLocked(
+            recId,
+            pendingEvents: archiveEvents,
+          );
         }
       }
 
@@ -2453,6 +3059,7 @@ class WorkspaceTaskLedger {
       for (final id in ids) {
         final card = _cards[id];
         if (card == null ||
+            card.workspaceArchived ||
             card.workingChangeId.isEmpty ||
             card.diagnosticReason == 'BROKEN_PARENT_LINK' ||
             card.diagnosticReason?.startsWith('CORRUPTED_CARD_FILE') == true) {
@@ -2581,22 +3188,28 @@ class WorkspaceTaskLedger {
         mutated = true;
       }
 
-      final metaRes = await driver.inspectTaskNodeMetadata(
-        taskNode: toTaskNode(candidate),
-      );
-      if (!metaRes.ok) {
-        return SyscallResult<({StackedTaskNode task, String diff})>.failure(
-          metaRes.error!,
+      if (!candidate.workspaceArchived &&
+          candidate.workspaceRoot.trim().isNotEmpty &&
+          Directory(candidate.workspaceRoot).existsSync()) {
+        final metaRes = await driver.inspectTaskNodeMetadata(
+          taskNode: toTaskNode(candidate),
         );
-      }
-      final withMeta = _applyCascadeMetaToCard(
-        card: candidate,
-        meta: metaRes.value!,
-        nowUtc: nowUtc,
-      );
-      if (withMeta != null) {
-        candidate = withMeta;
-        mutated = true;
+        if (!metaRes.ok) {
+          return SyscallResult<({StackedTaskNode task, String diff})>.failure(
+            metaRes.error!,
+          );
+        }
+        final withMeta = _applyCascadeMetaToCard(
+          card: candidate,
+          meta: metaRes.value!,
+          nowUtc: nowUtc,
+        );
+        if (withMeta != null) {
+          candidate = withMeta;
+          mutated = true;
+        } else if (mutated) {
+          candidate = candidate.copyWith(updatedAtUtc: nowUtc);
+        }
       } else if (mutated) {
         candidate = candidate.copyWith(updatedAtUtc: nowUtc);
       }
@@ -3125,61 +3738,64 @@ class WorkspaceTaskLedger {
     final parentNode = toTaskNode(parentCard);
     final descendantCards = descendantsInTopologicalOrder(cardId);
 
-    // 1. Snapshot and inspect parent first.
-    final parentSyncRes = await jjDriver.syncTaskWorkspaceAndCascade(
-      taskNode: parentNode,
-      descendants: const <StackedTaskNode>[],
-      alreadySnapshottedOpId: alreadySnapshottedOpId,
-    );
-    if (!parentSyncRes.ok) {
-      return SyscallResult<BoardCascadeResult>.failure(parentSyncRes.error!);
-    }
-    var latestOpId = parentSyncRes.value!.opId;
-    final parentMeta = parentSyncRes.value!.task;
+    // 1. Snapshot and inspect parent first (skip when archived).
+    var latestOpId = alreadySnapshottedOpId ?? '';
+    if (!parentCard.workspaceArchived) {
+      final parentSyncRes = await jjDriver.syncTaskWorkspaceAndCascade(
+        taskNode: parentNode,
+        descendants: const <StackedTaskNode>[],
+        alreadySnapshottedOpId: alreadySnapshottedOpId,
+      );
+      if (!parentSyncRes.ok) {
+        return SyscallResult<BoardCascadeResult>.failure(parentSyncRes.error!);
+      }
+      latestOpId = parentSyncRes.value!.opId;
+      final parentMeta = parentSyncRes.value!.task;
 
-    var updatedParent = _applyCascadeMetaToCard(
-          card: parentCard,
-          meta: parentMeta,
-          opId: latestOpId,
-          nowUtc: nowUtc,
-          forceUpdate: true,
-          clearCascadeDiagnostic: true,
-        ) ??
-        parentCard.copyWith(updatedAtUtc: nowUtc);
+      var updatedParent = _applyCascadeMetaToCard(
+            card: parentCard,
+            meta: parentMeta,
+            opId: latestOpId,
+            nowUtc: nowUtc,
+            forceUpdate: true,
+            clearCascadeDiagnostic: true,
+          ) ??
+          parentCard.copyWith(updatedAtUtc: nowUtc);
 
-    final cleanActor = normalizeOptional(actorPersonaId);
-    if (isMutatingEdit &&
-        cleanActor != null &&
-        cleanActor.toLowerCase() != 'human') {
-      updatedParent = updatedParent
-          .withRecordedImplementer(cleanActor, updatedAtUtc: nowUtc)
-          .card;
-    }
+      final cleanActor = normalizeOptional(actorPersonaId);
+      if (isMutatingEdit &&
+          cleanActor != null &&
+          cleanActor.toLowerCase() != 'human') {
+        updatedParent = updatedParent
+            .withRecordedImplementer(cleanActor, updatedAtUtc: nowUtc)
+            .card;
+      }
 
-    final parentSave = await store.save(updatedParent);
-    if (!parentSave.ok) {
-      return SyscallResult<BoardCascadeResult>.failure(parentSave.error!);
+      final parentSave = await store.save(updatedParent);
+      if (!parentSave.ok) {
+        return SyscallResult<BoardCascadeResult>.failure(parentSave.error!);
+      }
+      final savedParent = parentSave.value!;
+      _cards[cardId] = savedParent;
+      pendingEvents.add(
+        BoardEvent(
+          kind: BoardEventKind.cardUpdated,
+          cardId: cardId,
+          card: savedParent,
+          toState: savedParent.state,
+          personaId: savedParent.assigneePersonaId,
+          contextId: 'card:$cardId',
+          runPhase: 'task',
+          timestampUtc: nowUtc,
+        ),
+      );
     }
-    final savedParent = parentSave.value!;
-    _cards[cardId] = savedParent;
-    pendingEvents.add(
-      BoardEvent(
-        kind: BoardEventKind.cardUpdated,
-        cardId: cardId,
-        card: savedParent,
-        toState: savedParent.state,
-        personaId: savedParent.assigneePersonaId,
-        contextId: 'card:$cardId',
-        runPhase: 'task',
-        timestampUtc: nowUtc,
-      ),
-    );
 
     // 2. Cascade BFS topological order (children -> grandchildren -> ...).
     final cascadedCards = <BoardCard>[];
     for (var i = 0; i < descendantCards.length; i++) {
       final descCard = _cards[descendantCards[i].cardId];
-      if (descCard == null) {
+      if (descCard == null || descCard.workspaceArchived) {
         continue;
       }
       final directParent =
@@ -3457,6 +4073,26 @@ class WorkspaceTaskLedger {
       if (!evalRes.ok) {
         // Strict zero-side-effect rejection boundary ([D-901] §4.3).
         return evalRes;
+      }
+
+      if (toState == BoardCardState.ready ||
+          toState == BoardCardState.inProgress) {
+        final unmet = unmetDependencyCardIdsLocked(candidate);
+        if (unmet.isNotEmpty) {
+          return SyscallResult<BoardTransitionOutcome>.failure(
+            SyscallError(
+              code: SyscallErrorCode.econflict,
+              reason: 'UNMET_CARD_DEPENDENCIES',
+              message:
+                  'Card "${card.cardId}" cannot transition to "${toState.wireValue}" while dependencies remain incomplete/unintegrated: ${unmet.join(', ')}.',
+              recoverable: true,
+              details: <String, dynamic>{
+                'cardId': card.cardId,
+                'unmetDependencyCardIds': unmet,
+              },
+            ),
+          );
+        }
       }
 
       final outcome = evalRes.value!;
@@ -3848,40 +4484,136 @@ class WorkspaceTaskLedger {
     return const SyscallResult<bool>.success(true);
   }
 
+  /// Explicitly deletes a leaf card and triggers bottom-up ancestor auto-archive
+  /// when the deleted card was the last unarchived child of a `done` parent ([D-1816]).
+  Future<SyscallResult<({bool deleted, List<String> cascadedArchivedCardIds})>>
+      deleteCardWithCascade(
+    String cardId, {
+    bool abandonChange = false,
+  }) async {
+    final res = await deleteLeafTask(
+      cardId,
+      abandonChange: abandonChange,
+      useLegacyTaskErrors: false,
+    );
+    if (!res.ok) {
+      return SyscallResult<
+          ({bool deleted, List<String> cascadedArchivedCardIds})>.failure(
+        res.error!,
+      );
+    }
+    return SyscallResult<
+        ({bool deleted, List<String> cascadedArchivedCardIds})>.success(
+      (
+        deleted: true,
+        cascadedArchivedCardIds: res.value!.cascadedArchivedCardIds,
+      ),
+    );
+  }
+
   /// Removes a leaf task/card, cleans up its isolated `jj workspace`, deletes its persisted
   /// record, and emits `BoardEventKind.cardDeleted` after releasing `_cardMutex` ([D-311], [D-905], [D-1323]).
-  Future<SyscallResult<({bool cleanedUp, String opId})>> deleteLeafTask(
+  Future<
+      SyscallResult<
+          ({
+            bool cleanedUp,
+            String opId,
+            List<String> cascadedArchivedCardIds,
+          })>> deleteLeafTask(
     String taskId, {
     bool abandonChange = false,
     bool useLegacyTaskErrors = true,
   }) async {
-    BoardEvent? pendingEvent;
+    final pendingEvents = <BoardEvent>[];
     final result = await _cardMutex.synchronized(() async {
       final card = _cards[taskId];
       if (card == null) {
-        return SyscallResult<({bool cleanedUp, String opId})>.failure(
+        return SyscallResult<
+            ({
+              bool cleanedUp,
+              String opId,
+              List<String> cascadedArchivedCardIds,
+            })>.failure(
           useLegacyTaskErrors ? _taskNotFound(taskId) : _cardNotFound(taskId),
         );
       }
 
       final descendantErr = _checkNoDescendants(taskId);
       if (descendantErr != null) {
-        return SyscallResult<({bool cleanedUp, String opId})>.failure(
+        return SyscallResult<
+            ({
+              bool cleanedUp,
+              String opId,
+              List<String> cascadedArchivedCardIds,
+            })>.failure(
           descendantErr,
         );
       }
+
+      // Reject deletion when any active (non-terminal) card depends on this card ([D-1816]).
+      final referencingCards = <String>[
+        for (final other in _cards.values)
+          if (other.cardId != taskId &&
+              !other.state.isTerminal &&
+              other.dependsOnCardIds.contains(taskId))
+            other.cardId,
+      ];
+      if (referencingCards.isNotEmpty) {
+        return SyscallResult<
+            ({
+              bool cleanedUp,
+              String opId,
+              List<String> cascadedArchivedCardIds,
+            })>.failure(
+          SyscallError(
+            code: SyscallErrorCode.econflict,
+            reason: 'REFERENCED_BY_DEPENDENT_CARDS',
+            message:
+                'Cannot delete card "$taskId" while dependent card(s) still reference it: ${referencingCards.join(', ')}.',
+            recoverable: true,
+            details: <String, dynamic>{
+              'cardId': taskId,
+              'referencingCardIds': referencingCards,
+            },
+          ),
+        );
+      }
+
+      if (isCardActiveProbe?.call(taskId) == true) {
+        return SyscallResult<
+            ({
+              bool cleanedUp,
+              String opId,
+              List<String> cascadedArchivedCardIds,
+            })>.failure(
+          SyscallError(
+            code: SyscallErrorCode.econflict,
+            reason: 'CARD_ACTIVE',
+            message: 'Cannot delete card "$taskId" while a run is active.',
+            recoverable: true,
+          ),
+        );
+      }
+
+      // Never abandon an already-integrated mainline commit when deleting a done card.
+      final effectiveAbandon = (card.state == BoardCardState.done &&
+              card.integrationStatus.isSatisfiedForDependency)
+          ? false
+          : abandonChange;
 
       var cleanedUp = true;
       var opId = '';
       final jjDriver = useLegacyTaskErrors
           ? _jjDriverForCardOrPrimary(card)
           : jjDriverForCard(card);
-      if (jjDriver != null && card.workspaceRoot.trim().isNotEmpty) {
+      if (!card.workspaceArchived &&
+          jjDriver != null &&
+          card.workspaceRoot.trim().isNotEmpty) {
         final cleanup = await jjDriver.removeTaskWorkspace(
           workspaceName: card.workspaceName,
           workspaceRoot: card.workspaceRoot,
           workingChangeId: card.workingChangeId,
-          abandonChange: abandonChange,
+          abandonChange: effectiveAbandon,
         );
         cleanedUp = cleanup.cleanedUp;
         opId = cleanup.opId;
@@ -3889,45 +4621,104 @@ class WorkspaceTaskLedger {
 
       final delRes = await store.delete(taskId);
       if (!delRes.ok) {
-        return SyscallResult<({bool cleanedUp, String opId})>.failure(
+        return SyscallResult<
+            ({
+              bool cleanedUp,
+              String opId,
+              List<String> cascadedArchivedCardIds,
+            })>.failure(
           delRes.error!,
         );
       }
 
       _removeCardFromIndex(taskId);
-      pendingEvent = BoardEvent(
-        kind: BoardEventKind.cardDeleted,
-        cardId: taskId,
-        fromState: card.state,
-        personaId: card.assigneePersonaId,
-        contextId: 'card:$taskId',
-        runPhase: 'task',
-        timestampUtc: clock().toUtc().toIso8601String(),
+      pendingEvents.add(
+        BoardEvent(
+          kind: BoardEventKind.cardDeleted,
+          cardId: taskId,
+          fromState: card.state,
+          personaId: card.assigneePersonaId,
+          contextId: 'card:$taskId',
+          runPhase: 'task',
+          timestampUtc: clock().toUtc().toIso8601String(),
+        ),
       );
-      return SyscallResult<({bool cleanedUp, String opId})>.success(
-        (cleanedUp: cleanedUp, opId: opId),
+
+      final cascadedArchivedIds = <String>[];
+      if (!useLegacyTaskErrors &&
+          autoArchiveOnIntegrated &&
+          card.parentTaskId != null) {
+        await _tryAutoArchiveCardAndAncestorsLocked(
+          card.parentTaskId!,
+          pendingEvents: pendingEvents,
+          archivedIdsOut: cascadedArchivedIds,
+        );
+      }
+
+      return SyscallResult<
+          ({
+            bool cleanedUp,
+            String opId,
+            List<String> cascadedArchivedCardIds,
+          })>.success(
+        (
+          cleanedUp: cleanedUp,
+          opId: opId,
+          cascadedArchivedCardIds: List<String>.unmodifiable(cascadedArchivedIds),
+        ),
       );
     });
 
-    if (pendingEvent != null) {
-      onEmitEvent(pendingEvent!);
-    }
+    _emitAll(pendingEvents);
     return result;
   }
 
-  /// Archives a `done` leaf card by reclaiming its isolated `jj workspace` while
-  /// keeping its persisted card record ([D-905] §4.1(3)).
+  /// Archives a `done` card by reclaiming its isolated `jj workspace` while
+  /// keeping its persisted card record ([D-905] §4.1(3), [D-1816]).
   Future<SyscallResult<BoardCard>> archiveCard(
     String cardId, {
     bool abandonChange = false,
-  }) {
-    return _cardMutex.synchronized(() async {
+  }) async {
+    final res = await archiveCardWithCascade(
+      cardId,
+      abandonChange: abandonChange,
+    );
+    if (!res.ok) {
+      return SyscallResult<BoardCard>.failure(res.error!);
+    }
+    return SyscallResult<BoardCard>.success(res.value!.card);
+  }
+
+  /// Archives a `done` card (when all descendants are already archived/deleted)
+  /// and chains bottom-up ancestor auto-archiving ([D-1816]).
+  Future<
+      SyscallResult<
+          ({
+            BoardCard card,
+            List<String> archivedCardIds,
+            bool alreadyArchived,
+          })>> archiveCardWithCascade(
+    String cardId, {
+    bool abandonChange = false,
+  }) async {
+    final pendingEvents = <BoardEvent>[];
+    final result = await _cardMutex.synchronized(() async {
       final card = _cards[cardId];
       if (card == null) {
-        return SyscallResult<BoardCard>.failure(_cardNotFound(cardId));
+        return SyscallResult<
+            ({
+              BoardCard card,
+              List<String> archivedCardIds,
+              bool alreadyArchived,
+            })>.failure(_cardNotFound(cardId));
       }
       if (card.state != BoardCardState.done) {
-        return SyscallResult<BoardCard>.failure(
+        return SyscallResult<
+            ({
+              BoardCard card,
+              List<String> archivedCardIds,
+              bool alreadyArchived,
+            })>.failure(
           SyscallError(
             code: SyscallErrorCode.econflict,
             reason: 'INVALID_BOARD_TRANSITION',
@@ -3937,41 +4728,1467 @@ class WorkspaceTaskLedger {
           ),
         );
       }
-      final descendantErr = _checkNoDescendants(cardId);
-      if (descendantErr != null) {
-        return SyscallResult<BoardCard>.failure(descendantErr);
+      if (abandonChange) {
+        return SyscallResult<
+            ({
+              BoardCard card,
+              List<String> archivedCardIds,
+              bool alreadyArchived,
+            })>.failure(
+          const SyscallError(
+            code: SyscallErrorCode.einval,
+            reason: 'CANNOT_ABANDON_INTEGRATED_CHANGE',
+            message:
+                'Cannot set abandonChange=true when archiving a done card; mainline commits must be preserved.',
+            recoverable: true,
+          ),
+        );
+      }
+      if (isCardActiveProbe?.call(cardId) == true) {
+        return SyscallResult<
+            ({
+              BoardCard card,
+              List<String> archivedCardIds,
+              bool alreadyArchived,
+            })>.failure(
+          SyscallError(
+            code: SyscallErrorCode.econflict,
+            reason: 'CARD_ACTIVE',
+            message: 'Cannot archive card "$cardId" while a run is active.',
+            recoverable: true,
+          ),
+        );
       }
 
-      final jjDriver = jjDriverForCard(card);
-      if (jjDriver != null && card.workspaceRoot.trim().isNotEmpty) {
-        await jjDriver.removeTaskWorkspace(
-          workspaceName: card.workspaceName,
-          workspaceRoot: card.workspaceRoot,
-          workingChangeId: card.workingChangeId,
-          abandonChange: abandonChange,
+      if (card.workspaceArchived) {
+        final jjDriver = jjDriverForCard(card);
+        if (jjDriver != null &&
+            card.workspaceRoot.trim().isNotEmpty &&
+            Directory(card.workspaceRoot).existsSync()) {
+          await jjDriver.removeTaskWorkspace(
+            workspaceName: card.workspaceName,
+            workspaceRoot: card.workspaceRoot,
+            workingChangeId: card.workingChangeId,
+            abandonChange: false,
+          );
+        }
+        final cascaded = <String>[];
+        if (card.parentTaskId != null) {
+          await _tryAutoArchiveCardAndAncestorsLocked(
+            card.parentTaskId!,
+            pendingEvents: pendingEvents,
+            archivedIdsOut: cascaded,
+          );
+        }
+        return SyscallResult<
+            ({
+              BoardCard card,
+              List<String> archivedCardIds,
+              bool alreadyArchived,
+            })>.success(
+          (
+            card: _cards[cardId]!,
+            archivedCardIds: List<String>.unmodifiable(cascaded),
+            alreadyArchived: true,
+          ),
+        );
+      }
+
+      if (hasUnarchivedDescendantsLocked(cardId)) {
+        return SyscallResult<
+            ({
+              BoardCard card,
+              List<String> archivedCardIds,
+              bool alreadyArchived,
+            })>.failure(
+          SyscallError(
+            code: SyscallErrorCode.econflict,
+            reason: 'HAS_UNARCHIVED_DESCENDANT_WORKSPACES',
+            message:
+                'Cannot archive card "$cardId" while unarchived descendant workspaces remain.',
+            recoverable: true,
+          ),
+        );
+      }
+
+      final archiveRes = await _archiveCardLocked(
+        card,
+        actorType: BoardActorType.human,
+        actorId: 'human',
+        pendingEvents: pendingEvents,
+      );
+      if (!archiveRes.ok) {
+        return SyscallResult<
+            ({
+              BoardCard card,
+              List<String> archivedCardIds,
+              bool alreadyArchived,
+            })>.failure(archiveRes.error!);
+      }
+
+      final archivedIds = <String>[cardId];
+      if (card.parentTaskId != null) {
+        await _tryAutoArchiveCardAndAncestorsLocked(
+          card.parentTaskId!,
+          pendingEvents: pendingEvents,
+          archivedIdsOut: archivedIds,
+        );
+      }
+
+      return SyscallResult<
+          ({
+            BoardCard card,
+            List<String> archivedCardIds,
+            bool alreadyArchived,
+          })>.success(
+        (
+          card: _cards[cardId]!,
+          archivedCardIds: List<String>.unmodifiable(archivedIds),
+          alreadyArchived: false,
+        ),
+      );
+    });
+
+    _emitAll(pendingEvents);
+    return result;
+  }
+
+  Future<SyscallResult<BoardCard>> _archiveCardLocked(
+    BoardCard card, {
+    required BoardActorType actorType,
+    required String actorId,
+    required List<BoardEvent> pendingEvents,
+    JjDriver? overrideDriver,
+  }) async {
+    final jjDriver = overrideDriver ?? jjDriverForCard(card);
+    var latestOpId = card.lastSyncedOpId;
+    if (jjDriver != null && card.workspaceRoot.trim().isNotEmpty) {
+      final cleanup = await jjDriver.removeTaskWorkspace(
+        workspaceName: card.workspaceName,
+        workspaceRoot: card.workspaceRoot,
+        workingChangeId: card.workingChangeId,
+        abandonChange: false,
+      );
+      if (cleanup.opId.isNotEmpty) {
+        latestOpId = cleanup.opId;
+      }
+    }
+
+    final nowUtc = clock().toUtc().toIso8601String();
+    final updatedCard = card
+        .copyWith(
+          workspaceArchived: true,
+          lastSyncedOpId: latestOpId,
+          updatedAtUtc: nowUtc,
+        )
+        .withAppendedDiscussion(
+          BoardDiscussionEntry(
+            timestampUtc: nowUtc,
+            actorType: actorType.wireValue,
+            actorId: actorId,
+            eventKind: BoardDiscussionEntry.eventKindWorkspaceArchived,
+            fromState: card.state.wireValue,
+            toState: card.state.wireValue,
+            message:
+                'Archived completed card workspace "${card.workspaceName}" (abandonChange=false).',
+          ),
+          updatedAtUtc: nowUtc,
+        );
+    final saveRes = await store.save(updatedCard);
+    if (!saveRes.ok) {
+      return SyscallResult<BoardCard>.failure(saveRes.error!);
+    }
+    final saved = saveRes.value!;
+    _cards[card.cardId] = saved;
+    pendingEvents.add(
+      BoardEvent(
+        kind: BoardEventKind.cardWorkspaceArchived,
+        cardId: card.cardId,
+        card: saved,
+        fromState: saved.state,
+        toState: saved.state,
+        personaId: saved.assigneePersonaId,
+        contextId: 'card:${card.cardId}',
+        runPhase: 'task',
+        timestampUtc: nowUtc,
+        details: <String, dynamic>{'workspaceName': saved.workspaceName},
+      ),
+    );
+    return SyscallResult<BoardCard>.success(saved);
+  }
+
+  /// Re-evaluates the 6-condition auto-archive gate for a completed card (for
+  /// example after an active review/implementation run finishes, freeing [isCardActiveProbe]).
+  Future<void> tryAutoArchiveCompletedCard(String cardId) async {
+    final pendingEvents = <BoardEvent>[];
+    await _cardMutex.synchronized(() async {
+      await _tryAutoArchiveCardAndAncestorsLocked(
+        cardId,
+        pendingEvents: pendingEvents,
+      );
+    });
+    _emitAll(pendingEvents);
+  }
+
+  Future<void> _tryAutoArchiveCardAndAncestorsLocked(
+    String startCardId, {
+    required List<BoardEvent> pendingEvents,
+    List<String>? archivedIdsOut,
+    JjDriver? overrideDriver,
+  }) async {
+    String? cursor = startCardId;
+    final visited = <String>{};
+    while (cursor != null && visited.add(cursor)) {
+      final c = _cards[cursor];
+      if (c == null) {
+        break;
+      }
+      // 6-condition AND gate ([D-1816]):
+      // 1. !workspaceArchived && state == done
+      if (c.workspaceArchived || c.state != BoardCardState.done) {
+        break;
+      }
+      // 2. integrationStatus == integrated || skippedEmpty
+      if (!c.integrationStatus.isSatisfiedForDependency) {
+        break;
+      }
+      // 4. Kind: acceptance requires finalizerCommitId != null
+      final header = c.parseAoDevHeader();
+      if (header != null &&
+          header.isAcceptance &&
+          (c.finalizerCommitId == null || c.finalizerCommitId!.trim().isEmpty)) {
+        break;
+      }
+      // 5. !hasUnarchivedDescendantsLocked(c.cardId)
+      if (hasUnarchivedDescendantsLocked(c.cardId)) {
+        break;
+      }
+      // 6. !isCardActive(c.cardId)
+      if (isCardActiveProbe?.call(c.cardId) == true) {
+        break;
+      }
+      // 3. skippedEmpty OR workingChangeId/squashedChangeId present in mainline history
+      if (c.integrationStatus != BoardIntegrationStatus.skippedEmpty) {
+        final driver = overrideDriver ?? jjDriverForCard(c);
+        if (driver == null) {
+          break;
+        }
+        final effectiveChangeId =
+            (c.squashedChangeId != null && c.squashedChangeId!.trim().isNotEmpty)
+                ? c.squashedChangeId!.trim()
+                : c.workingChangeId.trim();
+        if (!JjCliRunner.validJjChangeIdPattern.hasMatch(effectiveChangeId)) {
+          break;
+        }
+        final reached = await driver.runSerialized(() async {
+          final res = await driver.cliRunner.logJson(
+            revset:
+                '((::@- ~ root()) | (::@ ~ root())) & (change_id($effectiveChangeId) ~ root())',
+            limit: 1,
+            ignoreWorkingCopy: true,
+          );
+          return res.ok && res.value!.isNotEmpty;
+        });
+        if (!reached) {
+          break;
+        }
+      }
+
+      final archiveRes = await _archiveCardLocked(
+        c,
+        actorType: BoardActorType.system,
+        actorId: 'auto_integrator',
+        pendingEvents: pendingEvents,
+        overrideDriver: overrideDriver,
+      );
+      if (!archiveRes.ok) {
+        break;
+      }
+      archivedIdsOut?.add(c.cardId);
+      cursor = c.parentTaskId;
+    }
+  }
+
+  /// Phase 1 of [BoardMainlineIntegrator]: validates Layer 2 idempotency and marks
+  /// the card `integrationStatus = integrating` under `_cardMutex` ([D-1809]).
+  Future<
+      ({
+        bool shouldIntegrate,
+        bool alreadySatisfied,
+        BoardCard? card,
+        List<BoardEvent> events,
+      })> beginCardIntegration(
+    String cardId, {
+    required String triggeredBy,
+    required bool autoArchiveOnIntegrated,
+  }) {
+    return _cardMutex.synchronized(() async {
+      final events = <BoardEvent>[];
+      final card = _cards[cardId];
+      if (card == null || card.state != BoardCardState.done) {
+        return (
+          shouldIntegrate: false,
+          alreadySatisfied: false,
+          card: card,
+          events: events,
+        );
+      }
+
+      final isAcceptance = card.parseAoDevHeader()?.isAcceptance == true;
+      final alreadyDone = card.integrationStatus ==
+              BoardIntegrationStatus.skippedEmpty ||
+          (card.integrationStatus == BoardIntegrationStatus.integrated &&
+              (!isAcceptance ||
+                  (card.finalizerCommitId != null &&
+                      card.finalizerCommitId!.trim().isNotEmpty)));
+      if (alreadyDone) {
+        if (autoArchiveOnIntegrated && !card.workspaceArchived) {
+          await _tryAutoArchiveCardAndAncestorsLocked(
+            cardId,
+            pendingEvents: events,
+          );
+        }
+        return (
+          shouldIntegrate: false,
+          alreadySatisfied: true,
+          card: _cards[cardId],
+          events: events,
         );
       }
 
       final nowUtc = clock().toUtc().toIso8601String();
-      final updatedCard = card.withAppendedDiscussion(
-        BoardDiscussionEntry(
+      final updated = card
+          .copyWith(
+            integrationStatus: BoardIntegrationStatus.integrating,
+            updatedAtUtc: nowUtc,
+          )
+          .withAppendedDiscussion(
+            BoardDiscussionEntry(
+              timestampUtc: nowUtc,
+              actorType: BoardActorType.system.wireValue,
+              actorId: triggeredBy,
+              eventKind: BoardDiscussionEntry.eventKindIntegrationStarted,
+              fromState: card.state.wireValue,
+              toState: card.state.wireValue,
+              message: 'Started asynchronous mainline integration.',
+            ),
+            updatedAtUtc: nowUtc,
+          );
+      final saveRes = await store.save(updated);
+      if (!saveRes.ok) {
+        return (
+          shouldIntegrate: false,
+          alreadySatisfied: false,
+          card: card,
+          events: events,
+        );
+      }
+      final saved = saveRes.value!;
+      _cards[cardId] = saved;
+      events.add(
+        BoardEvent(
+          kind: BoardEventKind.cardIntegrationStarted,
+          cardId: cardId,
+          card: saved,
+          fromState: saved.state,
+          toState: saved.state,
+          personaId: saved.assigneePersonaId,
+          contextId: 'card:$cardId',
+          runPhase: 'task',
           timestampUtc: nowUtc,
-          actorType: BoardActorType.system.wireValue,
-          actorId: 'kernel',
-          eventKind: 'note',
-          fromState: card.state.wireValue,
-          toState: card.state.wireValue,
-          message: 'Archived completed card and reclaimed isolated workspace.',
         ),
-        updatedAtUtc: nowUtc,
       );
+      return (
+        shouldIntegrate: true,
+        alreadySatisfied: false,
+        card: saved,
+        events: events,
+      );
+    });
+  }
+
+  /// Phase 2 of [BoardMainlineIntegrator]: performs atomic mainline merge, stacked cascade,
+  /// `Kind: acceptance` finalization, dependency `backlog -> ready` promotion, and 6-condition
+  /// auto-archiving while strictly observing Level 1 -> Level 2 -> Level 3 lock order ([D-1809]..[D-1816]).
+  Future<
+      ({
+        SyscallResult<BoardCard> result,
+        List<String> promotedCardIdsForDispatch,
+      })> performCardMainlineIntegration(
+    String cardId, {
+    required String triggeredBy,
+    required PlanStatusMainlineFinalizer finalizer,
+    required bool autoArchiveOnIntegrated,
+  }) async {
+    final pendingEvents = <BoardEvent>[];
+    final stateTransitions = <(BoardCard, BoardCard)>[];
+    final promotedForDispatch = <String>[];
+
+    final result = await _cardMutex.synchronized(() async {
+      final card = _cards[cardId];
+      if (card == null) {
+        return SyscallResult<BoardCard>.failure(_cardNotFound(cardId));
+      }
+      if (card.state != BoardCardState.done) {
+        return SyscallResult<BoardCard>.failure(
+          SyscallError(
+            code: SyscallErrorCode.econflict,
+            reason: 'CARD_NOT_DONE',
+            message:
+                'Card "$cardId" is in state "${card.state.wireValue}", not "done".',
+            recoverable: true,
+          ),
+        );
+      }
+
+      final jjDriver = jjDriverForCard(card);
+      if (jjDriver == null) {
+        return _escalateIntegrationFailureLocked(
+          card: card,
+          toState: BoardCardState.blocked,
+          integrationStatus: BoardIntegrationStatus.failed,
+          diagnosticReason: PendingInputPrompt.reasonMainlineIntegrationFailed,
+          error: SyscallError(
+            code: SyscallErrorCode.einval,
+            reason: 'NOT_A_JJ_REPO',
+            message:
+                'Target repository "${card.targetWorkspaceDir}" for card "$cardId" is unavailable.',
+            recoverable: true,
+          ),
+          triggeredBy: triggeredBy,
+          pendingEvents: pendingEvents,
+          stateTransitions: stateTransitions,
+        );
+      }
+
+      final mergeRes = await jjDriver.integrateCardIntoMainline(
+        cardId: card.cardId,
+        cardTitle: card.title,
+        workingChangeId: card.workingChangeId,
+        cardWorkspaceRoot: card.workspaceRoot,
+      );
+
+      if (!mergeRes.ok) {
+        final err = mergeRes.error!;
+        final needsHuman =
+            err.reason == 'MAINLINE_ALREADY_HAS_CONFLICTS' ||
+                err.reason == PendingInputPrompt.reasonMainlineWorkingCopyConflict;
+        return _escalateIntegrationFailureLocked(
+          card: card,
+          toState:
+              needsHuman ? BoardCardState.needsInput : BoardCardState.blocked,
+          integrationStatus: BoardIntegrationStatus.failed,
+          diagnosticReason: PendingInputPrompt.reasonMainlineIntegrationFailed,
+          error: err,
+          triggeredBy: triggeredBy,
+          pendingEvents: pendingEvents,
+          stateTransitions: stateTransitions,
+          pendingInput: needsHuman
+              ? PendingInputPrompt(
+                  question:
+                      '本流統合に失敗しました（${err.reason}）: ${err.message}',
+                  options: const <String>['本流を整理後に再統合する'],
+                  contextSummary: err.message,
+                  escalationReason:
+                      PendingInputPrompt.reasonMainlineIntegrationFailed,
+                  requestedAtUtc: clock().toUtc().toIso8601String(),
+                )
+              : null,
+        );
+      }
+
+      final merge = mergeRes.value!;
+      final nowUtc = clock().toUtc().toIso8601String();
+
+      // Branch B: Card base conflict (Pattern B-1 isolated inside ws-card-*).
+      if (merge.outcome == MainlineMergeOutcomeKind.cardBaseConflict) {
+        var workingCard = card;
+        if (hasDescendants(cardId)) {
+          await _syncCardAndCascadeLocked(
+            cardId,
+            overrideDriver: jjDriver,
+            requireCardRepo: false,
+            pendingEvents: pendingEvents,
+          );
+          workingCard = _cards[cardId] ?? workingCard;
+        }
+        final err = SyscallError(
+          code: SyscallErrorCode.econflict,
+          reason: BoardCard.diagnosticMainlineMergeConflict,
+          message:
+              'Card "${card.cardId}" conflicted with mainline base (${merge.conflictedFiles.join(', ')}). Isolated in ${card.workspaceName}.',
+          recoverable: true,
+          details: <String, dynamic>{
+            'cardId': card.cardId,
+            'conflictedFiles': merge.conflictedFiles,
+          },
+        );
+        return _escalateIntegrationFailureLocked(
+          card: workingCard.copyWith(
+            baseChangeId: merge.newCardBaseChangeId ?? workingCard.baseChangeId,
+            commitId: merge.latestCardCommitId ?? workingCard.commitId,
+            lastSyncedOpId: merge.opId.isNotEmpty
+                ? merge.opId
+                : workingCard.lastSyncedOpId,
+            hasConflicts: true,
+            conflictedFiles: merge.conflictedFiles,
+          ),
+          toState: BoardCardState.conflict,
+          integrationStatus: BoardIntegrationStatus.conflict,
+          diagnosticReason: BoardCard.diagnosticMainlineMergeConflict,
+          error: err,
+          triggeredBy: triggeredBy,
+          eventKind: BoardDiscussionEntry.eventKindIntegrationConflict,
+          pendingEvents: pendingEvents,
+          stateTransitions: stateTransitions,
+        );
+      }
+
+      // Branch C: Conflict solely against human uncommitted `@` (`H`).
+      if (merge.outcome ==
+          MainlineMergeOutcomeKind.mainlineWorkingCopyConflict) {
+        final prompt = PendingInputPrompt(
+          question:
+              '本流の未確定作業コピー (@) と競合しました。本流の変更を commit / stash / 整理した後に再統合を実行してください。',
+          options: const <String>['本流を整理したので再統合する'],
+          contextSummary: merge.conflictedFiles.join(', '),
+          escalationReason:
+              PendingInputPrompt.reasonMainlineWorkingCopyConflict,
+          requestedAtUtc: nowUtc,
+        );
+        final err = SyscallError(
+          code: SyscallErrorCode.econflict,
+          reason: PendingInputPrompt.reasonMainlineWorkingCopyConflict,
+          message:
+              'Card "${card.cardId}" conflicted with uncommitted mainline working copy @ (${merge.conflictedFiles.join(', ')}).',
+          recoverable: true,
+          details: <String, dynamic>{
+            'cardId': card.cardId,
+            'conflictedFiles': merge.conflictedFiles,
+          },
+        );
+        return _escalateIntegrationFailureLocked(
+          card: card.copyWith(
+            conflictedFiles: merge.conflictedFiles,
+          ),
+          toState: BoardCardState.needsInput,
+          integrationStatus: BoardIntegrationStatus.conflict,
+          diagnosticReason:
+              PendingInputPrompt.reasonMainlineWorkingCopyConflict,
+          error: err,
+          triggeredBy: triggeredBy,
+          eventKind: BoardDiscussionEntry.eventKindIntegrationConflict,
+          pendingEvents: pendingEvents,
+          stateTransitions: stateTransitions,
+          pendingInput: prompt,
+        );
+      }
+
+      // Branch A: `integrated` / `alreadyIntegrated` / `skippedEmpty`.
+      final isSkippedEmpty =
+          merge.outcome == MainlineMergeOutcomeKind.skippedEmpty;
+      final nextIntegrationStatus = isSkippedEmpty
+          ? BoardIntegrationStatus.skippedEmpty
+          : BoardIntegrationStatus.integrated;
+      var updatedCard = card
+          .copyWith(
+            integrationStatus: nextIntegrationStatus,
+            integratedCommitId: merge.integratedCommitId ?? card.integratedCommitId,
+            integrationMergeChangeId:
+                merge.mergeChangeId ?? card.integrationMergeChangeId,
+            commitId: merge.latestCardCommitId ?? card.commitId,
+            integratedAtUtc: nowUtc,
+            integratedBy: triggeredBy,
+            integrationOpId:
+                merge.opId.isNotEmpty ? merge.opId : card.integrationOpId,
+            lastSyncedOpId:
+                merge.opId.isNotEmpty ? merge.opId : card.lastSyncedOpId,
+            hasConflicts: false,
+            conflictedFiles: const <String>[],
+            clearDiagnosticReason: true,
+            clearPendingInput: true,
+            updatedAtUtc: nowUtc,
+          )
+          .withAppendedDiscussion(
+            BoardDiscussionEntry(
+              timestampUtc: nowUtc,
+              actorType: BoardActorType.system.wireValue,
+              actorId: triggeredBy,
+              eventKind: isSkippedEmpty
+                  ? BoardDiscussionEntry.eventKindIntegrationSkippedEmpty
+                  : BoardDiscussionEntry.eventKindIntegrated,
+              fromState: card.state.wireValue,
+              toState: card.state.wireValue,
+              message: isSkippedEmpty
+                  ? 'Skipped empty card change without polluting mainline.'
+                  : 'Integrated card into mainline (commit=${merge.integratedCommitId ?? card.commitId}).',
+            ),
+            updatedAtUtc: nowUtc,
+          );
+
       final saveRes = await store.save(updatedCard);
       if (!saveRes.ok) {
         return SyscallResult<BoardCard>.failure(saveRes.error!);
       }
-      _cards[cardId] = saveRes.value!;
-      return SyscallResult<BoardCard>.success(saveRes.value!);
+      var saved = saveRes.value!;
+      _cards[cardId] = saved;
+
+      // Cascade to any unarchived stacked descendants.
+      if (hasDescendants(cardId)) {
+        final hasUnarchived = descendantsInTopologicalOrder(cardId)
+            .any((d) => !d.workspaceArchived);
+        if (hasUnarchived) {
+          await _syncCardAndCascadeLocked(
+            cardId,
+            overrideDriver: jjDriver,
+            requireCardRepo: false,
+            pendingEvents: pendingEvents,
+          );
+          saved = _cards[cardId] ?? saved;
+        }
+      }
+
+      // Deterministic Kind: acceptance finalization ([D-1814]).
+      final header = saved.parseAoDevHeader();
+      if (header != null &&
+          header.isAcceptance &&
+          (saved.finalizerCommitId == null ||
+              saved.finalizerCommitId!.trim().isEmpty)) {
+        final finRes = await finalizer.finalize(
+          acceptanceCard: saved,
+          header: header,
+          allCards: _cards.values.toList(growable: false),
+          jjDriver: jjDriver,
+        );
+        if (!finRes.ok) {
+          final finErr = finRes.error!;
+          final prompt = PendingInputPrompt(
+            question:
+                'PlanStatusMainlineFinalizer の事前検証に失敗しました: ${finErr.message}',
+            options: const <String>['90_status.md / plan_index.md を修正後に再統合する'],
+            contextSummary: finErr.reason,
+            escalationReason: PendingInputPrompt.reasonPlanFinalizerFailed,
+            requestedAtUtc: nowUtc,
+          );
+          return _escalateIntegrationFailureLocked(
+            card: saved,
+            toState: BoardCardState.needsInput,
+            integrationStatus: saved.integrationStatus,
+            diagnosticReason: PendingInputPrompt.reasonPlanFinalizerFailed,
+            error: finErr,
+            triggeredBy: triggeredBy,
+            eventKind: BoardDiscussionEntry.eventKindPlanFinalizerFailed,
+            pendingEvents: pendingEvents,
+            stateTransitions: stateTransitions,
+            pendingInput: prompt,
+          );
+        }
+
+        final fin = finRes.value!;
+        final finalizedCard = saved
+            .copyWith(
+              finalizerChangeId: fin.finalizerChangeId,
+              finalizerCommitId: fin.finalizerCommitId,
+              integrationOpId:
+                  fin.opId.isNotEmpty ? fin.opId : saved.integrationOpId,
+              updatedAtUtc: nowUtc,
+            )
+            .withAppendedDiscussion(
+              BoardDiscussionEntry(
+                timestampUtc: nowUtc,
+                actorType: BoardActorType.system.wireValue,
+                actorId: triggeredBy,
+                eventKind: BoardDiscussionEntry.eventKindPlanFinalized,
+                fromState: saved.state.wireValue,
+                toState: saved.state.wireValue,
+                message:
+                    'Finalized ${header.planDir}/90_status.md and docs/plan_index.md (commit=${fin.finalizerCommitId}).',
+              ),
+              updatedAtUtc: nowUtc,
+            );
+        final finSaveRes = await store.save(finalizedCard);
+        if (!finSaveRes.ok) {
+          return SyscallResult<BoardCard>.failure(finSaveRes.error!);
+        }
+        saved = finSaveRes.value!;
+        _cards[cardId] = saved;
+      }
+
+      pendingEvents.add(
+        BoardEvent(
+          kind: BoardEventKind.cardIntegrated,
+          cardId: cardId,
+          card: saved,
+          fromState: saved.state,
+          toState: saved.state,
+          personaId: saved.assigneePersonaId,
+          contextId: 'card:$cardId',
+          runPhase: 'task',
+          timestampUtc: nowUtc,
+          details: <String, dynamic>{
+            'integrationStatus': saved.integrationStatus.wireValue,
+            if (saved.integratedCommitId != null)
+              'integratedCommitId': saved.integratedCommitId,
+            if (saved.integrationMergeChangeId != null)
+              'integrationMergeChangeId': saved.integrationMergeChangeId,
+            if (saved.finalizerCommitId != null)
+              'finalizerCommitId': saved.finalizerCommitId,
+          },
+        ),
+      );
+
+      // Auto-promote dependent `backlog` cards whose dependencies are now satisfied ([D-1812]).
+      final sortedAll = _cards.values.toList(growable: false)
+        ..sort(BoardCard.comparePriority);
+      for (final candidate in sortedAll) {
+        if (candidate.state != BoardCardState.backlog ||
+            candidate.dependsOnCardIds.isEmpty) {
+          continue;
+        }
+        if (unmetDependencyCardIdsLocked(candidate).isNotEmpty) {
+          continue;
+        }
+        final promoEval = BoardStateMachine.evaluateTransition(
+          card: candidate,
+          toState: BoardCardState.ready,
+          actorType: BoardActorType.system,
+          actorPersonaId: 'auto_integrator',
+          comment:
+              'All upstream dependencies (${candidate.dependsOnCardIds.join(', ')}) are done and integrated into mainline.',
+          nowUtc: clock(),
+        );
+        if (!promoEval.ok) {
+          continue;
+        }
+        final promoEntries = List<BoardDiscussionEntry>.from(
+          promoEval.value!.card.discussionLog,
+        );
+        if (promoEntries.isNotEmpty) {
+          final last = promoEntries.removeLast();
+          promoEntries.add(
+            BoardDiscussionEntry(
+              timestampUtc: last.timestampUtc,
+              actorType: last.actorType,
+              actorId: last.actorId,
+              eventKind: BoardDiscussionEntry.eventKindDependencyReadyPromoted,
+              fromState: last.fromState,
+              toState: last.toState,
+              message: last.message,
+            ),
+          );
+        }
+        final promotedCard = promoEval.value!.card.copyWith(
+          discussionLog: promoEntries,
+        );
+        final promoSave = await store.save(promotedCard);
+        if (!promoSave.ok) {
+          continue;
+        }
+        final savedPromo = promoSave.value!;
+        _cards[savedPromo.cardId] = savedPromo;
+        stateTransitions.add((candidate, savedPromo));
+        pendingEvents.add(
+          BoardEvent(
+            kind: BoardEventKind.cardTransitioned,
+            cardId: savedPromo.cardId,
+            card: savedPromo,
+            fromState: BoardCardState.backlog,
+            toState: BoardCardState.ready,
+            personaId: savedPromo.assigneePersonaId,
+            contextId: 'card:${savedPromo.cardId}',
+            runPhase: 'task',
+            timestampUtc: nowUtc,
+            details: const <String, dynamic>{
+              'actorType': 'system',
+              'dependencyReadyPromoted': true,
+            },
+          ),
+        );
+        if (savedPromo.assigneePersonaId != null || !store.isBotMode) {
+          promotedForDispatch.add(savedPromo.cardId);
+        }
+      }
+
+      // 6-condition AND auto-archive + bottom-up parent chain ([D-1816]).
+      if (autoArchiveOnIntegrated) {
+        await _tryAutoArchiveCardAndAncestorsLocked(
+          cardId,
+          pendingEvents: pendingEvents,
+          overrideDriver: jjDriver,
+        );
+      }
+
+      return SyscallResult<BoardCard>.success(_cards[cardId]!);
     });
+
+    _emitAll(pendingEvents);
+    for (final (prev, next) in stateTransitions) {
+      _notifyStateChangeIfChanged(prev, next);
+    }
+    return (
+      result: result,
+      promotedCardIdsForDispatch: List<String>.unmodifiable(promotedForDispatch),
+    );
+  }
+
+  Future<SyscallResult<BoardCard>> _escalateIntegrationFailureLocked({
+    required BoardCard card,
+    required BoardCardState toState,
+    required BoardIntegrationStatus integrationStatus,
+    required String diagnosticReason,
+    required SyscallError error,
+    required String triggeredBy,
+    String eventKind = BoardDiscussionEntry.eventKindIntegrationFailed,
+    required List<BoardEvent> pendingEvents,
+    required List<(BoardCard, BoardCard)> stateTransitions,
+    PendingInputPrompt? pendingInput,
+  }) async {
+    final nowUtc = clock().toUtc().toIso8601String();
+    final evalRes = BoardStateMachine.evaluateTransition(
+      card: card,
+      toState: toState,
+      actorType: BoardActorType.system,
+      actorPersonaId: 'auto_integrator',
+      comment: error.message,
+      pendingInput: pendingInput,
+      nowUtc: clock(),
+    );
+    if (!evalRes.ok) {
+      return SyscallResult<BoardCard>.failure(evalRes.error!);
+    }
+
+    final baseEscalated = evalRes.value!.card;
+    final entries = List<BoardDiscussionEntry>.from(baseEscalated.discussionLog);
+    if (entries.isNotEmpty) {
+      final last = entries.removeLast();
+      entries.add(
+        BoardDiscussionEntry(
+          timestampUtc: last.timestampUtc,
+          actorType: last.actorType,
+          actorId: last.actorId,
+          eventKind: eventKind,
+          fromState: last.fromState,
+          toState: last.toState,
+          message: last.message,
+        ),
+      );
+    }
+    final updated = baseEscalated.copyWith(
+      integrationStatus: integrationStatus,
+      diagnosticReason: diagnosticReason,
+      discussionLog: entries,
+      updatedAtUtc: nowUtc,
+    );
+
+    final saveRes = await store.save(updated);
+    if (!saveRes.ok) {
+      return SyscallResult<BoardCard>.failure(saveRes.error!);
+    }
+    final saved = saveRes.value!;
+    _cards[card.cardId] = saved;
+    stateTransitions.add((card, saved));
+    pendingEvents.add(
+      BoardEvent(
+        kind: BoardEventKind.cardTransitioned,
+        cardId: card.cardId,
+        card: saved,
+        fromState: card.state,
+        toState: saved.state,
+        personaId: saved.assigneePersonaId,
+        contextId: 'card:${card.cardId}',
+        runPhase: 'task',
+        timestampUtc: nowUtc,
+        details: <String, dynamic>{
+          'actorType': BoardActorType.system.wireValue,
+          'reason': error.reason,
+        },
+      ),
+    );
+    pendingEvents.add(
+      BoardEvent(
+        kind: BoardEventKind.cardIntegrationFailed,
+        cardId: card.cardId,
+        card: saved,
+        fromState: card.state,
+        toState: saved.state,
+        personaId: saved.assigneePersonaId,
+        contextId: 'card:${card.cardId}',
+        runPhase: 'task',
+        timestampUtc: nowUtc,
+        details: <String, dynamic>{
+          'reason': error.reason,
+          'message': error.message,
+          'integrationStatus': saved.integrationStatus.wireValue,
+          if (saved.conflictedFiles.isNotEmpty)
+            'conflictedFiles': saved.conflictedFiles,
+        },
+      ),
+    );
+    return SyscallResult<BoardCard>.failure(error);
+  }
+
+  /// Validates eligibility & conflict resolution for `retryIntegrateCard` ([D-1810]),
+  /// transitioning post-approval escalation states (`conflict` / `needs_input` / `blocked`)
+  /// back to `done` before `BoardMainlineIntegrator` re-runs.
+  Future<
+      SyscallResult<({BoardCard card, bool needsIntegration})>>
+      prepareRetryIntegrateCard({
+    required String cardId,
+    required BoardActorType actorType,
+    String? actorId,
+  }) async {
+    final pendingEvents = <BoardEvent>[];
+    final stateTransitions = <(BoardCard, BoardCard)>[];
+
+    final result = await _cardMutex.synchronized(() async {
+      final card = _cards[cardId];
+      if (card == null) {
+        return SyscallResult<({BoardCard card, bool needsIntegration})>.failure(
+          _cardNotFound(cardId),
+        );
+      }
+
+      if (card.state == BoardCardState.done) {
+        final isAcceptance = card.parseAoDevHeader()?.isAcceptance == true;
+        final alreadySatisfied =
+            card.integrationStatus == BoardIntegrationStatus.skippedEmpty ||
+                (card.integrationStatus == BoardIntegrationStatus.integrated &&
+                    (!isAcceptance ||
+                        (card.finalizerCommitId != null &&
+                            card.finalizerCommitId!.trim().isNotEmpty)));
+        return SyscallResult<({BoardCard card, bool needsIntegration})>.success(
+          (card: card, needsIntegration: !alreadySatisfied),
+        );
+      }
+
+      // Enforce Segregation of Duties: cards that never passed independent approval
+      // cannot skip review via retry_integrate ([D-1802], [D-1810]).
+      if (!card.isPostApprovalIntegrationEscalation) {
+        return SyscallResult<({BoardCard card, bool needsIntegration})>.failure(
+          SyscallError(
+            code: SyscallErrorCode.econflict,
+            reason: 'INVALID_BOARD_TRANSITION',
+            message:
+                'Card "$cardId" in state "${card.state.wireValue}" has not passed independent approval and cannot use retry_integrate.',
+            recoverable: true,
+            details: <String, dynamic>{
+              'cardId': cardId,
+              'state': card.state.wireValue,
+            },
+          ),
+        );
+      }
+
+      // Inspect workspace conflicts on disk before allowing recovery to `done`.
+      var candidate = card;
+      final jjDriver = jjDriverForCard(card);
+      if (!card.workspaceArchived &&
+          jjDriver != null &&
+          card.workingChangeId.trim().isNotEmpty &&
+          card.workspaceRoot.trim().isNotEmpty &&
+          Directory(card.workspaceRoot).existsSync()) {
+        final conflictRes = await jjDriver.inspectConflictsNonDestructive(
+          rev: card.workingChangeId,
+          repositoryPath: card.workspaceRoot,
+          namespaceOverride: VfsNamespace(workspaceHostRoot: card.workspaceRoot),
+        );
+        if (!conflictRes.ok) {
+          return SyscallResult<({BoardCard card, bool needsIntegration})>.failure(
+            conflictRes.error!,
+          );
+        }
+        final info = conflictRes.value!;
+        final hasConflicts = info['hasConflicts'] == true;
+        final files = List<String>.from(
+          (info['files'] as List<dynamic>).cast<String>(),
+        );
+        final latestCommit = (info['commitId'] as String?)?.trim() ?? '';
+        if (hasConflicts) {
+          final updatedWithConflicts = card.copyWith(
+            hasConflicts: true,
+            conflictedFiles: files,
+            commitId: latestCommit.isNotEmpty ? latestCommit : card.commitId,
+            updatedAtUtc: clock().toUtc().toIso8601String(),
+          );
+          final saveRes = await store.save(updatedWithConflicts);
+          if (saveRes.ok && saveRes.value != null) {
+            _cards[cardId] = saveRes.value!;
+          }
+          return SyscallResult<({BoardCard card, bool needsIntegration})>.failure(
+            SyscallError(
+              code: SyscallErrorCode.econflict,
+              reason: 'CARD_STILL_HAS_CONFLICTS',
+              message:
+                  'Card "$cardId" still has unresolved conflicts in its workspace: ${files.join(', ')}.',
+              recoverable: true,
+              details: <String, dynamic>{
+                'cardId': cardId,
+                'conflictedFiles': files,
+              },
+            ),
+          );
+        }
+
+        candidate = candidate.copyWith(
+          hasConflicts: false,
+          conflictedFiles: const <String>[],
+          commitId: latestCommit.isNotEmpty ? latestCommit : card.commitId,
+        );
+      } else {
+        candidate = candidate.copyWith(
+          hasConflicts: false,
+          conflictedFiles: const <String>[],
+        );
+      }
+
+      final evalRes = BoardStateMachine.evaluateTransition(
+        card: candidate,
+        toState: BoardCardState.done,
+        actorType: actorType,
+        actorPersonaId: actorId,
+        comment: 'Recovered from integration escalation; retrying mainline integration.',
+        nowUtc: clock(),
+      );
+      if (!evalRes.ok) {
+        return SyscallResult<({BoardCard card, bool needsIntegration})>.failure(
+          evalRes.error!,
+        );
+      }
+
+      var recovered = evalRes.value!.card;
+      if (recovered.integrationStatus == BoardIntegrationStatus.conflict ||
+          recovered.integrationStatus == BoardIntegrationStatus.failed) {
+        recovered = recovered.copyWith(
+          integrationStatus: BoardIntegrationStatus.notIntegrated,
+        );
+      }
+      final saveRes = await store.save(recovered);
+      if (!saveRes.ok) {
+        return SyscallResult<({BoardCard card, bool needsIntegration})>.failure(
+          saveRes.error!,
+        );
+      }
+      final saved = saveRes.value!;
+      _cards[cardId] = saved;
+      stateTransitions.add((card, saved));
+      pendingEvents.add(
+        BoardEvent(
+          kind: BoardEventKind.cardTransitioned,
+          cardId: cardId,
+          card: saved,
+          fromState: card.state,
+          toState: saved.state,
+          personaId: normalizeOptional(actorId) ?? saved.assigneePersonaId,
+          contextId: 'card:$cardId',
+          runPhase: 'task',
+          timestampUtc: saved.updatedAtUtc,
+          details: <String, dynamic>{
+            'actorType': actorType.wireValue,
+            'retryIntegrate': true,
+          },
+        ),
+      );
+      return SyscallResult<({BoardCard card, bool needsIntegration})>.success(
+        (card: saved, needsIntegration: true),
+      );
+    });
+
+    _emitAll(pendingEvents);
+    for (final (prev, next) in stateTransitions) {
+      _notifyStateChangeIfChanged(prev, next);
+    }
+    return result;
+  }
+
+  /// Rebases an unstarted root card onto the latest committed mainline base at execution
+  /// start, then runs offline `dart pub get` outside `_cardMutex` if `pubspec.*` changed ([D-1813]).
+  Future<SyscallResult<BoardCard>> catchUpUnstartedRootCardToMainline(
+    String cardId, {
+    String dartExecutable = 'dart',
+    Map<String, String>? pubGetEnvironment,
+  }) async {
+    BoardEvent? pendingEvent;
+    var shouldRunPubGet = false;
+    String? wsRootForPubGet;
+
+    final result = await _cardMutex.synchronized(() async {
+      final card = _cards[cardId];
+      if (card == null) {
+        return SyscallResult<BoardCard>.failure(_cardNotFound(cardId));
+      }
+      if (card.workspaceArchived ||
+          card.parentTaskId != null ||
+          card.reworkCount != 0 ||
+          card.implementedByPersonaIds.isNotEmpty ||
+          card.workingChangeId.trim().isEmpty ||
+          card.workspaceRoot.trim().isEmpty ||
+          !Directory(p.join(card.workspaceRoot, '.jj')).existsSync()) {
+        return SyscallResult<BoardCard>.success(card);
+      }
+      final jjDriver = jjDriverForCard(card);
+      if (jjDriver == null) {
+        return SyscallResult<BoardCard>.success(card);
+      }
+
+      final rebaseRes = await jjDriver.rebaseUnstartedCardToLatestMainline(
+        workingChangeId: card.workingChangeId,
+        currentBaseChangeId: card.baseChangeId,
+        cardWorkspaceRoot: card.workspaceRoot,
+      );
+      if (!rebaseRes.ok) {
+        return SyscallResult<BoardCard>.failure(rebaseRes.error!);
+      }
+      final r = rebaseRes.value!;
+      if (!r.rebased) {
+        return SyscallResult<BoardCard>.success(card);
+      }
+
+      final nowUtc = clock().toUtc().toIso8601String();
+      final updated = card.copyWith(
+        baseChangeId: r.baseChangeId,
+        commitId: r.commitId.isNotEmpty ? r.commitId : card.commitId,
+        lastSyncedOpId: r.opId.isNotEmpty ? r.opId : card.lastSyncedOpId,
+        updatedAtUtc: nowUtc,
+      );
+      final saveRes = await store.save(updated);
+      if (!saveRes.ok) {
+        return SyscallResult<BoardCard>.failure(saveRes.error!);
+      }
+      final saved = saveRes.value!;
+      _cards[cardId] = saved;
+      shouldRunPubGet = r.pubspecChanged && resolvePubOffline;
+      wsRootForPubGet = saved.workspaceRoot;
+      pendingEvent = BoardEvent(
+        kind: BoardEventKind.cardUpdated,
+        cardId: cardId,
+        card: saved,
+        toState: saved.state,
+        personaId: saved.assigneePersonaId,
+        contextId: 'card:$cardId',
+        runPhase: 'task',
+        timestampUtc: nowUtc,
+        details: <String, dynamic>{
+          'rebasedToMainlineBase': r.baseChangeId,
+          'pubspecChanged': r.pubspecChanged,
+        },
+      );
+      return SyscallResult<BoardCard>.success(saved);
+    });
+
+    if (pendingEvent != null) {
+      onEmitEvent(pendingEvent!);
+    }
+    if (result.ok && shouldRunPubGet && wsRootForPubGet != null) {
+      await JjWorkspaceOps.runDartPubGetOfflineSafe(
+        workspaceRoot: wsRootForPubGet!,
+        dartExecutable: dartExecutable,
+        environment: pubGetEnvironment,
+      );
+    }
+    return result;
+  }
+
+  /// Reads and validates plan-squash membership & pre-conditions under a brief Level 1 lock ([D-1815]).
+  Future<
+      SyscallResult<
+          ({
+            String normPlanDir,
+            List<BoardCard> planCards,
+            List<String> planChangeIds,
+            JjDriver jjDriver,
+          })>> readPlanSquashInputs({
+    String? planDir,
+    String? cardId,
+  }) {
+    return _cardMutex.synchronized(() async {
+      final String? normPlanDir;
+      if (planDir != null && planDir.trim().isNotEmpty) {
+        normPlanDir = AoDevCardHeader.normalizePlanDir(planDir);
+        if (normPlanDir == null || !normPlanDir.startsWith('docs/plan_')) {
+          return SyscallResult<
+              ({
+                String normPlanDir,
+                List<BoardCard> planCards,
+                List<String> planChangeIds,
+                JjDriver jjDriver,
+              })>.failure(
+            SyscallError(
+              code: SyscallErrorCode.einval,
+              reason: 'INVALID_PLAN_DIR',
+              message: 'Invalid planDir "$planDir".',
+              recoverable: true,
+            ),
+          );
+        }
+      } else if (cardId != null && cardId.trim().isNotEmpty) {
+        final target = _cards[cardId.trim()];
+        if (target == null) {
+          return SyscallResult<
+              ({
+                String normPlanDir,
+                List<BoardCard> planCards,
+                List<String> planChangeIds,
+                JjDriver jjDriver,
+              })>.failure(_cardNotFound(cardId.trim()));
+        }
+        final header = target.parseAoDevHeader();
+        if (header == null) {
+          return SyscallResult<
+              ({
+                String normPlanDir,
+                List<BoardCard> planCards,
+                List<String> planChangeIds,
+                JjDriver jjDriver,
+              })>.failure(
+            SyscallError(
+              code: SyscallErrorCode.einval,
+              reason: 'MISSING_PLAN_HEADER',
+              message:
+                  'Card "$cardId" does not carry a valid "Plan: <dir> | Kind: <kind>" header.',
+              recoverable: true,
+            ),
+          );
+        }
+        normPlanDir = header.planDir;
+      } else {
+        return const SyscallResult<
+            ({
+              String normPlanDir,
+              List<BoardCard> planCards,
+              List<String> planChangeIds,
+              JjDriver jjDriver,
+            })>.failure(
+          SyscallError(
+            code: SyscallErrorCode.einval,
+            reason: 'INVALID_ARGS',
+            message: 'Either planDir or cardId is required for board_plan_squash.',
+            recoverable: true,
+          ),
+        );
+      }
+
+      final planCards = _cards.values
+          .where((c) => c.parseAoDevHeader()?.planDir == normPlanDir)
+          .toList(growable: false)
+        ..sort(BoardCard.comparePriority);
+      if (planCards.isEmpty) {
+        return SyscallResult<
+            ({
+              String normPlanDir,
+              List<BoardCard> planCards,
+              List<String> planChangeIds,
+              JjDriver jjDriver,
+            })>.failure(
+          SyscallError(
+            code: SyscallErrorCode.enoent,
+            reason: 'PLAN_CARDS_NOT_FOUND',
+            message: 'No board cards found for plan "$normPlanDir".',
+            recoverable: true,
+          ),
+        );
+      }
+
+      for (final c in planCards) {
+        final h = c.parseAoDevHeader();
+        final finReady = h?.isAcceptance != true ||
+            (c.finalizerCommitId != null &&
+                c.finalizerCommitId!.trim().isNotEmpty);
+        if (c.state != BoardCardState.done ||
+            !c.integrationStatus.isSatisfiedForDependency ||
+            !finReady) {
+          return SyscallResult<
+              ({
+                String normPlanDir,
+                List<BoardCard> planCards,
+                List<String> planChangeIds,
+                JjDriver jjDriver,
+              })>.failure(
+            SyscallError(
+              code: SyscallErrorCode.econflict,
+              reason: 'PLAN_NOT_FULLY_INTEGRATED',
+              message:
+                  'Cannot squash plan "$normPlanDir" because card "${c.cardId}" is not done, integrated, and finalized (state=${c.state.wireValue}, integrationStatus=${c.integrationStatus.wireValue}).',
+              recoverable: true,
+            ),
+          );
+        }
+      }
+
+      if (planCards.every(
+        (c) => c.squashedCommitId != null && c.squashedCommitId!.trim().isNotEmpty,
+      )) {
+        return SyscallResult<
+            ({
+              String normPlanDir,
+              List<BoardCard> planCards,
+              List<String> planChangeIds,
+              JjDriver jjDriver,
+            })>.failure(
+          SyscallError(
+            code: SyscallErrorCode.econflict,
+            reason: 'PLAN_ALREADY_SQUASHED',
+            message: 'Plan "$normPlanDir" has already been squashed.',
+            recoverable: true,
+          ),
+        );
+      }
+
+      final driver = jjDriverForCard(planCards.first);
+      if (driver == null) {
+        return SyscallResult<
+            ({
+              String normPlanDir,
+              List<BoardCard> planCards,
+              List<String> planChangeIds,
+              JjDriver jjDriver,
+            })>.failure(
+          SyscallError(
+            code: SyscallErrorCode.einval,
+            reason: 'NOT_A_JJ_REPO',
+            message:
+                'Target repository for plan "$normPlanDir" is unavailable.',
+            recoverable: true,
+          ),
+        );
+      }
+      final expectedRepoKey =
+          JjRepositoryIdentity.tryResolve(driver.workspaceHostRoot)
+              .value
+              ?.canonicalStoreKey;
+
+      final planChangeIds = <String>[];
+      final seenIds = <String>{};
+      void addChangeId(String? raw) {
+        if (raw == null) {
+          return;
+        }
+        final trimmed = raw.trim();
+        if (JjCliRunner.validJjChangeIdPattern.hasMatch(trimmed) &&
+            seenIds.add(trimmed)) {
+          planChangeIds.add(trimmed);
+        }
+      }
+
+      for (final c in planCards) {
+        final cRepoKey = JjRepositoryIdentity.tryResolve(c.targetWorkspaceDir)
+            .value
+            ?.canonicalStoreKey;
+        if (expectedRepoKey != null &&
+            cRepoKey != null &&
+            cRepoKey != expectedRepoKey) {
+          return SyscallResult<
+              ({
+                String normPlanDir,
+                List<BoardCard> planCards,
+                List<String> planChangeIds,
+                JjDriver jjDriver,
+              })>.failure(
+            SyscallError(
+              code: SyscallErrorCode.econflict,
+              reason: 'PLAN_SQUASH_UNSAFE_RANGE',
+              message:
+                  'Plan "$normPlanDir" spans multiple repositories and cannot be squashed as one commit.',
+              recoverable: true,
+            ),
+          );
+        }
+        if (c.integrationStatus == BoardIntegrationStatus.integrated) {
+          addChangeId(c.workingChangeId);
+        }
+        addChangeId(c.integrationMergeChangeId);
+        addChangeId(c.finalizerChangeId);
+      }
+
+      return SyscallResult<
+          ({
+            String normPlanDir,
+            List<BoardCard> planCards,
+            List<String> planChangeIds,
+            JjDriver jjDriver,
+          })>.success(
+        (
+          normPlanDir: normPlanDir,
+          planCards: List<BoardCard>.unmodifiable(planCards),
+          planChangeIds: List<String>.unmodifiable(planChangeIds),
+          jjDriver: driver,
+        ),
+      );
+    });
+  }
+
+  /// Persists `squashedChangeId` / `squashedCommitId` onto all cards of [planCardIds]
+  /// under `_cardMutex` and emits [BoardEventKind.planSquashed] after unlock ([D-1815]).
+  Future<SyscallResult<List<BoardCard>>> recordPlanSquashed({
+    required String normPlanDir,
+    required List<String> planCardIds,
+    required PlanSquashResult squashResult,
+  }) async {
+    final pendingEvents = <BoardEvent>[];
+    final result = await _cardMutex.synchronized(() async {
+      final nowUtc = clock().toUtc().toIso8601String();
+      final updatedCards = <BoardCard>[];
+      for (final id in planCardIds) {
+        final card = _cards[id];
+        if (card == null) {
+          continue;
+        }
+        final updated = card
+            .copyWith(
+              squashedChangeId: squashResult.squashedChangeId,
+              squashedCommitId: squashResult.squashedCommitId,
+              integratedCommitId: squashResult.squashedCommitId,
+              commitId: squashResult.squashedCommitId,
+              integrationOpId: squashResult.opId,
+              updatedAtUtc: nowUtc,
+            )
+            .withAppendedDiscussion(
+              BoardDiscussionEntry(
+                timestampUtc: nowUtc,
+                actorType: BoardActorType.system.wireValue,
+                actorId: 'board_plan_squash',
+                eventKind: BoardDiscussionEntry.eventKindPlanSquashed,
+                fromState: card.state.wireValue,
+                toState: card.state.wireValue,
+                message:
+                    'Plan squashed into 1 commit: squashedChangeId=${squashResult.squashedChangeId}, squashedCommitId=${squashResult.squashedCommitId}.',
+              ),
+              updatedAtUtc: nowUtc,
+            );
+        final saveRes = await store.save(updated);
+        if (!saveRes.ok) {
+          return SyscallResult<List<BoardCard>>.failure(saveRes.error!);
+        }
+        final saved = saveRes.value!;
+        _cards[id] = saved;
+        updatedCards.add(saved);
+      }
+
+      final primaryCardId =
+          updatedCards.isNotEmpty ? updatedCards.last.cardId : '';
+      pendingEvents.add(
+        BoardEvent(
+          kind: BoardEventKind.planSquashed,
+          cardId: primaryCardId,
+          card: updatedCards.isNotEmpty ? updatedCards.last : null,
+          toState: BoardCardState.done,
+          timestampUtc: nowUtc,
+          details: <String, dynamic>{
+            'planDir': normPlanDir,
+            'squashedChangeId': squashResult.squashedChangeId,
+            'squashedCommitId': squashResult.squashedCommitId,
+            'squashedCardIds':
+                updatedCards.map((c) => c.cardId).toList(growable: false),
+            'opId': squashResult.opId,
+          },
+        ),
+      );
+      return SyscallResult<List<BoardCard>>.success(
+        List<BoardCard>.unmodifiable(updatedCards),
+      );
+    });
+
+    _emitAll(pendingEvents);
+    return result;
   }
 
   /// Updates the [CardBudget] limits for [cardId] and persists atomically ([D-908], [D-912]).
@@ -4122,6 +6339,9 @@ class WorkspaceTaskLedger {
         return null;
       }
       if (card.state == BoardCardState.ready) {
+        if (unmetDependencyCardIdsLocked(card).isNotEmpty) {
+          return null;
+        }
         final nowUtc = clock().toUtc().toIso8601String();
         final updatedCard = card
             .copyWith(
@@ -4324,7 +6544,7 @@ class WorkspaceTaskLedger {
     return _cardMutex.synchronized(() async {
       final reversedCards = _cards.values.toList(growable: false).reversed;
       for (final card in reversedCards) {
-        if (card.workspaceRoot.trim().isEmpty) {
+        if (card.workspaceArchived || card.workspaceRoot.trim().isEmpty) {
           continue;
         }
         final driver = _jjDriverForCardOrPrimary(card);
@@ -4400,6 +6620,84 @@ class WorkspaceTaskLedger {
     return false;
   }
 
+  static SyscallResult<List<String>> _normalizeDependencyIds(
+    Iterable<String> rawIds,
+  ) {
+    final result = <String>[];
+    final seen = <String>{};
+    for (final raw in rawIds) {
+      final trimmed = raw.trim();
+      final err = BoardCard.validateCardId(trimmed);
+      if (err != null) {
+        return SyscallResult<List<String>>.failure(
+          SyscallError(
+            code: SyscallErrorCode.einval,
+            reason: 'INVALID_DEPENDENCY_CARD_ID',
+            message:
+                'Invalid dependency cardId "$raw": must match [a-zA-Z0-9_-]{1,48}.',
+            recoverable: true,
+          ),
+        );
+      }
+      if (seen.add(trimmed)) {
+        result.add(trimmed);
+      }
+    }
+    return SyscallResult<List<String>>.success(result);
+  }
+
+  /// 3-color DFS (`0` unvisited / `1` visiting / `2` visited) cycle detector ([D-1811]).
+  static SyscallError? _detectDependencyCycle({
+    required Map<String, List<String>> adjacency,
+    required Iterable<String> rootIds,
+  }) {
+    final color = <String, int>{};
+    final stack = <String>[];
+
+    SyscallError? dfs(String node) {
+      color[node] = 1;
+      stack.add(node);
+      final neighbors = adjacency[node] ?? const <String>[];
+      for (final next in neighbors) {
+        final c = color[next] ?? 0;
+        if (c == 1) {
+          final startIdx = stack.indexOf(next);
+          final cyclePath = <String>[
+            ...(startIdx >= 0 ? stack.sublist(startIdx) : stack),
+            next,
+          ];
+          return SyscallError(
+            code: SyscallErrorCode.einval,
+            reason: 'DEPENDENCY_CYCLE_DETECTED',
+            message:
+                'Dependency cycle detected: ${cyclePath.join(' -> ')}.',
+            recoverable: true,
+            details: <String, dynamic>{'cyclePath': cyclePath},
+          );
+        }
+        if (c == 0) {
+          final err = dfs(next);
+          if (err != null) {
+            return err;
+          }
+        }
+      }
+      stack.removeLast();
+      color[node] = 2;
+      return null;
+    }
+
+    for (final id in rootIds) {
+      if ((color[id] ?? 0) == 0) {
+        final err = dfs(id);
+        if (err != null) {
+          return err;
+        }
+      }
+    }
+    return null;
+  }
+
   BoardCard? _applyCascadeMetaToCard({
     required BoardCard card,
     required StackedCascadeTaskResult meta,
@@ -4415,7 +6713,8 @@ class WorkspaceTaskLedger {
     final BoardCardState nextState;
     if (meta.hasConflicts) {
       nextState = BoardCardState.conflict;
-    } else if (card.state == BoardCardState.conflict) {
+    } else if (card.state == BoardCardState.conflict &&
+        !card.isPostApprovalIntegrationEscalation) {
       nextState = BoardCardState.backlog;
     } else {
       nextState = card.state;

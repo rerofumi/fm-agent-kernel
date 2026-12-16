@@ -118,7 +118,20 @@ class ChatNotificationBridge {
     final latestActorId = latestEntry?.actorId;
 
     final nowUtc = _clock().toUtc().toIso8601String();
-    final availableActions = availableActionsForState(updated.state);
+    final availableActions = updated.isPostApprovalIntegrationEscalation
+        ? switch (updated.state) {
+            BoardCardState.needsInput => const <String>[
+                'retry_integrate',
+                'answer_resume',
+                'view_diff',
+              ],
+            _ => const <String>[
+                'retry_integrate',
+                'view_diff',
+                'open_card_editor',
+              ],
+          }
+        : availableActionsForState(updated.state);
     final metadata = <String, dynamic>{
       'cardId': updated.cardId,
       'cardTitle': updated.title,
@@ -131,6 +144,9 @@ class ChatNotificationBridge {
           List<String>.from(updated.implementedByPersonaIds),
       'targetWorkspaceDir': updated.targetWorkspaceDir,
       'workingChangeId': updated.workingChangeId,
+      'integrationStatus': updated.integrationStatus.wireValue,
+      if (updated.conflictedFiles.isNotEmpty)
+        'conflictedFiles': List<String>.from(updated.conflictedFiles),
       'pendingInput': updated.pendingInput?.toJson(),
       'escalationReason': updated.pendingInput?.escalationReason,
       'reviewComment': ?latestComment,
@@ -156,6 +172,67 @@ class ChatNotificationBridge {
       metadata: metadata,
     );
 
+    return _persistAndBroadcast(entry, stateRootDir: target.stateRootDir);
+  }
+
+  /// Persists and broadcasts a `task_notification` when mainline integration fails
+  /// without a state transition (e.g. repeated retry failure while already escalated) ([D-1810]).
+  Future<ChatTimelineEntry?> notifyIntegrationEscalation({
+    required BoardCard card,
+    required String message,
+  }) async {
+    if (_disposed) {
+      return null;
+    }
+    final target = _resolveChatStreamTarget(card);
+    if (target == null) {
+      return null;
+    }
+    final nowUtc = _clock().toUtc().toIso8601String();
+    final availableActions = card.isPostApprovalIntegrationEscalation
+        ? switch (card.state) {
+            BoardCardState.needsInput => const <String>[
+                'retry_integrate',
+                'answer_resume',
+                'view_diff',
+              ],
+            _ => const <String>[
+                'retry_integrate',
+                'view_diff',
+                'open_card_editor',
+              ],
+          }
+        : availableActionsForState(card.state);
+    final entry = ChatTimelineEntry(
+      entryId: _nextEntryId(),
+      streamContextId: target.streamContextId,
+      kind: ChatTimelineEntryKind.taskNotification,
+      timestampUtc: nowUtc,
+      personaId: card.assigneePersonaId ?? card.originPersonaId,
+      displayName: card.title,
+      text: _formatIntegrationEscalationText(card, message: message),
+      cwd: card.targetWorkspaceDir,
+      metadata: <String, dynamic>{
+        'cardId': card.cardId,
+        'cardTitle': card.title,
+        'fromState': card.state.wireValue,
+        'toState': card.state.wireValue,
+        'column': card.resolveColumn().wireValue,
+        'assigneePersonaId': card.assigneePersonaId,
+        'reviewerPersonaId': card.reviewerPersonaId,
+        'implementedByPersonaIds':
+            List<String>.from(card.implementedByPersonaIds),
+        'targetWorkspaceDir': card.targetWorkspaceDir,
+        'workingChangeId': card.workingChangeId,
+        'integrationStatus': card.integrationStatus.wireValue,
+        if (card.conflictedFiles.isNotEmpty)
+          'conflictedFiles': List<String>.from(card.conflictedFiles),
+        'pendingInput': card.pendingInput?.toJson(),
+        'escalationReason': card.pendingInput?.escalationReason,
+        'diagnosticReason': card.diagnosticReason,
+        'availableActions': availableActions,
+      },
+    );
     return _persistAndBroadcast(entry, stateRootDir: target.stateRootDir);
   }
 
@@ -325,6 +402,23 @@ class ChatNotificationBridge {
       'Card "${updated.title}" (${updated.cardId}) moved '
       '${previous.state.wireValue} -> ${updated.state.wireValue}.',
     );
+    if (updated.isPostApprovalIntegrationEscalation) {
+      if (updated.state == BoardCardState.needsInput &&
+          updated.pendingInput != null &&
+          updated.pendingInput!.question.trim().isNotEmpty) {
+        buf.write(' ${updated.pendingInput!.question.trim()}');
+      }
+      if (updated.conflictedFiles.isNotEmpty) {
+        buf.write('\nConflicted files: ${updated.conflictedFiles.join(', ')}');
+      }
+      if (latestComment != null && latestComment.isNotEmpty) {
+        buf.write('\n$latestComment');
+      }
+      buf.write(
+        '\nAction required: resolve the issue and run retry_integrate (or re-implement).',
+      );
+      return buf.toString();
+    }
     if (updated.state == BoardCardState.needsInput &&
         updated.pendingInput != null &&
         updated.pendingInput!.question.trim().isNotEmpty) {
@@ -342,6 +436,23 @@ class ChatNotificationBridge {
         updated.diagnosticReason!.trim().isNotEmpty) {
       buf.write(' (${updated.diagnosticReason!.trim()})');
     }
+    return buf.toString();
+  }
+
+  static String _formatIntegrationEscalationText(
+    BoardCard card, {
+    required String message,
+  }) {
+    final buf = StringBuffer(
+      'Card "${card.title}" (${card.cardId}) mainline integration escalation '
+      '(${card.state.wireValue}): $message',
+    );
+    if (card.conflictedFiles.isNotEmpty) {
+      buf.write('\nConflicted files: ${card.conflictedFiles.join(', ')}');
+    }
+    buf.write(
+      '\nAction required: resolve the issue and run retry_integrate (or re-implement).',
+    );
     return buf.toString();
   }
 }

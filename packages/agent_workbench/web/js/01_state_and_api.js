@@ -165,12 +165,35 @@ async function api(path, method = 'GET', body = null) {
     parsed = { error: text };
   }
   if (!res.ok) {
-    const msg =
+    let msg =
       (parsed && (parsed.reason ? (parsed.reason + ': ' + (parsed.error || '')) : parsed.error)) ||
       ('Status ' + res.status);
-    throw new Error(msg);
+    const data = parsed && parsed.data;
+    if (data && Array.isArray(data.unmetDependencyCardIds) && data.unmetDependencyCardIds.length > 0) {
+      msg += ' [未完了の先行カード: ' + data.unmetDependencyCardIds.join(', ') + ']';
+    }
+    const err = new Error(msg);
+    err.status = res.status;
+    err.code = parsed && parsed.code;
+    err.reason = parsed && parsed.reason;
+    err.data = data || null;
+    throw err;
   }
   return parsed;
+}
+
+function showKanbanErrorBanner(message) {
+  const el = document.getElementById('kanban-error-banner');
+  if (!el) return;
+  el.textContent = String(message || '');
+  el.classList.remove('hidden');
+}
+
+function clearKanbanErrorBanner() {
+  const el = document.getElementById('kanban-error-banner');
+  if (!el) return;
+  el.textContent = '';
+  el.classList.add('hidden');
 }
 
 function cardIdOf(card) {
@@ -257,6 +280,98 @@ function upsertCardInState(card) {
   } else {
     state.cards.push(card);
   }
+}
+
+function removeCardFromState(cardId) {
+  const id = String(cardId || '').trim();
+  if (!id || !Array.isArray(state.cards)) return;
+  state.cards = state.cards.filter(c => cardIdOf(c) !== id);
+}
+
+function shortCommitId(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  return s.length > 8 ? s.slice(0, 8) : s;
+}
+
+function isPostApprovalIntegrationEscalation(card) {
+  if (!card || typeof card !== 'object') return false;
+  const st = String(card.rawState || card.state || '').toLowerCase();
+  const integ = String(card.integrationStatus || 'not_integrated').toLowerCase();
+  const diag = String(card.diagnosticReason || '');
+  if (st === 'done') {
+    return integ !== 'integrated' && integ !== 'skipped_empty';
+  }
+  if (st === 'conflict' || st === 'needs_input' || st === 'blocked') {
+    return (
+      integ === 'conflict' ||
+      integ === 'failed' ||
+      diag === 'MAINLINE_MERGE_CONFLICT' ||
+      diag === 'MAINLINE_WORKING_COPY_CONFLICT' ||
+      diag === 'MAINLINE_INTEGRATION_FAILED' ||
+      diag === 'PLAN_FINALIZER_FAILED' ||
+      diag === 'INTEGRATION_INTERRUPTED_ON_RESTART'
+    );
+  }
+  return false;
+}
+
+function parsePlanAcceptanceHeader(card) {
+  if (!card || typeof card !== 'object') return null;
+  const sources = [card.acceptanceCriteria, card.description];
+  const headerRe = /^Plan:\s*([^|\r\n]+?)\s*\|\s*Kind:\s*(plan|wp|acceptance|replan)\b/i;
+  for (const src of sources) {
+    if (typeof src !== 'string' || !src.trim()) continue;
+    const lines = src.split(/\r?\n/);
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      const m = headerRe.exec(trimmed);
+      if (!m) break;
+      if (m[2].toLowerCase() !== 'acceptance') return null;
+      let planDir = m[1].trim().replace(/\\/g, '/');
+      if (planDir.startsWith('/workspace/')) planDir = planDir.slice('/workspace/'.length);
+      if (planDir.startsWith('./')) planDir = planDir.slice(2);
+      planDir = planDir.replace(/\/+$/, '');
+      if (!planDir || planDir.includes('..') || /^[a-zA-Z]:/.test(planDir)) {
+        return null;
+      }
+      return { planDir, kind: 'acceptance' };
+    }
+  }
+  return null;
+}
+
+function formatIntegrationBadgeInfo(card) {
+  if (!card || typeof card !== 'object') return null;
+  const integ = String(card.integrationStatus || 'not_integrated').toLowerCase();
+  if (integ === 'integrating') {
+    return { label: '🔄 本流統合中', cls: 'integ-running' };
+  }
+  if (integ === 'integrated') {
+    if (card.squashedCommitId) {
+      return {
+        label: '📦 Squash済 (' + shortCommitId(card.squashedCommitId) + ')',
+        cls: 'integ-squashed'
+      };
+    }
+    const shortId = shortCommitId(card.integratedCommitId);
+    return {
+      label: shortId ? ('✅ 本流統合済 (' + shortId + ')') : '✅ 本流統合済',
+      cls: 'integ-ok'
+    };
+  }
+  if (integ === 'skipped_empty') {
+    return { label: '⚪ 変更なし統合完', cls: 'integ-empty' };
+  }
+  if (integ === 'conflict') {
+    const cnt = Array.isArray(card.conflictedFiles) ? card.conflictedFiles.length : 0;
+    return { label: '⚠️ 本流競合 (' + cnt + '件)', cls: 'integ-conflict' };
+  }
+  if (integ === 'failed') {
+    return { label: '❌ 統合失敗', cls: 'integ-failed' };
+  }
+  return null;
 }
 
 function getPersonaActivity(personaId) {
@@ -453,6 +568,39 @@ async function triggerManualBoardReview(cardId, reviewerPersonaId) {
   } catch (err) {
     showToast('自動レビュー起動エラー: ' + err.message, 'error');
   }
+}
+
+async function retryIntegrateCardApi(cardId) {
+  const cid = String(cardId || '').trim();
+  if (!cid) throw new Error('cardId is required');
+  return api('/api/board/retry_integrate', 'POST', { cardId: cid });
+}
+
+async function archiveCardApi(cardId, abandonChange = false) {
+  const cid = String(cardId || '').trim();
+  if (!cid) throw new Error('cardId is required');
+  return api('/api/board/archive', 'POST', {
+    cardId: cid,
+    abandonChange: Boolean(abandonChange)
+  });
+}
+
+async function deleteCardApi(cardId, abandonChange) {
+  const cid = String(cardId || '').trim();
+  if (!cid) throw new Error('cardId is required');
+  const payload = { cardId: cid };
+  if (typeof abandonChange === 'boolean') {
+    payload.abandonChange = abandonChange;
+  }
+  return api('/api/board/delete', 'POST', payload);
+}
+
+async function planSquashApi({ planDir, cardId, message }) {
+  const payload = {};
+  if (planDir && String(planDir).trim()) payload.planDir = String(planDir).trim();
+  if (cardId && String(cardId).trim()) payload.cardId = String(cardId).trim();
+  if (message && String(message).trim()) payload.message = String(message).trim();
+  return api('/api/board/plan_squash', 'POST', payload);
 }
 
 function countWorkingCardsForPersona(personaId) {

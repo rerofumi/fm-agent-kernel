@@ -527,7 +527,7 @@ class CliSlashCommandHandler {
       '  Target & Chat   : /use [group|<personaId>|@<personaId>] | /personas [list|inspect <id>] | /history [group|single [<id>]] [--limit <n>] | /answer <text>',
     );
     out.writeln(
-      '  Kanban & Board  : /kanban list|show|create|update|transition|next|answer|continue|review | /board list|read|append|active',
+      '  Kanban & Board  : /kanban list|show|create|update|transition|next|answer|continue|review|integrate|archive|delete|plan-squash | /board list|read|append|active',
     );
     out.writeln(
       '  Session & Model : /model [<provider>/<model>|default] | /models | /effort [<level|default>] | /status',

@@ -587,6 +587,7 @@ class KanbanServer {
         final budget = rawBudget is Map
             ? Map<String, dynamic>.from(rawBudget)
             : null;
+        final dependsOnCardIds = _optionalStringList(body, 'dependsOnCardIds');
         final res = await _bridge.createBoardCard(
           cardId: (body['cardId'] as String?) ?? (body['taskId'] as String?),
           title: title,
@@ -596,6 +597,7 @@ class KanbanServer {
           reviewerPersonaId: body['reviewerPersonaId'] as String?,
           targetWorkspaceDir: body['targetWorkspaceDir'] as String?,
           parentTaskId: body['parentTaskId'] as String?,
+          dependsOnCardIds: dependsOnCardIds,
           assignedModel: (body['assignedModel'] as String?) ??
               (body['model'] as String?),
           assignedReasoningEffort:
@@ -812,6 +814,13 @@ class KanbanServer {
         }
         final patch = Map<String, dynamic>.from(body);
         patch['cardId'] = cardId;
+        if (patch.containsKey('dependsOnCardIds') &&
+            patch['dependsOnCardIds'] != null) {
+          patch['dependsOnCardIds'] = _optionalStringList(
+            patch,
+            'dependsOnCardIds',
+          );
+        }
         final res = await _bridge.updateBoardCard(patch);
         await _sendJson(response, HttpStatus.ok, res);
         return;
@@ -833,7 +842,102 @@ class KanbanServer {
             'Field "items" must be a non-empty array.',
           );
         }
+        for (final entry in rawItems) {
+          if (entry is! Map) {
+            throw const FormatException(
+              'Each entry of "items" must be an object.',
+            );
+          }
+          if (entry.containsKey('dependsOnCardIds') &&
+              entry['dependsOnCardIds'] != null) {
+            _optionalStringList(
+              Map<String, dynamic>.from(entry),
+              'dependsOnCardIds',
+            );
+          }
+        }
         final res = await _bridge.batchCreateBoardCards(body);
+        await _sendJson(response, HttpStatus.ok, res);
+        return;
+
+      case '/api/board/retry_integrate':
+        final cardId = (_optionalString(body, 'cardId') ??
+                _optionalString(body, 'taskId') ??
+                '')
+            .trim();
+        if (cardId.isEmpty) {
+          throw const FormatException('Missing required "cardId".');
+        }
+        final actorId = (_optionalString(body, 'actorId') ?? '').trim();
+        final res = await _bridge.boardRetryIntegrate(
+          cardId: cardId,
+          actorId: actorId.isNotEmpty ? actorId : 'user',
+        );
+        await _sendJson(response, HttpStatus.ok, res);
+        return;
+
+      case '/api/board/archive':
+        final cardId = (_optionalString(body, 'cardId') ??
+                _optionalString(body, 'taskId') ??
+                '')
+            .trim();
+        if (cardId.isEmpty) {
+          throw const FormatException('Missing required "cardId".');
+        }
+        if (body.containsKey('abandonChange') &&
+            body['abandonChange'] != null &&
+            body['abandonChange'] is! bool) {
+          throw const FormatException(
+            'Field "abandonChange" must be a boolean.',
+          );
+        }
+        final res = await _bridge.boardArchive(
+          cardId: cardId,
+          abandonChange: body['abandonChange'] == true,
+        );
+        await _sendJson(response, HttpStatus.ok, res);
+        return;
+
+      case '/api/board/delete':
+        final cardId = (_optionalString(body, 'cardId') ??
+                _optionalString(body, 'taskId') ??
+                '')
+            .trim();
+        if (cardId.isEmpty) {
+          throw const FormatException('Missing required "cardId".');
+        }
+        if (body.containsKey('abandonChange') &&
+            body['abandonChange'] != null &&
+            body['abandonChange'] is! bool) {
+          throw const FormatException(
+            'Field "abandonChange" must be a boolean.',
+          );
+        }
+        final res = await _bridge.boardDelete(
+          cardId: cardId,
+          abandonChange: body['abandonChange'] is bool
+              ? body['abandonChange'] as bool
+              : null,
+        );
+        await _sendJson(response, HttpStatus.ok, res);
+        return;
+
+      case '/api/board/plan_squash':
+        final planDir = _optionalString(body, 'planDir');
+        final cardId =
+            _optionalString(body, 'cardId') ?? _optionalString(body, 'taskId');
+        final message = _optionalString(body, 'message');
+        if ((planDir == null || planDir.trim().isEmpty) &&
+            (cardId == null || cardId.trim().isEmpty)) {
+          throw const FormatException(
+            'Requires at least one of "planDir" or "cardId".',
+          );
+        }
+        final res = await _bridge.boardPlanSquash(
+          planDir: planDir,
+          cardId: cardId,
+          message: message,
+        );
         await _sendJson(response, HttpStatus.ok, res);
         return;
 
@@ -920,7 +1024,9 @@ class KanbanServer {
       if (rawReason is String && rawReason.isNotEmpty) {
         reason = rawReason;
         if (reason == 'SEGREGATION_OF_DUTIES_VIOLATION' ||
-            reason == 'BOT_MODE_REQUIRED') {
+            reason == 'BOT_MODE_REQUIRED' ||
+            reason == 'APPROVAL_DENIED' ||
+            reason == 'APPROVAL_GATE_REQUIRED') {
           statusCode = HttpStatus.forbidden;
         } else if (reason == 'CARD_HAS_CONFLICTS' ||
             reason == 'INVALID_BOARD_TRANSITION' ||
@@ -938,14 +1044,25 @@ class KanbanServer {
             reason == 'SHARED_BOARD_TEXT_NOT_FOUND' ||
             reason == 'BOT_JOBS_ACTIVE' ||
             reason == 'CARD_NOT_IN_REVIEW' ||
-            reason == 'CARD_REVIEW_ALREADY_ACTIVE') {
+            reason == 'CARD_REVIEW_ALREADY_ACTIVE' ||
+            reason == 'UNMET_CARD_DEPENDENCIES' ||
+            reason == 'CARD_STILL_HAS_CONFLICTS' ||
+            reason == 'HAS_UNARCHIVED_DESCENDANT_WORKSPACES' ||
+            reason == 'REFERENCED_BY_DEPENDENT_CARDS' ||
+            reason == 'PLAN_SQUASH_UNSAFE_RANGE' ||
+            reason == 'PLAN_SQUASH_STALE_STATE' ||
+            reason == 'MAINLINE_WORKING_COPY_CONFLICT' ||
+            reason == 'MAINLINE_ALREADY_HAS_CONFLICTS' ||
+            reason == 'DIVERGENT_CARD_CHANGE' ||
+            reason == 'CARD_IS_ACTIVE') {
           statusCode = HttpStatus.conflict;
         } else if (reason == 'CARD_NOT_FOUND' ||
             reason == 'PERSONA_NOT_FOUND' ||
             reason == 'SHARED_BOARD_NOT_FOUND' ||
             reason == 'WORKSPACE_NOT_FOUND' ||
             reason == 'DIRECTORY_NOT_FOUND' ||
-            reason == 'NO_READY_CARDS') {
+            reason == 'NO_READY_CARDS' ||
+            reason == 'WORKING_CHANGE_NOT_FOUND') {
           statusCode = HttpStatus.notFound;
         }
       }
@@ -953,7 +1070,7 @@ class KanbanServer {
         final errCode = dataMap['code'];
         if (errCode == 'EPERM') {
           statusCode = HttpStatus.forbidden;
-        } else if (errCode == 'ECONFLICT') {
+        } else if (errCode == 'ECONFLICT' || errCode == 'EBUSY') {
           statusCode = HttpStatus.conflict;
         } else if (errCode == 'ENOENT') {
           statusCode = HttpStatus.notFound;
@@ -1003,6 +1120,28 @@ class KanbanServer {
       throw FormatException('Field "$key" must be a string.');
     }
     return raw;
+  }
+
+  List<String>? _optionalStringList(Map<String, dynamic> body, String key) {
+    final raw = body[key];
+    if (raw == null) {
+      return null;
+    }
+    if (raw is! List) {
+      throw FormatException('Field "$key" must be an array of strings.');
+    }
+    final result = <String>[];
+    final seen = <String>{};
+    for (final entry in raw) {
+      if (entry is! String) {
+        throw FormatException('Each entry of "$key" must be a string.');
+      }
+      final trimmed = entry.trim();
+      if (trimmed.isNotEmpty && seen.add(trimmed)) {
+        result.add(trimmed);
+      }
+    }
+    return result;
   }
 
   /// Reads `images` from the request body, keeping only the allowed

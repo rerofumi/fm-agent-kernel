@@ -97,13 +97,13 @@ class CliSessionRenderer {
     );
   }
 
-  /// Displays a `_fm_agent_os/board_event` notification ([D-1611]).
+  /// Displays a `_fm_agent_os/board_event` notification ([D-1611], [D-1818], [D-1819]).
   void handleBoardEvent(Map<String, dynamic> params, CliSessionState state) {
     if (state.quiet) {
       return;
     }
     finishTurnDisplay();
-    final eventKind = params['eventKind'] ?? params['kind'] ?? 'event';
+    final eventKind = (params['eventKind'] ?? params['kind'] ?? 'event').toString();
     final cardId = params['cardId'] ?? '(none)';
     final fromState = params['fromState'];
     final toState = params['toState'];
@@ -111,8 +111,72 @@ class CliSessionRenderer {
         ? ' ${fromState ?? '?'}->${toState ?? '?'}'
         : '';
     final personaId = params['personaId'] ?? 'system';
+    final details = cliAsStringMap(params['details']);
+    final card = cliAsStringMap(params['card']);
+
+    final suffixBuf = StringBuffer();
+    switch (eventKind) {
+      case 'card_integration_started':
+        suffixBuf.write(' status=integrating');
+      case 'card_integrated':
+        final status =
+            details['integrationStatus'] ?? card['integrationStatus'];
+        final commitId =
+            details['integratedCommitId'] ?? card['integratedCommitId'];
+        final finalizerCommit =
+            details['finalizerCommitId'] ?? card['finalizerCommitId'];
+        if (status != null) {
+          suffixBuf.write(' status=$status');
+        }
+        if (commitId != null) {
+          suffixBuf.write(' commit=$commitId');
+        }
+        if (finalizerCommit != null) {
+          suffixBuf.write(' finalizer=$finalizerCommit');
+        }
+      case 'card_integration_failed':
+        final reason = details['reason'] ?? card['diagnosticReason'];
+        final rawConflicts =
+            details['conflictedFiles'] ?? card['conflictedFiles'];
+        final conflicts = rawConflicts is List
+            ? rawConflicts.map((e) => e.toString()).toList(growable: false)
+            : const <String>[];
+        final msg = params['message'] ?? details['message'];
+        if (reason != null) {
+          suffixBuf.write(' reason=$reason');
+        }
+        if (conflicts.isNotEmpty) {
+          suffixBuf.write(' conflicts=[${conflicts.join(',')}]');
+        }
+        if (msg is String && msg.isNotEmpty) {
+          suffixBuf.write(' message="$msg"');
+        }
+      case 'card_workspace_archived':
+        final wsName = details['workspaceName'] ?? card['workspaceName'];
+        if (wsName != null) {
+          suffixBuf.write(' workspace=$wsName');
+        }
+      case 'plan_squashed':
+        final planDir = details['planDir'] ?? params['planDir'];
+        final sqChange = details['squashedChangeId'] ??
+            params['squashedChangeId'] ??
+            card['squashedChangeId'];
+        final sqCommit = details['squashedCommitId'] ??
+            params['squashedCommitId'] ??
+            card['squashedCommitId'];
+        if (planDir != null) {
+          suffixBuf.write(' plan=$planDir');
+        }
+        if (sqChange != null) {
+          suffixBuf.write(' squashedChangeId=$sqChange');
+        }
+        if (sqCommit != null) {
+          suffixBuf.write(' squashedCommitId=$sqCommit');
+        }
+    }
+
     out.writeln(
-      '[Kanban Event] kind=$eventKind card=$cardId$transitionPart actor=@$personaId',
+      '[Kanban Event] kind=$eventKind card=$cardId$transitionPart actor=@$personaId$suffixBuf',
     );
   }
 

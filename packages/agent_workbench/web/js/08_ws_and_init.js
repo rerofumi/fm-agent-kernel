@@ -52,9 +52,11 @@ function handleWsMessage(msg) {
 
   // 5. board_event (in-place upsert; NEVER calls inspectSelectedPersona or refreshGrowthTimeline)
   if (msg.type === 'board_event') {
-    const card = msg.card || (msg.params && msg.params.card);
-    const kind = msg.eventKind || msg.kind || (msg.params && msg.params.eventKind) || '';
-    const cid = (card ? cardIdOf(card) : '') || msg.cardId || (msg.params && msg.params.cardId) || '';
+    const params = (msg.params && typeof msg.params === 'object') ? msg.params : msg;
+    const card = msg.card || params.card;
+    const cardsList = Array.isArray(msg.cards) ? msg.cards : (Array.isArray(params.cards) ? params.cards : null);
+    const kind = msg.eventKind || msg.kind || params.eventKind || params.kind || '';
+    const cid = (card ? cardIdOf(card) : '') || msg.cardId || params.cardId || '';
     if (cid) {
       if (kind === 'card_review_started') {
         activeReviewCardIds.add(cid);
@@ -66,14 +68,97 @@ function handleWsMessage(msg) {
         }
       }
     }
-    pushUnifiedLog('board', kind || 'board_event', cid);
+    pushUnifiedLog('board', kind || 'board_event', cid || (msg.planDir || params.planDir || ''));
+
+    let appliedDifferentialUpdate = false;
     if (isCompleteCardPayload(card)) {
       upsertCardInState(card);
+      appliedDifferentialUpdate = true;
+    } else if (card && typeof card === 'object' && cid) {
+      const existing = (state.cards || []).find(c => cardIdOf(c) === cid);
+      if (existing) {
+        upsertCardInState(Object.assign({ cardId: cid }, card));
+        appliedDifferentialUpdate = true;
+      }
+    }
+
+    if (kind === 'card_integration_started' && cid && !appliedDifferentialUpdate) {
+      const existing = (state.cards || []).find(c => cardIdOf(c) === cid);
+      if (existing) {
+        upsertCardInState({ cardId: cid, integrationStatus: 'integrating' });
+        appliedDifferentialUpdate = true;
+      }
+    } else if (kind === 'card_integrated' && cid && !appliedDifferentialUpdate) {
+      const existing = (state.cards || []).find(c => cardIdOf(c) === cid);
+      if (existing) {
+        upsertCardInState({
+          cardId: cid,
+          state: msg.state || params.state || 'done',
+          integrationStatus: 'integrated',
+          integratedCommitId: msg.integratedCommitId || params.integratedCommitId || existing.integratedCommitId
+        });
+        appliedDifferentialUpdate = true;
+      }
+    } else if (kind === 'card_integration_failed' && cid && !appliedDifferentialUpdate) {
+      const existing = (state.cards || []).find(c => cardIdOf(c) === cid);
+      if (existing) {
+        const nextState = msg.state || params.state || existing.state;
+        upsertCardInState({
+          cardId: cid,
+          state: nextState,
+          integrationStatus: nextState === 'conflict' ? 'conflict' : 'failed'
+        });
+        appliedDifferentialUpdate = true;
+      }
+    } else if (kind === 'card_workspace_archived') {
+      const archivedIds = Array.isArray(msg.archivedCardIds || params.archivedCardIds)
+        ? (msg.archivedCardIds || params.archivedCardIds)
+        : (cid ? [cid] : []);
+      for (const aid of archivedIds) {
+        const existing = (state.cards || []).find(c => cardIdOf(c) === aid);
+        if (existing) {
+          upsertCardInState({ cardId: aid, workspaceArchived: true });
+          appliedDifferentialUpdate = true;
+        }
+      }
+    } else if (kind === 'plan_squashed') {
+      if (cardsList && cardsList.length > 0) {
+        for (const sc of cardsList) {
+          if (sc && typeof sc === 'object' && cardIdOf(sc)) {
+            upsertCardInState(sc);
+            appliedDifferentialUpdate = true;
+          }
+        }
+      } else {
+        const squashedIds = Array.isArray(msg.squashedCardIds || params.squashedCardIds)
+          ? (msg.squashedCardIds || params.squashedCardIds)
+          : [];
+        const sqChangeId = msg.squashedChangeId || params.squashedChangeId || null;
+        const sqCommitId = msg.squashedCommitId || params.squashedCommitId || null;
+        for (const sid of squashedIds) {
+          const existing = (state.cards || []).find(c => cardIdOf(c) === sid);
+          if (existing) {
+            upsertCardInState({
+              cardId: sid,
+              squashedChangeId: sqChangeId || existing.squashedChangeId,
+              squashedCommitId: sqCommitId || existing.squashedCommitId,
+              integratedCommitId: sqCommitId || existing.integratedCommitId
+            });
+            appliedDifferentialUpdate = true;
+          }
+        }
+      }
+    } else if (kind === 'card_deleted' && cid) {
+      removeCardFromState(cid);
+      appliedDifferentialUpdate = true;
+    }
+
+    if (appliedDifferentialUpdate) {
       renderLeftBotList();
       renderKanbanBoard();
       markTabUnread('kanban');
     }
-    if (kind === 'cards_reordered' || !isCompleteCardPayload(card)) {
+    if (kind === 'cards_reordered' || !appliedDifferentialUpdate) {
       scheduleStateOnlyRefresh();
     }
     return;
@@ -504,6 +589,20 @@ function bindWorkbenchEvents() {
     if (dlg && dlg.open) dlg.close();
   });
 
+  // Plan Squash & Card Delete confirmation dialogs ([D-1820])
+  document.getElementById('btn-squash-submit')?.addEventListener('click', submitPlanSquashDialog);
+  document.getElementById('btn-squash-cancel')?.addEventListener('click', () => {
+    pendingSquashTarget = null;
+    const dlg = document.getElementById('plan-squash-dialog');
+    if (dlg && dlg.open) dlg.close();
+  });
+  document.getElementById('btn-delete-confirm')?.addEventListener('click', confirmCardDeleteDialog);
+  document.getElementById('btn-delete-cancel')?.addEventListener('click', () => {
+    pendingDeleteTarget = null;
+    const dlg = document.getElementById('card-delete-dialog');
+    if (dlg && dlg.open) dlg.close();
+  });
+
   // Diff viewer & Edit dialog
   document.getElementById('btn-diff-close')?.addEventListener('click', () => {
     const dlg = document.getElementById('diff-viewer-dialog');
@@ -656,7 +755,14 @@ window.__fmWorkbenchHelpers = {
   getPersonaActivity,
   activeToolsByCardId,
   activeReviewCardIds,
-  clearAllGroupChatActivity
+  clearAllGroupChatActivity,
+  isPostApprovalIntegrationEscalation,
+  parsePlanAcceptanceHeader,
+  formatIntegrationBadgeInfo,
+  retryIntegrateCardApi,
+  archiveCardApi,
+  deleteCardApi,
+  planSquashApi
 };
 
 bindWorkbenchEvents();

@@ -7,8 +7,8 @@ import 'package:path/path.dart' as p;
 
 import 'cli_mode_and_session_state.dart';
 
-/// Handles Bot-mode `/kanban` (9 subcommands) and `/board` (4 subcommands) CLI
-/// slash commands over JSON-RPC ([D-1607], [D-1608]).
+/// Handles Bot-mode `/kanban` (13 subcommands) and `/board` (4 subcommands) CLI
+/// slash commands over JSON-RPC ([D-1607], [D-1608], [D-1819]).
 ///
 /// Enforces fail-closed pre-validation, strict UTF-8 file decoding, D-3
 /// non-exposure of shared board `contentMarkdown` outside `/board read`, and
@@ -96,7 +96,70 @@ class CliKanbanAndBoardCommands {
     );
   }
 
-  /// Dispatches `/kanban` and its 9 subcommands ([D-1607]).
+  static String _shortSha(String? raw) {
+    final trimmed = raw?.trim() ?? '';
+    if (trimmed.isEmpty) {
+      return '';
+    }
+    return trimmed.length > 8 ? trimmed.substring(0, 8) : trimmed;
+  }
+
+  static String _formatIntegrationStatusTag(Map<String, dynamic> card) {
+    final status = (card['integrationStatus'] as String?) ?? 'not_integrated';
+    final archived = card['workspaceArchived'] == true;
+    final squashedShort = _shortSha(card['squashedCommitId'] as String?);
+    final integratedShort = _shortSha(card['integratedCommitId'] as String?);
+    final tags = <String>[];
+    switch (status) {
+      case 'integrating':
+        tags.add('[integrating]');
+      case 'integrated':
+        final sha = squashedShort.isNotEmpty ? squashedShort : integratedShort;
+        tags.add(sha.isNotEmpty ? '[integrated:$sha]' : '[integrated]');
+        if (squashedShort.isNotEmpty) {
+          tags.add('[squashed:$squashedShort]');
+        }
+      case 'skipped_empty':
+        tags.add('[skipped_empty]');
+      case 'conflict':
+        tags.add('[conflict]');
+      case 'failed':
+        tags.add('[failed]');
+    }
+    if (archived) {
+      tags.add('[archived]');
+    }
+    return tags.join(' ');
+  }
+
+  List<String>? _parseDependsOnArg(
+    String raw, {
+    required bool allowNone,
+  }) {
+    final trimmed = raw.trim();
+    if (allowNone && trimmed.toLowerCase() == 'none') {
+      return const <String>[];
+    }
+    if (trimmed.isEmpty) {
+      out.writeln(
+        '[Kanban Error] (EINVAL: INVALID_DEPENDENCY_CARD_ID) --depends-on must not be empty.',
+      );
+      return null;
+    }
+    final parts = trimmed
+        .split(',')
+        .map((e) => e.trim())
+        .toList(growable: false);
+    if (parts.isEmpty || parts.any((e) => e.isEmpty)) {
+      out.writeln(
+        '[Kanban Error] (EINVAL: INVALID_DEPENDENCY_CARD_ID) Invalid --depends-on "$raw": expected comma-separated card IDs.',
+      );
+      return null;
+    }
+    return parts;
+  }
+
+  /// Dispatches `/kanban` and its 13 subcommands ([D-1607], [D-1819]).
   Future<CliLineAction> handleKanban(String trimmed) async {
     if (!state.isBotMode) {
       out.writeln(
@@ -138,10 +201,18 @@ class CliKanbanAndBoardCommands {
         return _handleKanbanContinue(args);
       case 'review':
         return _handleKanbanReview(args);
+      case 'integrate':
+        return _handleKanbanIntegrate(args);
+      case 'archive':
+        return _handleKanbanArchive(args);
+      case 'delete':
+        return _handleKanbanDelete(args);
+      case 'plan-squash':
+        return _handleKanbanPlanSquash(args);
       default:
         out.writeln(
           '[Kanban Error] Unknown /kanban subcommand "$sub". '
-          'Expected: list, show, create, update, transition, next, answer, continue, review.',
+          'Expected: list, show, create, update, transition, next, answer, continue, review, integrate, archive, delete, plan-squash.',
         );
         return const CliLineAction(failed: true);
     }
@@ -196,13 +267,27 @@ class CliKanbanAndBoardCommands {
       out.writeln(
         '[Kanban] mode=${map['mode']} cards=${cards.length} '
         'idle=${map['isIdle']} activeRuns=${map['activeCardRuns']} '
-        'queued=${map['queuedCardEvents']}',
+        'queued=${map['queuedCardEvents']} '
+        'integrating=${map['integratingCardCount'] ?? 0}',
       );
       for (final c in cards) {
         final assignee = c['assigneePersonaId'] ?? '(unassigned)';
         final reviewer = c['reviewerPersonaId'] ?? '(none)';
         final assignedModel = c['assignedModel'];
         final modelPart = assignedModel != null ? ' model=$assignedModel' : '';
+        final intTag = _formatIntegrationStatusTag(c);
+        final intPart = intTag.isNotEmpty ? ' $intTag' : '';
+        final deps = ((c['dependsOnCardIds'] as List<dynamic>?) ??
+                const <dynamic>[])
+            .map((e) => e.toString())
+            .toList(growable: false);
+        final unmet = ((c['unmetDependencyCardIds'] as List<dynamic>?) ??
+                const <dynamic>[])
+            .map((e) => e.toString())
+            .toList(growable: false);
+        final depsPart = deps.isNotEmpty ? ' deps=[${deps.join(',')}]' : '';
+        final unmetPart =
+            unmet.isNotEmpty ? ' unmet=[${unmet.join(',')}]' : '';
         final pendingInput = cliAsStringMap(c['pendingInput']);
         final esc = pendingInput['escalationReason'] as String?;
         final escalationPart =
@@ -210,8 +295,8 @@ class CliKanbanAndBoardCommands {
         final diag = c['diagnosticReason'] as String?;
         final diagPart = diag != null && diag.isNotEmpty ? ' diag=$diag' : '';
         out.writeln(
-          '  ${c['cardId']} [${c['state']}] assignee=$assignee '
-          'reviewer=$reviewer$modelPart$escalationPart$diagPart '
+          '  ${c['cardId']} [${c['state']}]$intPart assignee=$assignee '
+          'reviewer=$reviewer$modelPart$depsPart$unmetPart$escalationPart$diagPart '
           'title="${c['title'] ?? ''}"',
         );
       }
@@ -262,6 +347,17 @@ class CliKanbanAndBoardCommands {
               const <dynamic>[])
           .map((e) => e.toString())
           .toList(growable: false);
+      final dependsOn = ((found['dependsOnCardIds'] as List<dynamic>?) ??
+              const <dynamic>[])
+          .map((e) => e.toString())
+          .toList(growable: false);
+      final unmetDeps = ((found['unmetDependencyCardIds'] as List<dynamic>?) ??
+              const <dynamic>[])
+          .map((e) => e.toString())
+          .toList(growable: false);
+      final integrationTag = _formatIntegrationStatusTag(found);
+      final integrationTagSuffix =
+          integrationTag.isNotEmpty ? ' $integrationTag' : '';
       final budget = cliAsStringMap(found['budget']);
       final pendingInput = cliAsStringMap(found['pendingInput']);
       final discussionLog =
@@ -271,10 +367,36 @@ class CliKanbanAndBoardCommands {
 
       out.writeln(
         '[Kanban Card] ${found['cardId']} [${found['state']}] '
-        '(column=${found['column'] ?? ''})',
+        '(column=${found['column'] ?? ''})$integrationTagSuffix',
       );
       out.writeln('  title: ${found['title'] ?? ''}');
       out.writeln('  parentTaskId: ${found['parentTaskId'] ?? '(none)'}');
+      out.writeln(
+        '  dependsOn: ${dependsOn.isEmpty ? '(none)' : 'deps=[${dependsOn.join(',')}]'}'
+        '${unmetDeps.isNotEmpty ? ' unmet=[${unmetDeps.join(',')}]' : ''}',
+      );
+      out.writeln(
+        '  integrationStatus: ${found['integrationStatus'] ?? 'not_integrated'} '
+        'workspaceArchived=${found['workspaceArchived'] == true}',
+      );
+      if (found['integratedCommitId'] != null) {
+        out.writeln('  integratedCommitId: ${found['integratedCommitId']}');
+      }
+      if (found['integrationMergeChangeId'] != null) {
+        out.writeln(
+          '  integrationMergeChangeId: ${found['integrationMergeChangeId']}',
+        );
+      }
+      if (found['finalizerCommitId'] != null) {
+        out.writeln('  finalizerCommitId: ${found['finalizerCommitId']}');
+      }
+      if (found['squashedChangeId'] != null ||
+          found['squashedCommitId'] != null) {
+        out.writeln(
+          '  squashedChangeId: ${found['squashedChangeId'] ?? '(none)'} '
+          'squashedCommitId: ${found['squashedCommitId'] ?? '(none)'}',
+        );
+      }
       out.writeln('  targetWorkspaceDir: ${found['targetWorkspaceDir'] ?? ''}');
       out.writeln(
         '  workspaceName: ${found['workspaceName'] ?? ''} '
@@ -398,6 +520,7 @@ class CliKanbanAndBoardCommands {
     String? assignedReasoningEffort;
     String? parentTaskId;
     String? targetWorkspaceDir;
+    List<String>? dependsOnCardIds;
     int? maxReworks;
     int? maxReplans;
     var autoStart = false;
@@ -451,6 +574,12 @@ class CliKanbanAndBoardCommands {
           final val = requireNext(arg);
           if (val == null) return const CliLineAction(failed: true);
           parentTaskId = val;
+        case '--depends-on':
+          final val = requireNext(arg);
+          if (val == null) return const CliLineAction(failed: true);
+          final parsedDeps = _parseDependsOnArg(val, allowNone: false);
+          if (parsedDeps == null) return const CliLineAction(failed: true);
+          dependsOnCardIds = parsedDeps;
         case '--target-cwd':
           final val = requireNext(arg);
           if (val == null) return const CliLineAction(failed: true);
@@ -518,6 +647,7 @@ class CliKanbanAndBoardCommands {
           'assignedModel': ?assignedModel,
           'assignedReasoningEffort': ?assignedReasoningEffort,
           'parentTaskId': ?parentTaskId,
+          'dependsOnCardIds': ?dependsOnCardIds,
           'targetWorkspaceDir': ?targetWorkspaceDir,
           'maxReworks': ?maxReworks,
           'maxReplans': ?maxReplans,
@@ -526,11 +656,17 @@ class CliKanbanAndBoardCommands {
       );
       final map = cliAsStringMap(raw);
       final card = cliAsStringMap(map['card']);
+      final createdDeps = ((card['dependsOnCardIds'] as List<dynamic>?) ??
+              const <dynamic>[])
+          .map((e) => e.toString())
+          .toList(growable: false);
+      final depsPart =
+          createdDeps.isNotEmpty ? ' deps=[${createdDeps.join(',')}]' : '';
       out.writeln(
         '[Kanban Create] cardId=${card['cardId']} state=${card['state']} '
         'assignee=${card['assigneePersonaId'] ?? '(unassigned)'} '
         'reviewer=${card['reviewerPersonaId'] ?? '(none)'} '
-        'autoStarted=${map['autoStarted']} ws=${card['workspaceName']}',
+        'autoStarted=${map['autoStarted']} ws=${card['workspaceName']}$depsPart',
       );
       return const CliLineAction();
     } on JsonRpcException catch (e) {
@@ -605,6 +741,12 @@ class CliKanbanAndBoardCommands {
           if (val == null) return const CliLineAction(failed: true);
           updates['parentTaskId'] =
               val.trim().toLowerCase() == 'none' ? null : val;
+        case '--depends-on':
+          final val = requireNext(arg);
+          if (val == null) return const CliLineAction(failed: true);
+          final parsedDeps = _parseDependsOnArg(val, allowNone: true);
+          if (parsedDeps == null) return const CliLineAction(failed: true);
+          updates['dependsOnCardIds'] = parsedDeps;
         case '--max-reworks':
           final val = requireNext(arg);
           if (val == null) return const CliLineAction(failed: true);
@@ -664,11 +806,18 @@ class CliKanbanAndBoardCommands {
       );
       final map = cliAsStringMap(raw);
       final card = cliAsStringMap(map['card']);
+      final updatedDeps = ((card['dependsOnCardIds'] as List<dynamic>?) ??
+              const <dynamic>[])
+          .map((e) => e.toString())
+          .toList(growable: false);
+      final depsPart = updates.containsKey('dependsOnCardIds')
+          ? ' deps=[${updatedDeps.join(',')}]'
+          : '';
       out.writeln(
         '[Kanban Update] cardId=${card['cardId']} state=${card['state']} '
         'assignee=${card['assigneePersonaId'] ?? '(unassigned)'} '
         'reviewer=${card['reviewerPersonaId'] ?? '(none)'} '
-        'model=${card['assignedModel'] ?? '(auto)'}',
+        'model=${card['assignedModel'] ?? '(auto)'}$depsPart',
       );
       return const CliLineAction();
     } on JsonRpcException catch (e) {
@@ -992,6 +1141,201 @@ class CliKanbanAndBoardCommands {
         '[Kanban Review] cardId=${card['cardId']} state=${card['state']} '
         'reviewer=${card['reviewerPersonaId'] ?? '(auto)'} '
         'waited=${map['waited']}$diagPart',
+      );
+      return const CliLineAction();
+    } on JsonRpcException catch (e) {
+      _writeKanbanRpcError(e);
+      return const CliLineAction(failed: true);
+    } on JsonRpcPeerClosedException catch (e) {
+      out.writeln('[Kanban Error] ${e.message}');
+      return const CliLineAction(failed: true);
+    }
+  }
+
+  Future<CliLineAction> _handleKanbanIntegrate(List<String> args) async {
+    if (args.length != 1 ||
+        args.first.trim().isEmpty ||
+        args.first.startsWith('-')) {
+      out.writeln('[Kanban Error] Usage: /kanban integrate <cardId>');
+      return const CliLineAction(failed: true);
+    }
+    final cardId = args.first.trim();
+
+    try {
+      final raw = await peer.sendRequest(
+        '_fm_agent_os/board_retry_integrate',
+        <String, dynamic>{
+          ..._kanbanScopeParams(),
+          'cardId': cardId,
+        },
+      );
+      final map = cliAsStringMap(raw);
+      final card = cliAsStringMap(map['card']);
+      final commit = (card['integratedCommitId'] as String?)?.trim() ?? '';
+      final commitPart =
+          commit.isNotEmpty ? ' integratedCommitId=$commit' : '';
+      out.writeln(
+        '[Kanban Integrate] cardId=${card['cardId'] ?? cardId} '
+        'state=${card['state']} '
+        'integrationStatus=${card['integrationStatus']}$commitPart',
+      );
+      return const CliLineAction();
+    } on JsonRpcException catch (e) {
+      _writeKanbanRpcError(e);
+      return const CliLineAction(failed: true);
+    } on JsonRpcPeerClosedException catch (e) {
+      out.writeln('[Kanban Error] ${e.message}');
+      return const CliLineAction(failed: true);
+    }
+  }
+
+  Future<CliLineAction> _handleKanbanArchive(List<String> args) async {
+    if (args.length != 1 ||
+        args.first.trim().isEmpty ||
+        args.first.startsWith('-')) {
+      out.writeln('[Kanban Error] Usage: /kanban archive <cardId>');
+      return const CliLineAction(failed: true);
+    }
+    final cardId = args.first.trim();
+
+    try {
+      final raw = await peer.sendRequest(
+        '_fm_agent_os/board_archive',
+        <String, dynamic>{
+          ..._kanbanScopeParams(),
+          'cardId': cardId,
+          'abandonChange': false,
+        },
+      );
+      final map = cliAsStringMap(raw);
+      final card = cliAsStringMap(map['card']);
+      final archivedIds = ((map['archivedCardIds'] as List<dynamic>?) ??
+              const <dynamic>[])
+          .map((e) => e.toString())
+          .toList(growable: false);
+      out.writeln(
+        '[Kanban Archive] cardId=${card['cardId'] ?? cardId} '
+        'alreadyArchived=${map['alreadyArchived'] == true} '
+        'archivedCardIds=[${archivedIds.join(',')}]',
+      );
+      return const CliLineAction();
+    } on JsonRpcException catch (e) {
+      _writeKanbanRpcError(e);
+      return const CliLineAction(failed: true);
+    } on JsonRpcPeerClosedException catch (e) {
+      out.writeln('[Kanban Error] ${e.message}');
+      return const CliLineAction(failed: true);
+    }
+  }
+
+  Future<CliLineAction> _handleKanbanDelete(List<String> args) async {
+    String? cardId;
+    var keepChange = false;
+    for (final arg in args) {
+      if (arg == '--keep-change') {
+        keepChange = true;
+      } else if (arg.startsWith('-') || cardId != null) {
+        out.writeln(
+          '[Kanban Error] Usage: /kanban delete <cardId> [--keep-change]',
+        );
+        return const CliLineAction(failed: true);
+      } else {
+        cardId = arg.trim();
+      }
+    }
+    if (cardId == null || cardId.isEmpty) {
+      out.writeln(
+        '[Kanban Error] Usage: /kanban delete <cardId> [--keep-change]',
+      );
+      return const CliLineAction(failed: true);
+    }
+
+    try {
+      final raw = await peer.sendRequest(
+        '_fm_agent_os/board_delete',
+        <String, dynamic>{
+          ..._kanbanScopeParams(),
+          'cardId': cardId,
+          if (keepChange) 'abandonChange': false,
+        },
+      );
+      final map = cliAsStringMap(raw);
+      final cascaded = ((map['cascadedArchivedCardIds'] as List<dynamic>?) ??
+              const <dynamic>[])
+          .map((e) => e.toString())
+          .toList(growable: false);
+      final cascadedPart = cascaded.isNotEmpty
+          ? ' cascadedArchivedCardIds=[${cascaded.join(',')}]'
+          : '';
+      out.writeln(
+        '[Kanban Delete] deletedCardId=${map['deletedCardId'] ?? cardId}$cascadedPart',
+      );
+      return const CliLineAction();
+    } on JsonRpcException catch (e) {
+      _writeKanbanRpcError(e);
+      return const CliLineAction(failed: true);
+    } on JsonRpcPeerClosedException catch (e) {
+      out.writeln('[Kanban Error] ${e.message}');
+      return const CliLineAction(failed: true);
+    }
+  }
+
+  Future<CliLineAction> _handleKanbanPlanSquash(List<String> args) async {
+    String? target;
+    String? message;
+    for (var i = 0; i < args.length; i++) {
+      final arg = args[i];
+      if (arg == '--message') {
+        if (i + 1 >= args.length) {
+          out.writeln('[Kanban Error] Missing value for --message.');
+          return const CliLineAction(failed: true);
+        }
+        message = args[++i];
+      } else if (arg.startsWith('-') || target != null) {
+        out.writeln(
+          '[Kanban Error] Usage: /kanban plan-squash <planDirOrCardId> [--message "<msg>"]',
+        );
+        return const CliLineAction(failed: true);
+      } else {
+        target = arg.trim();
+      }
+    }
+    if (target == null || target.isEmpty) {
+      out.writeln(
+        '[Kanban Error] Usage: /kanban plan-squash <planDirOrCardId> [--message "<msg>"]',
+      );
+      return const CliLineAction(failed: true);
+    }
+    if (state.sessionId == null || state.sessionId!.trim().isEmpty) {
+      out.writeln(
+        '[Kanban Error] (EINVAL: SESSION_REQUIRED) Active sessionId is required for /kanban plan-squash.',
+      );
+      return const CliLineAction(failed: true);
+    }
+
+    final isPlanDir = target.contains('/') ||
+        target.contains('\\') ||
+        target.startsWith('docs/');
+    try {
+      final raw = await peer.sendRequest(
+        '_fm_agent_os/board_plan_squash',
+        <String, dynamic>{
+          ..._kanbanScopeParams(),
+          if (isPlanDir) 'planDir': target else 'cardId': target,
+          if (message != null && message.trim().isNotEmpty)
+            'message': message.trim(),
+        },
+      );
+      final map = cliAsStringMap(raw);
+      final squashedCardIds = ((map['squashedCardIds'] as List<dynamic>?) ??
+              const <dynamic>[])
+          .map((e) => e.toString())
+          .toList(growable: false);
+      out.writeln(
+        '[Kanban Plan Squash] planDir=${map['planDir']} '
+        'squashedChangeId=${map['squashedChangeId']} '
+        'squashedCommitId=${map['squashedCommitId']} '
+        'cards=[${squashedCardIds.join(',')}]',
       );
       return const CliLineAction();
     } on JsonRpcException catch (e) {
