@@ -82,6 +82,8 @@ class BoardEventBusRunner {
   final Set<String> _activeCardIds = <String>{};
   final Set<String> _activeImplementationCardIds = <String>{};
   final Set<String> _activeReviewCardIds = <String>{};
+  final Map<String, CancellationTokenSource> _activeCancelSources =
+      <String, CancellationTokenSource>{};
   final List<Completer<void>> _idleWaiters = <Completer<void>>[];
   int _activeCardRunCount = 0;
   bool _drainingQueue = false;
@@ -214,7 +216,49 @@ class BoardEventBusRunner {
     return null;
   }
 
+  /// Cancels any queued or currently active execution for [cardId].
+  /// Returns `true` if at least one queued task was removed or an active run
+  /// was signalled to cancel.
+  bool cancelCardRun(String cardId) {
+    var cancelled = false;
+    if (_queuedCardEvents.isNotEmpty) {
+      final kept = <_BoardDispatchTask>[];
+      while (_queuedCardEvents.isNotEmpty) {
+        final task = _queuedCardEvents.removeFirst();
+        if (task.cardId == cardId) {
+          cancelled = true;
+          if (task.completionCompleter != null &&
+              !task.completionCompleter!.isCompleted) {
+            task.completionCompleter!.completeError(
+              StateError('Card "$cardId" was cancelled before execution.'),
+            );
+          }
+        } else {
+          kept.add(task);
+        }
+      }
+      for (final task in kept) {
+        _queuedCardEvents.addLast(task);
+      }
+    }
+    final activeSource = _activeCancelSources[cardId];
+    if (activeSource != null && !activeSource.token.isCancelled) {
+      activeSource.cancel('Card deleted');
+      cancelled = true;
+    }
+    if (cancelled) {
+      _notifyIdleIfNeeded();
+    }
+    return cancelled;
+  }
+
   void dispose() {
+    for (final source in _activeCancelSources.values) {
+      if (!source.token.isCancelled) {
+        source.cancel('BoardEventBusRunner disposed');
+      }
+    }
+    _activeCancelSources.clear();
     _queuedCardEvents.clear();
     _notifyIdleIfNeeded();
   }
@@ -253,6 +297,9 @@ class BoardEventBusRunner {
 
   void _launchDispatchTask(_BoardDispatchTask task) {
     _activeCardIds.add(task.cardId);
+    final cancelSource = CancellationTokenSource();
+    final cancelToken = cancelSource.token;
+    _activeCancelSources[task.cardId] = cancelSource;
     final isReviewTask = task.kind == _BoardDispatchKind.review ||
         (task.kind == _BoardDispatchKind.resumeAnswer &&
             (task.resumeTarget?.contextId.endsWith(':review') ?? false));
@@ -267,11 +314,11 @@ class BoardEventBusRunner {
       try {
         switch (task.kind) {
           case _BoardDispatchKind.implement:
-            await _executeCardImplementation(task);
+            await _executeCardImplementation(task, cancelToken: cancelToken);
           case _BoardDispatchKind.review:
-            await _executeCardReview(task);
+            await _executeCardReview(task, cancelToken: cancelToken);
           case _BoardDispatchKind.resumeAnswer:
-            await _executeResumeAfterAnswer(task);
+            await _executeResumeAfterAnswer(task, cancelToken: cancelToken);
         }
       } on Object catch (e) {
         stderr.writeln(
@@ -279,6 +326,9 @@ class BoardEventBusRunner {
         );
       } finally {
         _activeCardIds.remove(task.cardId);
+        if (identical(_activeCancelSources[task.cardId], cancelSource)) {
+          _activeCancelSources.remove(task.cardId);
+        }
         if (isReviewTask) {
           _activeReviewCardIds.remove(task.cardId);
         } else {
@@ -338,7 +388,10 @@ class BoardEventBusRunner {
     }
   }
 
-  Future<void> _executeCardImplementation(_BoardDispatchTask task) async {
+  Future<void> _executeCardImplementation(
+    _BoardDispatchTask task, {
+    CancellationToken? cancelToken,
+  }) async {
     final actorManager = actorSessionManagerProvider();
     if (actorManager == null || isDisposed()) {
       return;
@@ -438,6 +491,7 @@ class BoardEventBusRunner {
       modelOverride: card.assignedModel,
       reasoningEffortOverride: card.assignedReasoningEffort?.wireValue,
       hasReasoningEffortOverride: card.assignedReasoningEffort != null,
+      cancelToken: cancelToken,
     );
 
     await _finalizeImplementationOutcome(
@@ -449,7 +503,10 @@ class BoardEventBusRunner {
     );
   }
 
-  Future<void> _executeResumeAfterAnswer(_BoardDispatchTask task) async {
+  Future<void> _executeResumeAfterAnswer(
+    _BoardDispatchTask task, {
+    CancellationToken? cancelToken,
+  }) async {
     final actorManager = actorSessionManagerProvider();
     final target = task.resumeTarget;
     if (actorManager == null || target == null || isDisposed()) {
@@ -600,6 +657,7 @@ class BoardEventBusRunner {
         modelOverride: effectiveModelOverride,
         reasoningEffortOverride: effectiveEffortOverride,
         hasReasoningEffortOverride: effectiveHasEffortOverride,
+        cancelToken: cancelToken,
       );
     }
 
@@ -809,7 +867,10 @@ class BoardEventBusRunner {
     );
   }
 
-  Future<void> _executeCardReview(_BoardDispatchTask task) async {
+  Future<void> _executeCardReview(
+    _BoardDispatchTask task, {
+    CancellationToken? cancelToken,
+  }) async {
     final actorManager = actorSessionManagerProvider();
     if (actorManager == null || isDisposed()) {
       return;
@@ -885,6 +946,7 @@ class BoardEventBusRunner {
         modelOverride: null,
         reasoningEffortOverride: null,
         hasReasoningEffortOverride: false,
+        cancelToken: cancelToken,
       );
 
       await _finalizeReviewOutcome(
@@ -1017,6 +1079,7 @@ class BoardEventBusRunner {
         modelOverride: null,
         reasoningEffortOverride: null,
         hasReasoningEffortOverride: false,
+        cancelToken: _activeCancelSources[cardId]?.token,
       );
 
       if (!reminderRes.ok) {

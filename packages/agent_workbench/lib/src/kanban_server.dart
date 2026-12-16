@@ -913,11 +913,87 @@ class KanbanServer {
             'Field "abandonChange" must be a boolean.',
           );
         }
+        if (body.containsKey('force') &&
+            body['force'] != null &&
+            body['force'] is! bool) {
+          throw const FormatException(
+            'Field "force" must be a boolean.',
+          );
+        }
         final res = await _bridge.boardDelete(
           cardId: cardId,
           abandonChange: body['abandonChange'] is bool
               ? body['abandonChange'] as bool
               : null,
+          force: body['force'] is bool ? body['force'] as bool : null,
+        );
+        await _sendJson(response, HttpStatus.ok, res);
+        return;
+
+      case '/api/board/batch_delete':
+        List<String>? cardIds;
+        if (body.containsKey('cardIds') && body['cardIds'] != null) {
+          final raw = body['cardIds'];
+          if (raw is! List) {
+            throw const FormatException(
+              'Field "cardIds" must be an array of strings.',
+            );
+          }
+          cardIds = <String>[];
+          for (final item in raw) {
+            if (item is! String || item.trim().isEmpty) {
+              throw const FormatException(
+                'Entries in "cardIds" must be non-empty strings.',
+              );
+            }
+            cardIds.add(item.trim());
+          }
+        }
+        List<String>? states;
+        if (body.containsKey('states') && body['states'] != null) {
+          final raw = body['states'];
+          if (raw is! List) {
+            throw const FormatException(
+              'Field "states" must be an array of strings.',
+            );
+          }
+          states = <String>[];
+          for (final item in raw) {
+            if (item is! String || item.trim().isEmpty) {
+              throw const FormatException(
+                'Entries in "states" must be non-empty strings.',
+              );
+            }
+            states.add(item.trim());
+          }
+        }
+        if ((cardIds == null || cardIds.isEmpty) &&
+            (states == null || states.isEmpty)) {
+          throw const FormatException(
+            'Requires at least one of non-empty "cardIds" or "states".',
+          );
+        }
+        if (body.containsKey('abandonChange') &&
+            body['abandonChange'] != null &&
+            body['abandonChange'] is! bool) {
+          throw const FormatException(
+            'Field "abandonChange" must be a boolean.',
+          );
+        }
+        if (body.containsKey('force') &&
+            body['force'] != null &&
+            body['force'] is! bool) {
+          throw const FormatException(
+            'Field "force" must be a boolean.',
+          );
+        }
+        final res = await _bridge.boardBatchDelete(
+          cardIds: cardIds,
+          states: states,
+          abandonChange: body['abandonChange'] is bool
+              ? body['abandonChange'] as bool
+              : null,
+          force: body['force'] is bool ? body['force'] as bool : null,
         );
         await _sendJson(response, HttpStatus.ok, res);
         return;

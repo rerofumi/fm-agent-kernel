@@ -583,6 +583,13 @@ void main() {
           cliOut.toString(),
           contains('cards=[cli_wp1,cli_acc]'),
         );
+
+        // /kanban prune deletes all done cards cleanly.
+        cliOut.clear();
+        final pruneAct = await cmd.handleKanban('/kanban prune');
+        expect(pruneAct.failed, isFalse, reason: cliOut.toString());
+        expect(cliOut.toString(), contains('[Kanban Prune] deleted=2 failed=0'));
+        expect(coord.cards, isEmpty);
       },
     );
   });

@@ -585,14 +585,38 @@ async function archiveCardApi(cardId, abandonChange = false) {
   });
 }
 
-async function deleteCardApi(cardId, abandonChange) {
+async function deleteCardApi(cardId, abandonChange, force) {
   const cid = String(cardId || '').trim();
   if (!cid) throw new Error('cardId is required');
   const payload = { cardId: cid };
   if (typeof abandonChange === 'boolean') {
     payload.abandonChange = abandonChange;
   }
+  if (typeof force === 'boolean') {
+    payload.force = force;
+  }
   return api('/api/board/delete', 'POST', payload);
+}
+
+async function batchDeleteCardsApi({ cardIds, states, abandonChange, force } = {}) {
+  const payload = {};
+  if (Array.isArray(cardIds) && cardIds.length > 0) {
+    payload.cardIds = cardIds.map(id => String(id || '').trim()).filter(Boolean);
+  }
+  if (Array.isArray(states) && states.length > 0) {
+    payload.states = states.map(s => String(s || '').trim()).filter(Boolean);
+  }
+  if ((!payload.cardIds || payload.cardIds.length === 0) &&
+      (!payload.states || payload.states.length === 0)) {
+    throw new Error('cardIds or states is required');
+  }
+  if (typeof abandonChange === 'boolean') {
+    payload.abandonChange = abandonChange;
+  }
+  if (typeof force === 'boolean') {
+    payload.force = force;
+  }
+  return api('/api/board/batch_delete', 'POST', payload);
 }
 
 async function planSquashApi({ planDir, cardId, message }) {

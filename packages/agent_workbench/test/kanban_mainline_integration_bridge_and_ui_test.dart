@@ -1058,6 +1058,7 @@ void main() {
         "api('/api/board/retry_integrate', 'POST'",
         "api('/api/board/archive', 'POST'",
         "api('/api/board/delete', 'POST'",
+        "api('/api/board/batch_delete', 'POST'",
         "api('/api/board/plan_squash', 'POST'",
         'function isPostApprovalIntegrationEscalation(card)',
         "diag === 'MAINLINE_MERGE_CONFLICT'",
@@ -1077,7 +1078,7 @@ void main() {
         expect(stateJs, contains(token), reason: '01_state_and_api.js missing $token');
       }
 
-      // Kanban card badges, drag-and-drop UNMET_CARD_DEPENDENCIES, detail buttons, and decompose dependsOnCardIds
+      // Kanban card badges, drag-and-drop UNMET_CARD_DEPENDENCIES, detail buttons, bulk/force delete, and decompose dependsOnCardIds
       for (final token in const <String>[
         '⏳ 依存待機 (',
         'formatIntegrationBadgeInfo(card)',
@@ -1087,6 +1088,10 @@ void main() {
         'WSアーカイブ',
         'プラン一括 Squash',
         'カード削除',
+        'card-quick-delete',
+        'openDoneClearDialog',
+        'openBatchDeleteDialog',
+        'delete-force-checkbox',
         'getSelectedDependsOnCardIds',
         'dependsOnCardIds',
       ]) {
@@ -1103,6 +1108,71 @@ void main() {
       ]) {
         expect(wsInitJs, contains("'$kind'"), reason: '08_ws_and_init.js missing $kind');
       }
+    });
+
+    test('POST /api/board/delete forwards force and POST /api/board/batch_delete forwards cardIds/states/force', () async {
+      final tempDir = createTempTestDir('fm_wp4_batch_del_');
+      final recorded = <({String method, Map<String, dynamic> params})>[];
+      final harness = await _MainlineMockHarness.start(
+        cwd: tempDir.path,
+        botHome: tempDir.path,
+        customHandler: (method, params, _) async {
+          if (method == '_fm_agent_os/board_delete') {
+            recorded.add((method: method, params: Map<String, dynamic>.from(params)));
+            return <String, dynamic>{
+              'deletedCardId': params['cardId'],
+              'cascadedArchivedCardIds': const <String>[],
+              'clearedDependencyCardIds': const <String>['card_next'],
+            };
+          }
+          if (method == '_fm_agent_os/board_batch_delete') {
+            recorded.add((method: method, params: Map<String, dynamic>.from(params)));
+            return <String, dynamic>{
+              'deletedCardIds': const <String>['done_1', 'done_2'],
+              'deletedCount': 2,
+              'failedCards': const <Map<String, dynamic>>[],
+              'failedCount': 0,
+              'cascadedArchivedCardIds': const <String>[],
+            };
+          }
+          return _unhandled;
+        },
+      );
+      addTearDown(harness.close);
+
+      final delRes = await loopbackHttpJsonRequest(
+        harness.server.port,
+        'POST',
+        '/api/board/delete',
+        headers: <String, String>{'X-CSRF-Token': harness.server.csrfToken},
+        jsonBody: <String, dynamic>{
+          'cardId': 'card_failed',
+          'abandonChange': true,
+          'force': true,
+        },
+      );
+      expect(delRes.status, equals(200));
+      expect(delRes.json!['deletedCardId'], equals('card_failed'));
+
+      final batchRes = await loopbackHttpJsonRequest(
+        harness.server.port,
+        'POST',
+        '/api/board/batch_delete',
+        headers: <String, String>{'X-CSRF-Token': harness.server.csrfToken},
+        jsonBody: <String, dynamic>{
+          'states': const <String>['done'],
+          'force': true,
+        },
+      );
+      expect(batchRes.status, equals(200));
+      expect(batchRes.json!['deletedCount'], equals(2));
+
+      expect(recorded.length, equals(2));
+      expect(recorded[0].method, equals('_fm_agent_os/board_delete'));
+      expect(recorded[0].params['force'], isTrue);
+      expect(recorded[1].method, equals('_fm_agent_os/board_batch_delete'));
+      expect(recorded[1].params['states'], equals(const <String>['done']));
+      expect(recorded[1].params['force'], isTrue);
     });
   });
 }

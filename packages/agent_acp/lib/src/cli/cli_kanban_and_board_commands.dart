@@ -207,12 +207,14 @@ class CliKanbanAndBoardCommands {
         return _handleKanbanArchive(args);
       case 'delete':
         return _handleKanbanDelete(args);
+      case 'prune':
+        return _handleKanbanPrune(args);
       case 'plan-squash':
         return _handleKanbanPlanSquash(args);
       default:
         out.writeln(
           '[Kanban Error] Unknown /kanban subcommand "$sub". '
-          'Expected: list, show, create, update, transition, next, answer, continue, review, integrate, archive, delete, plan-squash.',
+          'Expected: list, show, create, update, transition, next, answer, continue, review, integrate, archive, delete, prune, plan-squash.',
         );
         return const CliLineAction(failed: true);
     }
@@ -1231,12 +1233,15 @@ class CliKanbanAndBoardCommands {
   Future<CliLineAction> _handleKanbanDelete(List<String> args) async {
     String? cardId;
     var keepChange = false;
+    var force = false;
     for (final arg in args) {
       if (arg == '--keep-change') {
         keepChange = true;
+      } else if (arg == '--force' || arg == '-f') {
+        force = true;
       } else if (arg.startsWith('-') || cardId != null) {
         out.writeln(
-          '[Kanban Error] Usage: /kanban delete <cardId> [--keep-change]',
+          '[Kanban Error] Usage: /kanban delete <cardId> [--keep-change] [--force]',
         );
         return const CliLineAction(failed: true);
       } else {
@@ -1245,7 +1250,7 @@ class CliKanbanAndBoardCommands {
     }
     if (cardId == null || cardId.isEmpty) {
       out.writeln(
-        '[Kanban Error] Usage: /kanban delete <cardId> [--keep-change]',
+        '[Kanban Error] Usage: /kanban delete <cardId> [--keep-change] [--force]',
       );
       return const CliLineAction(failed: true);
     }
@@ -1257,6 +1262,7 @@ class CliKanbanAndBoardCommands {
           ..._kanbanScopeParams(),
           'cardId': cardId,
           if (keepChange) 'abandonChange': false,
+          if (force) 'force': true,
         },
       );
       final map = cliAsStringMap(raw);
@@ -1271,6 +1277,66 @@ class CliKanbanAndBoardCommands {
         '[Kanban Delete] deletedCardId=${map['deletedCardId'] ?? cardId}$cascadedPart',
       );
       return const CliLineAction();
+    } on JsonRpcException catch (e) {
+      _writeKanbanRpcError(e);
+      return const CliLineAction(failed: true);
+    } on JsonRpcPeerClosedException catch (e) {
+      out.writeln('[Kanban Error] ${e.message}');
+      return const CliLineAction(failed: true);
+    }
+  }
+
+  Future<CliLineAction> _handleKanbanPrune(List<String> args) async {
+    final states = <String>[];
+    var keepChange = false;
+    var force = false;
+    for (var i = 0; i < args.length; i++) {
+      final arg = args[i];
+      if (arg == '--state') {
+        if (i + 1 >= args.length) {
+          out.writeln(
+            '[Kanban Error] Usage: /kanban prune [--state <state>...] [--keep-change] [--force]',
+          );
+          return const CliLineAction(failed: true);
+        }
+        states.add(args[++i].trim());
+      } else if (arg == '--keep-change') {
+        keepChange = true;
+      } else if (arg == '--force' || arg == '-f') {
+        force = true;
+      } else {
+        out.writeln(
+          '[Kanban Error] Usage: /kanban prune [--state <state>...] [--keep-change] [--force]',
+        );
+        return const CliLineAction(failed: true);
+      }
+    }
+    if (states.isEmpty) {
+      states.add('done');
+    }
+
+    try {
+      final raw = await peer.sendRequest(
+        '_fm_agent_os/board_batch_delete',
+        <String, dynamic>{
+          ..._kanbanScopeParams(),
+          'states': states,
+          if (keepChange) 'abandonChange': false,
+          if (force) 'force': true,
+        },
+      );
+      final map = cliAsStringMap(raw);
+      final deleted = ((map['deletedCardIds'] as List<dynamic>?) ??
+              const <dynamic>[])
+          .map((e) => e.toString())
+          .toList(growable: false);
+      final failed =
+          (map['failedCards'] as List<dynamic>?) ?? const <dynamic>[];
+      out.writeln(
+        '[Kanban Prune] deleted=${deleted.length} failed=${failed.length} '
+        'states=[${states.join(',')}]',
+      );
+      return CliLineAction(failed: failed.isNotEmpty && deleted.isEmpty);
     } on JsonRpcException catch (e) {
       _writeKanbanRpcError(e);
       return const CliLineAction(failed: true);

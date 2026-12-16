@@ -716,6 +716,7 @@ extension KanbanAcpBridgeRenewalRpc on KanbanAcpBridge {
   Future<Map<String, dynamic>> boardDelete({
     required String cardId,
     bool? abandonChange,
+    bool? force,
   }) async {
     final trimmedCardId = cardId.trim();
     if (trimmedCardId.isEmpty) {
@@ -730,12 +731,59 @@ extension KanbanAcpBridgeRenewalRpc on KanbanAcpBridge {
         'cwd': _cwd,
         'cardId': trimmedCardId,
         'abandonChange': ?abandonChange,
+        'force': ?force,
       },
     );
     return raw is Map
         ? Map<String, dynamic>.from(raw)
         : <String, dynamic>{
             'deletedCardId': trimmedCardId,
+            'cascadedArchivedCardIds': const <String>[],
+          };
+  }
+
+  /// Batch-deletes board cards by `cardIds` and/or `states` via `_fm_agent_os/board_batch_delete`.
+  Future<Map<String, dynamic>> boardBatchDelete({
+    List<String>? cardIds,
+    List<String>? states,
+    bool? abandonChange,
+    bool? force,
+  }) async {
+    final trimmedIds = cardIds
+        ?.map((id) => id.trim())
+        .where((id) => id.isNotEmpty)
+        .toList(growable: false);
+    final trimmedStates = states
+        ?.map((st) => st.trim())
+        .where((st) => st.isNotEmpty)
+        .toList(growable: false);
+    if ((trimmedIds == null || trimmedIds.isEmpty) &&
+        (trimmedStates == null || trimmedStates.isEmpty)) {
+      throw const FormatException(
+        'Requires at least one of non-empty "cardIds" or "states".',
+      );
+    }
+    final sid = _requireSessionId();
+    final raw = await _peer.sendRequest(
+      '_fm_agent_os/board_batch_delete',
+      <String, dynamic>{
+        'sessionId': sid,
+        if (isBotMode) 'agentHomeDir': _botHome,
+        'cwd': _cwd,
+        if (trimmedIds != null && trimmedIds.isNotEmpty) 'cardIds': trimmedIds,
+        if (trimmedStates != null && trimmedStates.isNotEmpty)
+          'states': trimmedStates,
+        'abandonChange': ?abandonChange,
+        'force': ?force,
+      },
+    );
+    return raw is Map
+        ? Map<String, dynamic>.from(raw)
+        : <String, dynamic>{
+            'deletedCardIds': const <String>[],
+            'deletedCount': 0,
+            'failedCards': const <Map<String, dynamic>>[],
+            'failedCount': 0,
             'cascadedArchivedCardIds': const <String>[],
           };
   }

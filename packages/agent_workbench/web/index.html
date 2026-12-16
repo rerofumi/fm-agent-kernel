@@ -167,6 +167,8 @@
           <div class="kanban-toolbar">
             <button id="btn-new-card" type="button" class="primary small">+ タスク追加</button>
             <button id="btn-board-decompose" type="button" class="subtle small">要件分析＆タスク分解</button>
+            <button id="btn-kanban-bulk-mode" type="button" class="subtle small" aria-pressed="false">一括整理</button>
+            <button id="btn-kanban-delete-selected" type="button" class="danger small hidden" disabled>選択削除 (0)</button>
             <label class="ctrl-label" for="board-workspace-filter">範囲:
               <select id="board-workspace-filter">
                 <option value="current">現在のプロジェクト (cwd) のみ</option>
@@ -208,7 +210,13 @@
               <div class="lane-body" id="lane-review"></div>
             </section>
             <section class="lane" data-lane="done">
-              <div class="lane-header"><span>Done</span><span id="count-done" class="lane-count">0</span></div>
+              <div class="lane-header">
+                <span>Done</span>
+                <div class="lane-header-actions">
+                  <button id="btn-lane-clear-done" type="button" class="danger small lane-clear-btn" title="表示中の Done カードを一斉削除" disabled>一斉削除</button>
+                  <span id="count-done" class="lane-count">0</span>
+                </div>
+              </div>
               <div class="lane-body" id="lane-done"></div>
             </section>
           </div>
@@ -670,12 +678,19 @@
 
   <!-- Dialog 8: Card Delete Confirmation Dialog ([D-1820]) -->
   <dialog id="card-delete-dialog" class="wb-dialog">
-    <h3>カード削除の確認</h3>
+    <h3 id="delete-dialog-title">カード削除の確認</h3>
     <div id="delete-card-meta" class="muted-text"></div>
+    <ul id="delete-card-list" class="delete-target-list hidden"></ul>
     <div id="delete-abandon-wrap" class="form-row">
       <label class="checkbox-label">
         <input id="delete-abandon-checkbox" type="checkbox" checked />
         未統合ワークスペースの変更を破棄する (abandonChange)
+      </label>
+    </div>
+    <div id="delete-force-wrap" class="form-row">
+      <label class="checkbox-label">
+        <input id="delete-force-checkbox" type="checkbox" />
+        強制削除 (force): 依存関係・親子参照を自動解除し、実行中タスクを停止して削除する
       </label>
     </div>
     <div id="delete-error" class="dialog-error hidden"></div>

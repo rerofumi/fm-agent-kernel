@@ -979,8 +979,8 @@ class BoardRpcHandlers {
     };
   }
 
-  /// Deletes a leaf card (enforcing `TASK_HAS_DESCENDANTS` / `REFERENCED_BY_DEPENDENT_CARDS`)
-  /// and cascades bottom-up ancestor archiving ([D-1816], [D-1818]).
+  /// Deletes a card (enforcing `TASK_HAS_DESCENDANTS` / `REFERENCED_BY_DEPENDENT_CARDS` /
+  /// `CARD_ACTIVE` unless `force: true`) and cascades bottom-up ancestor archiving ([D-1816], [D-1818]).
   Future<Map<String, dynamic>> onBoardDelete(
     Map<String, dynamic> params,
   ) async {
@@ -992,6 +992,9 @@ class BoardRpcHandlers {
         params.containsKey('abandonChange') && params['abandonChange'] != null
             ? reader.requireBool('abandonChange')
             : null;
+    final bool force = params.containsKey('force') && params['force'] != null
+        ? reader.requireBool('force')
+        : false;
     final existing = coordinator.getCard(cardId);
     final bool effectiveAbandon =
         (existing != null && existing.state == BoardCardState.done)
@@ -1001,6 +1004,7 @@ class BoardRpcHandlers {
     final res = await coordinator.deleteCardWithCascade(
       cardId,
       abandonChange: effectiveAbandon,
+      force: force,
     );
     if (!res.ok) {
       throwSyscallRpcError(
@@ -1008,10 +1012,104 @@ class BoardRpcHandlers {
         mapEnoentToInvalidParams: true,
       );
     }
+    final value = res.value!;
     return <String, dynamic>{
       'deletedCardId': cardId,
-      'cascadedArchivedCardIds': res.value!.cascadedArchivedCardIds,
+      'cascadedArchivedCardIds': value.cascadedArchivedCardIds,
+      if (value.clearedDependencyCardIds.isNotEmpty)
+        'clearedDependencyCardIds': value.clearedDependencyCardIds,
+      if (value.detachedChildCardIds.isNotEmpty)
+        'detachedChildCardIds': value.detachedChildCardIds,
     };
+  }
+
+  /// Batch-deletes cards specified by `cardIds` and/or matching `states` (e.g. `["done"]`).
+  Future<Map<String, dynamic>> onBoardBatchDelete(
+    Map<String, dynamic> params,
+  ) async {
+    final resolved = await host.resolveAndRestoreBoardCoordinator(params);
+    final coordinator = resolved.coordinator;
+    final reader = AcpRpcParams(params);
+
+    List<String>? cardIds;
+    if (params.containsKey('cardIds') && params['cardIds'] != null) {
+      final raw = params['cardIds'];
+      if (raw is! List) {
+        throw const JsonRpcException(
+          JsonRpcErrorCodes.invalidParams,
+          'Invalid params: cardIds must be an array of strings.',
+        );
+      }
+      cardIds = <String>[];
+      for (final item in raw) {
+        if (item is! String || item.trim().isEmpty) {
+          throw const JsonRpcException(
+            JsonRpcErrorCodes.invalidParams,
+            'Invalid params: cardIds entries must be non-empty strings.',
+          );
+        }
+        cardIds.add(item.trim());
+      }
+    }
+
+    List<BoardCardState>? states;
+    if (params.containsKey('states') && params['states'] != null) {
+      final raw = params['states'];
+      if (raw is! List) {
+        throw const JsonRpcException(
+          JsonRpcErrorCodes.invalidParams,
+          'Invalid params: states must be an array of state strings.',
+        );
+      }
+      states = <BoardCardState>[];
+      for (final item in raw) {
+        if (item is! String || item.trim().isEmpty) {
+          throw const JsonRpcException(
+            JsonRpcErrorCodes.invalidParams,
+            'Invalid params: states entries must be non-empty strings.',
+          );
+        }
+        final parsed = BoardCardState.tryParse(item.trim());
+        if (parsed == null) {
+          throw JsonRpcException(
+            JsonRpcErrorCodes.invalidParams,
+            'EINVAL: INVALID_CARD_STATE: Unknown BoardCardState "$item".',
+            data: const <String, dynamic>{
+              'code': 'EINVAL',
+              'reason': 'INVALID_CARD_STATE',
+            },
+          );
+        }
+        states.add(parsed);
+      }
+    }
+
+    if ((cardIds == null || cardIds.isEmpty) &&
+        (states == null || states.isEmpty)) {
+      throw const JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'Invalid params: either non-empty cardIds or states is required.',
+      );
+    }
+
+    final bool abandonChange =
+        params.containsKey('abandonChange') && params['abandonChange'] != null
+            ? reader.requireBool('abandonChange')
+            : true;
+    final bool force = params.containsKey('force') && params['force'] != null
+        ? reader.requireBool('force')
+        : false;
+
+    final res = await coordinator.batchDeleteCards(
+      cardIds: cardIds,
+      states: states,
+      abandonChange: abandonChange,
+      force: force,
+    );
+    if (!res.ok) {
+      throwSyscallRpcError(res.error!);
+    }
+    return res.value!.toJson();
   }
 
   /// Squashes all integrated commits of a finalized plan into a single mainline commit

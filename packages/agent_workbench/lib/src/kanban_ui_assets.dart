@@ -673,6 +673,16 @@ main#workbench-layout.workbench.single-pane {
   font-size: 12px;
   flex-shrink: 0;
 }
+.lane-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.lane-clear-btn {
+  padding: 1px 6px;
+  font-size: 10.5px;
+  line-height: 1.3;
+}
 .lane-count {
   font-size: 11px;
   padding: 1px 6px;
@@ -702,6 +712,43 @@ main#workbench-layout.workbench.single-pane {
 }
 .kanban-card:hover { border-color: var(--accent); }
 .kanban-card.drag-over { border-color: var(--teal); border-style: dashed; }
+.kanban-card.bulk-selected {
+  border-color: var(--danger);
+  background: rgba(239, 68, 68, 0.08);
+}
+.card-bulk-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.card-quick-delete {
+  padding: 1px 6px;
+  font-size: 10.5px;
+  line-height: 1.3;
+}
+.delete-target-list {
+  margin: 8px 0;
+  padding: 6px 10px 6px 24px;
+  max-height: 160px;
+  overflow-y: auto;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 11.5px;
+  color: var(--text);
+}
+.delete-target-list li {
+  margin: 2px 0;
+  word-break: break-word;
+}
+.force-highlight {
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--warn);
+  background: var(--warn-soft);
+}
 .card-title { font-weight: 700; font-size: 12.5px; word-break: break-word; }
 .card-sub { font-size: 11px; color: var(--muted); word-break: break-word; }
 .badge-row { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
@@ -1887,14 +1934,38 @@ async function archiveCardApi(cardId, abandonChange = false) {
   });
 }
 
-async function deleteCardApi(cardId, abandonChange) {
+async function deleteCardApi(cardId, abandonChange, force) {
   const cid = String(cardId || '').trim();
   if (!cid) throw new Error('cardId is required');
   const payload = { cardId: cid };
   if (typeof abandonChange === 'boolean') {
     payload.abandonChange = abandonChange;
   }
+  if (typeof force === 'boolean') {
+    payload.force = force;
+  }
   return api('/api/board/delete', 'POST', payload);
+}
+
+async function batchDeleteCardsApi({ cardIds, states, abandonChange, force } = {}) {
+  const payload = {};
+  if (Array.isArray(cardIds) && cardIds.length > 0) {
+    payload.cardIds = cardIds.map(id => String(id || '').trim()).filter(Boolean);
+  }
+  if (Array.isArray(states) && states.length > 0) {
+    payload.states = states.map(s => String(s || '').trim()).filter(Boolean);
+  }
+  if ((!payload.cardIds || payload.cardIds.length === 0) &&
+      (!payload.states || payload.states.length === 0)) {
+    throw new Error('cardIds or states is required');
+  }
+  if (typeof abandonChange === 'boolean') {
+    payload.abandonChange = abandonChange;
+  }
+  if (typeof force === 'boolean') {
+    payload.force = force;
+  }
+  return api('/api/board/batch_delete', 'POST', payload);
 }
 
 async function planSquashApi({ planDir, cardId, message }) {
@@ -4100,6 +4171,44 @@ async function submitChatMessage() {
 let draggedCardId = '';
 let pendingSquashTarget = null;
 let pendingDeleteTarget = null;
+let kanbanBulkMode = false;
+const selectedBulkCardIds = new Set();
+
+function getVisibleFilteredCards() {
+  return (Array.isArray(state.cards) ? state.cards : [])
+    .filter(matchesWorkspaceFilter)
+    .filter(matchesExceptionFilter)
+    .slice()
+    .sort(compareCardsByPriority);
+}
+
+function updateBulkDeleteControls() {
+  const bulkBtn = document.getElementById('btn-kanban-bulk-mode');
+  const delSelBtn = document.getElementById('btn-kanban-delete-selected');
+  const visibleIds = new Set(getVisibleFilteredCards().map(c => cardIdOf(c)));
+  for (const id of Array.from(selectedBulkCardIds)) {
+    if (!visibleIds.has(id)) selectedBulkCardIds.delete(id);
+  }
+  if (bulkBtn) {
+    bulkBtn.setAttribute('aria-pressed', kanbanBulkMode ? 'true' : 'false');
+    bulkBtn.textContent = kanbanBulkMode ? '一括整理を終了' : '一括整理';
+    bulkBtn.className = kanbanBulkMode ? 'warn small' : 'subtle small';
+  }
+  if (delSelBtn) {
+    delSelBtn.classList.toggle('hidden', !kanbanBulkMode);
+    delSelBtn.disabled = selectedBulkCardIds.size === 0;
+    delSelBtn.textContent = '選択削除 (' + selectedBulkCardIds.size + ')';
+  }
+}
+
+function toggleKanbanBulkMode(forceState) {
+  kanbanBulkMode = typeof forceState === 'boolean' ? forceState : !kanbanBulkMode;
+  if (!kanbanBulkMode) {
+    selectedBulkCardIds.clear();
+  }
+  updateBulkDeleteControls();
+  renderKanbanBoard();
+}
 
 function populateCardEditorDropdowns(selectedDependsOnIds = []) {
   const personas = getEffectivePersonasList();
@@ -4430,17 +4539,23 @@ function renderKanbanBoard() {
   const grouped = {};
   for (const k of laneKeys) grouped[k] = [];
 
-  const cards = (Array.isArray(state.cards) ? state.cards : [])
-    .filter(matchesWorkspaceFilter)
-    .filter(matchesExceptionFilter)
-    .slice()
-    .sort(compareCardsByPriority);
+  const cards = getVisibleFilteredCards();
 
   for (const c of cards) {
     const lane = canonicalLaneForCard(c, state.pendingPermissions);
     if (grouped[lane]) grouped[lane].push(c);
     else grouped.backlog.push(c);
   }
+
+  const clearDoneBtn = document.getElementById('btn-lane-clear-done');
+  if (clearDoneBtn) {
+    const doneCount = grouped.done.length;
+    clearDoneBtn.disabled = doneCount === 0;
+    clearDoneBtn.title = doneCount > 0
+      ? ('表示中の Done カード (' + doneCount + '件) を一斉削除')
+      : '削除対象の Done カードはありません';
+  }
+  updateBulkDeleteControls();
 
   for (const laneKey of laneKeys) {
     const bodyEl = document.getElementById('lane-' + laneKey);
@@ -4513,7 +4628,41 @@ function renderKanbanBoard() {
         }
       });
 
-      cardEl.addEventListener('click', () => openCardEditorDialog('edit', card));
+      cardEl.addEventListener('click', () => {
+        if (kanbanBulkMode) {
+          if (selectedBulkCardIds.has(cid)) selectedBulkCardIds.delete(cid);
+          else selectedBulkCardIds.add(cid);
+          cardEl.classList.toggle('bulk-selected', selectedBulkCardIds.has(cid));
+          const cb = cardEl.querySelector('.card-bulk-check');
+          if (cb) cb.checked = selectedBulkCardIds.has(cid);
+          updateBulkDeleteControls();
+          return;
+        }
+        openCardEditorDialog('edit', card);
+      });
+
+      if (kanbanBulkMode) {
+        const isSel = selectedBulkCardIds.has(cid);
+        if (isSel) cardEl.classList.add('bulk-selected');
+        const bulkRow = document.createElement('label');
+        bulkRow.className = 'card-bulk-row';
+        bulkRow.addEventListener('click', (ev) => ev.stopPropagation());
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.className = 'card-bulk-check';
+        cb.checked = isSel;
+        cb.addEventListener('change', () => {
+          if (cb.checked) selectedBulkCardIds.add(cid);
+          else selectedBulkCardIds.delete(cid);
+          cardEl.classList.toggle('bulk-selected', cb.checked);
+          updateBulkDeleteControls();
+        });
+        const lbl = document.createElement('span');
+        lbl.textContent = '削除対象に選択';
+        bulkRow.appendChild(cb);
+        bulkRow.appendChild(lbl);
+        cardEl.appendChild(bulkRow);
+      }
 
       const badges = document.createElement('div');
       badges.className = 'badge-row';
@@ -4731,7 +4880,22 @@ function renderKanbanBoard() {
           triggerManualBoardReview(cid, card.reviewerPersonaId);
         });
         reorderRow.appendChild(runRevBtn);
+      } else {
+        const sp = document.createElement('span');
+        sp.className = 'spacer';
+        reorderRow.appendChild(sp);
       }
+
+      const quickDelBtn = document.createElement('button');
+      quickDelBtn.type = 'button';
+      quickDelBtn.className = 'danger small card-quick-delete';
+      quickDelBtn.textContent = '削除';
+      quickDelBtn.title = 'このカードを削除';
+      quickDelBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        openCardDeleteDialog(card);
+      });
+      reorderRow.appendChild(quickDelBtn);
 
       cardEl.appendChild(reorderRow);
       bodyEl.appendChild(cardEl);
@@ -5311,60 +5475,6 @@ async function submitPlanSquashDialog() {
   }
 }
 
-function openCardDeleteDialog(card) {
-  const cid = cardIdOf(card);
-  const dlg = document.getElementById('card-delete-dialog');
-  const metaEl = document.getElementById('delete-card-meta');
-  const abandonWrap = document.getElementById('delete-abandon-wrap');
-  const abandonCb = document.getElementById('delete-abandon-checkbox');
-  const errEl = document.getElementById('delete-error');
-  if (!dlg || !cid) return;
-  const isDone = String(card.rawState || card.state || '').toLowerCase() === 'done';
-  pendingDeleteTarget = { cardId: cid, isDone };
-  if (metaEl) metaEl.textContent = 'カード "' + (card.title || cid) + '" (' + cid + ') を削除しますか？';
-  if (abandonWrap) abandonWrap.classList.toggle('hidden', isDone);
-  if (abandonCb) abandonCb.checked = !isDone;
-  if (errEl) {
-    errEl.textContent = '';
-    errEl.classList.add('hidden');
-  }
-  if (typeof dlg.showModal === 'function' && !dlg.open) {
-    dlg.showModal();
-  }
-}
-
-async function confirmCardDeleteDialog() {
-  if (!pendingDeleteTarget) return;
-  const dlg = document.getElementById('card-delete-dialog');
-  const editorDlg = document.getElementById('card-editor-dialog');
-  const abandonCb = document.getElementById('delete-abandon-checkbox');
-  const errEl = document.getElementById('delete-error');
-  if (errEl) {
-    errEl.textContent = '';
-    errEl.classList.add('hidden');
-  }
-  try {
-    const abandonChange = pendingDeleteTarget.isDone
-      ? false
-      : Boolean(abandonCb && abandonCb.checked);
-    const cid = pendingDeleteTarget.cardId;
-    await deleteCardApi(cid, abandonChange);
-    removeCardFromState(cid);
-    showToast('カードを削除しました: ' + cid, 'ok');
-    pendingDeleteTarget = null;
-    if (dlg && dlg.open) dlg.close();
-    if (editorDlg && editorDlg.open) editorDlg.close();
-    renderKanbanBoard();
-    scheduleStateOnlyRefresh();
-  } catch (err) {
-    if (errEl) {
-      errEl.textContent = err.message;
-      errEl.classList.remove('hidden');
-    }
-    showToast('カード削除エラー: ' + err.message, 'error');
-  }
-}
-
 function renderDecomposePreviewItems() {
   const sumEl = document.getElementById('dec-summary');
   const listEl = document.getElementById('dec-items-list');
@@ -5640,19 +5750,46 @@ async function submitPlanSquashDialog() {
   }
 }
 
+function renderDeleteTargetList(cards) {
+  const listEl = document.getElementById('delete-card-list');
+  if (!listEl) return;
+  listEl.replaceChildren();
+  if (!Array.isArray(cards) || cards.length === 0) {
+    listEl.classList.add('hidden');
+    return;
+  }
+  for (const c of cards) {
+    const li = document.createElement('li');
+    const cid = cardIdOf(c);
+    const st = String(c.rawState || c.state || '').toLowerCase();
+    li.textContent = '[' + st + '] ' + (c.title || cid) + ' (' + cid + ')';
+    listEl.appendChild(li);
+  }
+  listEl.classList.remove('hidden');
+}
+
 function openCardDeleteDialog(card) {
   const cid = cardIdOf(card);
   const dlg = document.getElementById('card-delete-dialog');
+  const titleEl = document.getElementById('delete-dialog-title');
   const metaEl = document.getElementById('delete-card-meta');
   const abandonWrap = document.getElementById('delete-abandon-wrap');
   const abandonCb = document.getElementById('delete-abandon-checkbox');
+  const forceWrap = document.getElementById('delete-force-wrap');
+  const forceCb = document.getElementById('delete-force-checkbox');
+  const confirmBtn = document.getElementById('btn-delete-confirm');
   const errEl = document.getElementById('delete-error');
   if (!dlg || !cid) return;
   const isDone = String(card.rawState || card.state || '').toLowerCase() === 'done';
-  pendingDeleteTarget = { cardId: cid, isDone };
+  pendingDeleteTarget = { mode: 'single', cardId: cid, isDone };
+  if (titleEl) titleEl.textContent = 'カード削除の確認';
   if (metaEl) metaEl.textContent = 'カード "' + (card.title || cid) + '" (' + cid + ') を削除しますか？';
+  renderDeleteTargetList([]);
   if (abandonWrap) abandonWrap.classList.toggle('hidden', isDone);
   if (abandonCb) abandonCb.checked = !isDone;
+  if (forceWrap) forceWrap.classList.remove('force-highlight');
+  if (forceCb) forceCb.checked = false;
+  if (confirmBtn) confirmBtn.textContent = 'カードを削除';
   if (errEl) {
     errEl.textContent = '';
     errEl.classList.add('hidden');
@@ -5662,23 +5799,140 @@ function openCardDeleteDialog(card) {
   }
 }
 
+function openBatchDeleteDialog(cards, label) {
+  const targets = (Array.isArray(cards) ? cards : []).filter(c => Boolean(cardIdOf(c)));
+  if (targets.length === 0) {
+    showToast('削除対象のカードがありません', 'warn');
+    return;
+  }
+  const dlg = document.getElementById('card-delete-dialog');
+  const titleEl = document.getElementById('delete-dialog-title');
+  const metaEl = document.getElementById('delete-card-meta');
+  const abandonWrap = document.getElementById('delete-abandon-wrap');
+  const abandonCb = document.getElementById('delete-abandon-checkbox');
+  const forceWrap = document.getElementById('delete-force-wrap');
+  const forceCb = document.getElementById('delete-force-checkbox');
+  const confirmBtn = document.getElementById('btn-delete-confirm');
+  const errEl = document.getElementById('delete-error');
+  if (!dlg) return;
+
+  const allDone = targets.every(
+    c => String(c.rawState || c.state || '').toLowerCase() === 'done'
+  );
+  const cardIds = targets.map(c => cardIdOf(c));
+  pendingDeleteTarget = {
+    mode: 'batch',
+    cardIds,
+    allDone,
+    label: label || 'カード一括削除'
+  };
+  if (titleEl) titleEl.textContent = (label || 'カード一括削除') + 'の確認';
+  if (metaEl) {
+    metaEl.textContent = targets.length + ' 件のカードを一括削除しますか？' +
+      (allDone ? '（Done カードの統合済みコミットは保持されます）' : '');
+  }
+  renderDeleteTargetList(targets);
+  if (abandonWrap) abandonWrap.classList.toggle('hidden', allDone);
+  if (abandonCb) abandonCb.checked = !allDone;
+  if (forceWrap) forceWrap.classList.remove('force-highlight');
+  if (forceCb) forceCb.checked = false;
+  if (confirmBtn) confirmBtn.textContent = targets.length + ' 件を一括削除';
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+  }
+  if (typeof dlg.showModal === 'function' && !dlg.open) {
+    dlg.showModal();
+  }
+}
+
+function openDoneClearDialog() {
+  const doneCards = getVisibleFilteredCards().filter(
+    c => canonicalLaneForCard(c, state.pendingPermissions) === 'done'
+  );
+  openBatchDeleteDialog(doneCards, 'Done カード一斉削除');
+}
+
+function openSelectedBulkDeleteDialog() {
+  const selected = getVisibleFilteredCards().filter(
+    c => selectedBulkCardIds.has(cardIdOf(c))
+  );
+  openBatchDeleteDialog(selected, '選択カードの一括削除');
+}
+
 async function confirmCardDeleteDialog() {
   if (!pendingDeleteTarget) return;
   const dlg = document.getElementById('card-delete-dialog');
   const editorDlg = document.getElementById('card-editor-dialog');
   const abandonCb = document.getElementById('delete-abandon-checkbox');
+  const forceWrap = document.getElementById('delete-force-wrap');
+  const forceCb = document.getElementById('delete-force-checkbox');
   const errEl = document.getElementById('delete-error');
   if (errEl) {
     errEl.textContent = '';
     errEl.classList.add('hidden');
   }
+  const force = Boolean(forceCb && forceCb.checked);
   try {
+    if (pendingDeleteTarget.mode === 'batch') {
+      const abandonChange = pendingDeleteTarget.allDone
+        ? false
+        : Boolean(abandonCb && abandonCb.checked);
+      const res = await batchDeleteCardsApi({
+        cardIds: pendingDeleteTarget.cardIds,
+        abandonChange,
+        force
+      });
+      const deletedIds = Array.isArray(res && res.deletedCardIds) ? res.deletedCardIds : [];
+      const failedCards = Array.isArray(res && res.failedCards) ? res.failedCards : [];
+      for (const id of deletedIds) {
+        removeCardFromState(id);
+        selectedBulkCardIds.delete(id);
+      }
+      renderKanbanBoard();
+      scheduleStateOnlyRefresh();
+      if (failedCards.length > 0) {
+        const failedIds = failedCards.map(f => f.cardId).filter(Boolean);
+        pendingDeleteTarget.cardIds = failedIds;
+        const remainingCards = getVisibleFilteredCards().filter(
+          c => failedIds.includes(cardIdOf(c))
+        );
+        renderDeleteTargetList(remainingCards);
+        const detailText = failedCards
+          .map(f => (f.cardId || '?') + ': ' + (f.message || f.reason || '削除失敗'))
+          .join(' / ');
+        const hint = force ? '' : '（「強制削除 (force)」にチェックを入れて再試行できます）';
+        if (errEl) {
+          errEl.textContent =
+            deletedIds.length + ' 件削除、' + failedCards.length + ' 件失敗: ' + detailText + ' ' + hint;
+          errEl.classList.remove('hidden');
+        }
+        if (!force && forceWrap) {
+          forceWrap.classList.add('force-highlight');
+        }
+        const confirmBtn = document.getElementById('btn-delete-confirm');
+        if (confirmBtn) confirmBtn.textContent = '残り ' + failedIds.length + ' 件を削除';
+        showToast(deletedIds.length + ' 件削除しましたが、' + failedCards.length + ' 件が失敗しました', 'warn');
+        return;
+      }
+      showToast(deletedIds.length + ' 件のカードを削除しました', 'ok');
+      pendingDeleteTarget = null;
+      if (kanbanBulkMode && selectedBulkCardIds.size === 0) {
+        kanbanBulkMode = false;
+        updateBulkDeleteControls();
+      }
+      if (dlg && dlg.open) dlg.close();
+      if (editorDlg && editorDlg.open) editorDlg.close();
+      return;
+    }
+
     const abandonChange = pendingDeleteTarget.isDone
       ? false
       : Boolean(abandonCb && abandonCb.checked);
     const cid = pendingDeleteTarget.cardId;
-    await deleteCardApi(cid, abandonChange);
+    await deleteCardApi(cid, abandonChange, force);
     removeCardFromState(cid);
+    selectedBulkCardIds.delete(cid);
     showToast('カードを削除しました: ' + cid, 'ok');
     pendingDeleteTarget = null;
     if (dlg && dlg.open) dlg.close();
@@ -5686,11 +5940,23 @@ async function confirmCardDeleteDialog() {
     renderKanbanBoard();
     scheduleStateOnlyRefresh();
   } catch (err) {
+    const msg = String((err && err.message) || err || 'Unknown error');
+    const isConstraintErr = !force && (
+      msg.includes('REFERENCED_BY_DEPENDENT_CARDS') ||
+      msg.includes('TASK_HAS_DESCENDANTS') ||
+      msg.includes('CARD_ACTIVE') ||
+      (err && err.status === 409)
+    );
     if (errEl) {
-      errEl.textContent = err.message;
+      errEl.textContent = isConstraintErr
+        ? (msg + ' — 「強制削除 (force)」にチェックを入れて再試行できます。')
+        : msg;
       errEl.classList.remove('hidden');
     }
-    showToast('カード削除エラー: ' + err.message, 'error');
+    if (isConstraintErr && forceWrap) {
+      forceWrap.classList.add('force-highlight');
+    }
+    showToast('カード削除エラー: ' + msg, 'error');
   }
 }
 
@@ -7230,6 +7496,9 @@ function bindWorkbenchEvents() {
     const dlg = document.getElementById('card-delete-dialog');
     if (dlg && dlg.open) dlg.close();
   });
+  document.getElementById('btn-lane-clear-done')?.addEventListener('click', openDoneClearDialog);
+  document.getElementById('btn-kanban-bulk-mode')?.addEventListener('click', () => toggleKanbanBulkMode());
+  document.getElementById('btn-kanban-delete-selected')?.addEventListener('click', openSelectedBulkDeleteDialog);
 
   // Diff viewer & Edit dialog
   document.getElementById('btn-diff-close')?.addEventListener('click', () => {
@@ -7390,7 +7659,11 @@ window.__fmWorkbenchHelpers = {
   retryIntegrateCardApi,
   archiveCardApi,
   deleteCardApi,
-  planSquashApi
+  batchDeleteCardsApi,
+  planSquashApi,
+  openDoneClearDialog,
+  openBatchDeleteDialog,
+  toggleKanbanBulkMode
 };
 
 bindWorkbenchEvents();
@@ -8078,6 +8351,16 @@ main#workbench-layout.workbench.single-pane {
   font-size: 12px;
   flex-shrink: 0;
 }
+.lane-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.lane-clear-btn {
+  padding: 1px 6px;
+  font-size: 10.5px;
+  line-height: 1.3;
+}
 .lane-count {
   font-size: 11px;
   padding: 1px 6px;
@@ -8107,6 +8390,43 @@ main#workbench-layout.workbench.single-pane {
 }
 .kanban-card:hover { border-color: var(--accent); }
 .kanban-card.drag-over { border-color: var(--teal); border-style: dashed; }
+.kanban-card.bulk-selected {
+  border-color: var(--danger);
+  background: rgba(239, 68, 68, 0.08);
+}
+.card-bulk-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.card-quick-delete {
+  padding: 1px 6px;
+  font-size: 10.5px;
+  line-height: 1.3;
+}
+.delete-target-list {
+  margin: 8px 0;
+  padding: 6px 10px 6px 24px;
+  max-height: 160px;
+  overflow-y: auto;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 11.5px;
+  color: var(--text);
+}
+.delete-target-list li {
+  margin: 2px 0;
+  word-break: break-word;
+}
+.force-highlight {
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--warn);
+  background: var(--warn-soft);
+}
 .card-title { font-weight: 700; font-size: 12.5px; word-break: break-word; }
 .card-sub { font-size: 11px; color: var(--muted); word-break: break-word; }
 .badge-row { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
@@ -8860,6 +9180,8 @@ dialog.wb-dialog h3 { margin: 0 0 10px 0; font-size: 15px; }
           <div class="kanban-toolbar">
             <button id="btn-new-card" type="button" class="primary small">+ タスク追加</button>
             <button id="btn-board-decompose" type="button" class="subtle small">要件分析＆タスク分解</button>
+            <button id="btn-kanban-bulk-mode" type="button" class="subtle small" aria-pressed="false">一括整理</button>
+            <button id="btn-kanban-delete-selected" type="button" class="danger small hidden" disabled>選択削除 (0)</button>
             <label class="ctrl-label" for="board-workspace-filter">範囲:
               <select id="board-workspace-filter">
                 <option value="current">現在のプロジェクト (cwd) のみ</option>
@@ -8901,7 +9223,13 @@ dialog.wb-dialog h3 { margin: 0 0 10px 0; font-size: 15px; }
               <div class="lane-body" id="lane-review"></div>
             </section>
             <section class="lane" data-lane="done">
-              <div class="lane-header"><span>Done</span><span id="count-done" class="lane-count">0</span></div>
+              <div class="lane-header">
+                <span>Done</span>
+                <div class="lane-header-actions">
+                  <button id="btn-lane-clear-done" type="button" class="danger small lane-clear-btn" title="表示中の Done カードを一斉削除" disabled>一斉削除</button>
+                  <span id="count-done" class="lane-count">0</span>
+                </div>
+              </div>
               <div class="lane-body" id="lane-done"></div>
             </section>
           </div>
@@ -9363,12 +9691,19 @@ dialog.wb-dialog h3 { margin: 0 0 10px 0; font-size: 15px; }
 
   <!-- Dialog 8: Card Delete Confirmation Dialog ([D-1820]) -->
   <dialog id="card-delete-dialog" class="wb-dialog">
-    <h3>カード削除の確認</h3>
+    <h3 id="delete-dialog-title">カード削除の確認</h3>
     <div id="delete-card-meta" class="muted-text"></div>
+    <ul id="delete-card-list" class="delete-target-list hidden"></ul>
     <div id="delete-abandon-wrap" class="form-row">
       <label class="checkbox-label">
         <input id="delete-abandon-checkbox" type="checkbox" checked />
         未統合ワークスペースの変更を破棄する (abandonChange)
+      </label>
+    </div>
+    <div id="delete-force-wrap" class="form-row">
+      <label class="checkbox-label">
+        <input id="delete-force-checkbox" type="checkbox" />
+        強制削除 (force): 依存関係・親子参照を自動解除し、実行中タスクを停止して削除する
       </label>
     </div>
     <div id="delete-error" class="dialog-error hidden"></div>
@@ -9968,14 +10303,38 @@ async function archiveCardApi(cardId, abandonChange = false) {
   });
 }
 
-async function deleteCardApi(cardId, abandonChange) {
+async function deleteCardApi(cardId, abandonChange, force) {
   const cid = String(cardId || '').trim();
   if (!cid) throw new Error('cardId is required');
   const payload = { cardId: cid };
   if (typeof abandonChange === 'boolean') {
     payload.abandonChange = abandonChange;
   }
+  if (typeof force === 'boolean') {
+    payload.force = force;
+  }
   return api('/api/board/delete', 'POST', payload);
+}
+
+async function batchDeleteCardsApi({ cardIds, states, abandonChange, force } = {}) {
+  const payload = {};
+  if (Array.isArray(cardIds) && cardIds.length > 0) {
+    payload.cardIds = cardIds.map(id => String(id || '').trim()).filter(Boolean);
+  }
+  if (Array.isArray(states) && states.length > 0) {
+    payload.states = states.map(s => String(s || '').trim()).filter(Boolean);
+  }
+  if ((!payload.cardIds || payload.cardIds.length === 0) &&
+      (!payload.states || payload.states.length === 0)) {
+    throw new Error('cardIds or states is required');
+  }
+  if (typeof abandonChange === 'boolean') {
+    payload.abandonChange = abandonChange;
+  }
+  if (typeof force === 'boolean') {
+    payload.force = force;
+  }
+  return api('/api/board/batch_delete', 'POST', payload);
 }
 
 async function planSquashApi({ planDir, cardId, message }) {
@@ -12181,6 +12540,44 @@ async function submitChatMessage() {
 let draggedCardId = '';
 let pendingSquashTarget = null;
 let pendingDeleteTarget = null;
+let kanbanBulkMode = false;
+const selectedBulkCardIds = new Set();
+
+function getVisibleFilteredCards() {
+  return (Array.isArray(state.cards) ? state.cards : [])
+    .filter(matchesWorkspaceFilter)
+    .filter(matchesExceptionFilter)
+    .slice()
+    .sort(compareCardsByPriority);
+}
+
+function updateBulkDeleteControls() {
+  const bulkBtn = document.getElementById('btn-kanban-bulk-mode');
+  const delSelBtn = document.getElementById('btn-kanban-delete-selected');
+  const visibleIds = new Set(getVisibleFilteredCards().map(c => cardIdOf(c)));
+  for (const id of Array.from(selectedBulkCardIds)) {
+    if (!visibleIds.has(id)) selectedBulkCardIds.delete(id);
+  }
+  if (bulkBtn) {
+    bulkBtn.setAttribute('aria-pressed', kanbanBulkMode ? 'true' : 'false');
+    bulkBtn.textContent = kanbanBulkMode ? '一括整理を終了' : '一括整理';
+    bulkBtn.className = kanbanBulkMode ? 'warn small' : 'subtle small';
+  }
+  if (delSelBtn) {
+    delSelBtn.classList.toggle('hidden', !kanbanBulkMode);
+    delSelBtn.disabled = selectedBulkCardIds.size === 0;
+    delSelBtn.textContent = '選択削除 (' + selectedBulkCardIds.size + ')';
+  }
+}
+
+function toggleKanbanBulkMode(forceState) {
+  kanbanBulkMode = typeof forceState === 'boolean' ? forceState : !kanbanBulkMode;
+  if (!kanbanBulkMode) {
+    selectedBulkCardIds.clear();
+  }
+  updateBulkDeleteControls();
+  renderKanbanBoard();
+}
 
 function populateCardEditorDropdowns(selectedDependsOnIds = []) {
   const personas = getEffectivePersonasList();
@@ -12511,17 +12908,23 @@ function renderKanbanBoard() {
   const grouped = {};
   for (const k of laneKeys) grouped[k] = [];
 
-  const cards = (Array.isArray(state.cards) ? state.cards : [])
-    .filter(matchesWorkspaceFilter)
-    .filter(matchesExceptionFilter)
-    .slice()
-    .sort(compareCardsByPriority);
+  const cards = getVisibleFilteredCards();
 
   for (const c of cards) {
     const lane = canonicalLaneForCard(c, state.pendingPermissions);
     if (grouped[lane]) grouped[lane].push(c);
     else grouped.backlog.push(c);
   }
+
+  const clearDoneBtn = document.getElementById('btn-lane-clear-done');
+  if (clearDoneBtn) {
+    const doneCount = grouped.done.length;
+    clearDoneBtn.disabled = doneCount === 0;
+    clearDoneBtn.title = doneCount > 0
+      ? ('表示中の Done カード (' + doneCount + '件) を一斉削除')
+      : '削除対象の Done カードはありません';
+  }
+  updateBulkDeleteControls();
 
   for (const laneKey of laneKeys) {
     const bodyEl = document.getElementById('lane-' + laneKey);
@@ -12594,7 +12997,41 @@ function renderKanbanBoard() {
         }
       });
 
-      cardEl.addEventListener('click', () => openCardEditorDialog('edit', card));
+      cardEl.addEventListener('click', () => {
+        if (kanbanBulkMode) {
+          if (selectedBulkCardIds.has(cid)) selectedBulkCardIds.delete(cid);
+          else selectedBulkCardIds.add(cid);
+          cardEl.classList.toggle('bulk-selected', selectedBulkCardIds.has(cid));
+          const cb = cardEl.querySelector('.card-bulk-check');
+          if (cb) cb.checked = selectedBulkCardIds.has(cid);
+          updateBulkDeleteControls();
+          return;
+        }
+        openCardEditorDialog('edit', card);
+      });
+
+      if (kanbanBulkMode) {
+        const isSel = selectedBulkCardIds.has(cid);
+        if (isSel) cardEl.classList.add('bulk-selected');
+        const bulkRow = document.createElement('label');
+        bulkRow.className = 'card-bulk-row';
+        bulkRow.addEventListener('click', (ev) => ev.stopPropagation());
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.className = 'card-bulk-check';
+        cb.checked = isSel;
+        cb.addEventListener('change', () => {
+          if (cb.checked) selectedBulkCardIds.add(cid);
+          else selectedBulkCardIds.delete(cid);
+          cardEl.classList.toggle('bulk-selected', cb.checked);
+          updateBulkDeleteControls();
+        });
+        const lbl = document.createElement('span');
+        lbl.textContent = '削除対象に選択';
+        bulkRow.appendChild(cb);
+        bulkRow.appendChild(lbl);
+        cardEl.appendChild(bulkRow);
+      }
 
       const badges = document.createElement('div');
       badges.className = 'badge-row';
@@ -12812,7 +13249,22 @@ function renderKanbanBoard() {
           triggerManualBoardReview(cid, card.reviewerPersonaId);
         });
         reorderRow.appendChild(runRevBtn);
+      } else {
+        const sp = document.createElement('span');
+        sp.className = 'spacer';
+        reorderRow.appendChild(sp);
       }
+
+      const quickDelBtn = document.createElement('button');
+      quickDelBtn.type = 'button';
+      quickDelBtn.className = 'danger small card-quick-delete';
+      quickDelBtn.textContent = '削除';
+      quickDelBtn.title = 'このカードを削除';
+      quickDelBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        openCardDeleteDialog(card);
+      });
+      reorderRow.appendChild(quickDelBtn);
 
       cardEl.appendChild(reorderRow);
       bodyEl.appendChild(cardEl);
@@ -13392,60 +13844,6 @@ async function submitPlanSquashDialog() {
   }
 }
 
-function openCardDeleteDialog(card) {
-  const cid = cardIdOf(card);
-  const dlg = document.getElementById('card-delete-dialog');
-  const metaEl = document.getElementById('delete-card-meta');
-  const abandonWrap = document.getElementById('delete-abandon-wrap');
-  const abandonCb = document.getElementById('delete-abandon-checkbox');
-  const errEl = document.getElementById('delete-error');
-  if (!dlg || !cid) return;
-  const isDone = String(card.rawState || card.state || '').toLowerCase() === 'done';
-  pendingDeleteTarget = { cardId: cid, isDone };
-  if (metaEl) metaEl.textContent = 'カード "' + (card.title || cid) + '" (' + cid + ') を削除しますか？';
-  if (abandonWrap) abandonWrap.classList.toggle('hidden', isDone);
-  if (abandonCb) abandonCb.checked = !isDone;
-  if (errEl) {
-    errEl.textContent = '';
-    errEl.classList.add('hidden');
-  }
-  if (typeof dlg.showModal === 'function' && !dlg.open) {
-    dlg.showModal();
-  }
-}
-
-async function confirmCardDeleteDialog() {
-  if (!pendingDeleteTarget) return;
-  const dlg = document.getElementById('card-delete-dialog');
-  const editorDlg = document.getElementById('card-editor-dialog');
-  const abandonCb = document.getElementById('delete-abandon-checkbox');
-  const errEl = document.getElementById('delete-error');
-  if (errEl) {
-    errEl.textContent = '';
-    errEl.classList.add('hidden');
-  }
-  try {
-    const abandonChange = pendingDeleteTarget.isDone
-      ? false
-      : Boolean(abandonCb && abandonCb.checked);
-    const cid = pendingDeleteTarget.cardId;
-    await deleteCardApi(cid, abandonChange);
-    removeCardFromState(cid);
-    showToast('カードを削除しました: ' + cid, 'ok');
-    pendingDeleteTarget = null;
-    if (dlg && dlg.open) dlg.close();
-    if (editorDlg && editorDlg.open) editorDlg.close();
-    renderKanbanBoard();
-    scheduleStateOnlyRefresh();
-  } catch (err) {
-    if (errEl) {
-      errEl.textContent = err.message;
-      errEl.classList.remove('hidden');
-    }
-    showToast('カード削除エラー: ' + err.message, 'error');
-  }
-}
-
 function renderDecomposePreviewItems() {
   const sumEl = document.getElementById('dec-summary');
   const listEl = document.getElementById('dec-items-list');
@@ -13721,19 +14119,46 @@ async function submitPlanSquashDialog() {
   }
 }
 
+function renderDeleteTargetList(cards) {
+  const listEl = document.getElementById('delete-card-list');
+  if (!listEl) return;
+  listEl.replaceChildren();
+  if (!Array.isArray(cards) || cards.length === 0) {
+    listEl.classList.add('hidden');
+    return;
+  }
+  for (const c of cards) {
+    const li = document.createElement('li');
+    const cid = cardIdOf(c);
+    const st = String(c.rawState || c.state || '').toLowerCase();
+    li.textContent = '[' + st + '] ' + (c.title || cid) + ' (' + cid + ')';
+    listEl.appendChild(li);
+  }
+  listEl.classList.remove('hidden');
+}
+
 function openCardDeleteDialog(card) {
   const cid = cardIdOf(card);
   const dlg = document.getElementById('card-delete-dialog');
+  const titleEl = document.getElementById('delete-dialog-title');
   const metaEl = document.getElementById('delete-card-meta');
   const abandonWrap = document.getElementById('delete-abandon-wrap');
   const abandonCb = document.getElementById('delete-abandon-checkbox');
+  const forceWrap = document.getElementById('delete-force-wrap');
+  const forceCb = document.getElementById('delete-force-checkbox');
+  const confirmBtn = document.getElementById('btn-delete-confirm');
   const errEl = document.getElementById('delete-error');
   if (!dlg || !cid) return;
   const isDone = String(card.rawState || card.state || '').toLowerCase() === 'done';
-  pendingDeleteTarget = { cardId: cid, isDone };
+  pendingDeleteTarget = { mode: 'single', cardId: cid, isDone };
+  if (titleEl) titleEl.textContent = 'カード削除の確認';
   if (metaEl) metaEl.textContent = 'カード "' + (card.title || cid) + '" (' + cid + ') を削除しますか？';
+  renderDeleteTargetList([]);
   if (abandonWrap) abandonWrap.classList.toggle('hidden', isDone);
   if (abandonCb) abandonCb.checked = !isDone;
+  if (forceWrap) forceWrap.classList.remove('force-highlight');
+  if (forceCb) forceCb.checked = false;
+  if (confirmBtn) confirmBtn.textContent = 'カードを削除';
   if (errEl) {
     errEl.textContent = '';
     errEl.classList.add('hidden');
@@ -13743,23 +14168,140 @@ function openCardDeleteDialog(card) {
   }
 }
 
+function openBatchDeleteDialog(cards, label) {
+  const targets = (Array.isArray(cards) ? cards : []).filter(c => Boolean(cardIdOf(c)));
+  if (targets.length === 0) {
+    showToast('削除対象のカードがありません', 'warn');
+    return;
+  }
+  const dlg = document.getElementById('card-delete-dialog');
+  const titleEl = document.getElementById('delete-dialog-title');
+  const metaEl = document.getElementById('delete-card-meta');
+  const abandonWrap = document.getElementById('delete-abandon-wrap');
+  const abandonCb = document.getElementById('delete-abandon-checkbox');
+  const forceWrap = document.getElementById('delete-force-wrap');
+  const forceCb = document.getElementById('delete-force-checkbox');
+  const confirmBtn = document.getElementById('btn-delete-confirm');
+  const errEl = document.getElementById('delete-error');
+  if (!dlg) return;
+
+  const allDone = targets.every(
+    c => String(c.rawState || c.state || '').toLowerCase() === 'done'
+  );
+  const cardIds = targets.map(c => cardIdOf(c));
+  pendingDeleteTarget = {
+    mode: 'batch',
+    cardIds,
+    allDone,
+    label: label || 'カード一括削除'
+  };
+  if (titleEl) titleEl.textContent = (label || 'カード一括削除') + 'の確認';
+  if (metaEl) {
+    metaEl.textContent = targets.length + ' 件のカードを一括削除しますか？' +
+      (allDone ? '（Done カードの統合済みコミットは保持されます）' : '');
+  }
+  renderDeleteTargetList(targets);
+  if (abandonWrap) abandonWrap.classList.toggle('hidden', allDone);
+  if (abandonCb) abandonCb.checked = !allDone;
+  if (forceWrap) forceWrap.classList.remove('force-highlight');
+  if (forceCb) forceCb.checked = false;
+  if (confirmBtn) confirmBtn.textContent = targets.length + ' 件を一括削除';
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+  }
+  if (typeof dlg.showModal === 'function' && !dlg.open) {
+    dlg.showModal();
+  }
+}
+
+function openDoneClearDialog() {
+  const doneCards = getVisibleFilteredCards().filter(
+    c => canonicalLaneForCard(c, state.pendingPermissions) === 'done'
+  );
+  openBatchDeleteDialog(doneCards, 'Done カード一斉削除');
+}
+
+function openSelectedBulkDeleteDialog() {
+  const selected = getVisibleFilteredCards().filter(
+    c => selectedBulkCardIds.has(cardIdOf(c))
+  );
+  openBatchDeleteDialog(selected, '選択カードの一括削除');
+}
+
 async function confirmCardDeleteDialog() {
   if (!pendingDeleteTarget) return;
   const dlg = document.getElementById('card-delete-dialog');
   const editorDlg = document.getElementById('card-editor-dialog');
   const abandonCb = document.getElementById('delete-abandon-checkbox');
+  const forceWrap = document.getElementById('delete-force-wrap');
+  const forceCb = document.getElementById('delete-force-checkbox');
   const errEl = document.getElementById('delete-error');
   if (errEl) {
     errEl.textContent = '';
     errEl.classList.add('hidden');
   }
+  const force = Boolean(forceCb && forceCb.checked);
   try {
+    if (pendingDeleteTarget.mode === 'batch') {
+      const abandonChange = pendingDeleteTarget.allDone
+        ? false
+        : Boolean(abandonCb && abandonCb.checked);
+      const res = await batchDeleteCardsApi({
+        cardIds: pendingDeleteTarget.cardIds,
+        abandonChange,
+        force
+      });
+      const deletedIds = Array.isArray(res && res.deletedCardIds) ? res.deletedCardIds : [];
+      const failedCards = Array.isArray(res && res.failedCards) ? res.failedCards : [];
+      for (const id of deletedIds) {
+        removeCardFromState(id);
+        selectedBulkCardIds.delete(id);
+      }
+      renderKanbanBoard();
+      scheduleStateOnlyRefresh();
+      if (failedCards.length > 0) {
+        const failedIds = failedCards.map(f => f.cardId).filter(Boolean);
+        pendingDeleteTarget.cardIds = failedIds;
+        const remainingCards = getVisibleFilteredCards().filter(
+          c => failedIds.includes(cardIdOf(c))
+        );
+        renderDeleteTargetList(remainingCards);
+        const detailText = failedCards
+          .map(f => (f.cardId || '?') + ': ' + (f.message || f.reason || '削除失敗'))
+          .join(' / ');
+        const hint = force ? '' : '（「強制削除 (force)」にチェックを入れて再試行できます）';
+        if (errEl) {
+          errEl.textContent =
+            deletedIds.length + ' 件削除、' + failedCards.length + ' 件失敗: ' + detailText + ' ' + hint;
+          errEl.classList.remove('hidden');
+        }
+        if (!force && forceWrap) {
+          forceWrap.classList.add('force-highlight');
+        }
+        const confirmBtn = document.getElementById('btn-delete-confirm');
+        if (confirmBtn) confirmBtn.textContent = '残り ' + failedIds.length + ' 件を削除';
+        showToast(deletedIds.length + ' 件削除しましたが、' + failedCards.length + ' 件が失敗しました', 'warn');
+        return;
+      }
+      showToast(deletedIds.length + ' 件のカードを削除しました', 'ok');
+      pendingDeleteTarget = null;
+      if (kanbanBulkMode && selectedBulkCardIds.size === 0) {
+        kanbanBulkMode = false;
+        updateBulkDeleteControls();
+      }
+      if (dlg && dlg.open) dlg.close();
+      if (editorDlg && editorDlg.open) editorDlg.close();
+      return;
+    }
+
     const abandonChange = pendingDeleteTarget.isDone
       ? false
       : Boolean(abandonCb && abandonCb.checked);
     const cid = pendingDeleteTarget.cardId;
-    await deleteCardApi(cid, abandonChange);
+    await deleteCardApi(cid, abandonChange, force);
     removeCardFromState(cid);
+    selectedBulkCardIds.delete(cid);
     showToast('カードを削除しました: ' + cid, 'ok');
     pendingDeleteTarget = null;
     if (dlg && dlg.open) dlg.close();
@@ -13767,11 +14309,23 @@ async function confirmCardDeleteDialog() {
     renderKanbanBoard();
     scheduleStateOnlyRefresh();
   } catch (err) {
+    const msg = String((err && err.message) || err || 'Unknown error');
+    const isConstraintErr = !force && (
+      msg.includes('REFERENCED_BY_DEPENDENT_CARDS') ||
+      msg.includes('TASK_HAS_DESCENDANTS') ||
+      msg.includes('CARD_ACTIVE') ||
+      (err && err.status === 409)
+    );
     if (errEl) {
-      errEl.textContent = err.message;
+      errEl.textContent = isConstraintErr
+        ? (msg + ' — 「強制削除 (force)」にチェックを入れて再試行できます。')
+        : msg;
       errEl.classList.remove('hidden');
     }
-    showToast('カード削除エラー: ' + err.message, 'error');
+    if (isConstraintErr && forceWrap) {
+      forceWrap.classList.add('force-highlight');
+    }
+    showToast('カード削除エラー: ' + msg, 'error');
   }
 }
 
@@ -15311,6 +15865,9 @@ function bindWorkbenchEvents() {
     const dlg = document.getElementById('card-delete-dialog');
     if (dlg && dlg.open) dlg.close();
   });
+  document.getElementById('btn-lane-clear-done')?.addEventListener('click', openDoneClearDialog);
+  document.getElementById('btn-kanban-bulk-mode')?.addEventListener('click', () => toggleKanbanBulkMode());
+  document.getElementById('btn-kanban-delete-selected')?.addEventListener('click', openSelectedBulkDeleteDialog);
 
   // Diff viewer & Edit dialog
   document.getElementById('btn-diff-close')?.addEventListener('click', () => {
@@ -15471,7 +16028,11 @@ window.__fmWorkbenchHelpers = {
   retryIntegrateCardApi,
   archiveCardApi,
   deleteCardApi,
-  planSquashApi
+  batchDeleteCardsApi,
+  planSquashApi,
+  openDoneClearDialog,
+  openBatchDeleteDialog,
+  toggleKanbanBulkMode
 };
 
 bindWorkbenchEvents();

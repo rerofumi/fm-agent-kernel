@@ -1022,20 +1022,81 @@ class BoardCoordinator {
     return SyscallResult<BoardCard>.success(finalCard ?? prepared.card);
   }
 
-  /// Explicitly deletes a leaf card, removing its `jj workspace` and persisted file.
+  /// Cancels any queued or currently active execution for [cardId].
+  bool cancelCardRun(String cardId) => eventBus.cancelCardRun(cardId);
+
+  /// Explicitly deletes a card, removing its `jj workspace` and persisted file.
+  /// When [force] is `true`, cancels any active/queued run for [cardId] first,
+  /// detaches children, clears dependency references, and ignores workspace cleanup errors.
   Future<SyscallResult<bool>> deleteCard(
     String cardId, {
     bool abandonChange = false,
-  }) =>
-      ledger.deleteCard(cardId, abandonChange: abandonChange);
+    bool force = false,
+  }) {
+    if (force) {
+      eventBus.cancelCardRun(cardId);
+    }
+    return ledger.deleteCard(
+      cardId,
+      abandonChange: abandonChange,
+      force: force,
+    );
+  }
 
-  /// Explicitly deletes a leaf card and triggers bottom-up ancestor auto-archive ([D-1816]).
-  Future<SyscallResult<({bool deleted, List<String> cascadedArchivedCardIds})>>
-      deleteCardWithCascade(
+  /// Explicitly deletes a card and triggers bottom-up ancestor auto-archive ([D-1816]).
+  Future<
+      SyscallResult<
+          ({
+            bool deleted,
+            List<String> cascadedArchivedCardIds,
+            List<String> clearedDependencyCardIds,
+            List<String> detachedChildCardIds,
+          })>> deleteCardWithCascade(
     String cardId, {
     bool abandonChange = false,
-  }) =>
-      ledger.deleteCardWithCascade(cardId, abandonChange: abandonChange);
+    bool force = false,
+  }) {
+    if (force) {
+      eventBus.cancelCardRun(cardId);
+    }
+    return ledger.deleteCardWithCascade(
+      cardId,
+      abandonChange: abandonChange,
+      force: force,
+    );
+  }
+
+  /// Batch-deletes cards specified by [cardIds] and/or matching [states].
+  /// When [force] is `true`, cancels any active/queued runs for target cards before deletion.
+  Future<SyscallResult<BoardBatchDeleteResult>> batchDeleteCards({
+    List<String>? cardIds,
+    List<BoardCardState>? states,
+    bool abandonChange = true,
+    bool force = false,
+  }) {
+    if (force) {
+      final idsToCancel = <String>{
+        ...?cardIds?.map((id) => id.trim()).where((id) => id.isNotEmpty),
+      };
+      if (states != null && states.isNotEmpty) {
+        final stateSet = states.toSet();
+        for (final card in cards) {
+          if (stateSet.contains(card.state)) {
+            idsToCancel.add(card.cardId);
+          }
+        }
+      }
+      for (final id in idsToCancel) {
+        eventBus.cancelCardRun(id);
+      }
+    }
+    return ledger.batchDeleteCards(
+      cardIds: cardIds,
+      states: states,
+      abandonChange: abandonChange,
+      force: force,
+    );
+  }
 
   /// Archives a `done` leaf card by reclaiming its isolated `jj workspace`.
   Future<SyscallResult<BoardCard>> archiveCard(

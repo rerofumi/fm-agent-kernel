@@ -131,6 +131,63 @@ class PreparedCardAnswer {
   final CardResumeTarget resumeTarget;
 }
 
+/// Single failure item returned by [WorkspaceTaskLedger.batchDeleteCards].
+class BoardBatchDeleteFailure {
+  const BoardBatchDeleteFailure({
+    required this.cardId,
+    required this.code,
+    required this.reason,
+    required this.message,
+  });
+
+  final String cardId;
+  final String code;
+  final String reason;
+  final String message;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'cardId': cardId,
+        'code': code,
+        'reason': reason,
+        'message': message,
+      };
+}
+
+/// Aggregated result returned by [WorkspaceTaskLedger.batchDeleteCards].
+class BoardBatchDeleteResult {
+  BoardBatchDeleteResult({
+    required List<String> deletedCardIds,
+    required List<BoardBatchDeleteFailure> failedCards,
+    List<String> cascadedArchivedCardIds = const <String>[],
+    List<String> clearedDependencyCardIds = const <String>[],
+    List<String> detachedChildCardIds = const <String>[],
+  })  : deletedCardIds = List<String>.unmodifiable(deletedCardIds),
+        failedCards = List<BoardBatchDeleteFailure>.unmodifiable(failedCards),
+        cascadedArchivedCardIds =
+            List<String>.unmodifiable(cascadedArchivedCardIds),
+        clearedDependencyCardIds =
+            List<String>.unmodifiable(clearedDependencyCardIds),
+        detachedChildCardIds = List<String>.unmodifiable(detachedChildCardIds);
+
+  final List<String> deletedCardIds;
+  final List<BoardBatchDeleteFailure> failedCards;
+  final List<String> cascadedArchivedCardIds;
+  final List<String> clearedDependencyCardIds;
+  final List<String> detachedChildCardIds;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'deletedCardIds': deletedCardIds,
+        'deletedCount': deletedCardIds.length,
+        'failedCards': failedCards.map((f) => f.toJson()).toList(),
+        'failedCount': failedCards.length,
+        'cascadedArchivedCardIds': cascadedArchivedCardIds,
+        if (clearedDependencyCardIds.isNotEmpty)
+          'clearedDependencyCardIds': clearedDependencyCardIds,
+        if (detachedChildCardIds.isNotEmpty)
+          'detachedChildCardIds': detachedChildCardIds,
+      };
+}
+
 /// Single confirmed subtask item submitted to [WorkspaceTaskLedger.batchCreateCards] ([D-1408]).
 class BatchCreateCardItem {
   const BatchCreateCardItem({
@@ -4468,14 +4525,18 @@ class WorkspaceTaskLedger {
     return result;
   }
 
-  /// Explicitly deletes a leaf card, removing its `jj workspace` and persisted file ([D-905] §4.1).
+  /// Explicitly deletes a card, removing its `jj workspace` and persisted file ([D-905] §4.1).
+  /// When [force] is `true`, detaches direct children, removes dependency references from
+  /// surviving cards, bypasses active-run rejection, and ignores workspace cleanup errors.
   Future<SyscallResult<bool>> deleteCard(
     String cardId, {
     bool abandonChange = false,
+    bool force = false,
   }) async {
     final res = await deleteLeafTask(
       cardId,
       abandonChange: abandonChange,
+      force: force,
       useLegacyTaskErrors: false,
     );
     if (!res.ok) {
@@ -4484,31 +4545,199 @@ class WorkspaceTaskLedger {
     return const SyscallResult<bool>.success(true);
   }
 
-  /// Explicitly deletes a leaf card and triggers bottom-up ancestor auto-archive
+  /// Explicitly deletes a card and triggers bottom-up ancestor auto-archive
   /// when the deleted card was the last unarchived child of a `done` parent ([D-1816]).
-  Future<SyscallResult<({bool deleted, List<String> cascadedArchivedCardIds})>>
-      deleteCardWithCascade(
+  Future<
+      SyscallResult<
+          ({
+            bool deleted,
+            List<String> cascadedArchivedCardIds,
+            List<String> clearedDependencyCardIds,
+            List<String> detachedChildCardIds,
+          })>> deleteCardWithCascade(
     String cardId, {
     bool abandonChange = false,
+    bool force = false,
   }) async {
     final res = await deleteLeafTask(
       cardId,
       abandonChange: abandonChange,
+      force: force,
       useLegacyTaskErrors: false,
     );
     if (!res.ok) {
       return SyscallResult<
-          ({bool deleted, List<String> cascadedArchivedCardIds})>.failure(
+          ({
+            bool deleted,
+            List<String> cascadedArchivedCardIds,
+            List<String> clearedDependencyCardIds,
+            List<String> detachedChildCardIds,
+          })>.failure(
         res.error!,
       );
     }
     return SyscallResult<
-        ({bool deleted, List<String> cascadedArchivedCardIds})>.success(
+        ({
+          bool deleted,
+          List<String> cascadedArchivedCardIds,
+          List<String> clearedDependencyCardIds,
+          List<String> detachedChildCardIds,
+        })>.success(
       (
         deleted: true,
         cascadedArchivedCardIds: res.value!.cascadedArchivedCardIds,
+        clearedDependencyCardIds: res.value!.clearedDependencyCardIds,
+        detachedChildCardIds: res.value!.detachedChildCardIds,
       ),
     );
+  }
+
+  /// Batch-deletes cards specified by [cardIds] and/or matching [states] (e.g. `[BoardCardState.done]`).
+  ///
+  /// Deletes in bottom-up dependency/parent order (children and dependents first, parents and
+  /// prerequisites last) so related cards within the same batch are cleanly removed.
+  /// Done cards never abandon their integrated mainline commits regardless of [abandonChange].
+  Future<SyscallResult<BoardBatchDeleteResult>> batchDeleteCards({
+    List<String>? cardIds,
+    List<BoardCardState>? states,
+    bool abandonChange = true,
+    bool force = false,
+  }) async {
+    final targetIds = <String>[];
+    final seen = <String>{};
+
+    if (cardIds != null) {
+      for (final rawId in cardIds) {
+        final trimmed = rawId.trim();
+        if (trimmed.isNotEmpty && seen.add(trimmed)) {
+          targetIds.add(trimmed);
+        }
+      }
+    }
+    if (states != null && states.isNotEmpty) {
+      final stateSet = states.toSet();
+      final snapshot = await _cardMutex.synchronized(() async {
+        return _cards.values
+            .where((c) => stateSet.contains(c.state))
+            .map((c) => c.cardId)
+            .toList(growable: false);
+      });
+      for (final id in snapshot) {
+        if (seen.add(id)) {
+          targetIds.add(id);
+        }
+      }
+    }
+
+    if (targetIds.isEmpty) {
+      return SyscallResult<BoardBatchDeleteResult>.success(
+        BoardBatchDeleteResult(
+          deletedCardIds: const <String>[],
+          failedCards: const <BoardBatchDeleteFailure>[],
+        ),
+      );
+    }
+
+    // Order targets so children and dependents are deleted before their parents/prerequisites.
+    final orderedIds = await _cardMutex.synchronized(() async {
+      return _orderCardIdsForBatchDeletion(targetIds);
+    });
+
+    final deletedIds = <String>[];
+    final failedCards = <BoardBatchDeleteFailure>[];
+    final cascadedArchived = <String>{};
+    final clearedDeps = <String>{};
+    final detachedChildren = <String>{};
+
+    for (final id in orderedIds) {
+      final existing = _cards[id];
+      final effectiveAbandon =
+          (existing != null && existing.state == BoardCardState.done)
+              ? false
+              : abandonChange;
+      final res = await deleteLeafTask(
+        id,
+        abandonChange: effectiveAbandon,
+        force: force,
+        useLegacyTaskErrors: false,
+      );
+      if (res.ok) {
+        deletedIds.add(id);
+        cascadedArchived.addAll(res.value!.cascadedArchivedCardIds);
+        clearedDeps.addAll(res.value!.clearedDependencyCardIds);
+        detachedChildren.addAll(res.value!.detachedChildCardIds);
+      } else {
+        final err = res.error!;
+        failedCards.add(
+          BoardBatchDeleteFailure(
+            cardId: id,
+            code: err.code.codeName,
+            reason: err.reason,
+            message: err.message,
+          ),
+        );
+      }
+    }
+
+    // Exclude already-deleted cards from auxiliary update sets.
+    final deletedSet = deletedIds.toSet();
+    clearedDeps.removeAll(deletedSet);
+    detachedChildren.removeAll(deletedSet);
+
+    return SyscallResult<BoardBatchDeleteResult>.success(
+      BoardBatchDeleteResult(
+        deletedCardIds: deletedIds,
+        failedCards: failedCards,
+        cascadedArchivedCardIds: cascadedArchived.toList(growable: false),
+        clearedDependencyCardIds: clearedDeps.toList(growable: false),
+        detachedChildCardIds: detachedChildren.toList(growable: false),
+      ),
+    );
+  }
+
+  /// Orders [targetIds] so that within the batch, child cards and dependent cards come
+  /// before their parent cards and prerequisite cards.
+  List<String> _orderCardIdsForBatchDeletion(List<String> targetIds) {
+    final targetSet = targetIds.toSet();
+    final visited = <String>{};
+    final visiting = <String>{};
+    final ordered = <String>[];
+
+    // Edges: prereq/parent -> child/dependent (we want child/dependent deleted first).
+    final mustDeleteBefore = <String, List<String>>{
+      for (final id in targetIds) id: <String>[],
+    };
+    for (final id in targetIds) {
+      final card = _cards[id];
+      if (card == null) continue;
+      final parentId = card.parentTaskId;
+      if (parentId != null && targetSet.contains(parentId) && parentId != id) {
+        mustDeleteBefore[parentId]!.add(id);
+      }
+      for (final depId in card.dependsOnCardIds) {
+        if (targetSet.contains(depId) && depId != id) {
+          mustDeleteBefore[depId]!.add(id);
+        }
+      }
+    }
+
+    void dfs(String id) {
+      if (visited.contains(id) || visiting.contains(id)) {
+        return;
+      }
+      visiting.add(id);
+      for (final childOrDependent in mustDeleteBefore[id] ?? const <String>[]) {
+        dfs(childOrDependent);
+      }
+      visiting.remove(id);
+      visited.add(id);
+      ordered.add(id);
+    }
+
+    for (final id in targetIds) {
+      dfs(id);
+    }
+    return ordered;
   }
 
   /// Removes a leaf task/card, cleans up its isolated `jj workspace`, deletes its persisted
@@ -4519,9 +4748,12 @@ class WorkspaceTaskLedger {
             bool cleanedUp,
             String opId,
             List<String> cascadedArchivedCardIds,
+            List<String> clearedDependencyCardIds,
+            List<String> detachedChildCardIds,
           })>> deleteLeafTask(
     String taskId, {
     bool abandonChange = false,
+    bool force = false,
     bool useLegacyTaskErrors = true,
   }) async {
     final pendingEvents = <BoardEvent>[];
@@ -4533,66 +4765,125 @@ class WorkspaceTaskLedger {
               bool cleanedUp,
               String opId,
               List<String> cascadedArchivedCardIds,
+              List<String> clearedDependencyCardIds,
+              List<String> detachedChildCardIds,
             })>.failure(
           useLegacyTaskErrors ? _taskNotFound(taskId) : _cardNotFound(taskId),
         );
       }
 
-      final descendantErr = _checkNoDescendants(taskId);
-      if (descendantErr != null) {
-        return SyscallResult<
-            ({
-              bool cleanedUp,
-              String opId,
-              List<String> cascadedArchivedCardIds,
-            })>.failure(
-          descendantErr,
-        );
+      if (!force) {
+        final descendantErr = _checkNoDescendants(taskId);
+        if (descendantErr != null) {
+          return SyscallResult<
+              ({
+                bool cleanedUp,
+                String opId,
+                List<String> cascadedArchivedCardIds,
+                List<String> clearedDependencyCardIds,
+                List<String> detachedChildCardIds,
+              })>.failure(
+            descendantErr,
+          );
+        }
+
+        // Reject deletion when any active (non-terminal) card depends on this card ([D-1816]).
+        final referencingCards = <String>[
+          for (final other in _cards.values)
+            if (other.cardId != taskId &&
+                !other.state.isTerminal &&
+                other.dependsOnCardIds.contains(taskId))
+              other.cardId,
+        ];
+        if (referencingCards.isNotEmpty) {
+          return SyscallResult<
+              ({
+                bool cleanedUp,
+                String opId,
+                List<String> cascadedArchivedCardIds,
+                List<String> clearedDependencyCardIds,
+                List<String> detachedChildCardIds,
+              })>.failure(
+            SyscallError(
+              code: SyscallErrorCode.econflict,
+              reason: 'REFERENCED_BY_DEPENDENT_CARDS',
+              message:
+                  'Cannot delete card "$taskId" while dependent card(s) still reference it: ${referencingCards.join(', ')}.',
+              recoverable: true,
+              details: <String, dynamic>{
+                'cardId': taskId,
+                'referencingCardIds': referencingCards,
+              },
+            ),
+          );
+        }
+
+        if (isCardActiveProbe?.call(taskId) == true) {
+          return SyscallResult<
+              ({
+                bool cleanedUp,
+                String opId,
+                List<String> cascadedArchivedCardIds,
+                List<String> clearedDependencyCardIds,
+                List<String> detachedChildCardIds,
+              })>.failure(
+            SyscallError(
+              code: SyscallErrorCode.econflict,
+              reason: 'CARD_ACTIVE',
+              message: 'Cannot delete card "$taskId" while a run is active.',
+              recoverable: true,
+            ),
+          );
+        }
       }
 
-      // Reject deletion when any active (non-terminal) card depends on this card ([D-1816]).
-      final referencingCards = <String>[
-        for (final other in _cards.values)
-          if (other.cardId != taskId &&
-              !other.state.isTerminal &&
-              other.dependsOnCardIds.contains(taskId))
-            other.cardId,
-      ];
-      if (referencingCards.isNotEmpty) {
-        return SyscallResult<
-            ({
-              bool cleanedUp,
-              String opId,
-              List<String> cascadedArchivedCardIds,
-            })>.failure(
-          SyscallError(
-            code: SyscallErrorCode.econflict,
-            reason: 'REFERENCED_BY_DEPENDENT_CARDS',
-            message:
-                'Cannot delete card "$taskId" while dependent card(s) still reference it: ${referencingCards.join(', ')}.',
-            recoverable: true,
-            details: <String, dynamic>{
-              'cardId': taskId,
-              'referencingCardIds': referencingCards,
-            },
-          ),
-        );
-      }
+      final nowUtc = clock().toUtc().toIso8601String();
+      final detachedChildIds = <String>[];
+      final clearedDepIds = <String>[];
 
-      if (isCardActiveProbe?.call(taskId) == true) {
-        return SyscallResult<
-            ({
-              bool cleanedUp,
-              String opId,
-              List<String> cascadedArchivedCardIds,
-            })>.failure(
-          SyscallError(
-            code: SyscallErrorCode.econflict,
-            reason: 'CARD_ACTIVE',
-            message: 'Cannot delete card "$taskId" while a run is active.',
-            recoverable: true,
-          ),
-        );
+      if (force) {
+        // Detach direct children and clear dependency references on surviving cards so
+        // graph invariants remain valid after force deletion.
+        final affectedIds = <String>{
+          for (final other in _cards.values)
+            if (other.cardId != taskId &&
+                (other.parentTaskId == taskId ||
+                    other.dependsOnCardIds.contains(taskId)))
+              other.cardId,
+        };
+        for (final otherId in affectedIds) {
+          final other = _cards[otherId];
+          if (other == null) continue;
+          final hadParent = other.parentTaskId == taskId;
+          final hadDep = other.dependsOnCardIds.contains(taskId);
+          final updatedOther = other.copyWith(
+            clearParentTaskId: hadParent,
+            dependsOnCardIds: hadDep
+                ? other.dependsOnCardIds.where((d) => d != taskId)
+                : null,
+            updatedAtUtc: nowUtc,
+          );
+          final saveRes = await store.save(updatedOther);
+          if (saveRes.ok && saveRes.value != null) {
+            final saved = saveRes.value!;
+            _cards[otherId] = saved;
+            if (hadParent) detachedChildIds.add(otherId);
+            if (hadDep) clearedDepIds.add(otherId);
+            pendingEvents.add(
+              BoardEvent(
+                kind: BoardEventKind.cardUpdated,
+                cardId: otherId,
+                card: saved,
+                fromState: other.state,
+                toState: saved.state,
+                personaId: saved.assigneePersonaId,
+                contextId: 'card:$otherId',
+                runPhase: 'task',
+                timestampUtc: nowUtc,
+              ),
+            );
+          }
+        }
       }
 
       // Never abandon an already-integrated mainline commit when deleting a done card.
@@ -4609,14 +4900,22 @@ class WorkspaceTaskLedger {
       if (!card.workspaceArchived &&
           jjDriver != null &&
           card.workspaceRoot.trim().isNotEmpty) {
-        final cleanup = await jjDriver.removeTaskWorkspace(
-          workspaceName: card.workspaceName,
-          workspaceRoot: card.workspaceRoot,
-          workingChangeId: card.workingChangeId,
-          abandonChange: effectiveAbandon,
-        );
-        cleanedUp = cleanup.cleanedUp;
-        opId = cleanup.opId;
+        try {
+          final cleanup = await jjDriver.removeTaskWorkspace(
+            workspaceName: card.workspaceName,
+            workspaceRoot: card.workspaceRoot,
+            workingChangeId: card.workingChangeId,
+            abandonChange: effectiveAbandon,
+          );
+          cleanedUp = cleanup.cleanedUp;
+          opId = cleanup.opId;
+        } on Object catch (e) {
+          if (!force) rethrow;
+          cleanedUp = false;
+          stderr.writeln(
+            '[workspace_task_ledger] Force-delete ignored workspace cleanup error for "$taskId": $e',
+          );
+        }
       }
 
       final delRes = await store.delete(taskId);
@@ -4626,6 +4925,8 @@ class WorkspaceTaskLedger {
               bool cleanedUp,
               String opId,
               List<String> cascadedArchivedCardIds,
+              List<String> clearedDependencyCardIds,
+              List<String> detachedChildCardIds,
             })>.failure(
           delRes.error!,
         );
@@ -4640,7 +4941,7 @@ class WorkspaceTaskLedger {
           personaId: card.assigneePersonaId,
           contextId: 'card:$taskId',
           runPhase: 'task',
-          timestampUtc: clock().toUtc().toIso8601String(),
+          timestampUtc: nowUtc,
         ),
       );
 
@@ -4660,11 +4961,16 @@ class WorkspaceTaskLedger {
             bool cleanedUp,
             String opId,
             List<String> cascadedArchivedCardIds,
+            List<String> clearedDependencyCardIds,
+            List<String> detachedChildCardIds,
           })>.success(
         (
           cleanedUp: cleanedUp,
           opId: opId,
-          cascadedArchivedCardIds: List<String>.unmodifiable(cascadedArchivedIds),
+          cascadedArchivedCardIds:
+              List<String>.unmodifiable(cascadedArchivedIds),
+          clearedDependencyCardIds: List<String>.unmodifiable(clearedDepIds),
+          detachedChildCardIds: List<String>.unmodifiable(detachedChildIds),
         ),
       );
     });

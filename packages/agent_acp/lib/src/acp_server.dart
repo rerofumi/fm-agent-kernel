@@ -813,6 +813,8 @@ class AcpServer implements AcpServerHost {
         _boardHandlers.onBoardArchive(params),
       '_fm_agent_os/board_delete' =>
         _boardHandlers.onBoardDelete(params),
+      '_fm_agent_os/board_batch_delete' =>
+        _boardHandlers.onBoardBatchDelete(params),
       '_fm_agent_os/board_plan_squash' =>
         _boardHandlers.onBoardPlanSquash(params),
       '_fm_agent_os/workspace_browse' =>

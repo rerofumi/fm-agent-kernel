@@ -602,6 +602,9 @@ function bindWorkbenchEvents() {
     const dlg = document.getElementById('card-delete-dialog');
     if (dlg && dlg.open) dlg.close();
   });
+  document.getElementById('btn-lane-clear-done')?.addEventListener('click', openDoneClearDialog);
+  document.getElementById('btn-kanban-bulk-mode')?.addEventListener('click', () => toggleKanbanBulkMode());
+  document.getElementById('btn-kanban-delete-selected')?.addEventListener('click', openSelectedBulkDeleteDialog);
 
   // Diff viewer & Edit dialog
   document.getElementById('btn-diff-close')?.addEventListener('click', () => {
@@ -762,7 +765,11 @@ window.__fmWorkbenchHelpers = {
   retryIntegrateCardApi,
   archiveCardApi,
   deleteCardApi,
-  planSquashApi
+  batchDeleteCardsApi,
+  planSquashApi,
+  openDoneClearDialog,
+  openBatchDeleteDialog,
+  toggleKanbanBulkMode
 };
 
 bindWorkbenchEvents();
