@@ -173,6 +173,88 @@ class CapabilityTable {
     return Set<CapRight>.unmodifiable(out);
   }
 
+  /// Prefix identifying isolated Ring 1 / runtime service capability scopes ([D-2002]).
+  static const String serviceScopePrefix = 'svc:';
+
+  /// Returns `true` when [resourceScope] belongs to the isolated service partition (`'svc:*'`).
+  static bool isServiceScope(String resourceScope) =>
+      resourceScope.startsWith(serviceScopePrefix);
+
+  /// Union of [CapRight]s across NON-service entries (`!isServiceScope(entry.resourceScope)`).
+  Set<CapRight> get nonServiceRights {
+    final out = <CapRight>{};
+    for (final entry in _entries.values) {
+      if (!isServiceScope(entry.resourceScope)) {
+        out.addAll(entry.rights);
+      }
+    }
+    return Set<CapRight>.unmodifiable(out);
+  }
+
+  /// Union of [CapRight]s granted specifically for an exact [resourceScope].
+  Set<CapRight> rightsForScope(String resourceScope) {
+    final out = <CapRight>{};
+    for (final entry in _entries.values) {
+      if (entry.resourceScope == resourceScope) {
+        out.addAll(entry.rights);
+      }
+    }
+    return Set<CapRight>.unmodifiable(out);
+  }
+
+  /// Returns `true` when this CSpace grants [right] under [requiredScope]
+  /// (or under [nonServiceRights] when [requiredScope] is `null`).
+  bool allowsScopedRight(CapRight right, {String? requiredScope}) {
+    if (requiredScope != null) {
+      return rightsForScope(requiredScope).contains(right);
+    }
+    return nonServiceRights.contains(right);
+  }
+
+  /// Scope-aware Ring 0 capability check ([D-2002]).
+  ///
+  /// - Rejects unknown [handle] (`_entries[handle] == null`).
+  /// - When [requiredScope] != null: returns `true` iff an entry in this CSpace has
+  ///   `entry.resourceScope == requiredScope && entry.allows(right)`.
+  /// - When [requiredScope] == null: evaluates only non-service entries
+  ///   (`!isServiceScope(entry.resourceScope)`), preserving exact [hasRightForContext]
+  ///   semantics across `'/workspace'`, `'net:public_readonly'`, and `'mcp:session'`
+  ///   while guaranteeing `'svc:*'` entries NEVER escalate to ambient syscalls.
+  bool hasScopedRightForContext(
+    CapHandle handle,
+    CapRight right, {
+    String? requiredScope,
+  }) {
+    final primary = _entries[handle];
+    if (primary == null) {
+      return false;
+    }
+
+    if (requiredScope != null) {
+      if (primary.resourceScope == requiredScope && primary.allows(right)) {
+        return true;
+      }
+      for (final entry in _entries.values) {
+        if (entry.resourceScope == requiredScope && entry.allows(right)) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    if (!isServiceScope(primary.resourceScope) && primary.allows(right)) {
+      return true;
+    }
+    for (final entry in _entries.values) {
+      if (!isServiceScope(entry.resourceScope) &&
+          entry.resourceScope != primary.resourceScope &&
+          entry.allows(right)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /// Looks up a capability entry by [handle].
   CapabilityEntry? lookup(CapHandle handle) => _entries[handle];
 
@@ -203,25 +285,11 @@ class CapabilityTable {
     return false;
   }
 
-  /// Resolves [right] against [handle] and other distinct-scope entries in this CSpace ([D-202], [D-213]).
-  ///
-  /// Rejects unknown handles and never escalates across another entry sharing the same
-  /// `resourceScope` as [handle] (preserving explicit handle attenuation).
-  bool hasRightForContext(CapHandle handle, CapRight right) {
-    final primary = _entries[handle];
-    if (primary == null) {
-      return false;
-    }
-    if (primary.allows(right)) {
-      return true;
-    }
-    for (final entry in _entries.values) {
-      if (entry.resourceScope != primary.resourceScope && entry.allows(right)) {
-        return true;
-      }
-    }
-    return false;
-  }
+  /// Backward-compatible ambient check; delegates to [hasScopedRightForContext]
+  /// with `requiredScope: null` so `'svc:*'` entries cannot satisfy ambient checks
+  /// (including `SyscallGate` Stage 4 `CapRight.requestApproval`).
+  bool hasRightForContext(CapHandle handle, CapRight right) =>
+      hasScopedRightForContext(handle, right);
 
   /// Derives an attenuated child CSpace enforcing monotonic attenuation and Stage 2 child locks ([D-213]).
   ///
@@ -251,7 +319,9 @@ class CapabilityTable {
       }
     }
 
-    final parentUnion = allRights;
+    final parentUnion = isServiceScope(resourceScope)
+        ? rightsForScope(resourceScope)
+        : nonServiceRights;
     final missing = <CapRight>[];
     for (final right in requestedRights) {
       if (right == CapRight.procSelf) {

@@ -151,13 +151,16 @@ final class BootstrapDriverWiring {
     final WorkspaceTaskLedger? effectiveLedger =
         config.boardCoordinator?.ledger ?? effectiveStackedManager?.ledger;
     final Future<SyscallResult<JjAuditInfo>> Function(ProcessControlBlock pcb)
-        syncSnapshotForPcb = effectiveLedger != null
+        syncSnapshotForPcb = config.customWorkingCopySyncForPcb != null
             ? (ProcessControlBlock targetPcb) =>
-                effectiveLedger.syncWorkingCopyAndCascadeForPcb(
-                  targetPcb,
-                  jjDriver,
-                )
-            : jjDriver.syncWorkingCopySnapshotForPcb;
+                config.customWorkingCopySyncForPcb!(targetPcb, jjDriver)
+            : effectiveLedger != null
+                ? (ProcessControlBlock targetPcb) =>
+                    effectiveLedger.syncWorkingCopyAndCascadeForPcb(
+                      targetPcb,
+                      jjDriver,
+                    )
+                : jjDriver.syncWorkingCopySnapshotForPcb;
 
     final hostFsDriver = HostFsDriver(
       namespace: namespace,

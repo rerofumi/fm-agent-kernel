@@ -55,7 +55,10 @@ class KanbanCliRunner {
         reasoningEffort: reasoningEffort,
         ollamaUrl: ollamaUrl,
         maxSteps: maxSteps,
-        kanbanMaxSteps: kanbanMaxSteps,
+        extraDaemonArgs: <String>[
+          if (kanbanMaxSteps != null)
+            ...<String>['--kanban-max-steps', '$kanbanMaxSteps'],
+        ],
         maxSyscalls: maxSyscalls,
         skillsDirs: skillsDirs,
         maxContextTokens: maxContextTokens,

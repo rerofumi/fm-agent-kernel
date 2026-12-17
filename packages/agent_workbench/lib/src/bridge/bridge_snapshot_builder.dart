@@ -1,5 +1,6 @@
 import 'package:agent_wire/agent_wire.dart';
 
+import '../kanban_wire_constants.dart';
 import 'bridge_permission_broker.dart';
 import 'bridge_run_queue.dart';
 import 'bridge_transport_state.dart';
@@ -40,7 +41,7 @@ class BridgeSnapshotBuilder {
     if (_state.supportsBoardRpc) {
       try {
         final rawBoard = await _state.peer.sendRequest(
-          AcpMethods.boardList,
+          WorkbenchKanbanMethods.boardList,
           <String, dynamic>{
             'sessionId': sid,
             if (_state.isBotMode) 'agentHomeDir': _state.botHome,
@@ -87,7 +88,7 @@ class BridgeSnapshotBuilder {
     if (!loadedFromBoard) {
       try {
         final rawStack = await _state.peer.sendRequest(
-          AcpMethods.stackList,
+          WorkbenchKanbanMethods.stackList,
           <String, dynamic>{'sessionId': sid},
         );
         if (rawStack is Map && rawStack['tasks'] is List) {

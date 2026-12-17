@@ -1,0 +1,23 @@
+name: agent_kanban
+description: Ring 1 Kanban Board, StackedTask VCS orchestration, and mainline integration SystemService.
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ^3.10.0
+
+resolution: workspace
+
+dependencies:
+  agent_domain: ^0.1.0
+  agent_drivers: ^0.1.0
+  agent_kernel: ^0.1.0
+  agent_runtime: ^0.1.0
+  agent_wire: ^0.1.0
+  meta: ^1.15.0
+  path: ^1.9.0
+  yaml: ^3.1.2
+
+dev_dependencies:
+  lints: ">=5.0.0 <7.0.0"
+  test: ^1.25.0

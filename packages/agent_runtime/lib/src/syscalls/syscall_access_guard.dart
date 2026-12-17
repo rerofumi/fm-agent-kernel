@@ -173,6 +173,7 @@ final class SyscallAccessGuard {
     return SyscallDefinition(
       name: definition.name,
       requiredRight: definition.requiredRight,
+      requiredScope: definition.requiredScope,
       kind: definition.kind,
       applyIoCap: definition.applyIoCap,
       cappedTextFields: definition.cappedTextFields,

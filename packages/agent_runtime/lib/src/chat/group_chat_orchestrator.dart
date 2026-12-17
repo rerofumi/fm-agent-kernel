@@ -161,6 +161,7 @@ class GroupChatOrchestrator {
     SecretRedactor? redactor,
     DateTime Function()? clock,
     this.onEvent,
+    this.extraGroupChatActionHints = const <String>[],
   })  : _redactor = redactor ?? SecretRedactor(),
         _clock = clock ?? DateTime.now;
 
@@ -179,6 +180,10 @@ class GroupChatOrchestrator {
 
   /// Optional synchronous listener for `_fm_agent_os/chat_event` notifications.
   void Function(GroupChatEvent event)? onEvent;
+
+  /// Service-contributed extra action hints appended to group-mention prompts
+  /// only when non-empty ([D-2008]); empty by default (legacy wording preserved).
+  final List<String> extraGroupChatActionHints;
 
   final StreamController<GroupChatEvent> _eventController =
       StreamController<GroupChatEvent>.broadcast();
@@ -679,6 +684,7 @@ class GroupChatOrchestrator {
             participants: ctx.participants,
             recentTranscript: recentTranscript,
             addressedByMention: addressedByMention,
+            extraGroupChatActionHints: extraGroupChatActionHints,
           )
         : AgentPrompts.buildGroupRoundRobinIntentPrompt(
             recentTranscript,

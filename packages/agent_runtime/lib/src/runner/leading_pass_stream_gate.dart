@@ -26,11 +26,19 @@ typedef PassStreamDispatcher = void Function(
 /// - any mutating board / shared-board tool (derived from
 ///   [SyscallCatalog.passGateMutatingBoardToolNames]) is called.
 class LeadingPassStreamGate {
-  LeadingPassStreamGate({Set<String>? mutatingBoardTools})
-      : _mutatingBoardTools =
-            mutatingBoardTools ?? SyscallCatalog.passGateMutatingBoardToolNames;
+  LeadingPassStreamGate({
+    Set<String>? passGateOpeningTools,
+    @Deprecated('Use passGateOpeningTools instead') Set<String>?
+        mutatingBoardTools,
+  }) : _passGateOpeningTools = passGateOpeningTools ??
+            mutatingBoardTools ??
+            SyscallCatalog.passGateOpeningToolNames();
 
-  final Set<String> _mutatingBoardTools;
+  final Set<String> _passGateOpeningTools;
+
+  /// Compat alias for pre-generalisation callers/tests.
+  Set<String> get mutatingBoardTools => _passGateOpeningTools;
+  Set<String> get passGateOpeningTools => _passGateOpeningTools;
 
   bool _active = false;
   bool _released = false;
@@ -91,7 +99,7 @@ class LeadingPassStreamGate {
   }) {
     if (_active && !_released) {
       if (event is LlmToolCallEvent &&
-          _mutatingBoardTools.contains(event.toolCall.name)) {
+          _passGateOpeningTools.contains(event.toolCall.name)) {
         _mutatingToolCalled = true;
         release(dispatch);
         dispatch(turnIndex, event, externalSink);
@@ -125,7 +133,7 @@ class LeadingPassStreamGate {
     if (!_active) {
       return;
     }
-    if (toolNames.any(_mutatingBoardTools.contains)) {
+    if (toolNames.any(_passGateOpeningTools.contains)) {
       _mutatingToolCalled = true;
       release(dispatch);
     }

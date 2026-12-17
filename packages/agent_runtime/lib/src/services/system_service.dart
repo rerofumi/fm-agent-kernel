@@ -1,0 +1,297 @@
+import 'dart:async';
+
+import 'package:agent_drivers/agent_drivers.dart';
+import 'package:agent_kernel/agent_kernel.dart';
+
+import '../actor_session_manager.dart';
+import '../background_job_scheduler.dart';
+import '../board/persona_directory_router.dart';
+import '../kernel_bootstrap.dart';
+import '../persona_inspection_service.dart';
+import '../persona_management_service.dart';
+import '../process_signal_dispatcher.dart';
+import '../session/session_lifecycle_policy.dart';
+import '../syscalls/syscall_catalog.dart';
+
+/// Formats a human-readable tool title for ACP `tool_call.title` ([D-2010]; matches `AcpToolTitleFormatter`).
+typedef ServiceToolTitleFormatter = String Function(Map<String, dynamic> args);
+
+/// Builds specialized ACP `tool_call_update.content` blocks ([D-2010]; matches `AcpToolResultContentBuilder`).
+typedef ServiceToolResultContentBuilder = List<Map<String, dynamic>>? Function({
+  required Map<String, dynamic> args,
+  required Map<String, dynamic>? resultValue,
+  required List<Map<String, dynamic>> approvalContent,
+  required String? Function(String? virtualPath) resolveHostForwardSlash,
+  required SecretRedactor redactor,
+});
+
+/// Ring 1 service-contributed tool display descriptor mapped 1:1 into `AcpSyscallDescriptor` ([D-2010]).
+class ServiceSyscallDisplayDescriptor {
+  const ServiceSyscallDisplayDescriptor({
+    required this.name,
+    required this.kind,
+    required this.formatTitle,
+    this.isSubprocess = false,
+    this.buildResultContent,
+  });
+
+  final String name;
+  final String kind;
+  final ServiceToolTitleFormatter formatTitle;
+  final bool isSubprocess;
+  final ServiceToolResultContentBuilder? buildResultContent;
+}
+
+/// Session compilation context passed to [SystemService.contributeToSession]
+/// during both live `KernelBootstrap` creation/reload and offline `ContextInspectionService.inspect` ([D-2010]).
+class ServiceSessionCompilationContext {
+  const ServiceSessionCompilationContext({
+    required this.roots,
+    required this.stage,
+    required this.isGroupChatSession,
+    required this.isConsultSession,
+    this.sessionId,
+    this.sessionKey,
+    this.jjWorkspaceName,
+    this.isOfflineInspection = false,
+  });
+
+  final ExecutionRoots roots;
+  final int stage;
+  final bool isGroupChatSession;
+  final bool isConsultSession;
+  final String? sessionId;
+  final SessionKey? sessionKey;
+  final String? jjWorkspaceName;
+  final bool isOfflineInspection;
+}
+
+/// Bundle of capabilities, ACLs, catalog entries, runtime definitions, lifecycle policy,
+/// and prompt hints contributed by a [SystemService] to a Ring 2 session ([D-2010]).
+class ServiceSessionContribution {
+  const ServiceSessionContribution({
+    this.lifecyclePolicy,
+    this.extraServiceCapabilities = const <CapabilityEntry>[],
+    this.extraBotHomeReadOnlySubpaths = const <String>[],
+    this.extraBotHomeWritableExceptionSubpaths = const <String>[],
+    this.catalogEntries = const <SyscallCatalogEntry>[],
+    this.buildRuntimeSyscalls,
+    this.customWorkingCopySyncForPcb,
+    this.extraStage3ToolBullets = const <String>[],
+    this.customPostWorkerHint,
+    this.extraGroupChatActionHints = const <String>[],
+    this.suppressDefaultTeamEventForwarding = false,
+  });
+
+  static const ServiceSessionContribution empty = ServiceSessionContribution();
+
+  final SessionLifecyclePolicy? lifecyclePolicy;
+  final List<CapabilityEntry> extraServiceCapabilities;
+  final List<String> extraBotHomeReadOnlySubpaths;
+  final List<String> extraBotHomeWritableExceptionSubpaths;
+  final List<SyscallCatalogEntry> catalogEntries;
+
+  /// Invoked during `KernelBootstrap.create` immediately AFTER `KernelBootstrap._(...)`
+  /// construction completes (skipped when `isOfflineInspection == true`) to instantiate
+  /// live [SyscallDefinition]s bound to the session's [KernelBootstrap] ([D-2007], [D-2010], RV-003).
+  final List<SyscallDefinition> Function(KernelBootstrap bootstrap)?
+      buildRuntimeSyscalls;
+
+  final CustomWorkingCopySyncHandler? customWorkingCopySyncForPcb;
+
+  final List<String> extraStage3ToolBullets;
+  final String? customPostWorkerHint;
+  final List<String> extraGroupChatActionHints;
+  final bool suppressDefaultTeamEventForwarding;
+}
+
+typedef ServiceRpcRequestHandler = FutureOr<Object?> Function(
+  Map<String, dynamic> params,
+);
+
+typedef ServiceRpcNotificationHandler = FutureOr<void> Function(
+  Map<String, dynamic> params,
+);
+
+/// Adapter over `AcpRpcRouter` passed to [SystemService.registerRpcRoutes] ([D-2010]).
+abstract interface class ServiceRpcRegistrar {
+  /// Registers a JSON-RPC request route; throws [StateError] on duplicate method name.
+  void registerRequest(String method, ServiceRpcRequestHandler handler);
+
+  /// Registers a JSON-RPC notification route; throws [StateError] on duplicate method name.
+  void registerNotification(
+    String method,
+    ServiceRpcNotificationHandler handler,
+  );
+}
+
+/// Outcome returned by [TaskBoundRpcDelegate.runTaskBoundPromptTurn] to `SessionPromptRpcHandlers` ([D-2010]).
+class TaskBoundPromptTurnOutcome {
+  const TaskBoundPromptTurnOutcome({
+    required this.execution,
+    required this.phaseBefore,
+  });
+
+  final ActorTurnExecutionResult execution;
+  final SessionRunPhase phaseBefore;
+}
+
+/// Optional delegate registered by a task-capable Ring 1 [SystemService] (`KanbanSystemService`)
+/// to handle `taskId`-scoped operations on core RPC endpoints ([D-2010]).
+abstract interface class TaskBoundRpcDelegate {
+  /// Executes a `session/prompt` turn when `_meta["fm_agent_os/taskId"]` is non-null.
+  Future<SyscallResult<TaskBoundPromptTurnOutcome>> runTaskBoundPromptTurn({
+    required ManagedActorSession session,
+    required String taskId,
+    required String userInput,
+    required List<ImageAttachmentRef> userImages,
+    required String executionMode,
+    ExecutionPriority? explicitPriority,
+    String? modelOverride,
+    String? reasoningEffortOverride,
+    required bool hasReasoningEffortOverride,
+    required bool hasExplicitReasoningEffortOverride,
+    required void Function(Map<String, dynamic> teamEventPayload) emitSessionTeamEvent,
+  });
+
+  /// Handles `_fm_agent_os/jj_diff` when `params["taskId"]` is non-null.
+  Future<SyscallResult<Map<String, dynamic>>> handleTaskDiff({
+    required ManagedActorSession session,
+    required String taskId,
+  });
+
+  /// Handles `_fm_agent_os/tx_squash` when `params["taskId"]` is non-null.
+  Future<SyscallResult<Map<String, dynamic>>> handleTaskSquash({
+    required ManagedActorSession session,
+    required String taskId,
+    String? message,
+    required void Function(Map<String, dynamic> teamEventPayload) emitSessionTeamEvent,
+  });
+
+  /// Handles `_fm_agent_os/signal` when `params["taskId"]` is non-null.
+  Future<SyscallResult<ProcessSignalDispatchResult>> handleTaskSignal({
+    required ManagedActorSession session,
+    required ProcessSignalKind signal,
+    required String taskId,
+    int? explicitPid,
+    String? constraintMessage,
+    required bool cascadeChildren,
+  });
+}
+
+/// Host runtime services exposed by `AcpServer` to mounted Ring 1 [SystemService]s ([D-2010]).
+abstract interface class SystemServiceHost {
+  ActorSessionManager get actorManager;
+  BackgroundJobScheduler get jobScheduler;
+  JjRepositoryLockRegistry get repoLockRegistry;
+  ProviderExecutionQueue get providerQueue;
+  ModelCatalogService get modelCatalogService;
+  PersonaInspectionService get personaInspectionService;
+  ProcessSignalDispatcher get processSignalDispatcher;
+  ActorBootstrapFactory? get bootstrapFactory;
+  String get jjExecutable;
+  DateTime Function() get clock;
+  bool get isDisposed;
+
+  Set<String> get knownAgentHomeDirs;
+  String? get activeWorkspaceCwd;
+  String? get activeAgentHomeDir;
+
+  int get chatMaxStepsPerTurn;
+  int get autonomousMaxStepsPerTurn;
+
+  /// Resolves an active in-memory [ManagedActorSession] by `params["sessionId"]`
+  /// (throws `-32602` / `-32000` JsonRpcException matching `AcpServerHost.requireSession`).
+  ManagedActorSession requireActiveSession(Map<String, dynamic> params);
+
+  /// Resolves or reloads a [ManagedActorSession] by `params["sessionId"]`.
+  Future<ManagedActorSession> requireOrReloadManagedSession(
+    Map<String, dynamic> params,
+  );
+
+  /// Resolves optional `agentHomeDir` from `params`, `sessionId`, or active scope.
+  Future<String?> resolveOptionalAgentHomeDir(Map<String, dynamic> params);
+
+  /// Resolves active workspace `cwd` from `params`, `sessionId`, or active scope.
+  String? resolveActiveWorkspaceCwd(Map<String, dynamic> params);
+
+  /// Resolves `ModelPolicy` for `(agentHomeDir, cwd)`.
+  ModelPolicy resolvePolicyForScope({
+    required String? agentHomeDir,
+    required String cwd,
+  });
+
+  /// Customizes a base [KernelBootstrapConfig] for auxiliary read-only analysis sessions
+  /// (e.g. `TaskDecompositionService`).
+  KernelBootstrapConfig customizeAuxiliaryBootstrapConfig(
+    KernelBootstrapConfig base,
+  );
+
+  /// Emits a JSON-RPC notification (`method`, `params`) to the connected ACP peer.
+  void sendNotification(String method, Map<String, dynamic> params);
+
+  /// Emits `_fm_agent_os/team_event` (or session-scoped team event when [sessionId] is known).
+  void emitTeamEvent(TeamEvent event, {String? sessionId});
+
+  /// Emits `_fm_agent_os/chat_event` (`eventKind: 'task_notification'`) for [entry].
+  void emitChatTaskNotification(ChatTimelineEntry entry);
+
+  /// Registers a [PersonaUsageGuard] onto `PersonaManagementService`.
+  void registerPersonaUsageGuard(PersonaUsageGuard guard);
+
+  /// Registers the single optional [TaskBoundRpcDelegate] (throws [StateError] on duplicate).
+  void registerTaskBoundRpcDelegate(TaskBoundRpcDelegate delegate);
+}
+
+/// Pluggable Ring 1 system service contract ([D-2010]).
+abstract interface class SystemService {
+  /// Unique identifier (e.g. `'kanban'`, `'echo_test'`).
+  String get serviceId;
+
+  /// Synchronously binds to [host] during `AcpServer` construction.
+  void onMount(SystemServiceHost host);
+
+  /// Synchronously registers extension JSON-RPC methods onto [registrar].
+  void registerRpcRoutes(ServiceRpcRegistrar registrar);
+
+  /// Tool display descriptors merged with core `kAcpSyscallCatalog` inside `AcpEventMapper`.
+  List<ServiceSyscallDisplayDescriptor> get syscallDisplayDescriptors =>
+      const <ServiceSyscallDisplayDescriptor>[];
+
+  /// Resolves [SessionLifecyclePolicy] for [sessionKey] (used on both fresh creation and snapshot reload).
+  SessionLifecyclePolicy? resolveSessionPolicy(
+    SessionKey sessionKey,
+    ExecutionRoots roots,
+  ) =>
+      null;
+
+  /// Contributes capabilities, VFS ACLs, catalog entries, live syscalls, and prompt hints to a session.
+  ServiceSessionContribution contributeToSession(
+    ServiceSessionCompilationContext ctx,
+  ) =>
+      ServiceSessionContribution.empty;
+
+  /// Contributes top-level status fields into `_fm_agent_os/status` (both daemon-wide and per-session).
+  Map<String, dynamic> contributeStatus({ManagedActorSession? session}) =>
+      const <String, dynamic>{};
+
+  /// Pre-flight check invoked BEFORE `_fm_agent_os/workspace_switch` detaches [previousAgentHomeDir].
+  /// Returning `true` causes `workspace_switch` to fail closed with `ECONFLICT: BOT_JOBS_ACTIVE`.
+  FutureOr<bool> hasActiveBotHomeJobs(
+    String previousAgentHomeDir, {
+    String? activeWorkspaceCwd,
+  }) =>
+      false;
+
+  /// Hook invoked during `_fm_agent_os/workspace_switch` after `cwd`/`agentHomeDir` pre-validation
+  /// and before chat session rebind. Returning a non-null [SyscallError] aborts the switch fail-closed.
+  Future<SyscallError?> onBeforeWorkspaceSwitch({
+    required String newCwd,
+    required String? newAgentHomeDir,
+    required bool detachBotHome,
+  }) async =>
+      null;
+
+  /// Asynchronously releases subscriptions, timers, and registries in reverse mount order during `AcpServer.dispose()`.
+  Future<void> dispose();
+}

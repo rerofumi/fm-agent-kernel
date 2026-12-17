@@ -931,26 +931,35 @@ class JjCliRunner {
     required String preOpId,
     required Future<SyscallResult<T>> Function() action,
     bool Function(SyscallResult<T> result)? shouldRollback,
+    Future<void> Function()? afterRollback,
     String? workingDirectory,
     String? repositoryPath,
   }) async {
     final predicate = shouldRollback ?? ((SyscallResult<T> r) => !r.ok);
-    try {
-      final result = await action();
-      if (predicate(result)) {
-        await opRestore(
-          opId: preOpId,
-          workingDirectory: workingDirectory,
-          repositoryPath: repositoryPath,
-        );
-      }
-      return result;
-    } catch (_) {
+
+    Future<void> rollback() async {
       await opRestore(
         opId: preOpId,
         workingDirectory: workingDirectory,
         repositoryPath: repositoryPath,
       );
+      if (afterRollback != null) {
+        try {
+          await afterRollback();
+        } on Object {
+          // Post-rollback refresh is strictly best-effort ([D-2006]).
+        }
+      }
+    }
+
+    try {
+      final result = await action();
+      if (predicate(result)) {
+        await rollback();
+      }
+      return result;
+    } catch (_) {
+      await rollback();
       rethrow;
     }
   }

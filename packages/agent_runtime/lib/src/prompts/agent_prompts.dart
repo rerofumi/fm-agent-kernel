@@ -76,6 +76,7 @@ Available Stage 3 team, signal, dirty-swap, MCP, and stacked-task syscalls:
     required int stage,
     List<String> additionalExecRuleSummaries = const <String>[],
     List<String> subprocessApprovalProfileNames = const <String>[],
+    List<String> extraStage3ToolBullets = const <String>[],
   }) {
     final String base;
     switch (stage) {
@@ -89,6 +90,16 @@ Available Stage 3 team, signal, dirty-swap, MCP, and stacked-task syscalls:
         throw ArgumentError.value(stage, 'stage', 'Must be 1, 2, or 3.');
     }
     var result = base;
+    if (stage == 3 && extraStage3ToolBullets.isNotEmpty) {
+      final bullets = extraStage3ToolBullets
+          .map((b) => b.trim())
+          .where((b) => b.isNotEmpty)
+          .map((b) => b.startsWith('-') ? b : '- $b')
+          .join('\n');
+      if (bullets.isNotEmpty) {
+        result = result.endsWith('\n') ? '$result$bullets\n' : '$result\n$bullets\n';
+      }
+    }
     if (additionalExecRuleSummaries.isNotEmpty) {
       result = _appendAdditionalExecRules(result, additionalExecRuleSummaries);
     }
@@ -209,10 +220,20 @@ $execStep
   }
 
   /// Builds the dynamic `parallel_team` execution mode instruction for ACP turns.
-  static String buildParallelTeamInstruction({String? boundTaskId}) {
+  ///
+  /// [customPostWorkerHint] generalizes the post-worker integration step
+  /// ([D-2008]); when null/blank the legacy wording is used. A non-null
+  /// [boundTaskId] (legacy stacked-task path) still takes precedence.
+  static String buildParallelTeamInstruction({
+    String? boundTaskId,
+    String? customPostWorkerHint,
+  }) {
+    final cleanHint = customPostWorkerHint?.trim();
     final integrationStep = boundTaskId != null
         ? 'integrate their changes with sys_task_stack(action: "integrate_worker", taskId: "$boundTaskId", workerChangeIds: [...])'
-        : 'merge and integrate their changes with sys_jj_merge + sys_jj_integrate';
+        : (cleanHint != null && cleanHint.isNotEmpty
+            ? cleanHint
+            : 'merge and integrate their changes with sys_jj_merge + sys_jj_integrate');
     return '[Execution Mode: parallel_team] Decompose the request into independent subtasks, '
         'spawn multiple WorkspaceWorker children via sys_spawn, await them with sys_wait, '
         '$integrationStep, '
@@ -396,7 +417,13 @@ Inspect only the relevant files or skills needed to give a concise, structured, 
     required List<String> participants,
     required String recentTranscript,
     required bool addressedByMention,
+    List<String> extraGroupChatActionHints = const <String>[],
   }) {
+    final extraHints = extraGroupChatActionHints
+        .map((h) => h.trim())
+        .where((h) => h.isNotEmpty)
+        .join(' ');
+    final extraSentence = extraHints.isEmpty ? '' : '$extraHints ';
     final others = participants
         .where((id) => id.toLowerCase() != speakerPersonaId.toLowerCase())
         .map((id) => '@$id')
@@ -421,9 +448,11 @@ Inspect only the relevant files or skills needed to give a concise, structured, 
         addressedByMention
             ? 'You were explicitly addressed in the group discussion. Respond concisely from your specialist perspective. '
                 'You may inspect `/workspace` read-only, update shared notes via `sys_shared_board_*`, or manage Kanban cards via `sys_board_*` / `sys_dispatch_card`. '
+                '$extraSentence'
                 'To hand off directly to another teammate, mention them with `@<personaId>`.'
             : 'Respond concisely from your specialist perspective to move the group discussion forward. '
                 'You may inspect `/workspace` read-only, update shared notes via `sys_shared_board_*`, or manage Kanban cards via `sys_board_*` / `sys_dispatch_card`. '
+                '$extraSentence'
                 'To ask a specific teammate to weigh in next, mention them with `@<personaId>`.',
       );
     return buf.toString().trimRight();

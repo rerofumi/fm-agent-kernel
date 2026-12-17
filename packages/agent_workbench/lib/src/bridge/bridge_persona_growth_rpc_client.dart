@@ -1,5 +1,6 @@
 import 'package:agent_wire/agent_wire.dart';
 
+import '../kanban_wire_constants.dart';
 import 'bridge_actor_session_pool.dart';
 import 'bridge_run_queue.dart';
 import 'bridge_transport_state.dart';
@@ -315,7 +316,7 @@ class BridgePersonaGrowthRpcClient {
       if (_state.isBotMode && _state.supportsBoardRpc) {
         try {
           final raw = await _state.peer.sendRequest(
-            AcpMethods.boardUpdate,
+            WorkbenchKanbanMethods.boardUpdate,
             <String, dynamic>{
               'sessionId': sid,
               'agentHomeDir': _state.botHome,
@@ -345,7 +346,7 @@ class BridgePersonaGrowthRpcClient {
         }
       }
       final raw = await _state.peer.sendRequest(
-        AcpMethods.stackUpdate,
+        WorkbenchKanbanMethods.stackUpdate,
         <String, dynamic>{
           'sessionId': sid,
           'taskId': trimmedTaskId,
@@ -447,7 +448,7 @@ class BridgePersonaGrowthRpcClient {
     final trimmedTaskId = taskId?.trim();
     if (trimmedTaskId != null && trimmedTaskId.isNotEmpty) {
       final raw = await _state.peer.sendRequest(
-        AcpMethods.stackUpdate,
+        WorkbenchKanbanMethods.stackUpdate,
         <String, dynamic>{
           'sessionId': primarySid,
           'taskId': trimmedTaskId,

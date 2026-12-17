@@ -6,8 +6,18 @@ import 'package:meta/meta.dart';
 import '../board/board_coordinator.dart';
 import '../board/persona_board_syscalls.dart';
 import '../board/shared_board_coordinator.dart';
+import '../kernel_bootstrap.dart';
 import '../stacked_task_manager.dart';
 import '../sub_agent_worker.dart';
+import '../syscalls/syscall_catalog.dart';
+
+/// Working-copy cascade sync hook contributed by a Ring 1 `SystemService`
+/// ([D-2008]; wired through `BootstrapDriverWiring` into host/exec drivers).
+typedef CustomWorkingCopySyncHandler =
+    Future<SyscallResult<JjAuditInfo>> Function(
+  ProcessControlBlock pcb,
+  JjDriver jjDriver,
+);
 
 /// Session derivation kind controlling which runtime settings are inherited
 /// vs isolated when calling [KernelBootstrapConfig.deriveChildSession] ([D-1917]).
@@ -21,7 +31,14 @@ enum DerivedSessionKind {
   retrospective,
 
   /// Card implementation / review session binding: `ws-card-*`, card `JjTxContext`, remaining `CardBudget`.
+  ///
+  /// Deprecated legacy alias retained during the WP-1C non-breaking stage;
+  /// treated identically to [autonomousTaskExecution] (removal scheduled for WP-3B).
   cardExecution,
+
+  /// Autonomous task execution / review session binding ([D-2007]): inherits
+  /// service contributions (see `KernelBootstrapConfig.deriveChildSession` matrix).
+  autonomousTaskExecution,
 
   /// Snapshot rehydration / workspace rebind inheriting daemon-shared infrastructure.
   rehydratedActor,
@@ -341,6 +358,13 @@ class McpAndSkillsConfig {
     this.leadCspace,
     this.extraSyscalls = const <SyscallDefinition>[],
     this.extraToolSchemas = const <SyscallToolSchema>[],
+    this.extraServiceCapabilities = const <CapabilityEntry>[],
+    this.extensionCatalogEntries = const <SyscallCatalogEntry>[],
+    this.extraBotHomeReadOnlySubpaths = const <String>[],
+    this.extraBotHomeWritableExceptionSubpaths = const <String>[],
+    this.extraStage3ToolBullets = const <String>[],
+    this.customPostWorkerHint,
+    this.extraGroupChatActionHints = const <String>[],
   });
 
   /// Repeatable `--skills-dir <path>` directories in priority order ([D-203], [D-219], [D-806]).
@@ -359,6 +383,27 @@ class McpAndSkillsConfig {
   final List<SyscallDefinition> extraSyscalls;
   final List<SyscallToolSchema> extraToolSchemas;
 
+  /// Ring 1 service `svc:*` capabilities granted in Task Phase ([D-2003], [D-2007]).
+  final List<CapabilityEntry> extraServiceCapabilities;
+
+  /// Ring 1 service catalog extensions composed with core entries ([D-2003]).
+  final List<SyscallCatalogEntry> extensionCatalogEntries;
+
+  /// Extra Bot Home read-only VFS subpaths contributed by a service ([D-2008]).
+  final List<String> extraBotHomeReadOnlySubpaths;
+
+  /// Extra Bot Home writable exception subpaths contributed by a service ([D-2008]).
+  final List<String> extraBotHomeWritableExceptionSubpaths;
+
+  /// Extra Stage 3 tool bullets contributed by a service ([D-2008]).
+  final List<String> extraStage3ToolBullets;
+
+  /// Optional custom post-worker hint replacing the core default text ([D-2008]).
+  final String? customPostWorkerHint;
+
+  /// Extra group-chat action hints contributed by a service ([D-2008]).
+  final List<String> extraGroupChatActionHints;
+
   /// Convenience alias matching `[D-1303]` naming.
   McpServerManager? get mcpManager => mcpServerManager;
 
@@ -374,6 +419,14 @@ class McpAndSkillsConfig {
     CapabilityTable? leadCspace,
     List<SyscallDefinition>? extraSyscalls,
     List<SyscallToolSchema>? extraToolSchemas,
+    List<CapabilityEntry>? extraServiceCapabilities,
+    List<SyscallCatalogEntry>? extensionCatalogEntries,
+    List<String>? extraBotHomeReadOnlySubpaths,
+    List<String>? extraBotHomeWritableExceptionSubpaths,
+    List<String>? extraStage3ToolBullets,
+    String? customPostWorkerHint,
+    bool clearCustomPostWorkerHint = false,
+    List<String>? extraGroupChatActionHints,
   }) {
     return McpAndSkillsConfig(
       skillsDirs: skillsDirs ?? this.skillsDirs,
@@ -388,6 +441,22 @@ class McpAndSkillsConfig {
       leadCspace: leadCspace ?? this.leadCspace,
       extraSyscalls: extraSyscalls ?? this.extraSyscalls,
       extraToolSchemas: extraToolSchemas ?? this.extraToolSchemas,
+      extraServiceCapabilities:
+          extraServiceCapabilities ?? this.extraServiceCapabilities,
+      extensionCatalogEntries:
+          extensionCatalogEntries ?? this.extensionCatalogEntries,
+      extraBotHomeReadOnlySubpaths:
+          extraBotHomeReadOnlySubpaths ?? this.extraBotHomeReadOnlySubpaths,
+      extraBotHomeWritableExceptionSubpaths:
+          extraBotHomeWritableExceptionSubpaths ??
+              this.extraBotHomeWritableExceptionSubpaths,
+      extraStage3ToolBullets:
+          extraStage3ToolBullets ?? this.extraStage3ToolBullets,
+      customPostWorkerHint: clearCustomPostWorkerHint
+          ? null
+          : (customPostWorkerHint ?? this.customPostWorkerHint),
+      extraGroupChatActionHints:
+          extraGroupChatActionHints ?? this.extraGroupChatActionHints,
     );
   }
 }
@@ -417,6 +486,9 @@ class RuntimeCollaboratorsConfig {
     this.onPagingReport,
     this.onTeamEvent,
     this.clock,
+    this.runtimeSyscallBuilders =
+        const <List<SyscallDefinition> Function(KernelBootstrap)>[],
+    this.customWorkingCopySyncForPcb,
   });
 
   /// Daemon-shared `.jj/repo` lock registry ([D-813]).
@@ -476,6 +548,14 @@ class RuntimeCollaboratorsConfig {
   /// Injectable clock for deterministic generation reload & structured stop timestamps (`TA-03`).
   final DateTime Function()? clock;
 
+  /// Runtime syscall builders evaluated after `KernelBootstrap._(...)`
+  /// construction completes ([D-2007], RV-003).
+  final List<List<SyscallDefinition> Function(KernelBootstrap bootstrap)>
+      runtimeSyscallBuilders;
+
+  /// Optional working-copy cascade sync hook contributed by a service ([D-2008]).
+  final CustomWorkingCopySyncHandler? customWorkingCopySyncForPcb;
+
   RuntimeCollaboratorsConfig copyWith({
     JjRepositoryLockRegistry? repoLockRegistry,
     ProviderExecutionQueue? providerExecutionQueue,
@@ -500,6 +580,10 @@ class RuntimeCollaboratorsConfig {
     void Function(TeamEvent event)? onTeamEvent,
     bool clearOnTeamEvent = false,
     DateTime Function()? clock,
+    List<List<SyscallDefinition> Function(KernelBootstrap bootstrap)>?
+        runtimeSyscallBuilders,
+    CustomWorkingCopySyncHandler? customWorkingCopySyncForPcb,
+    bool clearCustomWorkingCopySyncForPcb = false,
   }) {
     return RuntimeCollaboratorsConfig(
       repoLockRegistry: repoLockRegistry ?? this.repoLockRegistry,
@@ -530,6 +614,12 @@ class RuntimeCollaboratorsConfig {
       onPagingReport: onPagingReport ?? this.onPagingReport,
       onTeamEvent: clearOnTeamEvent ? null : (onTeamEvent ?? this.onTeamEvent),
       clock: clock ?? this.clock,
+      runtimeSyscallBuilders:
+          runtimeSyscallBuilders ?? this.runtimeSyscallBuilders,
+      customWorkingCopySyncForPcb: clearCustomWorkingCopySyncForPcb
+          ? null
+          : (customWorkingCopySyncForPcb ??
+              this.customWorkingCopySyncForPcb),
     );
   }
 }
@@ -623,6 +713,19 @@ class KernelBootstrapConfig {
     String? jjWorkspaceRoot,
     JjTxContext? initialJjTxContext,
     @visibleForTesting WebFetchTransport? webFetchTransport,
+    List<CapabilityEntry> extraServiceCapabilities =
+        const <CapabilityEntry>[],
+    List<SyscallCatalogEntry> extensionCatalogEntries =
+        const <SyscallCatalogEntry>[],
+    List<String> extraBotHomeReadOnlySubpaths = const <String>[],
+    List<String> extraBotHomeWritableExceptionSubpaths = const <String>[],
+    List<String> extraStage3ToolBullets = const <String>[],
+    String? customPostWorkerHint,
+    List<String> extraGroupChatActionHints = const <String>[],
+    List<List<SyscallDefinition> Function(KernelBootstrap bootstrap)>
+        runtimeSyscallBuilders =
+        const <List<SyscallDefinition> Function(KernelBootstrap)>[],
+    CustomWorkingCopySyncHandler? customWorkingCopySyncForPcb,
   })  : workspaceRoots = WorkspaceRootsConfig(
           workspaceHostRoot: workspaceHostRoot,
           agentHomeDir: agentHomeDir,
@@ -692,6 +795,14 @@ class KernelBootstrapConfig {
           leadCspace: leadCspace,
           extraSyscalls: extraSyscalls,
           extraToolSchemas: extraToolSchemas,
+          extraServiceCapabilities: extraServiceCapabilities,
+          extensionCatalogEntries: extensionCatalogEntries,
+          extraBotHomeReadOnlySubpaths: extraBotHomeReadOnlySubpaths,
+          extraBotHomeWritableExceptionSubpaths:
+              extraBotHomeWritableExceptionSubpaths,
+          extraStage3ToolBullets: extraStage3ToolBullets,
+          customPostWorkerHint: customPostWorkerHint,
+          extraGroupChatActionHints: extraGroupChatActionHints,
         ),
         collaborators = RuntimeCollaboratorsConfig(
           repoLockRegistry: repoLockRegistry,
@@ -717,6 +828,8 @@ class KernelBootstrapConfig {
           onPagingReport: onPagingReport,
           onTeamEvent: onTeamEvent,
           clock: clock,
+          runtimeSyscallBuilders: runtimeSyscallBuilders,
+          customWorkingCopySyncForPcb: customWorkingCopySyncForPcb,
         );
 
   /// Constructs a [KernelBootstrapConfig] directly from its 5 concern-oriented sub-configs ([D-1303]).
@@ -813,6 +926,19 @@ class KernelBootstrapConfig {
   CapabilityTable? get leadCspace => mcpAndSkills.leadCspace;
   List<SyscallDefinition> get extraSyscalls => mcpAndSkills.extraSyscalls;
   List<SyscallToolSchema> get extraToolSchemas => mcpAndSkills.extraToolSchemas;
+  List<CapabilityEntry> get extraServiceCapabilities =>
+      mcpAndSkills.extraServiceCapabilities;
+  List<SyscallCatalogEntry> get extensionCatalogEntries =>
+      mcpAndSkills.extensionCatalogEntries;
+  List<String> get extraBotHomeReadOnlySubpaths =>
+      mcpAndSkills.extraBotHomeReadOnlySubpaths;
+  List<String> get extraBotHomeWritableExceptionSubpaths =>
+      mcpAndSkills.extraBotHomeWritableExceptionSubpaths;
+  List<String> get extraStage3ToolBullets =>
+      mcpAndSkills.extraStage3ToolBullets;
+  String? get customPostWorkerHint => mcpAndSkills.customPostWorkerHint;
+  List<String> get extraGroupChatActionHints =>
+      mcpAndSkills.extraGroupChatActionHints;
 
   // --- RuntimeCollaboratorsConfig compatibility getters ---
   JjRepositoryLockRegistry? get repoLockRegistry =>
@@ -846,6 +972,10 @@ class KernelBootstrapConfig {
   PagingReportObserver? get onPagingReport => collaborators.onPagingReport;
   void Function(TeamEvent event)? get onTeamEvent => collaborators.onTeamEvent;
   DateTime Function()? get clock => collaborators.clock;
+  List<List<SyscallDefinition> Function(KernelBootstrap bootstrap)>
+      get runtimeSyscallBuilders => collaborators.runtimeSyscallBuilders;
+  CustomWorkingCopySyncHandler? get customWorkingCopySyncForPcb =>
+      collaborators.customWorkingCopySyncForPcb;
 
   /// Returns a copy of this config preserving ALL fields unless explicitly overridden ([D-1303]).
   KernelBootstrapConfig copyWith({
@@ -921,6 +1051,14 @@ class KernelBootstrapConfig {
     CapabilityTable? leadCspace,
     List<SyscallDefinition>? extraSyscalls,
     List<SyscallToolSchema>? extraToolSchemas,
+    List<CapabilityEntry>? extraServiceCapabilities,
+    List<SyscallCatalogEntry>? extensionCatalogEntries,
+    List<String>? extraBotHomeReadOnlySubpaths,
+    List<String>? extraBotHomeWritableExceptionSubpaths,
+    List<String>? extraStage3ToolBullets,
+    String? customPostWorkerHint,
+    bool clearCustomPostWorkerHint = false,
+    List<String>? extraGroupChatActionHints,
     // RuntimeCollaboratorsConfig fields
     JjRepositoryLockRegistry? repoLockRegistry,
     ProviderExecutionQueue? providerExecutionQueue,
@@ -945,6 +1083,10 @@ class KernelBootstrapConfig {
     void Function(TeamEvent event)? onTeamEvent,
     bool clearOnTeamEvent = false,
     DateTime Function()? clock,
+    List<List<SyscallDefinition> Function(KernelBootstrap bootstrap)>?
+        runtimeSyscallBuilders,
+    CustomWorkingCopySyncHandler? customWorkingCopySyncForPcb,
+    bool clearCustomWorkingCopySyncForPcb = false,
   }) {
     final baseRoots = workspaceRoots ?? this.workspaceRoots;
     final baseModel = modelRuntime ?? this.modelRuntime;
@@ -1022,6 +1164,15 @@ class KernelBootstrapConfig {
         leadCspace: leadCspace,
         extraSyscalls: extraSyscalls,
         extraToolSchemas: extraToolSchemas,
+        extraServiceCapabilities: extraServiceCapabilities,
+        extensionCatalogEntries: extensionCatalogEntries,
+        extraBotHomeReadOnlySubpaths: extraBotHomeReadOnlySubpaths,
+        extraBotHomeWritableExceptionSubpaths:
+            extraBotHomeWritableExceptionSubpaths,
+        extraStage3ToolBullets: extraStage3ToolBullets,
+        customPostWorkerHint: customPostWorkerHint,
+        clearCustomPostWorkerHint: clearCustomPostWorkerHint,
+        extraGroupChatActionHints: extraGroupChatActionHints,
       ),
       collaborators: baseCollab.copyWith(
         repoLockRegistry: repoLockRegistry,
@@ -1047,6 +1198,9 @@ class KernelBootstrapConfig {
         onTeamEvent: onTeamEvent,
         clearOnTeamEvent: clearOnTeamEvent,
         clock: clock,
+        runtimeSyscallBuilders: runtimeSyscallBuilders,
+        customWorkingCopySyncForPcb: customWorkingCopySyncForPcb,
+        clearCustomWorkingCopySyncForPcb: clearCustomWorkingCopySyncForPcb,
       ),
     );
   }
@@ -1097,6 +1251,11 @@ class KernelBootstrapConfig {
     final isRetro = kind == DerivedSessionKind.retrospective;
     final isRehydrated = kind == DerivedSessionKind.rehydratedActor;
     final isIsolatedStage1 = isConsult || isRetro;
+    // Service-contribution inheritance matrix ([D-2007], §5.1(3)): autonomous
+    // task execution (incl. legacy `cardExecution` kept during WP-1C) and
+    // rehydrated actors inherit service contributions; personaConsult and
+    // retrospective are isolated (except read-only Bot Home subpaths).
+    final inheritsServiceContributions = isIsolatedStage1 ? false : true;
 
     final String? effectivePersonaId = identical(personaId, _unset)
         ? workspaceRoots.personaId
@@ -1130,9 +1289,11 @@ class KernelBootstrapConfig {
         : (executionPriority ??
             (isRetro
                 ? ExecutionPriority.low
-                : (kind == DerivedSessionKind.cardExecution
-                    ? ExecutionPriority.normal
-                    : quotaAndSteps.executionPriority)));
+                : ((kind == DerivedSessionKind.cardExecution ||
+                            kind ==
+                                DerivedSessionKind.autonomousTaskExecution)
+                        ? ExecutionPriority.normal
+                        : quotaAndSteps.executionPriority)));
     final int Function()? effectiveMaxStepsProvider =
         maxStepsPerTurnProvider ??
             (isIsolatedStage1 || maxStepsPerTurn != null
@@ -1174,6 +1335,25 @@ class KernelBootstrapConfig {
           (isRehydrated
               ? mcpAndSkills.extraToolSchemas
               : const <SyscallToolSchema>[]),
+      extraServiceCapabilities: inheritsServiceContributions
+          ? mcpAndSkills.extraServiceCapabilities
+          : const <CapabilityEntry>[],
+      extensionCatalogEntries: inheritsServiceContributions
+          ? mcpAndSkills.extensionCatalogEntries
+          : const <SyscallCatalogEntry>[],
+      extraBotHomeReadOnlySubpaths:
+          mcpAndSkills.extraBotHomeReadOnlySubpaths,
+      extraBotHomeWritableExceptionSubpaths: inheritsServiceContributions
+          ? mcpAndSkills.extraBotHomeWritableExceptionSubpaths
+          : const <String>[],
+      extraStage3ToolBullets: inheritsServiceContributions
+          ? mcpAndSkills.extraStage3ToolBullets
+          : const <String>[],
+      customPostWorkerHint:
+          inheritsServiceContributions ? mcpAndSkills.customPostWorkerHint : null,
+      extraGroupChatActionHints: inheritsServiceContributions
+          ? mcpAndSkills.extraGroupChatActionHints
+          : const <String>[],
     );
 
     final derivedCollaborators = RuntimeCollaboratorsConfig(
@@ -1207,6 +1387,12 @@ class KernelBootstrapConfig {
       onPagingReport: null,
       onTeamEvent: collaborators.onTeamEvent,
       clock: collaborators.clock,
+      runtimeSyscallBuilders: inheritsServiceContributions
+          ? collaborators.runtimeSyscallBuilders
+          : const <List<SyscallDefinition> Function(KernelBootstrap)>[],
+      customWorkingCopySyncForPcb: inheritsServiceContributions
+          ? collaborators.customWorkingCopySyncForPcb
+          : null,
     );
 
     return KernelBootstrapConfig.fromSections(

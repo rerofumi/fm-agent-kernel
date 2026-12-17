@@ -7,7 +7,7 @@ import 'package:path/path.dart' as p;
 import '../actor_session_manager.dart';
 import '../background_job_scheduler.dart';
 import '../board/board_coordinator.dart';
-import '../board/shared_board_coordinator.dart';
+import '../shared_board/shared_board_coordinator.dart';
 import '../kernel_bootstrap.dart';
 import '../trajectory_distiller.dart';
 
@@ -195,11 +195,15 @@ class ChatWorkspaceRebindService {
       effectiveBotHome = null;
     }
 
-    // 4. Separate card-bound sessions (untouched) from chat sessions.
+    // 4. Separate preserved sessions (untouched) from chat sessions.
+    // Generic criterion ([D-2007]): `lifecyclePolicy.preserveOnWorkspaceSwitch`.
+    // Legacy `isCardBoundSession` is retained for migration compatibility
+    // (sessions without a resolver policy); removal is WP-3A.
     final cardSessions = <ManagedActorSession>[];
     final chatSessions = <ManagedActorSession>[];
     for (final session in getActiveSessions()) {
-      if (session.isCardBoundSession) {
+      if (session.isCardBoundSession ||
+          session.lifecyclePolicy.preserveOnWorkspaceSwitch) {
         cardSessions.add(session);
       } else {
         chatSessions.add(session);
@@ -238,7 +242,9 @@ class ChatWorkspaceRebindService {
     ManagedActorSession? primarySession;
     if (primarySessionId != null && primarySessionId.trim().isNotEmpty) {
       final candidate = getActiveById(primarySessionId.trim());
-      if (candidate != null && !candidate.isCardBoundSession) {
+      if (candidate != null &&
+          !candidate.isCardBoundSession &&
+          !candidate.lifecyclePolicy.preserveOnWorkspaceSwitch) {
         primarySession = candidate;
       }
     }
@@ -271,7 +277,7 @@ class ChatWorkspaceRebindService {
           reboundPrimarySession: null,
           evictedIdleSessionIds: evictedIdleIds,
           purgedCleanPageCount: 0,
-          preservedCardSessionIds:
+          preservedSessionIds:
               cardSessions.map((c) => c.sessionId).toList(growable: false),
         ),
       );
@@ -452,6 +458,7 @@ class ChatWorkspaceRebindService {
       trajectoryCollector: collector,
       lastActiveAt: clock().toUtc(),
       modeId: savedModeId,
+      lifecyclePolicy: primarySession.lifecyclePolicy,
     );
     registerActive(reboundSession);
     if (nextBootstrap.executionRoots.isBotMode) {
@@ -466,7 +473,7 @@ class ChatWorkspaceRebindService {
         reboundPrimarySession: reboundSession,
         evictedIdleSessionIds: evictedIdleIds,
         purgedCleanPageCount: purgedCleanPages,
-        preservedCardSessionIds:
+        preservedSessionIds:
             cardSessions.map((c) => c.sessionId).toList(growable: false),
       ),
     );

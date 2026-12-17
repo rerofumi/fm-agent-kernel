@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:agent_wire/agent_wire.dart';
 
+import '../kanban_wire_constants.dart';
 import 'bridge_run_queue.dart';
 import 'bridge_transport_state.dart';
 
@@ -47,7 +48,7 @@ class BridgeBoardRpcClient {
 
     final sid = _state.requireSessionId();
     final raw = await _state.peer.sendRequest(
-      AcpMethods.stackCreate,
+      WorkbenchKanbanMethods.stackCreate,
       <String, dynamic>{
         'sessionId': sid,
         if (taskId != null && taskId.isNotEmpty) 'taskId': taskId,
@@ -100,7 +101,7 @@ class BridgeBoardRpcClient {
   }) async {
     final sid = _state.requireSessionId();
     final raw = await _state.peer.sendRequest(
-      AcpMethods.stackEdit,
+      WorkbenchKanbanMethods.stackEdit,
       <String, dynamic>{
         'sessionId': sid,
         'taskId': taskId,
@@ -141,7 +142,7 @@ class BridgeBoardRpcClient {
   Future<Map<String, dynamic>> syncStack({String? taskId}) async {
     final sid = _state.requireSessionId();
     final raw = await _state.peer.sendRequest(
-      AcpMethods.stackSync,
+      WorkbenchKanbanMethods.stackSync,
       <String, dynamic>{
         'sessionId': sid,
         if (taskId != null && taskId.isNotEmpty) 'taskId': taskId,
@@ -213,7 +214,7 @@ class BridgeBoardRpcClient {
 
     try {
       final raw = await _state.peer.sendRequest(
-        AcpMethods.boardCreate,
+        WorkbenchKanbanMethods.boardCreate,
         <String, dynamic>{
           'sessionId': sid,
           if (_state.isBotMode) 'agentHomeDir': _state.botHome,
@@ -319,7 +320,10 @@ class BridgeBoardRpcClient {
       );
     }
 
-    final raw = await _state.peer.sendRequest(AcpMethods.boardUpdate, payload);
+    final raw = await _state.peer.sendRequest(
+      WorkbenchKanbanMethods.boardUpdate,
+      payload,
+    );
     final result = raw is Map
         ? Map<String, dynamic>.from(raw)
         : <String, dynamic>{'ok': true};
@@ -343,7 +347,10 @@ class BridgeBoardRpcClient {
     }
     payload.putIfAbsent('cwd', () => _state.cwd);
 
-    final raw = await _state.peer.sendRequest(AcpMethods.boardReorder, payload);
+    final raw = await _state.peer.sendRequest(
+      WorkbenchKanbanMethods.boardReorder,
+      payload,
+    );
     final result = raw is Map
         ? Map<String, dynamic>.from(raw)
         : <String, dynamic>{'cards': const <Map<String, dynamic>>[]};
@@ -372,7 +379,7 @@ class BridgeBoardRpcClient {
     payload.putIfAbsent('cwd', () => _state.cwd);
 
     final raw = await _state.peer.sendRequest(
-      AcpMethods.boardDecomposePreview,
+      WorkbenchKanbanMethods.boardDecomposePreview,
       payload,
     );
     return raw is Map
@@ -412,7 +419,7 @@ class BridgeBoardRpcClient {
     }
 
     final raw = await _state.peer.sendRequest(
-      AcpMethods.boardBatchCreate,
+      WorkbenchKanbanMethods.boardBatchCreate,
       payload,
     );
     final result = raw is Map
@@ -443,7 +450,7 @@ class BridgeBoardRpcClient {
   }) async {
     final sid = _state.requireSessionId();
     final raw = await _state.peer.sendRequest(
-      AcpMethods.boardTransition,
+      WorkbenchKanbanMethods.boardTransition,
       <String, dynamic>{
         'sessionId': sid,
         if (_state.isBotMode) 'agentHomeDir': _state.botHome,
@@ -484,7 +491,7 @@ class BridgeBoardRpcClient {
   }) async {
     final sid = _state.requireSessionId();
     final raw = await _state.peer.sendRequest(
-      AcpMethods.boardAnswerInput,
+      WorkbenchKanbanMethods.boardAnswerInput,
       <String, dynamic>{
         'sessionId': sid,
         if (_state.isBotMode) 'agentHomeDir': _state.botHome,
@@ -522,7 +529,7 @@ class BridgeBoardRpcClient {
     final sid = _state.requireSessionId();
     final trimmedReviewer = reviewerPersonaId?.trim();
     final raw = await _state.peer.sendRequest(
-      AcpMethods.boardRunReview,
+      WorkbenchKanbanMethods.boardRunReview,
       <String, dynamic>{
         'sessionId': sid,
         if (_state.isBotMode) 'agentHomeDir': _state.botHome,
@@ -557,7 +564,7 @@ class BridgeBoardRpcClient {
     final sid = _state.requireSessionId();
     final trimmedActorId = actorId.trim();
     final raw = await _state.peer.sendRequest(
-      AcpMethods.boardRetryIntegrate,
+      WorkbenchKanbanMethods.boardRetryIntegrate,
       <String, dynamic>{
         'sessionId': sid,
         if (_state.isBotMode) 'agentHomeDir': _state.botHome,
@@ -588,7 +595,7 @@ class BridgeBoardRpcClient {
     }
     final sid = _state.requireSessionId();
     final raw = await _state.peer.sendRequest(
-      AcpMethods.boardArchive,
+      WorkbenchKanbanMethods.boardArchive,
       <String, dynamic>{
         'sessionId': sid,
         if (_state.isBotMode) 'agentHomeDir': _state.botHome,
@@ -620,7 +627,7 @@ class BridgeBoardRpcClient {
     }
     final sid = _state.requireSessionId();
     final raw = await _state.peer.sendRequest(
-      AcpMethods.boardDelete,
+      WorkbenchKanbanMethods.boardDelete,
       <String, dynamic>{
         'sessionId': sid,
         if (_state.isBotMode) 'agentHomeDir': _state.botHome,
@@ -661,7 +668,7 @@ class BridgeBoardRpcClient {
     }
     final sid = _state.requireSessionId();
     final raw = await _state.peer.sendRequest(
-      AcpMethods.boardBatchDelete,
+      WorkbenchKanbanMethods.boardBatchDelete,
       <String, dynamic>{
         'sessionId': sid,
         if (_state.isBotMode) 'agentHomeDir': _state.botHome,
@@ -702,7 +709,7 @@ class BridgeBoardRpcClient {
     }
     final sid = _state.requireSessionId();
     final raw = await _state.peer.sendRequest(
-      AcpMethods.boardPlanSquash,
+      WorkbenchKanbanMethods.boardPlanSquash,
       <String, dynamic>{
         'sessionId': sid,
         if (_state.isBotMode) 'agentHomeDir': _state.botHome,

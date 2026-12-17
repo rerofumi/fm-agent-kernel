@@ -426,30 +426,150 @@ class BackgroundJobScheduler {
     );
   }
 
-  /// Records final skill telemetry outcome for a completed or reworked Kanban card (`[D-911]` §3.2).
-  Future<SkillTelemetryUpdateResult?> recordCardOutcome({
-    required String? agentHomeDir,
+  /// Updates non-LLM skill telemetry & tentative->verified maturity promotions
+  /// when an external supervisor confirms task completion or rework ([D-2007]).
+  Future<SkillTelemetryUpdateResult?> recordSupervisedSkillOutcome({
+    required String agentHomeDir,
     required String personaId,
-    required String cardId,
+    required String originSessionId,
     required Iterable<String> activatedSkillNames,
     required bool succeeded,
+    bool rollbackCorrection = false,
   }) async {
-    if (agentHomeDir == null || agentHomeDir.trim().isEmpty || _disposed) {
+    if (agentHomeDir.trim().isEmpty || _disposed) {
       return null;
     }
     final normalizedHome = p.normalize(p.absolute(agentHomeDir));
     return _runTelemetryUpdate(
       agentHomeDir: normalizedHome,
       personaId: personaId,
+      originSessionId: originSessionId,
+      activatedSkillNames: activatedSkillNames,
+      succeeded: succeeded,
+      rollbackCorrection: rollbackCorrection,
+    );
+  }
+
+  /// Records final skill telemetry outcome for a completed or reworked Kanban card (`[D-911]` §3.2).
+  ///
+  /// Legacy thin delegate to [recordSupervisedSkillOutcome] ([D-2007]);
+  /// kept for migration compatibility, removal is WP-3A.
+  Future<SkillTelemetryUpdateResult?> recordCardOutcome({
+    required String? agentHomeDir,
+    required String personaId,
+    required String cardId,
+    required Iterable<String> activatedSkillNames,
+    required bool succeeded,
+  }) {
+    if (agentHomeDir == null) {
+      return Future<SkillTelemetryUpdateResult?>.value(null);
+    }
+    return recordSupervisedSkillOutcome(
+      agentHomeDir: agentHomeDir,
+      personaId: personaId,
       originSessionId: 'card:$cardId',
       activatedSkillNames: activatedSkillNames,
       succeeded: succeeded,
-      rollbackCorrection: false,
     );
+  }
+
+  /// Distills [distillInput] (with optional [outcomeOverride], e.g. `'rework_requested'`)
+  /// and enqueues a persistent FIFO [BackgroundJobRecord] without any Kanban coupling ([D-2007]).
+  Future<BackgroundJobRecord?> enqueueSupervisedRetrospective({
+    required String agentHomeDir,
+    required String personaId,
+    required String originSessionId,
+    required String triggerReason,
+    required TrajectoryDistillInput distillInput,
+    String? outcomeOverride,
+    List<int> originTurnRange = const <int>[],
+    bool wait = false,
+  }) async {
+    if (agentHomeDir.trim().isEmpty || _disposed) {
+      return null;
+    }
+    final normalizedHome = p.normalize(p.absolute(agentHomeDir));
+    final cleanOverride = outcomeOverride?.trim();
+    final isReworkOverride =
+        cleanOverride != null && cleanOverride.toLowerCase() == 'rework_requested';
+
+    final suspectTentative = isReworkOverride
+        ? distillInput.activatedSkills
+            .where((s) => s.maturity == SkillMaturity.tentative)
+            .map((s) => s.name)
+            .toList(growable: false)
+        : distillInput.suspectTentativeSkills;
+
+    final effectiveFrictions =
+        List<TrajectoryFrictionEvent>.of(distillInput.frictionEvents);
+    if (isReworkOverride &&
+        !effectiveFrictions
+            .any((e) => e.errorReason == 'CARD_REWORK_REQUESTED')) {
+      final suspectPrefix = suspectTentative.isEmpty
+          ? ''
+          : '${suspectTentative.map((n) => '[Suspect Tentative Skill: $n]').join(' ')} ';
+      final cleanSummary = distillInput.finalResponseSummary.trim();
+      effectiveFrictions.insert(
+        0,
+        TrajectoryFrictionEvent(
+          kind: 'syscall_error',
+          syscallName: '',
+          errorReason: 'SUPERVISED_REWORK_REQUESTED',
+          detail:
+              '${suspectPrefix}Supervisor requested rework: ${cleanSummary.isEmpty ? 'No comment provided.' : cleanSummary}',
+        ),
+      );
+    }
+
+    final rawDistilled = distiller.distill(
+      TrajectoryDistillInput(
+        initialUserPrompt: distillInput.initialUserPrompt,
+        finalResponseSummary: distillInput.finalResponseSummary,
+        outcome: isReworkOverride ? 'failed' : distillInput.outcome,
+        activatedSkills: distillInput.activatedSkills,
+        suspectTentativeSkills: suspectTentative,
+        frictionEvents: effectiveFrictions,
+        editedFiles: distillInput.editedFiles,
+        jjDiffStat: distillInput.jjDiffStat,
+      ),
+      redactor: redactor,
+    );
+
+    final distilled = (cleanOverride != null && cleanOverride.isNotEmpty)
+        ? DistilledTrajectory(
+            initialUserPrompt: rawDistilled.initialUserPrompt,
+            finalResponseSummary: rawDistilled.finalResponseSummary,
+            outcome: cleanOverride,
+            activatedSkills: rawDistilled.activatedSkills,
+            suspectTentativeSkills: rawDistilled.suspectTentativeSkills,
+            frictionEvents: rawDistilled.frictionEvents,
+            editedFiles: rawDistilled.editedFiles,
+            jjDiffStat: rawDistilled.jjDiffStat,
+            estimatedTokens: rawDistilled.estimatedTokens,
+          )
+        : rawDistilled;
+
+    final record = _createRecord(
+      agentHomeDir: normalizedHome,
+      personaId: personaId,
+      originSessionId: originSessionId,
+      originTurnRange: originTurnRange,
+      triggerReason: triggerReason,
+      trajectory: distilled,
+    );
+
+    final store = BackgroundJobStore(agentHomeDir: normalizedHome);
+    final saveFuture = store.save(record);
+    final future = _dispatchJob(record, pendingPersist: saveFuture);
+    await saveFuture;
+    return wait ? future : record;
   }
 
   /// Immediately enqueues a persistent retrospective job for a completed or reworked Kanban card
   /// without waiting for the 3-minute idle delay (`[D-911]` §3.2).
+  ///
+  /// Legacy thin delegate to [enqueueSupervisedRetrospective] ([D-2007]);
+  /// kept for migration compatibility, removal is WP-3A.
   Future<BackgroundJobRecord?> enqueueCardRetrospective({
     required String? agentHomeDir,
     required String personaId,
@@ -469,7 +589,6 @@ class BackgroundJobScheduler {
     if (agentHomeDir == null || agentHomeDir.trim().isEmpty || _disposed) {
       return null;
     }
-    final normalizedHome = p.normalize(p.absolute(agentHomeDir));
     final isRework = outcome.trim().toLowerCase() == 'rework_requested';
 
     final suspectTentative = isRework
@@ -503,8 +622,12 @@ class BackgroundJobScheduler {
       goalBuf.write('\nAcceptance Criteria: ${acceptanceCriteria.trim()}');
     }
 
-    final rawDistilled = distiller.distill(
-      TrajectoryDistillInput(
+    return enqueueSupervisedRetrospective(
+      agentHomeDir: agentHomeDir,
+      personaId: personaId,
+      originSessionId: 'card:$cardId',
+      triggerReason: isRework ? 'card_rework' : 'card_done',
+      distillInput: TrajectoryDistillInput(
         initialUserPrompt: goalBuf.toString(),
         finalResponseSummary: finalResponseSummary.trim().isNotEmpty
             ? finalResponseSummary
@@ -518,37 +641,9 @@ class BackgroundJobScheduler {
         editedFiles: editedFiles,
         jjDiffStat: jjDiffStat,
       ),
-      redactor: redactor,
+      outcomeOverride: isRework ? 'rework_requested' : outcome,
+      wait: wait,
     );
-
-    final distilled = isRework
-        ? DistilledTrajectory(
-            initialUserPrompt: rawDistilled.initialUserPrompt,
-            finalResponseSummary: rawDistilled.finalResponseSummary,
-            outcome: 'rework_requested',
-            activatedSkills: rawDistilled.activatedSkills,
-            suspectTentativeSkills: rawDistilled.suspectTentativeSkills,
-            frictionEvents: rawDistilled.frictionEvents,
-            editedFiles: rawDistilled.editedFiles,
-            jjDiffStat: rawDistilled.jjDiffStat,
-            estimatedTokens: rawDistilled.estimatedTokens,
-          )
-        : rawDistilled;
-
-    final record = _createRecord(
-      agentHomeDir: normalizedHome,
-      personaId: personaId,
-      originSessionId: 'card:$cardId',
-      originTurnRange: const <int>[],
-      triggerReason: isRework ? 'card_rework' : 'card_done',
-      trajectory: distilled,
-    );
-
-    final store = BackgroundJobStore(agentHomeDir: normalizedHome);
-    final saveFuture = store.save(record);
-    final future = _dispatchJob(record, pendingPersist: saveFuture);
-    await saveFuture;
-    return wait ? future : record;
   }
 
   /// Directly enqueues a pre-built [BackgroundJobRecord] (persisting it and starting FIFO execution).

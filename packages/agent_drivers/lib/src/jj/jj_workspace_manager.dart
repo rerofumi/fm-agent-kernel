@@ -5,6 +5,7 @@ import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 
 import '../audit/file_audit_log_sink.dart';
+import '../common/host_path_utils.dart';
 import 'jj_cli_runner.dart';
 import 'jj_workspace_ops.dart';
 
@@ -160,6 +161,48 @@ class JjWorkspaceManager {
       );
     }
     return SyscallResult<String>.success(trimmedRev);
+  }
+
+  /// Validates [workspaceName] against the safe named-workspace pattern ([D-2004]).
+  static SyscallError? validateNamedWorkspaceName(String workspaceName) {
+    if (!JjWorkspaceOps.validWorkspaceNamePattern.hasMatch(workspaceName)) {
+      return SyscallError(
+        code: SyscallErrorCode.einval,
+        reason: 'INVALID_WORKSPACE_NAME',
+        message:
+            'Invalid workspaceName "$workspaceName": must match ${JjWorkspaceOps.validWorkspaceNamePattern.pattern}.',
+        recoverable: true,
+      );
+    }
+    return null;
+  }
+
+  /// Validates that [workspaceRoot] is non-empty and distinct from [workspaceHostRoot] ([D-2004]).
+  static SyscallError? validateNamedWorkspaceRoot(
+    String workspaceRoot, {
+    required String workspaceHostRoot,
+  }) {
+    final trimmed = workspaceRoot.trim();
+    if (trimmed.isEmpty) {
+      return const SyscallError(
+        code: SyscallErrorCode.einval,
+        reason: 'INVALID_WORKSPACE_ROOT',
+        message: 'workspaceRoot must be a non-empty host directory path.',
+        recoverable: true,
+      );
+    }
+    final normalized = p.normalize(p.absolute(trimmed));
+    final hostNormalized = p.normalize(p.absolute(workspaceHostRoot.trim()));
+    if (HostPathUtils.pathsEqual(normalized, hostNormalized)) {
+      return const SyscallError(
+        code: SyscallErrorCode.einval,
+        reason: 'INVALID_WORKSPACE_ROOT',
+        message:
+            'workspaceRoot must be distinct from the main workspaceHostRoot.',
+        recoverable: true,
+      );
+    }
+    return null;
   }
 
   /// Validates and resolves an explicit [baseChangeId] into a short `change_id` ([D-1910]).
@@ -429,6 +472,140 @@ class JjWorkspaceManager {
       ],
       emptyStatusLabel: 'Reattached card workspace',
     );
+  }
+
+  /// Allocates an isolated `--no-colocate` named workspace ([D-2004]).
+  Future<SyscallResult<AllocatedWorkspace>> allocateNamedWorkspaceLocked({
+    required String workspaceName,
+    required String workspaceRoot,
+    String? baseChangeId,
+    JjDefaultBaseStrategy defaultBaseStrategy =
+        JjDefaultBaseStrategy.latestCommittedMainline,
+    String? description,
+    required Future<SyscallResult<({JjTxContext context, bool alreadyActive})>>
+            Function({String? description})
+        ensureActiveTransactionLocked,
+  }) async {
+    ensureAgentOsGitignoreSync(workspaceHostRoot);
+    final normalizedRoot = p.normalize(p.absolute(workspaceRoot.trim()));
+
+    final String effectiveBase;
+    if (baseChangeId != null && baseChangeId.trim().isNotEmpty) {
+      final baseRes = await _resolveExplicitBaseChangeIdLocked(baseChangeId);
+      if (!baseRes.ok) {
+        return SyscallResult<AllocatedWorkspace>.failure(baseRes.error!);
+      }
+      effectiveBase = baseRes.value!;
+    } else if (defaultBaseStrategy ==
+        JjDefaultBaseStrategy.activeTransactionWorkingChange) {
+      final txRes = await ensureActiveTransactionLocked(
+        description: description,
+      );
+      if (!txRes.ok) {
+        return SyscallResult<AllocatedWorkspace>.failure(txRes.error!);
+      }
+      final working =
+          txRes.value!.context.workingChangeId ?? txContext.workingChangeId;
+      if (working == null || working.trim().isEmpty) {
+        return const SyscallResult<AllocatedWorkspace>.failure(
+          SyscallError(
+            code: SyscallErrorCode.econflict,
+            reason: 'NO_ACTIVE_WORKING_CHANGE',
+            message:
+                'Cannot branch from active transaction: workingChangeId is unavailable.',
+            recoverable: true,
+          ),
+        );
+      }
+      effectiveBase = working.trim();
+    } else {
+      final baseRes = await resolveLatestCommittedMainlineBaseLocked(
+        ignoreWorkingCopy: false,
+      );
+      if (!baseRes.ok) {
+        return SyscallResult<AllocatedWorkspace>.failure(baseRes.error!);
+      }
+      effectiveBase = baseRes.value!;
+    }
+
+    return _createAndInspectWorkspaceLocked(
+      workspaceName: workspaceName,
+      workspaceRoot: normalizedRoot,
+      baseChangeId: effectiveBase,
+      addArgs: JjWorkspaceOps.buildWorkspaceAddArgs(
+        workspaceRoot: normalizedRoot,
+        workspaceName: workspaceName,
+        baseChangeId: effectiveBase,
+        description: description,
+      ),
+      emptyStatusLabel: 'Allocated named workspace',
+    );
+  }
+
+  /// Re-attaches an existing named workspace onto [trimmedRev] ([D-2004]).
+  Future<SyscallResult<AllocatedWorkspace>> reattachNamedWorkspaceLocked({
+    required String workspaceName,
+    required String workspaceRoot,
+    required String trimmedRev,
+  }) async {
+    ensureAgentOsGitignoreSync(workspaceHostRoot);
+
+    final verifyRes = await cliRunner.run(<String>[
+      'log',
+      '--no-graph',
+      '-r',
+      trimmedRev,
+      '--ignore-working-copy',
+      '-T',
+      JjCliRunner.commitJsonTemplate,
+    ]);
+    if (!verifyRes.ok) {
+      return SyscallResult<AllocatedWorkspace>.failure(
+        SyscallError(
+          code: SyscallErrorCode.enoent,
+          reason: 'JJ_TARGET_NOT_FOUND',
+          message:
+              'Change "$trimmedRev" not found while reattaching workspace "$workspaceName".',
+          recoverable: false,
+        ),
+      );
+    }
+
+    await cliRunner.workspaceForget(workspaceName);
+
+    final normalizedRoot = p.normalize(p.absolute(workspaceRoot.trim()));
+    return _createAndInspectWorkspaceLocked(
+      workspaceName: workspaceName,
+      workspaceRoot: normalizedRoot,
+      baseChangeId: trimmedRev,
+      addArgs: <String>[
+        'workspace',
+        'add',
+        '--no-colocate',
+        '--name',
+        workspaceName,
+        '-r',
+        trimmedRev,
+        normalizedRoot,
+      ],
+      emptyStatusLabel: 'Reattached named workspace',
+    );
+  }
+
+  /// Forgets a named workspace and optionally abandons [workingChangeId] ([D-2004]).
+  Future<String> removeNamedWorkspaceLocked({
+    required String workspaceName,
+    String? workingChangeId,
+    bool abandonChange = false,
+  }) async {
+    await cliRunner.workspaceForget(workspaceName);
+    if (abandonChange &&
+        workingChangeId != null &&
+        workingChangeId.trim().isNotEmpty) {
+      await cliRunner.abandon(<String>[workingChangeId.trim()]);
+    }
+    final opRes = await cliRunner.readCurrentOpId();
+    return opRes.ok ? opRes.value! : '';
   }
 
   /// Snapshots (when `!abandonChange`), forgets, and optionally abandons a worker workspace.

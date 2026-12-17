@@ -4,7 +4,7 @@ library;
 export 'src/board/board_card_frontmatter_schema.dart';
 export 'src/board/board_card_markdown_codec.dart';
 export 'src/board/board_card_store.dart';
-export 'src/board/shared_board_store.dart';
+export 'src/shared_board/shared_board_store.dart';
 export 'src/context/execution_roots_resolver.dart';
 export 'src/context/persona_context_loader.dart';
 export 'src/context/persona_profile_writer.dart';

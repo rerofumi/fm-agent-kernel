@@ -100,6 +100,7 @@ class SyscallDefinition {
   const SyscallDefinition({
     required this.name,
     required this.requiredRight,
+    this.requiredScope,
     required this.kind,
     this.applyIoCap = true,
     this.cappedTextFields = const <String>[],
@@ -115,6 +116,12 @@ class SyscallDefinition {
 
   final String name;
   final CapRight requiredRight;
+
+  /// Optional isolated resource/service scope (e.g. `'svc:shared_board'`, `'svc:kanban'`).
+  /// When non-null, CSpace must contain an entry with this exact `resourceScope`
+  /// granting [requiredRight] ([D-2002]).
+  final String? requiredScope;
+
   final String kind;
   final bool applyIoCap;
   final List<String> cappedTextFields;

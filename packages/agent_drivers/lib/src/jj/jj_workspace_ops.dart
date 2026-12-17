@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:crypto/crypto.dart';
+// ignore: depend_on_referenced_packages
+import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 
 import '../audit/file_audit_log_sink.dart' as audit_sink;
@@ -78,9 +80,60 @@ class StackedCascadeTaskResult {
       };
 }
 
+/// Pure VCS descriptor of a tracked named workspace and its working revision ([D-2005]).
+@immutable
+final class JjWorkspaceTarget {
+  const JjWorkspaceTarget({
+    required this.id,
+    required this.workspaceRoot,
+    required this.workingChangeId,
+    required this.commitId,
+  });
+
+  /// Opaque caller correlation ID (never interpreted by `JjDriver`).
+  final String id;
+  final String workspaceRoot;
+  final String workingChangeId;
+  final String commitId;
+}
+
+/// Pure VCS revision metadata & conflict snapshot after inspection or `update-stale` ([D-2005]).
+@immutable
+final class JjWorkspaceRevisionStatus {
+  JjWorkspaceRevisionStatus({
+    required this.id,
+    required this.workingChangeId,
+    required this.commitId,
+    required this.hasConflicts,
+    List<String> conflictedFiles = const <String>[],
+  }) : conflictedFiles = List<String>.unmodifiable(conflictedFiles);
+
+  final String id;
+  final String workingChangeId;
+  final String commitId;
+  final bool hasConflicts;
+  final List<String> conflictedFiles;
+}
+
+/// Mode for resolving the base change when `baseChangeId` is omitted in
+/// `JjDriver.allocateNamedWorkspace` ([D-2004]).
+enum JjDefaultBaseStrategy {
+  /// Non-destructively resolves the latest committed mainline base without advancing `@`
+  /// (`resolveLatestCommittedMainlineBaseLocked(ignoreWorkingCopy: false)`).
+  latestCommittedMainline,
+
+  /// Ensures an active CoW transaction on `txContext` and branches from `txContext.workingChangeId`
+  /// (`ensureActiveTransactionLocked`).
+  activeTransactionWorkingChange,
+}
+
 /// Pure helpers for building and parsing `jj workspace` CLI operations ([D-307], [D-308]).
 final class JjWorkspaceOps {
   const JjWorkspaceOps._();
+
+  /// Safe named Jujutsu workspace identifier pattern (`[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}`) ([D-2004]).
+  static final RegExp validWorkspaceNamePattern =
+      RegExp(r'^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$');
 
   /// JSON Lines template for `jj workspace list` ([D-307]).
   static const String workspaceListJsonTemplate =
@@ -273,7 +326,7 @@ final class JjWorkspaceOps {
       return const SyscallResult<bool>.success(true);
     } on ProcessException {
       stderr.writeln(
-        '[board] Skipped dart pub get --offline (dart executable not in PATH).',
+        '[jj_workspace] Skipped dart pub get --offline (dart executable not in PATH).',
       );
       return const SyscallResult<bool>.success(false);
     } on Object catch (e) {

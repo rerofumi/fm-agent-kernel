@@ -1,5 +1,6 @@
 import 'package:agent_wire/agent_wire.dart';
 
+import '../kanban_wire_constants.dart';
 import 'bridge_actor_session_pool.dart';
 import 'bridge_permission_broker.dart';
 import 'bridge_transport_state.dart';
@@ -17,7 +18,7 @@ class BridgeNotificationRouter {
         _activeTaskIdProvider = activeTaskIdProvider {
     _handlers = <String, void Function(Map<String, dynamic> params)>{
       AcpNotifications.permissionCancelled: _handlePermissionCancelled,
-      AcpNotifications.boardEvent: _handleBoardEvent,
+      WorkbenchKanbanNotifications.boardEvent: _handleBoardEvent,
       AcpNotifications.teamEvent: _handleTeamEvent,
       AcpNotifications.growthEvent: _handleGrowthEvent,
       AcpNotifications.chatEvent: _handleChatEvent,
@@ -71,7 +72,7 @@ class BridgeNotificationRouter {
     _state.emitEvent(<String, dynamic>{
       ...normalizedParams,
       'type': 'board_event',
-      'method': AcpNotifications.boardEvent,
+      'method': WorkbenchKanbanNotifications.boardEvent,
       'params': normalizedParams,
     });
   }

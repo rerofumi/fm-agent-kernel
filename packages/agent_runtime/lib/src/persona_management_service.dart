@@ -74,6 +74,18 @@ class PersonaMutationResult {
       };
 }
 
+/// External active-reference guard invoked by [PersonaManagementService.deletePersona]
+/// before any archive side effect ([D-2008]).
+///
+/// Returns a non-null [SyscallError] (e.g. `ECONFLICT: PERSONA_IN_USE`) to reject
+/// deletion with zero side effects, or `null` to allow it. Ring 1 services such as
+/// `KanbanSystemService` register a guard during `onMount` that checks unfinished
+/// cards assigned to / reviewed by the persona.
+typedef PersonaUsageGuard = FutureOr<SyscallError?> Function({
+  required String agentHomeDir,
+  required String canonicalPersonaId,
+});
+
 /// Host-side CRUD service for Bot-home persona profiles with strict zero-side-effect
 /// pre-validation, Level 2 Bot-home mutex serialization, active-usage protection,
 /// archive deletion, and automatic `context_reload` propagation ([D-1405]).
@@ -82,20 +94,36 @@ class PersonaManagementService {
     JjRepositoryLockRegistry? repoLockRegistry,
     this.actorSessionManager,
     this.boardCoordinatorProvider,
+    List<PersonaUsageGuard> usageGuards = const <PersonaUsageGuard>[],
     PersonaProfileWriter? writer,
     SecretRedactor? redactor,
     DateTime Function()? clock,
     this.onEvent,
   })  : _repoLockRegistry = repoLockRegistry ?? JjRepositoryLockRegistry(),
+        _usageGuards = List<PersonaUsageGuard>.of(usageGuards),
         _writer = writer ?? PersonaProfileWriter(redactor: redactor, clock: clock),
         _clock = clock ?? DateTime.now;
 
   final JjRepositoryLockRegistry _repoLockRegistry;
   final ActorSessionManager? actorSessionManager;
+
+  /// Legacy board-based in-use provider kept for migration compatibility ([D-2008]).
+  ///
+  /// Deprecated in favour of [usageGuards] / [addUsageGuard]; removal is WP-3B.
   final BoardCoordinator? Function(String agentHomeDir)?
       boardCoordinatorProvider;
+  final List<PersonaUsageGuard> _usageGuards;
   final PersonaProfileWriter _writer;
   final DateTime Function() _clock;
+
+  /// Registers an active-reference guard (invoked by Ring 1 services during `onMount`) ([D-2008]).
+  void addUsageGuard(PersonaUsageGuard guard) {
+    _usageGuards.add(guard);
+  }
+
+  /// Currently registered [PersonaUsageGuard]s, in registration order.
+  List<PersonaUsageGuard> get usageGuards =>
+      List<PersonaUsageGuard>.unmodifiable(_usageGuards);
 
   /// Optional synchronous listener invoked after persistence and mutex release.
   void Function(PersonaEvent event)? onEvent;
@@ -403,6 +431,18 @@ class PersonaManagementService {
           recoverable: true,
         ),
       );
+    }
+
+    // External usage guards ([D-2008]): evaluated before any archive / eviction
+    // side effect. A non-null error rejects deletion with zero side effects.
+    for (final guard in _usageGuards) {
+      final guardError = await guard(
+        agentHomeDir: homeDir,
+        canonicalPersonaId: canonicalId,
+      );
+      if (guardError != null) {
+        return SyscallResult<PersonaMutationResult>.failure(guardError);
+      }
     }
 
     // Active prompt guard.

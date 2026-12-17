@@ -39,6 +39,7 @@ final class SharedDaemonLauncher {
     List<String> skillsDirs = const <String>[],
     int? maxContextTokens,
     List<String> mcpServerArgs = const <String>[],
+    List<String> extraDaemonArgs = const <String>[],
     String? resolvedExecutableOverride,
     String? currentDirectoryOverride,
     Uri? scriptUriOverride,
@@ -79,6 +80,8 @@ final class SharedDaemonLauncher {
       ],
       for (final spec in mcpServerArgs)
         if (spec.trim().isNotEmpty) ...<String>['--mcp-server', spec.trim()],
+      for (final arg in extraDaemonArgs)
+        if (arg.trim().isNotEmpty) arg.trim(),
     ];
 
     // Step 1: Explicit --daemon path (strictly fail-closed when missing).

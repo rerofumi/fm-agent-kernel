@@ -34,8 +34,12 @@ class LeadAgent {
     this.onBeforeTurnStart,
     this.dynamicContextNoticeProvider,
     this.onTurnCompleted,
+    Set<String>? passGateOpeningTools,
   })  : reasoningEffortResolver =
             reasoningEffortResolver ?? ReasoningEffortResolver(),
+        _passGate = LeadingPassStreamGate(
+          passGateOpeningTools: passGateOpeningTools,
+        ),
         sessionUuid = sessionUuid ?? _generateUuidV4();
 
   /// Minimum allowed per-turn ReAct step limit ([D-1505]).
@@ -47,8 +51,12 @@ class LeadAgent {
   /// Default per-turn ReAct step limit for chat sessions ([D-1505]).
   static const int defaultChatMaxStepsPerTurn = 64;
 
-  /// Default per-turn ReAct step limit for kanban task / review sessions ([D-1505]).
-  static const int defaultKanbanMaxStepsPerTurn = 200;
+  /// Default per-turn ReAct step limit for autonomous task / review sessions ([D-2007]).
+  static const int defaultAutonomousMaxStepsPerTurn = 200;
+
+  /// Legacy alias retained during the WP-1C non-breaking stage (WP-3B removes it).
+  static const int defaultKanbanMaxStepsPerTurn =
+      defaultAutonomousMaxStepsPerTurn;
 
   final ProcessControlBlock pcb;
   final SyscallGate syscallGate;
@@ -82,7 +90,7 @@ class LeadAgent {
   ReasoningEffort? _activeTurnReasoningEffort;
 
   // Single-layer `[PASS]` leading-stream suppression gate ([D-1407], [D-1919]).
-  final LeadingPassStreamGate _passGate = LeadingPassStreamGate();
+  final LeadingPassStreamGate _passGate;
 
   /// Mutating board / shared-board syscalls whose invocation immediately opens
   /// the `[PASS]` suppression gate and prevents a turn from being treated as `[PASS]` ([D-1407], [D-1916]).

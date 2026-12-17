@@ -390,24 +390,40 @@ class WireJsonParamsReader {
     return list;
   }
 
-  /// Reads a required non-empty card identifier from [primaryKey] (`'cardId'`) or [fallbackKey] (`'taskId'`).
-  String requireCardId({
-    String primaryKey = 'cardId',
-    String fallbackKey = 'taskId',
+  /// Reads a required non-empty string from [primaryKey], falling back to
+  /// [fallbackKey] when [primaryKey] is absent or blank.
+  String requirePrimaryOrFallbackString({
+    required String primaryKey,
+    required String fallbackKey,
     String? message,
     Object? data,
   }) {
-    final cardId =
+    final resolved =
         optionalNonEmptyString(primaryKey, message: message, data: data) ??
             optionalNonEmptyString(fallbackKey, message: message, data: data);
-    if (cardId == null) {
+    if (resolved == null) {
       fail(
         message ?? '$errorPrefix${labelOf(primaryKey)} must be a non-empty string.',
         data: data,
       );
     }
-    return cardId;
+    return resolved;
   }
+
+  /// Reads a required non-empty card identifier from [primaryKey] (`'cardId'`) or [fallbackKey] (`'taskId'`).
+  ///
+  /// Backward-compatible alias delegating to [requirePrimaryOrFallbackString].
+  String requireCardId({
+    String primaryKey = 'cardId',
+    String fallbackKey = 'taskId',
+    String? message,
+    Object? data,
+  }) => requirePrimaryOrFallbackString(
+    primaryKey: primaryKey,
+    fallbackKey: fallbackKey,
+    message: message,
+    data: data,
+  );
 
   /// Reads an optional JSON object map; throws when non-null value is not a `Map` (`rejectNonMap = true` by default).
   Map<String, dynamic>? optionalMap(

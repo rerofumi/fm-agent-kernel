@@ -28,6 +28,7 @@ class SyscallExposurePolicy {
     this.opensPassGateOnMutation = false,
     this.exposeSchemaToLlm = true,
     this.includeInDefaultRequiredRights = true,
+    this.customSchemaPredicate,
   });
 
   final int minStage;
@@ -47,6 +48,11 @@ class SyscallExposurePolicy {
   final bool opensPassGateOnMutation;
   final bool exposeSchemaToLlm;
   final bool includeInDefaultRequiredRights;
+
+  /// Optional predicate allowing a Ring 1 `SystemService` entry to express
+  /// service-specific phase/stage visibility (e.g. `(ctx) => ctx.isStage3Team || ctx.roots.isBotMode`)
+  /// without adding service-specific booleans to core [SyscallExposurePolicy] ([D-2003]).
+  final bool Function(SyscallSchemaBuildContext ctx)? customSchemaPredicate;
 }
 
 /// Input context for deriving phase- and stage-appropriate LLM tool schemas
@@ -65,6 +71,7 @@ class SyscallSchemaBuildContext {
     this.isConsultSession = false,
     this.isGroupChatSession = false,
     this.extraToolSchemas = const <SyscallToolSchema>[],
+    this.extensionEntries = const <SyscallCatalogEntry>[],
   });
 
   final ExecutionRoots roots;
@@ -79,6 +86,7 @@ class SyscallSchemaBuildContext {
   final bool isConsultSession;
   final bool isGroupChatSession;
   final List<SyscallToolSchema> extraToolSchemas;
+  final List<SyscallCatalogEntry> extensionEntries;
 
   int get effectiveStage {
     if (isStage3Team) {
@@ -100,11 +108,13 @@ class SyscallRuntimeBindContext {
     required this.isGroupChatSession,
     this.definitions = const <SyscallDefinition>[],
     this.definitionsByName = const <String, SyscallDefinition>{},
+    this.extensionEntries = const <SyscallCatalogEntry>[],
   });
 
   final bool isGroupChatSession;
   final List<SyscallDefinition> definitions;
   final Map<String, SyscallDefinition> definitionsByName;
+  final List<SyscallCatalogEntry> extensionEntries;
 
   SyscallDefinition? lookupDefinition(String name) => definitionsByName[name];
 }
@@ -115,6 +125,7 @@ class SyscallCatalogEntry {
   const SyscallCatalogEntry({
     required this.name,
     required this.requiredRight,
+    this.requiredScope,
     required this.exposure,
     this.schemaBuilder,
     this.definitionBuilder,
@@ -122,6 +133,10 @@ class SyscallCatalogEntry {
 
   final String name;
   final CapRight requiredRight;
+
+  /// Optional capability scope matched via `pcb.cspace.allowsScopedRight` ([D-2002], [D-2003]).
+  final String? requiredScope;
+
   final SyscallExposurePolicy exposure;
   final SyscallToolSchema? Function(SyscallSchemaBuildContext ctx)?
       schemaBuilder;
@@ -182,6 +197,7 @@ final class SyscallCatalog {
   static SyscallCatalogEntry _entry({
     required String name,
     required CapRight requiredRight,
+    String? requiredScope,
     required SyscallExposurePolicy exposure,
     SyscallToolSchema? Function(SyscallSchemaBuildContext ctx)? schemaBuilder,
     SyscallDefinition? Function(SyscallRuntimeBindContext ctx)?
@@ -190,6 +206,7 @@ final class SyscallCatalog {
     return SyscallCatalogEntry(
       name: name,
       requiredRight: requiredRight,
+      requiredScope: requiredScope,
       exposure: exposure,
       schemaBuilder: schemaBuilder,
       definitionBuilder:
@@ -667,6 +684,125 @@ final class SyscallCatalog {
     ),
   ]);
 
+  /// Core-only catalog (43 entries) for the Ring 1 service-mount path:
+  /// derived from the legacy 49-entry [entries] by dropping the 6 Kanban /
+  /// stacked-task entries and updating the 3 SharedBoard tools to scoped
+  /// rights (`svc:shared_board`) ([D-2003]). The legacy [entries] list is
+  /// preserved unchanged until the WP-3B unification.
+  static final List<SyscallCatalogEntry> coreEntries =
+      List<SyscallCatalogEntry>.unmodifiable(_buildCoreEntries());
+
+  static List<SyscallCatalogEntry> _buildCoreEntries() {
+    const kanbanNames = <String>{
+      'sys_task_stack',
+      sysDispatchCardName,
+      sysBoardTransitionName,
+      sysBoardListName,
+      sysBoardUpdateName,
+      sysBoardReorderName,
+    };
+    SyscallExposurePolicy copyExposure(
+      SyscallExposurePolicy exp, {
+      bool? opensPassGateOnMutation,
+    }) {
+      return SyscallExposurePolicy(
+        minStage: exp.minStage,
+        allowedInBootstrapPhase: exp.allowedInBootstrapPhase,
+        bootstrapPhaseOnly: exp.bootstrapPhaseOnly,
+        allowedInRing2: exp.allowedInRing2,
+        allowedInRing3: exp.allowedInRing3,
+        allowedInWebResearcher: exp.allowedInWebResearcher,
+        requiresWorkspaceNetIsolation: exp.requiresWorkspaceNetIsolation,
+        allowedInConsultSession: exp.allowedInConsultSession,
+        allowedInGroupChat: exp.allowedInGroupChat,
+        requiresBotModeTaskPhase: exp.requiresBotModeTaskPhase,
+        requiresSkillsMounted: exp.requiresSkillsMounted,
+        requiresMcpManagerOrStage3: exp.requiresMcpManagerOrStage3,
+        requiresStackedTaskManagerOrStage3:
+            exp.requiresStackedTaskManagerOrStage3,
+        requiresStructuredStopEnabled: exp.requiresStructuredStopEnabled,
+        opensPassGateOnMutation:
+            opensPassGateOnMutation ?? exp.opensPassGateOnMutation,
+        exposeSchemaToLlm: exp.exposeSchemaToLlm,
+        includeInDefaultRequiredRights: exp.includeInDefaultRequiredRights,
+        customSchemaPredicate: exp.customSchemaPredicate,
+      );
+    }
+
+    final core = <SyscallCatalogEntry>[];
+    for (final entry in entries) {
+      if (kanbanNames.contains(entry.name)) {
+        continue;
+      }
+      if (entry.name == sysSharedBoardListName ||
+          entry.name == sysSharedBoardReadName) {
+        core.add(SyscallCatalogEntry(
+          name: entry.name,
+          requiredRight: CapRight.read,
+          requiredScope: 'svc:shared_board',
+          exposure: copyExposure(entry.exposure),
+          schemaBuilder: entry.schemaBuilder,
+          definitionBuilder: entry.definitionBuilder,
+        ));
+      } else if (entry.name == sysSharedBoardWriteName) {
+        core.add(SyscallCatalogEntry(
+          name: entry.name,
+          requiredRight: CapRight.writeCow,
+          requiredScope: 'svc:shared_board',
+          exposure: copyExposure(
+            entry.exposure,
+            opensPassGateOnMutation: true,
+          ),
+          schemaBuilder: entry.schemaBuilder,
+          definitionBuilder: entry.definitionBuilder,
+        ));
+      } else {
+        core.add(entry);
+      }
+    }
+    return core;
+  }
+
+  /// Merges core [coreEntries] with mounted Ring 1 service [extensionEntries].
+  /// Throws [StateError] if any `entry.name` duplicates a core or prior extension name.
+  static List<SyscallCatalogEntry> composeEntries([
+    List<SyscallCatalogEntry> extensionEntries = const <SyscallCatalogEntry>[],
+  ]) {
+    final seen = <String>{};
+    for (final entry in coreEntries) {
+      seen.add(entry.name);
+    }
+    for (final entry in extensionEntries) {
+      if (!seen.add(entry.name)) {
+        throw StateError(
+          'Duplicate SyscallCatalogEntry name: ${entry.name}',
+        );
+      }
+    }
+    return List<SyscallCatalogEntry>.unmodifiable(
+      <SyscallCatalogEntry>[...coreEntries, ...extensionEntries],
+    );
+  }
+
+  /// Derives the set of tool names with `exposure.opensPassGateOnMutation == true`.
+  ///
+  /// Migration bridge (WP-1C, [D-2003]): when [extensionEntries] is empty,
+  /// derives from the legacy [entries] (49 entries) so the default
+  /// `LeadingPassStreamGate` keeps opening on `sys_board_update` etc. as
+  /// before. When non-empty, derives from `composeEntries(extensionEntries)`
+  /// (core [coreEntries] + extensions) as before. WP-3Bで entries 43件化時にブリッジ撤去.
+  static Set<String> passGateOpeningToolNames([
+    List<SyscallCatalogEntry> extensionEntries = const <SyscallCatalogEntry>[],
+  ]) {
+    final sourceEntries = extensionEntries.isEmpty
+        ? entries
+        : composeEntries(extensionEntries);
+    return Set<String>.unmodifiable(<String>{
+      for (final entry in sourceEntries)
+        if (entry.exposure.opensPassGateOnMutation) entry.name,
+    });
+  }
+
   /// Lookup table of catalog entries by syscall name.
   static final Map<String, SyscallCatalogEntry> entriesByName =
       Map<String, SyscallCatalogEntry>.unmodifiable(
@@ -720,10 +856,19 @@ final class SyscallCatalog {
     SyscallSchemaBuildContext ctx,
   ) {
     final schemas = <SyscallToolSchema>[];
+    // Legacy path (no service extensions) preserves the exact 49-entry
+    // sequence; the service-mount path composes core (43) + extensions.
+    final baseEntries = ctx.extensionEntries.isEmpty
+        ? entries
+        : composeEntries(ctx.extensionEntries);
     if (ctx.phase == SessionRunPhase.bootstrap) {
-      for (final entry in entries) {
+      for (final entry in baseEntries) {
         if (!entry.exposure.exposeSchemaToLlm ||
             !entry.exposure.allowedInBootstrapPhase) {
+          continue;
+        }
+        if (entry.exposure.customSchemaPredicate != null &&
+            !entry.exposure.customSchemaPredicate!(ctx)) {
           continue;
         }
         final schema = entry.schemaBuilder?.call(ctx);
@@ -736,9 +881,13 @@ final class SyscallCatalog {
     }
 
     final stage = ctx.effectiveStage;
-    for (final entry in entries) {
+    for (final entry in baseEntries) {
       final exp = entry.exposure;
       if (!exp.exposeSchemaToLlm || exp.bootstrapPhaseOnly) {
+        continue;
+      }
+      if (exp.customSchemaPredicate != null &&
+          !exp.customSchemaPredicate!(ctx)) {
         continue;
       }
       if (stage < exp.minStage) {
@@ -791,17 +940,37 @@ final class SyscallCatalog {
     required ProcessControlBlock pcb,
     required List<SyscallToolSchema> allSchemas,
     Map<String, CapRight>? requiredRightsBySyscall,
+    Map<String, String?>? requiredScopesBySyscall,
+    List<SyscallCatalogEntry> extensionEntries = const <SyscallCatalogEntry>[],
     bool alwaysExposeSkillReadTools = false,
     bool isConsultSession = false,
     bool isGroupChatSession = false,
   }) {
-    final rightsMap = requiredRightsBySyscall ?? requiredRightsByName;
-    final cspaceRights = pcb.cspace.allRights;
+    final scopesMap = requiredScopesBySyscall;
+    final composedEntries = extensionEntries.isEmpty
+        ? const <SyscallCatalogEntry>[]
+        : composeEntries(extensionEntries);
+    final extensionEntryByName = <String, SyscallCatalogEntry>{
+      for (final entry in composedEntries) entry.name: entry,
+    };
+    final Map<String, CapRight> rightsMap;
+    if (requiredRightsBySyscall != null) {
+      rightsMap = requiredRightsBySyscall;
+    } else if (extensionEntries.isNotEmpty) {
+      rightsMap = <String, CapRight>{
+        for (final entry in composedEntries)
+          if (entry.exposure.includeInDefaultRequiredRights)
+            entry.name: entry.requiredRight,
+      };
+    } else {
+      rightsMap = requiredRightsByName;
+    }
+    final nonServiceRights = pcb.cspace.nonServiceRights;
     final hasWorkspaceOrSkillsOrExec = pcb.namespace.isWorkspaceMounted ||
         pcb.namespace.isSkillsMounted ||
-        cspaceRights.contains(CapRight.read) ||
-        cspaceRights.contains(CapRight.writeCow) ||
-        cspaceRights.contains(CapRight.exec);
+        nonServiceRights.contains(CapRight.read) ||
+        nonServiceRights.contains(CapRight.writeCow) ||
+        nonServiceRights.contains(CapRight.exec);
     final hasAccessibleSkills = pcb.namespace.isSkillsMounted &&
         pcb.namespace.skillsMount!
             .listAccessibleBy(pcb.cspace, pcb.namespace)
@@ -816,7 +985,7 @@ final class SyscallCatalog {
         continue;
       }
 
-      final entry = entriesByName[name];
+      final entry = extensionEntryByName[name] ?? entriesByName[name];
       final exp = entry?.exposure;
 
       // Short-lived read-only persona consultation session exclusions.
@@ -863,8 +1032,10 @@ final class SyscallCatalog {
         }
       }
 
-      final reqRight = rightsMap[name];
-      if (reqRight != null && !cspaceRights.contains(reqRight)) {
+      final reqRight = rightsMap[name] ?? entry?.requiredRight;
+      final reqScope = scopesMap?[name] ?? entry?.requiredScope;
+      if (reqRight != null &&
+          !pcb.cspace.allowsScopedRight(reqRight, requiredScope: reqScope)) {
         continue;
       }
 
@@ -883,9 +1054,17 @@ final class SyscallCatalog {
     List<SyscallDefinition> extraSyscalls = const <SyscallDefinition>[],
   }) {
     final registeredNames = <String>{};
+    // Legacy path (no service extensions) preserves the 49-entry loop; the
+    // service-mount path registers composeEntries(ctx.extensionEntries).
+    final baseEntries = ctx.extensionEntries.isEmpty
+        ? entries
+        : composeEntries(ctx.extensionEntries);
+    final baseEntryByName = <String, SyscallCatalogEntry>{
+      for (final entry in baseEntries) entry.name: entry,
+    };
 
     void registerIfAllowed(SyscallDefinition def) {
-      final entry = entriesByName[def.name];
+      final entry = baseEntryByName[def.name] ?? entriesByName[def.name];
       if (ctx.isGroupChatSession &&
           entry != null &&
           !entry.exposure.allowedInGroupChat) {
@@ -895,7 +1074,7 @@ final class SyscallCatalog {
       registeredNames.add(def.name);
     }
 
-    for (final entry in entries) {
+    for (final entry in baseEntries) {
       final def = entry.definitionBuilder?.call(ctx);
       if (def != null) {
         registerIfAllowed(def);

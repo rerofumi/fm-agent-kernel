@@ -12,6 +12,7 @@ workspace:
   - packages/agent_runtime
   - packages/agent_acp
   - packages/agent_workbench
+  - packages/agent_kanban
 
 dev_dependencies:
   lints: ">=5.0.0 <7.0.0"

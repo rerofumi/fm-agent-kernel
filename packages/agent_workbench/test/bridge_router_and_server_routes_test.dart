@@ -203,7 +203,7 @@ void main() {
         router.registeredNotifications.toSet(),
         equals(<String>{
           AcpNotifications.permissionCancelled,
-          AcpNotifications.boardEvent,
+          WorkbenchKanbanNotifications.boardEvent,
           AcpNotifications.teamEvent,
           AcpNotifications.growthEvent,
           AcpNotifications.chatEvent,
@@ -310,7 +310,7 @@ void main() {
             return <String, dynamic>{'protocolVersion': 1};
           case AcpMethods.sessionNew:
             return <String, dynamic>{'sessionId': 'sess_http_1'};
-          case AcpMethods.boardList:
+          case WorkbenchKanbanMethods.boardList:
             return <String, dynamic>{'cards': const <Map<String, dynamic>>[]};
           case AcpMethods.processes:
             return <String, dynamic>{

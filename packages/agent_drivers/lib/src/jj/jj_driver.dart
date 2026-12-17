@@ -97,13 +97,113 @@ class JjDriver implements JjSyscallHost {
   /// Custom JSON Lines `-T` template exposing `conflict` and `empty` omitted by `json(self)` ([D-014]).
   static const String commitJsonTemplate = JjCliRunner.commitJsonTemplate;
 
+  /// Safe named Jujutsu workspace identifier pattern (`[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}`) ([D-2004]).
+  static final RegExp validWorkspaceNamePattern =
+      JjWorkspaceOps.validWorkspaceNamePattern;
+
+  /// Zone key used to detect nested repository lock acquisition ([D-2006]).
+  static final Object _jjMutexZoneKey = Object();
+
   /// Non-interactive environment injected into every `jj` child process ([D-014]).
   static Map<String, String> buildNonInteractiveEnvironment() =>
       JjCliRunner.buildNonInteractiveEnvironment();
 
   /// Executes [action] on the driver's single FIFO [AsyncMutex].
   Future<T> runSerialized<T>(Future<T> Function() action) =>
-      _mutex.synchronized(action);
+      _withRepositoryLock(action);
+
+  /// Executes [body] while holding the single shared repository [AsyncMutex] ([D-2006]).
+  ///
+  /// Throws [StateError] (`JJ_DRIVER_LOCK_REENTRY_FORBIDDEN`) immediately instead of
+  /// deadlocking if a nested [JjDriver] method tries to acquire the same mutex inside
+  /// a [runSerializedSession], [runAtomicOps], or [runSerialized] callback.
+  Future<T> _withRepositoryLock<T>(Future<T> Function() body) async {
+    if (identical(Zone.current[_jjMutexZoneKey], _mutex)) {
+      throw StateError(
+        'JJ_DRIVER_LOCK_REENTRY_FORBIDDEN: Nested JjDriver lock acquisition detected; use JjTransactionSession inside runSerializedSession/runAtomicOps.',
+      );
+    }
+    return _mutex.synchronized(
+      () => runZoned(
+        body,
+        zoneValues: <Object?, Object?>{_jjMutexZoneKey: _mutex},
+      ),
+    );
+  }
+
+  /// Acquires `_mutex` once and executes [action] with a lock-held [JjTransactionSession] ([D-2006]).
+  Future<T> runSerializedSession<T>(
+    Future<T> Function(JjTransactionSession tx) action,
+  ) {
+    return _withRepositoryLock(() {
+      final tx = JjTransactionSession._(
+        cliRunner: cliRunner,
+        workspaceManager: _workspaceManager,
+        workspaceHostRoot: workspaceHostRoot,
+      );
+      return action(tx);
+    });
+  }
+
+  /// Acquires `_mutex` once, snapshots [repositoryPath], captures `preOpId`, and executes
+  /// [action] inside `cliRunner.withOpRestoreRollback` ([D-2006]).
+  ///
+  /// If [action] throws or returns a result where `shouldRollback(result)` is `true`
+  /// (default: `(r) => !r.ok`), automatically executes `jj op restore <preOpId>` and
+  /// best-effort `jj workspace update-stale` on [refreshWorkspacesOnRollback] before
+  /// releasing `_mutex`.
+  Future<SyscallResult<T>> runAtomicOps<T>({
+    String? repositoryPath,
+    bool snapshotWorkingCopy = true,
+    List<String> refreshWorkspacesOnRollback = const <String>[],
+    bool Function(SyscallResult<T> result)? shouldRollback,
+    required Future<SyscallResult<T>> Function(
+      JjTransactionSession tx,
+      String preOpId,
+    ) action,
+  }) {
+    return _withRepositoryLock(() async {
+      final tx = JjTransactionSession._(
+        cliRunner: cliRunner,
+        workspaceManager: _workspaceManager,
+        workspaceHostRoot: workspaceHostRoot,
+      );
+      final preOpRes = await cliRunner.readCurrentOpId(
+        ignoreWorkingCopy: !snapshotWorkingCopy,
+        autoUpdateStale: snapshotWorkingCopy,
+        repositoryPath: repositoryPath,
+      );
+      if (!preOpRes.ok) {
+        return SyscallResult<T>.failure(preOpRes.error!);
+      }
+      final preOpId = preOpRes.value!.trim();
+      if (preOpId.isEmpty) {
+        return SyscallResult<T>.failure(
+          const SyscallError(
+            code: SyscallErrorCode.eio,
+            reason: 'JJ_EMPTY_OP_ID',
+            message: 'Cannot snapshot pre-transaction op_id for atomic rollback.',
+            recoverable: false,
+          ),
+        );
+      }
+      return cliRunner.withOpRestoreRollback<T>(
+        preOpId: preOpId,
+        repositoryPath: repositoryPath,
+        shouldRollback: shouldRollback,
+        afterRollback: () async {
+          for (final rawWorkspaceRoot in refreshWorkspacesOnRollback) {
+            final wsRoot = rawWorkspaceRoot.trim();
+            if (wsRoot.isEmpty || !Directory(wsRoot).existsSync()) {
+              continue;
+            }
+            await cliRunner.updateStale(repositoryPath: wsRoot);
+          }
+        },
+        action: () => action(tx, preOpId),
+      );
+    });
+  }
 
   /// Determines whether `--ignore-working-copy` must be passed for a read operation ([D-003], [D-014]).
   bool shouldIgnoreWorkingCopy({
@@ -127,7 +227,7 @@ class JjDriver implements JjSyscallHost {
     String? toRev,
     bool ignoreWorkingCopy = true,
   }) {
-    return _mutex.synchronized(
+    return _withRepositoryLock(
       () => cliRunner.diffStat(
         rev: rev,
         fromRev: fromRev,
@@ -146,7 +246,7 @@ class JjDriver implements JjSyscallHost {
     String? toRev,
     bool ignoreWorkingCopy = true,
   }) {
-    return _mutex.synchronized(
+    return _withRepositoryLock(
       () => cliRunner.diffSummary(
         rev: rev,
         fromRev: fromRev,
@@ -159,7 +259,7 @@ class JjDriver implements JjSyscallHost {
 
   /// Non-destructively reads the current `@` `commit_id` using `--ignore-working-copy` ([D-204], [D-208]).
   Future<String?> getCurrentCommitIdNonDestructive({String? repositoryPath}) {
-    return _mutex.synchronized(
+    return _withRepositoryLock(
       () => cliRunner.readCurrentCommitId(repositoryPath: repositoryPath),
     );
   }
@@ -170,14 +270,14 @@ class JjDriver implements JjSyscallHost {
 
   /// Non-destructively reads the current `jjChangeId` and `jjOpId` for Stage 8 audit logs ([D-010], [D-014]).
   Future<JjAuditInfo> getAuditInfo() =>
-      _mutex.synchronized(_txManager.getAuditInfoLocked);
+      _withRepositoryLock(_txManager.getAuditInfoLocked);
 
   /// Non-destructively reads process-specific `jjChangeId` and `jjOpId` for Stage 8 audit logs ([D-305]).
   Future<JjAuditInfo> getAuditInfoForProcess(ProcessControlBlock? pcb) {
     if (pcb == null || !pcb.hasIsolatedJjWorkspace) {
       return getAuditInfo();
     }
-    return _mutex.synchronized(
+    return _withRepositoryLock(
       () => _txManager.getAuditInfoForIsolatedProcessLocked(pcb),
     );
   }
@@ -186,7 +286,7 @@ class JjDriver implements JjSyscallHost {
   Future<SyscallResult<JjAuditInfo>> syncWorkingCopySnapshotForPcb(
     ProcessControlBlock pcb,
   ) {
-    return _mutex.synchronized(
+    return _withRepositoryLock(
       () => _txManager.syncWorkingCopySnapshotForPcbLocked(pcb),
     );
   }
@@ -197,7 +297,7 @@ class JjDriver implements JjSyscallHost {
     String? description,
   }) {
     if (pcb.hasIsolatedJjWorkspace) {
-      return _mutex.synchronized(
+      return _withRepositoryLock(
         () => _txManager.ensureIsolatedPcbWorkspaceReadyLocked(pcb),
       );
     }
@@ -208,7 +308,7 @@ class JjDriver implements JjSyscallHost {
   Future<SyscallResult<String>> updateStaleWorkspace({
     String? repositoryPath,
   }) {
-    return _mutex.synchronized(
+    return _withRepositoryLock(
       () => _workspaceManager.updateStaleWorkspaceLocked(
         repositoryPath: repositoryPath,
       ),
@@ -219,7 +319,7 @@ class JjDriver implements JjSyscallHost {
   Future<SyscallResult<JjAuditInfo>> syncWorkingCopySnapshot({
     String? repositoryPath,
   }) {
-    return _mutex.synchronized(
+    return _withRepositoryLock(
       () => _txManager.syncWorkingCopySnapshotLocked(
         repositoryPath: repositoryPath,
       ),
@@ -238,7 +338,7 @@ class JjDriver implements JjSyscallHost {
       return SyscallResult<Map<String, dynamic>>.failure(opValidation);
     }
 
-    return _mutex.synchronized(
+    return _withRepositoryLock(
       () => _txManager.statusLocked(
         atOp: atOp,
         forceIgnoreWorkingCopy: forceIgnoreWorkingCopy,
@@ -265,7 +365,7 @@ class JjDriver implements JjSyscallHost {
       return SyscallResult<Map<String, dynamic>>.failure(validation.error!);
     }
 
-    return _mutex.synchronized(
+    return _withRepositoryLock(
       () => _txManager.logLocked(
         trimmedRevset: validation.value!,
         limit: limit,
@@ -297,7 +397,7 @@ class JjDriver implements JjSyscallHost {
     }
     final args = validation.value!;
 
-    return _mutex.synchronized(
+    return _withRepositoryLock(
       () => _txManager.diffLocked(
         trimmedRev: args.trimmedRev,
         resolvedRelPaths: args.resolvedRelPaths,
@@ -312,7 +412,7 @@ class JjDriver implements JjSyscallHost {
   Future<SyscallResult<JjTxContext>> ensureActiveTransaction({
     String? description,
   }) async {
-    final res = await _mutex.synchronized(
+    final res = await _withRepositoryLock(
       () => _txManager.ensureActiveTransactionLocked(description: description),
     );
     if (!res.ok) {
@@ -326,7 +426,7 @@ class JjDriver implements JjSyscallHost {
   Future<SyscallResult<Map<String, dynamic>>> txBegin({
     String? description,
   }) async {
-    final res = await _mutex.synchronized(
+    final res = await _withRepositoryLock(
       () => _txManager.ensureActiveTransactionLocked(description: description),
     );
     if (!res.ok) {
@@ -350,7 +450,7 @@ class JjDriver implements JjSyscallHost {
     String? baseChangeId,
     String? description,
   }) {
-    return _mutex.synchronized(
+    return _withRepositoryLock(
       () => _workspaceManager.allocateWorkerWorkspaceLocked(
         pid: pid,
         sessionShortId: sessionShortId,
@@ -369,7 +469,7 @@ class JjDriver implements JjSyscallHost {
     String? baseChangeId,
     required bool abandonChange,
   }) async {
-    final locked = await _mutex.synchronized(
+    final locked = await _withRepositoryLock(
       () => _workspaceManager.cleanupWorkerWorkspaceLocked(
         workspaceName: workspaceName,
         workspaceRoot: workspaceRoot,
@@ -390,7 +490,7 @@ class JjDriver implements JjSyscallHost {
 
   /// Lists registered Jujutsu workspaces non-destructively inside the single mutex ([D-307]).
   Future<SyscallResult<List<Map<String, dynamic>>>> listWorkspaces() =>
-      _mutex.synchronized(_workspaceManager.listWorkspacesLocked);
+      _withRepositoryLock(_workspaceManager.listWorkspacesLocked);
 
   /// Allocates an isolated `--no-colocate` `jj workspace` for a Stacked Changes task ([D-311]).
   Future<SyscallResult<AllocatedWorkspace>> allocateTaskWorkspace({
@@ -398,7 +498,7 @@ class JjDriver implements JjSyscallHost {
     String? baseChangeId,
     String? description,
   }) {
-    return _mutex.synchronized(
+    return _withRepositoryLock(
       () => _workspaceManager.allocateTaskWorkspaceLocked(
         taskId: taskId,
         baseChangeId: baseChangeId,
@@ -408,16 +508,131 @@ class JjDriver implements JjSyscallHost {
     );
   }
 
+  /// Allocates an isolated `--no-colocate` named `jj workspace` at [workspaceRoot] ([D-2004]).
+  Future<SyscallResult<AllocatedWorkspace>> allocateNamedWorkspace({
+    required String workspaceName,
+    required String workspaceRoot,
+    String? baseChangeId,
+    JjDefaultBaseStrategy defaultBaseStrategy =
+        JjDefaultBaseStrategy.latestCommittedMainline,
+    String? description,
+    bool resolvePubOffline = false,
+    String dartExecutable = 'dart',
+    Map<String, String>? pubGetEnvironment,
+  }) async {
+    final nameErr = JjWorkspaceManager.validateNamedWorkspaceName(workspaceName);
+    if (nameErr != null) {
+      return SyscallResult<AllocatedWorkspace>.failure(nameErr);
+    }
+    final rootErr = JjWorkspaceManager.validateNamedWorkspaceRoot(
+      workspaceRoot,
+      workspaceHostRoot: workspaceHostRoot,
+    );
+    if (rootErr != null) {
+      return SyscallResult<AllocatedWorkspace>.failure(rootErr);
+    }
+
+    final allocRes = await _withRepositoryLock(
+      () => _workspaceManager.allocateNamedWorkspaceLocked(
+        workspaceName: workspaceName,
+        workspaceRoot: workspaceRoot,
+        baseChangeId: baseChangeId,
+        defaultBaseStrategy: defaultBaseStrategy,
+        description: description,
+        ensureActiveTransactionLocked: _txManager.ensureActiveTransactionLocked,
+      ),
+    );
+    if (!allocRes.ok || !resolvePubOffline) {
+      return allocRes;
+    }
+
+    final ws = allocRes.value!;
+    final pubRes = await JjWorkspaceOps.runDartPubGetOfflineSafe(
+      workspaceRoot: ws.workspaceRoot,
+      dartExecutable: dartExecutable,
+      environment: pubGetEnvironment,
+    );
+    if (!pubRes.ok) {
+      await removeNamedWorkspace(
+        workspaceName: ws.workspaceName,
+        workspaceRoot: ws.workspaceRoot,
+        workingChangeId: ws.workingChangeId,
+        abandonChange: true,
+      );
+      return SyscallResult<AllocatedWorkspace>.failure(pubRes.error!);
+    }
+    return allocRes;
+  }
+
+  /// Re-attaches a missing/archived [workspaceRoot] directory onto [targetChangeId] ([D-2004]).
+  Future<SyscallResult<AllocatedWorkspace>> reattachNamedWorkspace({
+    required String workspaceName,
+    required String workspaceRoot,
+    required String targetChangeId,
+  }) {
+    final nameErr = JjWorkspaceManager.validateNamedWorkspaceName(workspaceName);
+    if (nameErr != null) {
+      return Future<SyscallResult<AllocatedWorkspace>>.value(
+        SyscallResult<AllocatedWorkspace>.failure(nameErr),
+      );
+    }
+    final rootErr = JjWorkspaceManager.validateNamedWorkspaceRoot(
+      workspaceRoot,
+      workspaceHostRoot: workspaceHostRoot,
+    );
+    if (rootErr != null) {
+      return Future<SyscallResult<AllocatedWorkspace>>.value(
+        SyscallResult<AllocatedWorkspace>.failure(rootErr),
+      );
+    }
+    final validation = JjWorkspaceManager.validateReattachTargetRev(
+      targetChangeId,
+    );
+    if (!validation.ok) {
+      return Future<SyscallResult<AllocatedWorkspace>>.value(
+        SyscallResult<AllocatedWorkspace>.failure(validation.error!),
+      );
+    }
+
+    return _withRepositoryLock(
+      () => _workspaceManager.reattachNamedWorkspaceLocked(
+        workspaceName: workspaceName,
+        workspaceRoot: workspaceRoot,
+        trimmedRev: validation.value!,
+      ),
+    );
+  }
+
+  /// Forgets [workspaceName] and optionally abandons [workingChangeId] ([D-2004]).
+  Future<({bool cleanedUp, String opId})> removeNamedWorkspace({
+    required String workspaceName,
+    required String workspaceRoot,
+    String? workingChangeId,
+    bool abandonChange = false,
+  }) async {
+    final opId = await _withRepositoryLock(
+      () => _workspaceManager.removeNamedWorkspaceLocked(
+        workspaceName: workspaceName,
+        workingChangeId: workingChangeId,
+        abandonChange: abandonChange,
+      ),
+    );
+    final cleanedUp = await JjWorkspaceManager.deleteDirectoryWithRetry(
+      Directory(workspaceRoot),
+    );
+    return (cleanedUp: cleanedUp, opId: opId);
+  }
+
   /// Non-destructively resolves the base `change_id` for new Kanban cards without advancing `@` ([D-905] §4.2).
   Future<SyscallResult<String>> resolveNonDestructiveBaseChangeId() =>
-      _mutex.synchronized(
+      _withRepositoryLock(
         _workspaceManager.resolveNonDestructiveBaseChangeIdLocked,
       );
 
   /// Non-destructively resolves the latest committed mainline base `change_id`,
   /// excluding uncommitted single-parent WIP `H` on `@` ([D-1804]).
   Future<SyscallResult<String>> resolveLatestCommittedMainlineBase() =>
-      _mutex.synchronized(
+      _withRepositoryLock(
         _workspaceManager.resolveLatestCommittedMainlineBaseLocked,
       );
 
@@ -428,7 +643,7 @@ class JjDriver implements JjSyscallHost {
     required String workingChangeId,
     String? cardWorkspaceRoot,
   }) =>
-      _mutex.synchronized(
+      _withRepositoryLock(
         () => _mainlineOps.integrateCardIntoMainlineLocked(
           cardId: cardId,
           cardTitle: cardTitle,
@@ -444,7 +659,7 @@ class JjDriver implements JjSyscallHost {
     required String currentBaseChangeId,
     required String cardWorkspaceRoot,
   }) =>
-      _mutex.synchronized(
+      _withRepositoryLock(
         () => _mainlineOps.rebaseUnstartedCardToLatestMainlineLocked(
           workingChangeId: workingChangeId,
           currentBaseChangeId: currentBaseChangeId,
@@ -456,7 +671,7 @@ class JjDriver implements JjSyscallHost {
   Future<SyscallResult<PlanSquashPreflight>> preflightPlanSquash({
     required List<String> planChangeIds,
   }) =>
-      _mutex.synchronized(
+      _withRepositoryLock(
         () => _mainlineOps.preflightPlanSquashLocked(
           planChangeIds: planChangeIds,
         ),
@@ -472,7 +687,7 @@ class JjDriver implements JjSyscallHost {
     String Function(String currentContent, String squashedChangeId)?
         statusMdUpdater,
   }) =>
-      _mutex.synchronized(
+      _withRepositoryLock(
         () => _mainlineOps.executePlanSquashLocked(
           planChangeIds: planChangeIds,
           expectedBaseCommitId: expectedBaseCommitId,
@@ -497,7 +712,7 @@ class JjDriver implements JjSyscallHost {
       return SyscallResult<AllocatedWorkspace>.failure(idErr);
     }
 
-    final allocRes = await _mutex.synchronized(
+    final allocRes = await _withRepositoryLock(
       () => _workspaceManager.allocateCardWorkspaceLocked(
         cardId: cardId,
         baseChangeId: baseChangeId,
@@ -543,7 +758,7 @@ class JjDriver implements JjSyscallHost {
       );
     }
 
-    return _mutex.synchronized(
+    return _withRepositoryLock(
       () => _workspaceManager.reattachCardWorkspaceLocked(
         workspaceName: workspaceName,
         workspaceRoot: workspaceRoot,
@@ -569,7 +784,7 @@ class JjDriver implements JjSyscallHost {
     }
     final args = validation.value!;
 
-    return _mutex.synchronized(
+    return _withRepositoryLock(
       () => _stackedOps.rebaseRevisionLocked(
         sourceRev: args.sourceRev,
         destinationRev: args.destinationRev,
@@ -585,7 +800,7 @@ class JjDriver implements JjSyscallHost {
     String? workingChangeId,
     bool abandonChange = false,
   }) async {
-    final opId = await _mutex.synchronized(
+    final opId = await _withRepositoryLock(
       () => _workspaceManager.removeTaskWorkspaceLocked(
         workspaceName: workspaceName,
         workingChangeId: workingChangeId,
@@ -611,7 +826,7 @@ class JjDriver implements JjSyscallHost {
     required List<StackedTaskNode> descendants,
     String? alreadySnapshottedOpId,
   }) {
-    return _mutex.synchronized(
+    return _withRepositoryLock(
       () => _stackedOps.syncTaskNodeAndCascadeLocked(
         taskNode: taskNode,
         descendants: descendants,
@@ -654,7 +869,7 @@ class JjDriver implements JjSyscallHost {
       );
     }
 
-    return _mutex.synchronized(
+    return _withRepositoryLock(
       () => _stackedOps.integrateWorkerChangesIntoTaskLocked(
         taskNode: taskNode,
         workerChangeIds: workerChangeIds,
@@ -669,7 +884,7 @@ class JjDriver implements JjSyscallHost {
   Future<SyscallResult<StackedCascadeTaskResult>> inspectTaskNodeMetadata({
     required StackedTaskNode taskNode,
   }) {
-    return _mutex.synchronized(
+    return _withRepositoryLock(
       () => _stackedOps.inspectTaskNodeMetadataLocked(taskNode),
     );
   }
@@ -696,7 +911,7 @@ class JjDriver implements JjSyscallHost {
       );
     }
 
-    return _mutex.synchronized(() async {
+    return _withRepositoryLock(() async {
       final changeId = taskNode.workingChangeId.trim();
       if (JjCliRunner.validJjChangeIdPattern.hasMatch(changeId)) {
         final revset = 'change_id($changeId) ~ root()';
@@ -742,6 +957,151 @@ class JjDriver implements JjSyscallHost {
     });
   }
 
+  /// Non-destructively inspects [target]'s current `commitId`, `hasConflicts`,
+  /// and `/workspace/...`-normalized `conflictedFiles` under `_mutex` ([D-2005]).
+  Future<SyscallResult<JjWorkspaceRevisionStatus>> inspectWorkspaceRevision({
+    required JjWorkspaceTarget target,
+  }) {
+    return _withRepositoryLock(
+      () => _stackedOps.inspectWorkspaceRevisionLocked(target: target),
+    );
+  }
+
+  /// Snapshots [primary.workspaceRoot] (unless [alreadySnapshottedOpId] is supplied)
+  /// and cascades `jj workspace update-stale` + conflict inspection across [descendants]
+  /// in caller-supplied topological order under `_mutex` ([D-2005]).
+  Future<
+      SyscallResult<
+          ({
+            JjWorkspaceRevisionStatus primary,
+            List<JjWorkspaceRevisionStatus> cascaded,
+            String opId,
+          })>> syncWorkspaceAndCascade({
+    required JjWorkspaceTarget primary,
+    required List<JjWorkspaceTarget> descendants,
+    String? alreadySnapshottedOpId,
+  }) {
+    return _withRepositoryLock(
+      () => _stackedOps.syncWorkspaceAndCascadeLocked(
+        primary: primary,
+        descendants: descendants,
+        alreadySnapshottedOpId: alreadySnapshottedOpId,
+      ),
+    );
+  }
+
+  /// Integrates one or more [sourceChangeIds] into [target.workingChangeId], optionally
+  /// abandons [sourceChangeIds], runs `update-stale` on [target.workspaceRoot],
+  /// and cascades `update-stale` across [descendants] under `_mutex` ([D-2005]).
+  Future<
+      SyscallResult<
+          ({
+            JjWorkspaceRevisionStatus primary,
+            List<JjWorkspaceRevisionStatus> cascaded,
+            String opId,
+          })>> integrateChangesIntoWorkspaceAndCascade({
+    required JjWorkspaceTarget target,
+    required List<String> sourceChangeIds,
+    bool abandonSourceChanges = true,
+    List<JjWorkspaceTarget> descendants = const <JjWorkspaceTarget>[],
+  }) {
+    final validationErr =
+        JjStackedMergeOps.validateIntegrateWorkerChangeIds(sourceChangeIds);
+    if (validationErr != null) {
+      return Future<
+          SyscallResult<
+              ({
+                JjWorkspaceRevisionStatus primary,
+                List<JjWorkspaceRevisionStatus> cascaded,
+                String opId,
+              })>>.value(
+        SyscallResult<
+            ({
+              JjWorkspaceRevisionStatus primary,
+              List<JjWorkspaceRevisionStatus> cascaded,
+              String opId,
+            })>.failure(validationErr),
+      );
+    }
+    return _withRepositoryLock(
+      () => _stackedOps.integrateChangesIntoWorkspaceAndCascadeLocked(
+        target: target,
+        sourceChangeIds: sourceChangeIds,
+        abandonSourceChanges: abandonSourceChanges,
+        descendants: descendants,
+      ),
+    );
+  }
+
+  /// Reads Git-format unified diff for [workspaceRoot] (`rev: '@'`) when present on disk,
+  /// falling back under `_mutex` to `change_id(<workingChangeId>) ~ root()` and then `<commitId>`
+  /// in [workspaceHostRoot] ([D-2005]).
+  Future<SyscallResult<String>> diffTargetWithFallback({
+    String? workspaceRoot,
+    String? workingChangeId,
+    String? commitId,
+  }) async {
+    final wsRoot = (workspaceRoot ?? '').trim();
+    if (wsRoot.isNotEmpty && Directory(wsRoot).existsSync()) {
+      final res = await diff(
+        rev: '@',
+        forceIgnoreWorkingCopy: true,
+        repositoryPath: wsRoot,
+      );
+      if (!res.ok) {
+        return SyscallResult<String>.failure(res.error!);
+      }
+      return SyscallResult<String>.success((res.value!['diff'] as String?) ?? '');
+    }
+
+    return _withRepositoryLock(() async {
+      final changeId = (workingChangeId ?? '').trim();
+      if (JjCliRunner.validJjChangeIdPattern.hasMatch(changeId)) {
+        final revset = 'change_id($changeId) ~ root()';
+        final checkRes = await cliRunner.logJson(revset: revset, limit: 1);
+        if (checkRes.ok && checkRes.value!.isNotEmpty) {
+          final diffRes = await _txManager.diffLocked(
+            trimmedRev: revset,
+            resolvedRelPaths: const <String>[],
+            forceIgnoreWorkingCopy: true,
+            repositoryPath: workspaceHostRoot,
+          );
+          if (diffRes.ok) {
+            return SyscallResult<String>.success(
+              (diffRes.value!['diff'] as String?) ?? '',
+            );
+          }
+        }
+      }
+
+      final commit = (commitId ?? '').trim();
+      if (commit.isNotEmpty && !commit.startsWith('-')) {
+        final diffRes = await _txManager.diffLocked(
+          trimmedRev: commit,
+          resolvedRelPaths: const <String>[],
+          forceIgnoreWorkingCopy: true,
+          repositoryPath: workspaceHostRoot,
+        );
+        if (!diffRes.ok) {
+          return SyscallResult<String>.failure(diffRes.error!);
+        }
+        return SyscallResult<String>.success(
+          (diffRes.value!['diff'] as String?) ?? '',
+        );
+      }
+
+      return const SyscallResult<String>.failure(
+        SyscallError(
+          code: SyscallErrorCode.enoent,
+          reason: 'JJ_TARGET_NOT_FOUND',
+          message:
+              'Target has neither an existing workspaceRoot nor a valid workingChangeId/commitId.',
+          recoverable: true,
+        ),
+      );
+    });
+  }
+
   /// Updates the description of the active isolated working change (`sys_tx_describe`) ([D-015]).
   @override
   Future<SyscallResult<Map<String, dynamic>>> txDescribe({
@@ -752,7 +1112,7 @@ class JjDriver implements JjSyscallHost {
       return SyscallResult<Map<String, dynamic>>.failure(err);
     }
 
-    return _mutex.synchronized(() => _txManager.txDescribeLocked(message: message));
+    return _withRepositoryLock(() => _txManager.txDescribeLocked(message: message));
   }
 
   /// Non-destructively inspects First-Class Conflicts on [rev] (`sys_jj_conflicts`) ([D-310]).
@@ -768,7 +1128,7 @@ class JjDriver implements JjSyscallHost {
         SyscallResult<Map<String, dynamic>>.failure(validation.error!),
       );
     }
-    return _mutex.synchronized(
+    return _withRepositoryLock(
       () => _stackedOps.inspectConflictsNonDestructiveLocked(
         rev: validation.value!,
         namespaceOverride: namespaceOverride,
@@ -794,7 +1154,7 @@ class JjDriver implements JjSyscallHost {
       );
     }
 
-    return _mutex.synchronized(
+    return _withRepositoryLock(
       () => _stackedOps.mergeChangesLocked(
         changeIds: changeIds,
         message: message,
@@ -821,7 +1181,7 @@ class JjDriver implements JjSyscallHost {
         SyscallResult<Map<String, dynamic>>.failure(validation),
       );
     }
-    return _mutex.synchronized(
+    return _withRepositoryLock(
       () => _stackedOps.integrateIntoWorkingChangeLocked(
         sourceRev: sourceRev.trim(),
         abandonChangeIds: abandonChangeIds,
@@ -836,7 +1196,7 @@ class JjDriver implements JjSyscallHost {
   Future<ApprovalPreview?> buildSquashApprovalPreview(
     SyscallHookContext context,
   ) {
-    return _mutex.synchronized(
+    return _withRepositoryLock(
       () => _txManager.buildSquashApprovalPreviewLocked(context),
     );
   }
@@ -860,7 +1220,7 @@ class JjDriver implements JjSyscallHost {
       );
     }
 
-    return _mutex.synchronized(
+    return _withRepositoryLock(
       () => _txManager.txSquashLocked(message: message),
     );
   }
@@ -878,7 +1238,7 @@ class JjDriver implements JjSyscallHost {
       return SyscallResult<Map<String, dynamic>>.failure(opValidation);
     }
 
-    return _mutex.synchronized(
+    return _withRepositoryLock(
       () => _txManager.txRollbackLocked(targetOpId: targetOpId),
     );
   }
@@ -924,4 +1284,30 @@ class JjDriver implements JjSyscallHost {
   /// Returns canonical tool schemas for Read-Only Jujutsu syscalls ([D-007], [D-014], [D-310]).
   static List<SyscallToolSchema> readToolSchemas() =>
       JjSyscalls.readToolSchemas();
+}
+
+/// Lock-held low-level Jujutsu execution session ([D-2006]).
+///
+/// Constructed exclusively by [JjDriver.runSerializedSession] and [JjDriver.runAtomicOps]
+/// while `JjDriver._mutex` is held. Does NOT expose [JjDriver], preventing accidental
+/// recursive lock acquisition deadlocks.
+final class JjTransactionSession {
+  const JjTransactionSession._({
+    required this.cliRunner,
+    required this.workspaceManager,
+    required this.workspaceHostRoot,
+  });
+
+  /// Lock-free `jj` CLI runner (`run`, `runWithAutoUpdateStale`, `logJson`, `logLines`,
+  /// `readCurrentOpId`, `readCurrentCommitId`, `readShortChangeId`, `resolveSingleShortChangeId`,
+  /// `readConflictedFiles`, `readTextFileAtRevIgnoreWc`, `diffStat`, `diffSummary`,
+  /// `newWorkingCopy`, `commitPaths`, `squashPaths`, `rebase`, `abandon`,
+  /// `updateStale`, `workspaceForget`, `opRestore`, `withOpRestoreRollback`).
+  final JjCliRunner cliRunner;
+
+  /// Lock-free workspace manager (`resolveLatestCommittedMainlineBaseLocked`,
+  /// `resolveNonDestructiveBaseChangeIdLocked`, `updateStaleWorkspaceLocked`, etc.).
+  final JjWorkspaceManager workspaceManager;
+
+  final String workspaceHostRoot;
 }

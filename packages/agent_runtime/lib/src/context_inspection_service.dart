@@ -3,6 +3,8 @@ import 'package:agent_kernel/agent_kernel.dart';
 
 import 'kernel_bootstrap.dart';
 import 'model_resolver.dart';
+import 'services/system_service.dart';
+import 'syscalls/syscall_catalog.dart';
 
 /// Input parameters for zero-HTTP offline context inspection ([D-807] §6.3, `TA-05`, [D-1302]).
 class ContextInspectionRequest {
@@ -27,6 +29,7 @@ class ContextInspectionRequest {
     this.leadCspace,
     this.explicitOpenAiCompatBaseUrl,
     this.enableStructuredStopSyscalls = false,
+    this.services = const <SystemService>[],
   });
 
   final String? cwd;
@@ -52,6 +55,10 @@ class ContextInspectionRequest {
   /// Explicitly enables `sys_request_input` / `sys_report_blocked` in Mode A,
   /// matching [KernelBootstrapConfig.enableStructuredStopSyscalls] ([D-1302]).
   final bool enableStructuredStopSyscalls;
+
+  /// Ring 1 services whose session contributions are reflected in offline
+  /// inspection ([D-2011]; empty by default for legacy offline callers).
+  final List<SystemService> services;
 }
 
 /// Structured offline diagnostic report matching `_fm_agent_os/context_inspect` JSON schema ([D-807] §6.3).
@@ -227,6 +234,29 @@ class ContextInspectionService {
       contextAssembler: contextAssembler,
       tokenEstimator: tokenEstimator,
     );
+    // Merge Ring 1 service contributions for offline parity ([D-2011]).
+    final serviceCapabilities = <CapabilityEntry>[];
+    final serviceCatalogEntries = <SyscallCatalogEntry>[];
+    final serviceReadOnlySubpaths = <String>[];
+    final serviceWritableExceptions = <String>[];
+    final serviceStage3Bullets = <String>[];
+    for (final service in request.services) {
+      final contribution = service.contributeToSession(
+        ServiceSessionCompilationContext(
+          roots: roots,
+          stage: request.stage,
+          isGroupChatSession: false,
+          isConsultSession: false,
+          isOfflineInspection: true,
+        ),
+      );
+      serviceCapabilities.addAll(contribution.extraServiceCapabilities);
+      serviceCatalogEntries.addAll(contribution.catalogEntries);
+      serviceReadOnlySubpaths.addAll(contribution.extraBotHomeReadOnlySubpaths);
+      serviceWritableExceptions
+          .addAll(contribution.extraBotHomeWritableExceptionSubpaths);
+      serviceStage3Bullets.addAll(contribution.extraStage3ToolBullets);
+    }
     final compiledRes = compiler.compile(
       roots: roots,
       stage: request.stage,
@@ -238,6 +268,11 @@ class ContextInspectionService {
       hasMcpManager: request.stage >= 3,
       hasStackedTaskManager: request.stage >= 3,
       enableStructuredStopSyscalls: request.enableStructuredStopSyscalls,
+      extraServiceCapabilities: serviceCapabilities,
+      extensionCatalogEntries: serviceCatalogEntries,
+      extraBotHomeReadOnlySubpaths: serviceReadOnlySubpaths,
+      extraBotHomeWritableExceptionSubpaths: serviceWritableExceptions,
+      extraStage3ToolBullets: serviceStage3Bullets,
       generation: request.snapshotGeneration,
     );
     if (!compiledRes.ok) {

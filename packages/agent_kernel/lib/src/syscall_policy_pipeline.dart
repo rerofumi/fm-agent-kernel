@@ -179,18 +179,29 @@ final class SyscallPolicyPipeline {
       }
     }
 
-    final hasCapability = pcb.cspace.hasRightForContext(
+    final hasCapability = pcb.cspace.hasScopedRightForContext(
       context.capHandle,
       definition.requiredRight,
+      requiredScope: definition.requiredScope,
     );
     if (!hasCapability) {
+      final scopeSuffix = definition.requiredScope != null
+          ? ' in scope "${definition.requiredScope}"'
+          : '';
       return SyscallPolicyEvaluation.failure(
         error: SyscallError(
           code: SyscallErrorCode.eperm,
           reason: 'CAPABILITY_DENIED',
           message:
-              'Capability "${context.capHandle.id}" lacks right "${definition.requiredRight.name}" for $syscallName.',
+              'Capability "${context.capHandle.id}" lacks right "${definition.requiredRight.name}"$scopeSuffix for $syscallName.',
           recoverable: false,
+          details: definition.requiredScope == null
+              ? null
+              : <String, dynamic>{
+                  'syscall': syscallName,
+                  'requiredRight': definition.requiredRight.name,
+                  'requiredScope': definition.requiredScope,
+                },
         ),
         errorDecision: AuditDecision.deniedByPolicy,
         definition: definition,
@@ -381,19 +392,30 @@ final class SyscallPolicyPipeline {
       final nextArgs = definition.normalizeArgs != null
           ? Map<String, dynamic>.from(definition.normalizeArgs!(modifiedArgs))
           : modifiedArgs;
-      final stillHasCapability = pcb.cspace.hasRightForContext(
+      final stillHasCapability = pcb.cspace.hasScopedRightForContext(
         context.capHandle,
         definition.requiredRight,
+        requiredScope: definition.requiredScope,
       );
       if (!stillHasCapability) {
+        final scopeSuffix = definition.requiredScope != null
+            ? ' in scope "${definition.requiredScope}"'
+            : '';
         return _HookRewriteOutcome.blocked(
           SyscallPolicyEvaluation.failure(
             error: SyscallError(
               code: SyscallErrorCode.eperm,
               reason: 'CAPABILITY_DENIED',
               message:
-                  'Capability "${context.capHandle.id}" lacks right "${definition.requiredRight.name}" for $syscallName.',
+                  'Capability "${context.capHandle.id}" lacks right "${definition.requiredRight.name}"$scopeSuffix for $syscallName.',
               recoverable: false,
+              details: definition.requiredScope == null
+                  ? null
+                  : <String, dynamic>{
+                      'syscall': syscallName,
+                      'requiredRight': definition.requiredRight.name,
+                      'requiredScope': definition.requiredScope,
+                    },
             ),
             errorDecision: AuditDecision.deniedByPolicy,
             definition: definition,

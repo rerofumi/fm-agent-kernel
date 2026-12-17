@@ -6,3 +6,4 @@ export 'src/kanban_cli_runner.dart';
 export 'src/kanban_csrf.dart';
 export 'src/kanban_server.dart';
 export 'src/kanban_ui_assets.dart';
+export 'src/kanban_wire_constants.dart';

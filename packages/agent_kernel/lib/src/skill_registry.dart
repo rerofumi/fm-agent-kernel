@@ -354,7 +354,7 @@ class SkillRegistry {
       );
     }
 
-    final granted = cspace.allRights;
+    final granted = cspace.nonServiceRights;
     if (!granted.contains(CapRight.read)) {
       return SyscallError(
         code: SyscallErrorCode.eperm,

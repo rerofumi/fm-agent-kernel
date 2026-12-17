@@ -9,11 +9,12 @@ import 'package:path/path.dart' as p;
 import 'background_job_scheduler.dart';
 import 'board/board_coordinator.dart';
 import 'board/card_resume_target_resolver.dart' as card_resume;
-import 'board/shared_board_coordinator.dart';
+import 'shared_board/shared_board_coordinator.dart';
 import 'common/workspace_scoped_registry.dart';
 import 'kernel_bootstrap.dart';
 import 'process_runner.dart';
 import 'session/chat_workspace_rebind_service.dart';
+import 'session/session_lifecycle_policy.dart';
 import 'session/session_snapshot_mapper.dart';
 import 'skill_usage_tracker_hook.dart';
 import 'trajectory_distiller.dart';
@@ -110,17 +111,25 @@ class RebindChatWorkspaceResult {
     required this.reboundPrimarySession,
     required List<String> evictedIdleSessionIds,
     required this.purgedCleanPageCount,
-    required List<String> preservedCardSessionIds,
+    List<String>? preservedSessionIds,
+    List<String>? preservedCardSessionIds,
   })  : evictedIdleSessionIds = List<String>.unmodifiable(evictedIdleSessionIds),
-        preservedCardSessionIds =
-            List<String>.unmodifiable(preservedCardSessionIds);
+        preservedSessionIds = List<String>.unmodifiable(
+          preservedSessionIds ?? preservedCardSessionIds ?? const <String>[],
+        );
 
   final String cwd;
   final String? agentHomeDir;
   final ManagedActorSession? reboundPrimarySession;
   final List<String> evictedIdleSessionIds;
   final int purgedCleanPageCount;
-  final List<String> preservedCardSessionIds;
+
+  /// Sessions left untouched during rebind because their
+  /// `SessionLifecyclePolicy.preserveOnWorkspaceSwitch` is `true` ([D-2007]).
+  final List<String> preservedSessionIds;
+
+  /// Legacy alias kept for migration compatibility; removal is WP-3A/WP-3B.
+  List<String> get preservedCardSessionIds => preservedSessionIds;
 }
 
 /// Live in-memory actor session managed by [ActorSessionManager] ([D-815], [D-817]).
@@ -133,6 +142,7 @@ class ManagedActorSession {
     required this.trajectoryCollector,
     required DateTime lastActiveAt,
     this.modeId = 'code',
+    this.lifecyclePolicy = SessionLifecyclePolicy.interactiveDefault,
     SessionSuspendState? suspendState,
   })  : lastActiveAt = lastActiveAt.toUtc(),
         suspendState =
@@ -143,6 +153,13 @@ class ManagedActorSession {
   final SessionKey sessionKey;
   final KernelBootstrap bootstrap;
   final TrajectoryCollectorHook trajectoryCollector;
+
+  /// Generic lifecycle policy for this session ([D-2007]).
+  ///
+  /// Mutable so restored sessions materialized by `SessionSnapshotMapper`
+  /// (which constructs sessions with the interactive default) can have the
+  /// resolver-applied policy assigned during `_materializeAndRegister`.
+  SessionLifecyclePolicy lifecyclePolicy;
 
   String modeId;
   bool isPromptActive = false;
@@ -210,6 +227,7 @@ class ActorSessionManager {
     this.defaultCustomizeConfig,
     this.onSessionMaterialized,
     this.onCardTurnTrajectory,
+    this.sessionPolicyResolver,
     this.turnExecutionLimitsProvider,
     this.jjExecutable = 'jj',
   })  : _clock = clock ?? DateTime.now {
@@ -246,7 +264,15 @@ class ActorSessionManager {
   ActorSessionMaterializedCallback? onSessionMaterialized;
 
   /// Optional observer receiving per-turn trajectories of `card:*` sessions (`[D-911]` §3.1).
+  ///
+  /// Legacy hook kept for migration compatibility; superseded by
+  /// `SessionLifecyclePolicy.onTurnTrajectoryCaptured` ([D-2007]). Removal is WP-3A.
   void Function(CardTurnTrajectoryRecord record)? onCardTurnTrajectory;
+
+  /// Resolver applied to every newly created and restored session ([D-2007]).
+  ///
+  /// Falls back to [SessionLifecyclePolicy.interactiveDefault] when null.
+  final SessionLifecyclePolicyResolver? sessionPolicyResolver;
 
   /// Optional provider synchronizing per-turn step and syscall limits right before
   /// each turn executes (enabling live chat/kanban limit separation without restart; [D-1505]).
@@ -299,20 +325,36 @@ class ActorSessionManager {
   }
 
   /// Resolves deterministic [ExecutionPriority] for a root `LeadAgent` turn ([D-816] §4.1, `TA-02`).
+  ///
+  /// Generic form ([D-2007]):
+  /// `explicitPriority ?? (hasBoundTask ? normal : session.lifecyclePolicy.defaultPriority)`.
+  /// [session] / [lifecyclePolicy] supply the policy when available. While no
+  /// resolver policy has been applied (the interactive default), the legacy
+  /// `'task:'` / `'card:'` prefix check is retained for migration compatibility;
+  /// that fallback is removed in WP-3B.
   static ExecutionPriority resolveTurnPriority({
     ExecutionPriority? explicitPriority,
     required SessionKey sessionKey,
     bool hasBoundTask = false,
+    ManagedActorSession? session,
+    SessionLifecyclePolicy? lifecyclePolicy,
   }) {
     if (explicitPriority != null) {
       return explicitPriority;
     }
-    if (hasBoundTask ||
-        sessionKey.contextId.startsWith('task:') ||
+    if (hasBoundTask) {
+      return ExecutionPriority.normal;
+    }
+    final policy = lifecyclePolicy ?? session?.lifecyclePolicy;
+    if (policy != null &&
+        !identical(policy, SessionLifecyclePolicy.interactiveDefault)) {
+      return policy.defaultPriority;
+    }
+    if (sessionKey.contextId.startsWith('task:') ||
         sessionKey.contextId.startsWith('card:')) {
       return ExecutionPriority.normal;
     }
-    return ExecutionPriority.high;
+    return policy?.defaultPriority ?? ExecutionPriority.high;
   }
 
   /// Resolves the cross-restart resume target (`personaId`, `contextId`, `cwd`, `agentHomeDir`, `stateRootDir`)
@@ -451,6 +493,8 @@ class ActorSessionManager {
       trajectoryCollector: collector,
       lastActiveAt: _clock().toUtc(),
       modeId: modeId,
+      lifecyclePolicy: sessionPolicyResolver?.call(sessionKey, roots) ??
+          SessionLifecyclePolicy.interactiveDefault,
     );
     _registerActive(session);
     onSessionMaterialized?.call(session, restored: false);
@@ -555,6 +599,7 @@ class ActorSessionManager {
       explicitPriority: explicitPriority,
       sessionKey: session.sessionKey,
       hasBoundTask: hasBoundTask,
+      session: session,
     );
 
     final turnCancelSource = CancellationTokenSource();
@@ -627,6 +672,7 @@ class ActorSessionManager {
       // or suspended sessions ([D-815], [D-817], [D-1507]).
       if (session.bootstrap.executionRoots.isBotMode ||
           session.isCardBoundSession ||
+          session.lifecyclePolicy.forcePersistSnapshotOnTurnEnd ||
           session.isSuspended) {
         await saveSessionSnapshot(session);
       }
@@ -658,7 +704,28 @@ class ActorSessionManager {
           jjDiffStat: jjDiffStat,
         );
 
-      if (session.isCardBoundSession) {
+      if (session.lifecyclePolicy.deferImmediateTurnLearning) {
+        // Generic deferred-learning path ([D-2007]): deliver the captured
+        // trajectory to the policy callback and suppress immediate telemetry /
+        // idle retrospective scheduling until the supervisor confirms.
+        final captured = CapturedTurnTrajectory(
+          sessionKey: session.sessionKey,
+          personaId: session.bootstrap.executionRoots.isBotMode
+              ? (session.bootstrap.executionRoots.personaId ?? 'default')
+              : 'mode_a',
+          sessionId: session.sessionId,
+          turnIndex: turnResult.turnIndex,
+          userInput: userInput,
+          finalResponse: turnTrajectory.finalResponseSummary,
+          succeeded: turnResult.ok,
+          suspended: turnResult.isSuspended,
+          activatedSkills: turnTrajectory.activatedSkills,
+          frictionEvents: turnTrajectory.frictionEvents,
+          editedFiles: turnTrajectory.editedFiles,
+          jjDiffStat: turnTrajectory.jjDiffStat,
+        );
+        session.lifecyclePolicy.onTurnTrajectoryCaptured?.call(captured);
+      } else if (session.isCardBoundSession) {
         // Defer skill telemetry & 3-minute idle retrospective until confirmed board transition ([D-911] §3.1).
         final cardId = session.boundCardId;
         if (cardId != null) {
@@ -945,10 +1012,30 @@ class ActorSessionManager {
     }
   }
 
-  /// Captures a card-bound [SessionSnapshot] from [sourceSession] while explicitly
-  /// binding the isolated task workspace ([workspaceName], [workspaceRoot], [workingChangeId])
-  /// and [targetSessionKey] under [targetStateRootDir] ([D-1507] §2.3, `RV-004`).
+  /// Legacy alias delegating to [saveWorkspaceBoundSnapshotFromSession] ([D-2007]).
+  ///
+  /// Kept for migration compatibility; removal is WP-3A.
   Future<String> saveCardBoundSnapshotFromSession({
+    required ManagedActorSession sourceSession,
+    required String targetStateRootDir,
+    required SessionKey targetSessionKey,
+    required String workspaceName,
+    required String workspaceRoot,
+    String? workingChangeId,
+  }) =>
+      saveWorkspaceBoundSnapshotFromSession(
+        sourceSession: sourceSession,
+        targetStateRootDir: targetStateRootDir,
+        targetSessionKey: targetSessionKey,
+        workspaceName: workspaceName,
+        workspaceRoot: workspaceRoot,
+        workingChangeId: workingChangeId,
+      );
+
+  /// Captures a workspace-bound [SessionSnapshot] from [sourceSession] while explicitly
+  /// binding the isolated task workspace ([workspaceName], [workspaceRoot], [workingChangeId])
+  /// and [targetSessionKey] under [targetStateRootDir] ([D-1507] §2.3, `RV-004`; generic name [D-2007]).
+  Future<String> saveWorkspaceBoundSnapshotFromSession({
     required ManagedActorSession sourceSession,
     required String targetStateRootDir,
     required SessionKey targetSessionKey,
@@ -1268,6 +1355,14 @@ class ActorSessionManager {
       return res;
     }
     final session = res.value!;
+    // Apply the resolver policy on restore as well as on fresh creation ([D-2007]).
+    // `SessionSnapshotMapper` constructs sessions with the interactive default,
+    // so overwrite `lifecyclePolicy` here (the field is intentionally mutable).
+    session.lifecyclePolicy = sessionPolicyResolver?.call(
+          session.sessionKey,
+          session.bootstrap.executionRoots,
+        ) ??
+        SessionLifecyclePolicy.interactiveDefault;
     _registerActive(session);
     _evictedStateRootBySessionId.remove(session.sessionId);
     onSessionMaterialized?.call(session, restored: true);

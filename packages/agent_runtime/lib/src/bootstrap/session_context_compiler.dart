@@ -58,6 +58,8 @@ final class VfsAclPolicyBuilder {
     PersonaManifest? manifest,
     bool isConsultSession = false,
     bool isGroupChatSession = false,
+    List<String> extraBotHomeReadOnlySubpaths = const <String>[],
+    List<String> extraBotHomeWritableExceptionSubpaths = const <String>[],
   }) {
     // Mode A: no persona ACL restrictions.
     if (!roots.isBotMode) {
@@ -141,10 +143,30 @@ final class VfsAclPolicyBuilder {
 
     return VfsAclPolicy(
       deniedSubpaths: denied,
-      readOnlySubpaths: botHomeTaskReadOnlySubpaths,
-      readOnlyExceptionSubpaths: botHomeTaskReadOnlyExceptionSubpaths,
+      readOnlySubpaths: _unionPreservingOrder(
+        botHomeTaskReadOnlySubpaths,
+        extraBotHomeReadOnlySubpaths,
+      ),
+      readOnlyExceptionSubpaths: _unionPreservingOrder(
+        botHomeTaskReadOnlyExceptionSubpaths,
+        extraBotHomeWritableExceptionSubpaths,
+      ),
       allowedWorkspaceSubpaths: allowedSubpaths,
     );
+  }
+
+  static List<String> _unionPreservingOrder(
+    List<String> base,
+    List<String> extra,
+  ) {
+    final seen = <String>{};
+    final result = <String>[];
+    for (final entry in <String>[...base, ...extra]) {
+      if (seen.add(entry)) {
+        result.add(entry);
+      }
+    }
+    return result;
   }
 
   static List<String> _discoverOtherPersonaIds({
@@ -261,6 +283,43 @@ class SessionContextCompiler {
   static const CapHandle defaultWorkspaceCapHandle =
       CapHandle('cap_workspace_rw');
 
+  static const CapHandle defaultSharedBoardCapHandle =
+      CapHandle('cap_svc_shared_board');
+
+  /// Idempotently grants Bot Mode `'svc:shared_board'` and Ring 1
+  /// [extraServiceCapabilities] onto [cspace] when transitioning into (or
+  /// starting in) `SessionRunPhase.task` ([D-2003]).
+  static void grantTaskPhaseServiceCapabilities({
+    required CapabilityTable cspace,
+    required ExecutionRoots? roots,
+    required SessionRunPhase runPhase,
+    required bool isConsultSession,
+    List<CapabilityEntry> extraServiceCapabilities = const <CapabilityEntry>[],
+  }) {
+    if (runPhase != SessionRunPhase.task || isConsultSession) {
+      return;
+    }
+    if (roots?.isBotMode ?? false) {
+      cspace.grant(
+        CapabilityEntry(
+          handle: defaultSharedBoardCapHandle,
+          resourceScope: 'svc:shared_board',
+          rights: const <CapRight>{CapRight.read, CapRight.writeCow},
+        ),
+      );
+    }
+    for (final serviceCap in extraServiceCapabilities) {
+      if (!CapabilityTable.isServiceScope(serviceCap.resourceScope)) {
+        throw ArgumentError.value(
+          serviceCap.resourceScope,
+          'extraServiceCapabilities',
+          'SystemService capability entries MUST use an isolated "svc:*" resourceScope.',
+        );
+      }
+      cspace.grant(serviceCap);
+    }
+  }
+
   final PersonaContextLoader personaLoader;
   final ProjectRulesLoader projectRulesLoader;
   final ContextAssembler contextAssembler;
@@ -270,57 +329,131 @@ class SessionContextCompiler {
   ///
   /// Stage 1 consistently grants [CapRight.memManage] alongside `stage1LeadAgent`
   /// base rights so `KernelBootstrap` and `ContextInspectionService` match exactly.
+  ///
+  /// Migration bridge (WP-1C, [D-2003]): when
+  /// [useServiceScopedCapabilities] is false (legacy path, the default for
+  /// backward compatibility), group-chat sessions keep the legacy
+  /// `/workspace` rights `{read, vcsRead, vcsTx, llmInfer, memManage}` and no
+  /// `svc:*` entries are granted via [grantTaskPhaseServiceCapabilities]
+  /// (only `svc:*` validation of [extraServiceCapabilities] is preserved).
+  /// When true (service path), group-chat rights drop `vcsTx`/`writeCow` and
+  /// service capabilities are granted. WP-3A enables the service path at
+  /// service mount; WP-3B removes this bridge.
   static CapabilityTable buildLeadCSpace({
     required int stage,
+    ExecutionRoots? roots,
     SessionRunPhase runPhase = SessionRunPhase.task,
     CapabilityTable? customCspace,
+    bool promoteServiceCapabilitiesOnCustomCspace = false,
     CapHandle workspaceHandle = defaultWorkspaceCapHandle,
+    bool isConsultSession = false,
     bool isGroupChatSession = false,
+    bool useServiceScopedCapabilities = false,
+    List<CapabilityEntry> extraServiceCapabilities = const <CapabilityEntry>[],
   }) {
     if (customCspace != null) {
+      if (promoteServiceCapabilitiesOnCustomCspace) {
+        grantTaskPhaseServiceCapabilities(
+          cspace: customCspace,
+          roots: roots,
+          runPhase: runPhase,
+          isConsultSession: isConsultSession,
+          extraServiceCapabilities: extraServiceCapabilities,
+        );
+      }
       return customCspace;
     }
+
+    if (isConsultSession) {
+      return CapabilityTable(
+        initialEntries: <CapabilityEntry>[
+          CapabilityEntry(
+            handle: workspaceHandle,
+            resourceScope: '/workspace',
+            rights: const <CapRight>{
+              CapRight.read,
+              CapRight.vcsRead,
+              CapRight.llmInfer,
+            },
+          ),
+        ],
+      );
+    }
+
+    final CapabilityTable cspace;
     if (isGroupChatSession) {
-      // Group-chat sessions hold read + vcsRead + vcsTx (for board/shared-board syscalls)
-      // + llmInfer + memManage, while excluding writeCow, exec, procSpawn, skillGrow ([D-1407]).
-      final cspace = CapabilityTable();
+      // Service path: group-chat sessions hold ZERO CapRight.vcsTx and ZERO
+      // CapRight.writeCow on '/workspace' ([D-2003]).
+      // Legacy path (migration bridge, WP-1C): keep the traditional
+      // {read, vcsRead, vcsTx, llmInfer, memManage} rights until WP-3A
+      // mounts services / WP-3B removes the bridge.
+      cspace = CapabilityTable(
+        initialEntries: <CapabilityEntry>[
+          CapabilityEntry(
+            handle: workspaceHandle,
+            resourceScope: '/workspace',
+            rights: useServiceScopedCapabilities
+                ? const <CapRight>{
+                    CapRight.read,
+                    CapRight.vcsRead,
+                    CapRight.llmInfer,
+                    CapRight.memManage,
+                  }
+                : const <CapRight>{
+                    CapRight.read,
+                    CapRight.vcsRead,
+                    CapRight.vcsTx,
+                    CapRight.llmInfer,
+                    CapRight.memManage,
+                  },
+          ),
+        ],
+      );
+    } else if (stage >= 3) {
+      cspace = CapabilityTable.stage3LeadAgent(
+        workspaceHandle: workspaceHandle,
+      );
+    } else if (stage == 2) {
+      cspace = CapabilityTable.stage2LeadAgent(
+        workspaceHandle: workspaceHandle,
+      );
+    } else {
+      cspace = CapabilityTable.stage1LeadAgent(handle: workspaceHandle);
+      final baseEntry = cspace.lookup(workspaceHandle)!;
       cspace.grant(
         CapabilityEntry(
           handle: workspaceHandle,
-          resourceScope: '/workspace',
-          rights: const <CapRight>{
-            CapRight.read,
-            CapRight.vcsRead,
-            CapRight.vcsTx,
-            CapRight.llmInfer,
-            CapRight.memManage,
-          },
+          resourceScope: baseEntry.resourceScope,
+          rights: <CapRight>{...baseEntry.rights, CapRight.memManage},
         ),
       );
-      return cspace;
     }
-    if (stage >= 3) {
-      return CapabilityTable.stage3LeadAgent(
-        workspaceHandle: workspaceHandle,
+
+    if (useServiceScopedCapabilities) {
+      grantTaskPhaseServiceCapabilities(
+        cspace: cspace,
+        roots: roots,
+        runPhase: runPhase,
+        isConsultSession: false,
+        extraServiceCapabilities: extraServiceCapabilities,
       );
+    } else {
+      // Legacy path (migration bridge, WP-1C): do not grant any `svc:*`
+      // entries, but preserve the validation previously performed by
+      // grantTaskPhaseServiceCapabilities whenever
+      // [extraServiceCapabilities] are supplied (consult sessions already
+      // returned above).
+      for (final serviceCap in extraServiceCapabilities) {
+        if (!CapabilityTable.isServiceScope(serviceCap.resourceScope)) {
+          throw ArgumentError.value(
+            serviceCap.resourceScope,
+            'extraServiceCapabilities',
+            'SystemService capability entries MUST use an isolated "svc:*" resourceScope.',
+          );
+        }
+      }
     }
-    if (stage == 2) {
-      return CapabilityTable.stage2LeadAgent(
-        workspaceHandle: workspaceHandle,
-      );
-    }
-    final cspace = CapabilityTable.stage1LeadAgent(handle: workspaceHandle);
-    final baseEntry = cspace.lookup(workspaceHandle)!;
-    cspace.grant(
-      CapabilityEntry(
-        handle: workspaceHandle,
-        resourceScope: baseEntry.resourceScope,
-        rights: <CapRight>{
-          ...baseEntry.rights,
-          CapRight.memManage,
-        },
-      ),
-    );
+
     return cspace;
   }
 
@@ -355,6 +488,8 @@ class SessionContextCompiler {
     bool isConsultSession = false,
     bool isGroupChatSession = false,
     List<SyscallToolSchema> extraToolSchemas = const <SyscallToolSchema>[],
+    List<SyscallCatalogEntry> extensionCatalogEntries =
+        const <SyscallCatalogEntry>[],
   }) {
     return SyscallCatalog.buildSchemasForPhase(
       SyscallSchemaBuildContext(
@@ -370,6 +505,7 @@ class SessionContextCompiler {
         isConsultSession: isConsultSession,
         isGroupChatSession: isGroupChatSession,
         extraToolSchemas: extraToolSchemas,
+        extensionEntries: extensionCatalogEntries,
       ),
     );
   }
@@ -389,6 +525,8 @@ class SessionContextCompiler {
     bool isConsultSession = false,
     bool isGroupChatSession = false,
     List<SyscallToolSchema> extraToolSchemas = const <SyscallToolSchema>[],
+    List<SyscallCatalogEntry> extensionCatalogEntries =
+        const <SyscallCatalogEntry>[],
     ProcessControlBlock? pcb,
   }) {
     final isStage2 = stage >= 2;
@@ -413,6 +551,7 @@ class SessionContextCompiler {
       isConsultSession: isConsultSession,
       isGroupChatSession: isGroupChatSession,
       extraToolSchemas: extraToolSchemas,
+      extensionCatalogEntries: extensionCatalogEntries,
     );
 
     if (!isStage2 &&
@@ -443,6 +582,7 @@ class SessionContextCompiler {
     return SyscallCatalog.filterSchemasForPcb(
       pcb: effectivePcb,
       allSchemas: allSchemas,
+      extensionEntries: extensionCatalogEntries,
       alwaysExposeSkillReadTools: alwaysExposeSkills,
       isConsultSession: isConsultSession,
       isGroupChatSession: isGroupChatSession,
@@ -496,6 +636,16 @@ class SessionContextCompiler {
     bool isConsultSession = false,
     bool isGroupChatSession = false,
     List<SyscallToolSchema> extraToolSchemas = const <SyscallToolSchema>[],
+    List<CapabilityEntry> extraServiceCapabilities =
+        const <CapabilityEntry>[],
+    List<SyscallCatalogEntry> extensionCatalogEntries =
+        const <SyscallCatalogEntry>[],
+    List<String> extraBotHomeReadOnlySubpaths = const <String>[],
+    List<String> extraBotHomeWritableExceptionSubpaths = const <String>[],
+    List<String> extraStage3ToolBullets = const <String>[],
+    String? customPostWorkerHint,
+    List<String> extraGroupChatActionHints = const <String>[],
+    bool promoteServiceCapabilitiesOnCustomCspace = false,
     int generation = 1,
     void Function(String message)? onSkillWarning,
   }) {
@@ -547,6 +697,9 @@ class SessionContextCompiler {
       manifest: personaBundle.manifest,
       isConsultSession: isConsultSession,
       isGroupChatSession: isGroupChatSession,
+      extraBotHomeReadOnlySubpaths: extraBotHomeReadOnlySubpaths,
+      extraBotHomeWritableExceptionSubpaths:
+          extraBotHomeWritableExceptionSubpaths,
     );
     final namespace = VfsNamespace(
       workspaceHostRoot: roots.targetWorkspaceDir,
@@ -558,9 +711,19 @@ class SessionContextCompiler {
     );
     final cspace = buildLeadCSpace(
       stage: stage,
+      roots: roots,
       runPhase: runPhase,
       customCspace: leadCspace,
+      promoteServiceCapabilitiesOnCustomCspace:
+          promoteServiceCapabilitiesOnCustomCspace,
+      isConsultSession: isConsultSession,
       isGroupChatSession: isGroupChatSession,
+      // Migration bridge (WP-1C, [D-2003]): only enable the service-scoped
+      // path when service extensions/capabilities are actually supplied;
+      // otherwise keep the legacy CSpace behaviour. WP-3A/WP-3B remove this.
+      useServiceScopedCapabilities: extensionCatalogEntries.isNotEmpty ||
+          extraServiceCapabilities.isNotEmpty,
+      extraServiceCapabilities: extraServiceCapabilities,
     );
 
     // 4. Filter accessible skills & assemble Segment 0 with 6-slot ContextAssembler ([D-805], [D-818]).
@@ -588,6 +751,7 @@ class SessionContextCompiler {
       projectRulesSlot: projectRulesSlot,
       accessibleSkills: accessibleSkills,
       generation: generation,
+      extraStage3ToolBullets: extraStage3ToolBullets,
     );
 
     // 5. Build & filter phase/stage-appropriate tool schemas ([D-1302]).
@@ -613,6 +777,7 @@ class SessionContextCompiler {
       isConsultSession: isConsultSession,
       isGroupChatSession: isGroupChatSession,
       extraToolSchemas: extraToolSchemas,
+      extensionCatalogEntries: extensionCatalogEntries,
     );
     final leadToolSchemas = buildLeadToolSchemas(
       roots: roots,
@@ -628,6 +793,7 @@ class SessionContextCompiler {
       isConsultSession: isConsultSession,
       isGroupChatSession: isGroupChatSession,
       extraToolSchemas: extraToolSchemas,
+      extensionCatalogEntries: extensionCatalogEntries,
     );
 
     final pinnedSystemInstruction = PinnedSystemInstruction(
@@ -668,8 +834,9 @@ class SessionContextCompiler {
     required ContextSlotInput projectRulesSlot,
     required List<SkillManifest> accessibleSkills,
     required int generation,
+    List<String> extraStage3ToolBullets = const <String>[],
   }) {
-    final kernelBaseInstruction = customSystemInstruction ??
+    var kernelBaseInstruction = customSystemInstruction ??
         (phase == SessionRunPhase.bootstrap
             ? AgentPrompts.bootstrapGenesisInstruction
             : AgentPrompts.buildLeadInstruction(
@@ -677,6 +844,15 @@ class SessionContextCompiler {
                 additionalExecRuleSummaries: execRuleSummaries,
                 subprocessApprovalProfileNames: subprocessApprovalProfileNames,
               ));
+    if (stage >= 3 &&
+        phase != SessionRunPhase.bootstrap &&
+        customSystemInstruction == null &&
+        extraStage3ToolBullets.isNotEmpty) {
+      kernelBaseInstruction = <String>[
+        kernelBaseInstruction,
+        ...extraStage3ToolBullets,
+      ].join('\n');
+    }
 
     if (phase == SessionRunPhase.bootstrap) {
       return contextAssembler.assemble(

@@ -96,6 +96,16 @@ class KernelBootstrap {
     this.sharedBoardCoordinator,
     bool isConsultSession = false,
     bool isGroupChatSession = false,
+    bool hasExplicitCustomLeadCspace = false,
+    List<CapabilityEntry> extraServiceCapabilities =
+        const <CapabilityEntry>[],
+    List<SyscallCatalogEntry> extensionCatalogEntries =
+        const <SyscallCatalogEntry>[],
+    List<String> extraBotHomeReadOnlySubpaths = const <String>[],
+    List<String> extraBotHomeWritableExceptionSubpaths = const <String>[],
+    List<String> extraStage3ToolBullets = const <String>[],
+    String? customPostWorkerHint,
+    List<String> extraGroupChatActionHints = const <String>[],
     bool ownsStackedTaskManager = true,
     List<McpServerSpec> initialMcpServers = const <McpServerSpec>[],
     required List<FutureOr<void> Function()> ownedClosers,
@@ -112,6 +122,20 @@ class KernelBootstrap {
         _effectiveEnableStructuredStop = effectiveEnableStructuredStop,
         _isConsultSession = isConsultSession,
         _isGroupChatSession = isGroupChatSession,
+        _hasExplicitCustomLeadCspace = hasExplicitCustomLeadCspace,
+        _extraServiceCapabilities =
+            List<CapabilityEntry>.unmodifiable(extraServiceCapabilities),
+        _extensionCatalogEntries =
+            List<SyscallCatalogEntry>.unmodifiable(extensionCatalogEntries),
+        _extraBotHomeReadOnlySubpaths =
+            List<String>.unmodifiable(extraBotHomeReadOnlySubpaths),
+        _extraBotHomeWritableExceptionSubpaths = List<String>.unmodifiable(
+            extraBotHomeWritableExceptionSubpaths),
+        _extraStage3ToolBullets =
+            List<String>.unmodifiable(extraStage3ToolBullets),
+        _customPostWorkerHint = customPostWorkerHint,
+        _extraGroupChatActionHints =
+            List<String>.unmodifiable(extraGroupChatActionHints),
         _extraToolSchemas =
             List<SyscallToolSchema>.unmodifiable(extraToolSchemas),
         _ownsStackedTaskManager = ownsStackedTaskManager,
@@ -180,7 +204,28 @@ class KernelBootstrap {
   bool _effectiveEnableStructuredStop;
   final bool _isConsultSession;
   final bool _isGroupChatSession;
+  final bool _hasExplicitCustomLeadCspace;
+  final List<CapabilityEntry> _extraServiceCapabilities;
+  final List<SyscallCatalogEntry> _extensionCatalogEntries;
+  final List<String> _extraBotHomeReadOnlySubpaths;
+  final List<String> _extraBotHomeWritableExceptionSubpaths;
+  final List<String> _extraStage3ToolBullets;
+  final String? _customPostWorkerHint;
+  final List<String> _extraGroupChatActionHints;
   final List<SyscallToolSchema> _extraToolSchemas;
+
+  bool get hasExplicitCustomLeadCspace => _hasExplicitCustomLeadCspace;
+  List<CapabilityEntry> get extraServiceCapabilities =>
+      _extraServiceCapabilities;
+  List<SyscallCatalogEntry> get extensionCatalogEntries =>
+      _extensionCatalogEntries;
+  List<String> get extraBotHomeReadOnlySubpaths =>
+      _extraBotHomeReadOnlySubpaths;
+  List<String> get extraBotHomeWritableExceptionSubpaths =>
+      _extraBotHomeWritableExceptionSubpaths;
+  List<String> get extraStage3ToolBullets => _extraStage3ToolBullets;
+  String? get customPostWorkerHint => _customPostWorkerHint;
+  List<String> get extraGroupChatActionHints => _extraGroupChatActionHints;
   final bool _ownsStackedTaskManager;
   final List<McpServerSpec> _initialMcpServers;
   final List<FutureOr<void> Function()> _ownedClosers;
@@ -344,6 +389,14 @@ class KernelBootstrap {
       isConsultSession: config.isConsultSession,
       isGroupChatSession: config.isGroupChatSession,
       extraToolSchemas: config.extraToolSchemas,
+      extraServiceCapabilities: config.extraServiceCapabilities,
+      extensionCatalogEntries: config.extensionCatalogEntries,
+      extraBotHomeReadOnlySubpaths: config.extraBotHomeReadOnlySubpaths,
+      extraBotHomeWritableExceptionSubpaths:
+          config.extraBotHomeWritableExceptionSubpaths,
+      extraStage3ToolBullets: config.extraStage3ToolBullets,
+      customPostWorkerHint: config.customPostWorkerHint,
+      extraGroupChatActionHints: config.extraGroupChatActionHints,
       generation: 1,
       onSkillWarning: (msg) => stderr.writeln('[agent_os_skills] $msg'),
     );
@@ -496,6 +549,7 @@ class KernelBootstrap {
           isConsultSession: config.isConsultSession,
           isGroupChatSession: config.isGroupChatSession,
           extraToolSchemas: config.extraToolSchemas,
+          extensionCatalogEntries: config.extensionCatalogEntries,
           pcb: childPcb,
         ),
         parentCurrentModelProvider: () =>
@@ -531,6 +585,9 @@ class KernelBootstrap {
       onTurnCompleted: (_) {
         bootstrap._lastTurnEndedAt = effectiveClock();
       },
+      passGateOpeningTools: SyscallCatalog.passGateOpeningToolNames(
+        config.extensionCatalogEntries,
+      ),
     );
 
     // 8. Register all active syscalls via single-source SyscallCatalog ([D-1916], [D-1919]).
@@ -703,6 +760,7 @@ class KernelBootstrap {
         isGroupChatSession: config.isGroupChatSession,
         definitions: activeDefinitions,
         definitionsByName: definitionsByName,
+        extensionEntries: config.extensionCatalogEntries,
       ),
       extraSyscalls: config.extraSyscalls,
     );
@@ -770,11 +828,47 @@ class KernelBootstrap {
       sharedBoardCoordinator: config.sharedBoardCoordinator,
       isConsultSession: config.isConsultSession,
       isGroupChatSession: config.isGroupChatSession,
+      hasExplicitCustomLeadCspace: config.leadCspace != null,
+      extraServiceCapabilities: config.extraServiceCapabilities,
+      extensionCatalogEntries: config.extensionCatalogEntries,
+      extraBotHomeReadOnlySubpaths: config.extraBotHomeReadOnlySubpaths,
+      extraBotHomeWritableExceptionSubpaths:
+          config.extraBotHomeWritableExceptionSubpaths,
+      extraStage3ToolBullets: config.extraStage3ToolBullets,
+      customPostWorkerHint: config.customPostWorkerHint,
+      extraGroupChatActionHints: config.extraGroupChatActionHints,
       ownsStackedTaskManager:
           config.stackedTaskManager == null && config.boardCoordinator == null,
       initialMcpServers: config.mcpServers,
       ownedClosers: drivers.ownedClosers,
     );
+
+    // Runtime syscall builders are evaluated only after construction completes
+    // ([D-2007], RV-003): duplicate live registrations fail closed.
+    final registeredRuntimeNames = <String>{
+      SyscallGate.requestApprovalSyscallName,
+      for (final def in activeDefinitions) def.name,
+      for (final def in config.extraSyscalls) def.name,
+    };
+    final extensionEntryByName = <String, SyscallCatalogEntry>{
+      for (final entry in config.extensionCatalogEntries) entry.name: entry,
+    };
+    for (final builder in config.runtimeSyscallBuilders) {
+      for (final def in builder(bootstrap)) {
+        final extensionEntry = extensionEntryByName[def.name];
+        if (config.isGroupChatSession &&
+            extensionEntry != null &&
+            !extensionEntry.exposure.allowedInGroupChat) {
+          continue;
+        }
+        if (!registeredRuntimeNames.add(def.name)) {
+          throw StateError(
+            'Duplicate runtime syscall registration: "${def.name}".',
+          );
+        }
+        bootstrap.syscallGate.registerSyscall(def);
+      }
+    }
     return bootstrap;
   }
 
@@ -817,6 +911,16 @@ class KernelBootstrap {
       isConsultSession: _isConsultSession,
       isGroupChatSession: _isGroupChatSession,
       extraToolSchemas: _extraToolSchemas,
+      extraServiceCapabilities: _extraServiceCapabilities,
+      extensionCatalogEntries: _extensionCatalogEntries,
+      extraBotHomeReadOnlySubpaths: _extraBotHomeReadOnlySubpaths,
+      extraBotHomeWritableExceptionSubpaths:
+          _extraBotHomeWritableExceptionSubpaths,
+      extraStage3ToolBullets: _extraStage3ToolBullets,
+      customPostWorkerHint: _customPostWorkerHint,
+      extraGroupChatActionHints: _extraGroupChatActionHints,
+      promoteServiceCapabilitiesOnCustomCspace:
+          !_hasExplicitCustomLeadCspace,
       generation: _contextSnapshot.generation + 1,
       onSkillWarning: (msg) => stderr.writeln('[agent_os_skills] $msg'),
     );

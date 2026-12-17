@@ -757,4 +757,369 @@ class JjStackedMergeOps {
       ),
     );
   }
+
+  /// Non-destructively inspects [target]'s current `commitId`, `hasConflicts`,
+  /// and `/workspace/...`-normalized `conflictedFiles` without mutating [target] ([D-2005]).
+  Future<SyscallResult<JjWorkspaceRevisionStatus>> inspectWorkspaceRevisionLocked({
+    required JjWorkspaceTarget target,
+  }) async {
+    final wsRoot = target.workspaceRoot.trim();
+    final useWorkspace = wsRoot.isNotEmpty && Directory(wsRoot).existsSync();
+    final workingChangeId = target.workingChangeId.trim();
+    final commitId = target.commitId.trim();
+    final rev = workingChangeId.isNotEmpty
+        ? workingChangeId
+        : (commitId.isNotEmpty ? commitId : '@');
+    final conflictRes = await cliRunner.readConflictedFiles(
+      rev: rev,
+      ignoreWorkingCopy: true,
+      autoUpdateStale: true,
+      repositoryPath: useWorkspace ? wsRoot : null,
+      projectToNamespace: VfsNamespace(
+        workspaceHostRoot: useWorkspace ? wsRoot : workspaceHostRoot,
+      ),
+    );
+    if (!conflictRes.ok) {
+      return SyscallResult<JjWorkspaceRevisionStatus>.failure(
+        conflictRes.error!,
+      );
+    }
+    final info = conflictRes.value!;
+    return SyscallResult<JjWorkspaceRevisionStatus>.success(
+      JjWorkspaceRevisionStatus(
+        id: target.id,
+        workingChangeId:
+            info.changeId.isNotEmpty ? info.changeId : target.workingChangeId,
+        commitId: info.commitId.isNotEmpty ? info.commitId : target.commitId,
+        hasConflicts: info.hasConflicts,
+        conflictedFiles: info.conflictedFiles,
+      ),
+    );
+  }
+
+  /// Cascades `jj workspace update-stale` and conflict inspection across [descendants]
+  /// in caller-supplied topological order ([D-2005]).
+  Future<
+      SyscallResult<
+          ({
+            List<JjWorkspaceRevisionStatus> cascaded,
+            String opId,
+          })>> cascadeUpdateStaleForTargetsLocked({
+    required List<JjWorkspaceTarget> descendants,
+    required String initialOpId,
+  }) async {
+    final cascaded = <JjWorkspaceRevisionStatus>[];
+    var latestOpId = initialOpId;
+
+    for (final child in descendants) {
+      final wsRoot = child.workspaceRoot.trim();
+      if (wsRoot.isNotEmpty && Directory(wsRoot).existsSync()) {
+        final updateRes = await cliRunner.updateStale(repositoryPath: wsRoot);
+        if (!updateRes.ok) {
+          return SyscallResult<
+              ({
+                List<JjWorkspaceRevisionStatus> cascaded,
+                String opId,
+              })>.failure(updateRes.error!);
+        }
+      }
+
+      final opRes = await cliRunner.readCurrentOpId();
+      if (opRes.ok && opRes.value!.isNotEmpty) {
+        latestOpId = opRes.value!;
+      }
+
+      final statusRes = await inspectWorkspaceRevisionLocked(target: child);
+      if (!statusRes.ok) {
+        return SyscallResult<
+            ({
+              List<JjWorkspaceRevisionStatus> cascaded,
+              String opId,
+            })>.failure(statusRes.error!);
+      }
+      cascaded.add(statusRes.value!);
+    }
+
+    return SyscallResult<
+        ({
+          List<JjWorkspaceRevisionStatus> cascaded,
+          String opId,
+        })>.success(
+      (
+        cascaded: List<JjWorkspaceRevisionStatus>.unmodifiable(cascaded),
+        opId: latestOpId,
+      ),
+    );
+  }
+
+  /// Snapshots [primary.workspaceRoot] (unless [alreadySnapshottedOpId] is supplied)
+  /// and cascades `jj workspace update-stale` + conflict inspection across [descendants] ([D-2005]).
+  Future<
+      SyscallResult<
+          ({
+            JjWorkspaceRevisionStatus primary,
+            List<JjWorkspaceRevisionStatus> cascaded,
+            String opId,
+          })>> syncWorkspaceAndCascadeLocked({
+    required JjWorkspaceTarget primary,
+    required List<JjWorkspaceTarget> descendants,
+    String? alreadySnapshottedOpId,
+  }) async {
+    var opId = alreadySnapshottedOpId ?? '';
+    if (alreadySnapshottedOpId == null) {
+      final wsRoot = primary.workspaceRoot.trim();
+      final snapRes = await cliRunner.readCurrentOpId(
+        ignoreWorkingCopy: false,
+        autoUpdateStale: true,
+        repositoryPath: wsRoot.isNotEmpty ? wsRoot : null,
+      );
+      if (!snapRes.ok) {
+        return SyscallResult<
+            ({
+              JjWorkspaceRevisionStatus primary,
+              List<JjWorkspaceRevisionStatus> cascaded,
+              String opId,
+            })>.failure(snapRes.error!);
+      }
+      opId = snapRes.value!;
+    }
+
+    final selfRes = await inspectWorkspaceRevisionLocked(target: primary);
+    if (!selfRes.ok) {
+      return SyscallResult<
+          ({
+            JjWorkspaceRevisionStatus primary,
+            List<JjWorkspaceRevisionStatus> cascaded,
+            String opId,
+          })>.failure(selfRes.error!);
+    }
+
+    final cascadeRes = await cascadeUpdateStaleForTargetsLocked(
+      descendants: descendants,
+      initialOpId: opId,
+    );
+    if (!cascadeRes.ok) {
+      return SyscallResult<
+          ({
+            JjWorkspaceRevisionStatus primary,
+            List<JjWorkspaceRevisionStatus> cascaded,
+            String opId,
+          })>.failure(cascadeRes.error!);
+    }
+
+    return SyscallResult<
+        ({
+          JjWorkspaceRevisionStatus primary,
+          List<JjWorkspaceRevisionStatus> cascaded,
+          String opId,
+        })>.success(
+      (
+        primary: selfRes.value!,
+        cascaded: cascadeRes.value!.cascaded,
+        opId: cascadeRes.value!.opId,
+      ),
+    );
+  }
+
+  /// Integrates one or more [sourceChangeIds] into [target.workingChangeId] via a
+  /// temporary multi-parent merge + `jj restore --from ... --into ...`, optionally
+  /// abandons [sourceChangeIds], runs `update-stale` on [target.workspaceRoot], and
+  /// cascades `update-stale` across [descendants] ([D-2005]).
+  Future<
+      SyscallResult<
+          ({
+            JjWorkspaceRevisionStatus primary,
+            List<JjWorkspaceRevisionStatus> cascaded,
+            String opId,
+          })>> integrateChangesIntoWorkspaceAndCascadeLocked({
+    required JjWorkspaceTarget target,
+    required List<String> sourceChangeIds,
+    bool abandonSourceChanges = true,
+    List<JjWorkspaceTarget> descendants = const <JjWorkspaceTarget>[],
+  }) async {
+    final validationErr =
+        JjStackedMergeOps.validateIntegrateWorkerChangeIds(sourceChangeIds);
+    if (validationErr != null) {
+      return SyscallResult<
+          ({
+            JjWorkspaceRevisionStatus primary,
+            List<JjWorkspaceRevisionStatus> cascaded,
+            String opId,
+          })>.failure(validationErr);
+    }
+
+    // 1. Validate source Change IDs exist and dedupe against the target change.
+    final resolvedSources = <String>[];
+    final seen = <String>{};
+    for (final raw in sourceChangeIds) {
+      final resolvedRes = await cliRunner.resolveSingleShortChangeId(rev: raw);
+      if (!resolvedRes.ok) {
+        return SyscallResult<
+            ({
+              JjWorkspaceRevisionStatus primary,
+              List<JjWorkspaceRevisionStatus> cascaded,
+              String opId,
+            })>.failure(resolvedRes.error!);
+      }
+      final resolved = resolvedRes.value!;
+      if (resolved != target.workingChangeId && seen.add(resolved)) {
+        resolvedSources.add(resolved);
+      }
+    }
+
+    // 2. Snapshot target workspace so prior local edits are committed.
+    final targetWsRoot = target.workspaceRoot.trim();
+    final targetWsExists =
+        targetWsRoot.isNotEmpty && Directory(targetWsRoot).existsSync();
+    final snapRes = await cliRunner.readCurrentOpId(
+      ignoreWorkingCopy: false,
+      autoUpdateStale: true,
+      repositoryPath: targetWsExists ? targetWsRoot : null,
+    );
+    if (!snapRes.ok) {
+      return SyscallResult<
+          ({
+            JjWorkspaceRevisionStatus primary,
+            List<JjWorkspaceRevisionStatus> cascaded,
+            String opId,
+          })>.failure(snapRes.error!);
+    }
+
+    if (resolvedSources.isNotEmpty) {
+      final prevMainChangeId = (await cliRunner.readShortChangeId()) ?? '';
+
+      final newRes = await cliRunner.newWorkingCopy(
+        parents: <String>[target.workingChangeId, ...resolvedSources],
+        message: 'agent-os: integrate changes into ${target.id}',
+      );
+      if (!newRes.ok) {
+        return SyscallResult<
+            ({
+              JjWorkspaceRevisionStatus primary,
+              List<JjWorkspaceRevisionStatus> cascaded,
+              String opId,
+            })>.failure(newRes.error!);
+      }
+
+      final mergeIdRes = await cliRunner.run(<String>[
+        'log',
+        '--no-graph',
+        '-r',
+        '@',
+        '--ignore-working-copy',
+        '-T',
+        'change_id.short(12)',
+      ]);
+      if (!mergeIdRes.ok) {
+        return SyscallResult<
+            ({
+              JjWorkspaceRevisionStatus primary,
+              List<JjWorkspaceRevisionStatus> cascaded,
+              String opId,
+            })>.failure(mergeIdRes.error!);
+      }
+      final mergeChangeId = (mergeIdRes.value!.stdout as String).trim();
+
+      final restoreRes = await cliRunner.run(<String>[
+        'restore',
+        '--from',
+        mergeChangeId,
+        '--into',
+        target.workingChangeId,
+      ]);
+      if (!restoreRes.ok) {
+        return SyscallResult<
+            ({
+              JjWorkspaceRevisionStatus primary,
+              List<JjWorkspaceRevisionStatus> cascaded,
+              String opId,
+            })>.failure(restoreRes.error!);
+      }
+
+      if (prevMainChangeId.isNotEmpty && prevMainChangeId != mergeChangeId) {
+        await cliRunner.run(<String>['edit', prevMainChangeId]);
+      }
+
+      final toAbandon = <String>[
+        if (mergeChangeId.isNotEmpty &&
+            mergeChangeId != target.workingChangeId)
+          mergeChangeId,
+        if (abandonSourceChanges)
+          ...resolvedSources.where(
+            (id) =>
+                id != target.workingChangeId &&
+                id != prevMainChangeId &&
+                id != txContext.parentChangeId &&
+                id != txContext.anchorWorkingChangeId,
+          ),
+      ];
+      if (toAbandon.isNotEmpty) {
+        final abandonRes = await cliRunner.abandon(toAbandon);
+        if (!abandonRes.ok) {
+          return SyscallResult<
+              ({
+                JjWorkspaceRevisionStatus primary,
+                List<JjWorkspaceRevisionStatus> cascaded,
+                String opId,
+              })>.failure(abandonRes.error!);
+        }
+      }
+
+      if (targetWsExists) {
+        final updateTargetWsRes = await cliRunner.updateStale(
+          repositoryPath: targetWsRoot,
+        );
+        if (!updateTargetWsRes.ok &&
+            !JjWorkspaceOps.isStaleWorkingCopyError(
+              updateTargetWsRes.error!.message,
+            )) {
+          return SyscallResult<
+              ({
+                JjWorkspaceRevisionStatus primary,
+                List<JjWorkspaceRevisionStatus> cascaded,
+                String opId,
+              })>.failure(updateTargetWsRes.error!);
+        }
+      }
+    }
+
+    final opRes = await cliRunner.readCurrentOpId();
+    final opId = opRes.ok ? opRes.value! : '';
+
+    final selfRes = await inspectWorkspaceRevisionLocked(target: target);
+    if (!selfRes.ok) {
+      return SyscallResult<
+          ({
+            JjWorkspaceRevisionStatus primary,
+            List<JjWorkspaceRevisionStatus> cascaded,
+            String opId,
+          })>.failure(selfRes.error!);
+    }
+
+    final cascadeRes = await cascadeUpdateStaleForTargetsLocked(
+      descendants: descendants,
+      initialOpId: opId,
+    );
+    if (!cascadeRes.ok) {
+      return SyscallResult<
+          ({
+            JjWorkspaceRevisionStatus primary,
+            List<JjWorkspaceRevisionStatus> cascaded,
+            String opId,
+          })>.failure(cascadeRes.error!);
+    }
+
+    return SyscallResult<
+        ({
+          JjWorkspaceRevisionStatus primary,
+          List<JjWorkspaceRevisionStatus> cascaded,
+          String opId,
+        })>.success(
+      (
+        primary: selfRes.value!,
+        cascaded: cascadeRes.value!.cascaded,
+        opId: cascadeRes.value!.opId,
+      ),
+    );
+  }
 }

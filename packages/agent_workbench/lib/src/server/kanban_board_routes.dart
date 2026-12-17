@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:agent_wire/agent_wire.dart';
 
+import '../kanban_wire_constants.dart';
 import 'kanban_api_router.dart';
 
 /// Registers all 18 Kanban card, stack, diff, squash, and board workflow POST routes ([D-1924]).
@@ -117,7 +118,7 @@ void registerKanbanBoardRoutes(KanbanApiRouter router) {
   });
 
   router.registerPost('/api/board/update', (ctx) {
-    final cardId = ctx.body.requireCardId(
+    final cardId = WorkbenchCardIdReader(ctx.body).requireCardId(
       message: 'Missing required "cardId".',
     );
     final patch = Map<String, dynamic>.from(ctx.body.raw);
@@ -219,7 +220,7 @@ void registerKanbanBoardRoutes(KanbanApiRouter router) {
   });
 
   router.registerPost('/api/board/review', (ctx) {
-    final cardId = ctx.body.requireCardId(
+    final cardId = WorkbenchCardIdReader(ctx.body).requireCardId(
       message: 'Missing required "cardId".',
     );
     return ctx.bridge.triggerBoardReview(
@@ -230,7 +231,7 @@ void registerKanbanBoardRoutes(KanbanApiRouter router) {
   });
 
   router.registerPost('/api/board/retry_integrate', (ctx) {
-    final cardId = ctx.body.requireCardId(
+    final cardId = WorkbenchCardIdReader(ctx.body).requireCardId(
       message: 'Missing required "cardId".',
     );
     final actorId = ctx.body.optionalNonEmptyString('actorId') ?? 'user';
@@ -241,7 +242,7 @@ void registerKanbanBoardRoutes(KanbanApiRouter router) {
   });
 
   router.registerPost('/api/board/archive', (ctx) {
-    final cardId = ctx.body.requireCardId(
+    final cardId = WorkbenchCardIdReader(ctx.body).requireCardId(
       message: 'Missing required "cardId".',
     );
     final abandonChange = ctx.body.optionalBool(
@@ -255,7 +256,7 @@ void registerKanbanBoardRoutes(KanbanApiRouter router) {
   });
 
   router.registerPost('/api/board/delete', (ctx) {
-    final cardId = ctx.body.requireCardId(
+    final cardId = WorkbenchCardIdReader(ctx.body).requireCardId(
       message: 'Missing required "cardId".',
     );
     final abandonChange = ctx.body.optionalNullableBool(
