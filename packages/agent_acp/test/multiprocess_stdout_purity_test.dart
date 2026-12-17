@@ -163,16 +163,7 @@ void main() {
         config: AcpServerConfig(
           startupModel: 'local-ollama/gemma4:12b',
           bootstrapFactory: (cfg) => KernelBootstrap.create(
-            KernelBootstrapConfig(
-              workspaceHostRoot: cfg.workspaceHostRoot,
-              sessionId: cfg.sessionId,
-              startupModel: cfg.startupModel,
-              approvalHandler: cfg.approvalHandler,
-              hooks: cfg.hooks,
-              quota: cfg.quota,
-              enableStage2Multiprocess: cfg.enableStage2Multiprocess,
-              onPagingReport: cfg.onPagingReport,
-              onLlmStreamEvent: cfg.onLlmStreamEvent,
+            cfg.copyWith(
               contextWindowSource: _staticWindowSource(32768),
               childWorkerBackend: const IsolateChildWorkerBackend(),
               llmDrivers: <LlmProviderId, LlmDriver>{

@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:agent_kanban/agent_kanban.dart'
+    show KanbanRpcMethods;
 import 'package:agent_wire/agent_wire.dart';
 
 import 'cli_args_cursor.dart';
@@ -131,7 +133,7 @@ class CliKanbanReadCommands {
 
     try {
       final raw = await peer.sendRequest(
-        AcpMethods.boardList,
+        KanbanRpcMethods.boardList,
         <String, dynamic>{
           ...kanbanScopeParams(),
           if (cwdOnly) 'targetWorkspaceDirFilter': state.cwd,
@@ -201,7 +203,7 @@ class CliKanbanReadCommands {
 
     try {
       final raw = await peer.sendRequest(
-        AcpMethods.boardList,
+        KanbanRpcMethods.boardList,
         kanbanScopeParams(),
       );
       final map = cliAsStringMap(raw);

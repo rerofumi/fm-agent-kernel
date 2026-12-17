@@ -29,12 +29,16 @@ class SessionProcessRpcHandlers {
         running += counts['running'] ?? 0;
         conflictPending += counts['conflictPending'] ?? 0;
       }
+      final serviceStatus = <String, dynamic>{
+        for (final service in host.mountedServices)
+          ...service.contributeStatus(),
+      };
       return <String, dynamic>{
         'daemonPid': pid,
         'activeSessionCount': host.actorManager.activeSessionCount,
         'evictedSessionCount': host.actorManager.evictedSessionCount,
         'providerQueue': queueStatus,
-        'board': host.buildBoardStatusSummary(),
+        ...serviceStatus,
         'runtimeSettings': host.getRuntimeSettingsJson(),
         'backgroundJobs': <String, int>{
           'pending': pending,
@@ -91,9 +95,10 @@ class SessionProcessRpcHandlers {
         session.bootstrap.pcb.memory,
       ),
       'providerQueue': queueStatus,
-      'board': host.buildBoardStatusSummary(
-        coordinator: session.bootstrap.boardCoordinator,
-      ),
+      ...<String, dynamic>{
+        for (final service in host.mountedServices)
+          ...service.contributeStatus(session: session.managed),
+      },
       'runtimeSettings': host.getRuntimeSettingsJson(),
       'primarySessionModel': primarySessionModel,
       'configOptions': session.buildConfigOptions(),
@@ -175,14 +180,32 @@ class SessionProcessRpcHandlers {
       defaultValue: true,
     );
 
-    final dispatchRes = await host.processSignalDispatcher.dispatch(
-      session: session.managed,
-      signal: signalKind,
-      pid: targetPid,
-      taskId: taskId,
-      constraintMessage: constraintMessage,
-      cascadeChildren: cascadeChildren,
-    );
+    // Fail-closed ([D-2010] §6.3): task-bound signal without a mounted
+    // task service is rejected before any dispatch side effect.
+    final SyscallResult<ProcessSignalDispatchResult> dispatchRes;
+    if (taskId != null) {
+      final delegate = host.taskBoundRpcDelegate;
+      if (delegate == null) {
+        throwTaskServiceNotMountedError();
+      }
+      dispatchRes = await delegate.handleTaskSignal(
+        session: session.managed,
+        signal: signalKind,
+        taskId: taskId,
+        explicitPid: targetPid,
+        constraintMessage: constraintMessage,
+        cascadeChildren: cascadeChildren,
+      );
+    } else {
+      dispatchRes = await host.processSignalDispatcher.dispatch(
+        session: session.managed,
+        signal: signalKind,
+        pid: targetPid,
+        taskId: taskId,
+        constraintMessage: constraintMessage,
+        cascadeChildren: cascadeChildren,
+      );
+    }
     if (!dispatchRes.ok) {
       throwSyscallRpcError(
         dispatchRes.error!,

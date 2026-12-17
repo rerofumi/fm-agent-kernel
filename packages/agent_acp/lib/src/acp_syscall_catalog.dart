@@ -344,13 +344,6 @@ final List<AcpSyscallDescriptor> _acpSyscallDescriptors =
     kind: 'other',
     formatTitle: (args) => 'MCP ${args['server'] ?? ''}:${args['tool'] ?? ''}',
   ),
-  AcpSyscallDescriptor(
-    name: 'sys_task_stack',
-    kind: 'edit',
-    formatTitle: (args) =>
-        'Task stack ${args['action'] ?? ''} ${args['taskId'] ?? ''}'.trim(),
-  ),
-
   // ---------------------------------------------------------------------------
   // 6. On-demand Skill Read & Growth Tools
   // ---------------------------------------------------------------------------
@@ -421,38 +414,14 @@ final List<AcpSyscallDescriptor> _acpSyscallDescriptors =
   ),
 
   // ---------------------------------------------------------------------------
-  // 8. Bot Mode Persona & Kanban Board Collaboration
+  // 8. Bot Mode Persona Collaboration
+  //    (Kanban board descriptors are contributed by the mounted Ring 1
+  //    Kanban service via `AcpEventMapper.extraSyscallDescriptors`; [D-2010].)
   // ---------------------------------------------------------------------------
   AcpSyscallDescriptor(
     name: 'sys_ask_persona',
     kind: 'think',
     formatTitle: (args) => 'Consult @${args['personaId'] ?? ''}',
-  ),
-  AcpSyscallDescriptor(
-    name: 'sys_dispatch_card',
-    kind: 'edit',
-    formatTitle: (args) => 'Dispatch card: ${args['title'] ?? ''}',
-  ),
-  AcpSyscallDescriptor(
-    name: 'sys_board_transition',
-    kind: 'edit',
-    formatTitle: (args) =>
-        'Board ${args['cardId'] ?? ''} -> ${args['toState'] ?? ''}',
-  ),
-  AcpSyscallDescriptor(
-    name: 'sys_board_list',
-    kind: 'read',
-    formatTitle: (_) => 'List board cards',
-  ),
-  AcpSyscallDescriptor(
-    name: 'sys_board_update',
-    kind: 'edit',
-    formatTitle: (args) => 'Update card ${args['cardId'] ?? ''}'.trim(),
-  ),
-  AcpSyscallDescriptor(
-    name: 'sys_board_reorder',
-    kind: 'edit',
-    formatTitle: (_) => 'Reorder board cards',
   ),
 
   // ---------------------------------------------------------------------------

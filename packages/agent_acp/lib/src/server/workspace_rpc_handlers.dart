@@ -111,12 +111,16 @@ class WorkspaceRpcHandlers implements AcpRpcModule {
     final previousHome = host.activeAgentHomeDir;
     var hasActiveBotJobs = false;
     if (detachBotHome && previousHome != null) {
-      final existingCoord = host.boardRegistry.getExisting(
-        agentHomeDir: previousHome,
-        targetWorkspaceDir: host.activeWorkspaceCwd ?? previousHome,
-      );
-      if (existingCoord != null && existingCoord.eventBus.hasActiveRuns) {
-        hasActiveBotJobs = true;
+      // Mounted Ring 1 services veto the detach before any state change
+      // ([D-2010] §6.3/§6.6); core group-chat / job checks below still apply.
+      for (final service in host.mountedServices) {
+        if (await service.hasActiveBotHomeJobs(
+          previousHome,
+          activeWorkspaceCwd: host.activeWorkspaceCwd,
+        )) {
+          hasActiveBotJobs = true;
+          break;
+        }
       }
       if (!hasActiveBotJobs &&
           host.groupChatOrchestrator.isDiscussionActive(previousHome)) {
@@ -171,18 +175,17 @@ class WorkspaceRpcHandlers implements AcpRpcModule {
       cwd: resolvedCwd,
     );
 
-    final coordinator = host.getOrCreateBoardCoordinatorForScope(
-      agentHomeDir: resolvedHome,
-      targetWorkspaceDir: resolvedCwd,
-    );
-    if (!coordinator.isRestored) {
-      await coordinator.restoreAndReconcile();
-    }
-    if (!acpPathsEqual(coordinator.defaultTargetWorkspaceDir, resolvedCwd)) {
-      final updRes =
-          await coordinator.updateDefaultTargetWorkspaceDir(resolvedCwd);
-      if (!updRes.ok) {
-        throwSyscallRpcError(updRes.error!, mapEnoentToInvalidParams: true);
+    // Mounted Ring 1 services prepare/abort the switch (e.g. Kanban
+    // restores its coordinator for the new scope; [D-2010] §6.1/§6.6).
+    // A non-null error aborts fail-closed before any session rebind.
+    for (final service in host.mountedServices) {
+      final switchErr = await service.onBeforeWorkspaceSwitch(
+        newCwd: resolvedCwd,
+        newAgentHomeDir: resolvedHome,
+        detachBotHome: detachBotHome,
+      );
+      if (switchErr != null) {
+        throwSyscallRpcError(switchErr, mapEnoentToInvalidParams: true);
       }
     }
 
@@ -199,7 +202,6 @@ class WorkspaceRpcHandlers implements AcpRpcModule {
       cancelActiveChat: cancelActiveChat,
       primarySessionId: primarySessionId,
       targetPersonaId: targetPersonaId,
-      newBoardCoordinator: coordinator,
       newSharedBoardCoordinator: sharedCoordinator,
       hasActiveBotJobsCheck: () => hasActiveBotJobs,
     );
@@ -263,8 +265,13 @@ class WorkspaceRpcHandlers implements AcpRpcModule {
       'timestampUtc': timestampUtc,
     });
 
-    final activeCardRuns =
-        host.buildBoardStatusSummary()['activeCardRuns'] as int? ?? 0;
+    var activeCardRuns = 0;
+    for (final service in host.mountedServices) {
+      final boardStatus = service.contributeStatus()['board'];
+      if (boardStatus is Map) {
+        activeCardRuns += (boardStatus['activeCardRuns'] as num?)?.toInt() ?? 0;
+      }
+    }
     final activeCardRunsPreserved = activeCardRuns >
             rebound.preservedCardSessionIds.length
         ? activeCardRuns

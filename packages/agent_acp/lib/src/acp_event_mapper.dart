@@ -75,6 +75,7 @@ class AcpEventMapper {
     int contextWindowSize = 32768,
     AcpActorDescriptor? actor,
     this.actorProvider,
+    this.extraSyscallDescriptors = const <String, AcpSyscallDescriptor>{},
   })  : _peer = peer,
         _namespace = namespace,
         _jjContext = jjContext,
@@ -97,6 +98,15 @@ class AcpEventMapper {
 
   /// Optional live actor descriptor provider (reflects dynamic `runPhase` transitions e.g. bootstrap -> task; [D-914]).
   AcpActorDescriptor Function()? actorProvider;
+
+  /// Service-contributed display descriptors merged over the core catalog
+  /// ([D-2010] §6.2; e.g. the six Kanban descriptors when mounted).
+  final Map<String, AcpSyscallDescriptor> extraSyscallDescriptors;
+
+  /// Resolves display metadata for [toolName]: core catalog first, then
+  /// service-contributed [extraSyscallDescriptors] ([D-2010] §6.2).
+  AcpSyscallDescriptor? _lookupDescriptor(String toolName) =>
+      kAcpSyscallCatalog[toolName] ?? extraSyscallDescriptors[toolName];
 
   /// Current actor descriptor injected into `session/update._meta["fm_agent_os/actor"]` ([D-914]).
   AcpActorDescriptor get currentActor => actorProvider?.call() ?? _actor;
@@ -342,8 +352,8 @@ class AcpEventMapper {
     }
   }
 
-  static Map<String, dynamic> _buildToolMeta(String toolName) {
-    final descriptor = kAcpSyscallCatalog[toolName];
+  Map<String, dynamic> _buildToolMeta(String toolName) {
+    final descriptor = _lookupDescriptor(toolName);
     return <String, dynamic>{
       'syscallName': toolName,
       'isSubprocess': descriptor?.isSubprocess ?? false,
@@ -351,12 +361,12 @@ class AcpEventMapper {
   }
 
   /// Maps syscall names to ACP standard `tool_call.kind` enumeration values ([D-019], [D-202], [D-1921]).
-  static String mapToolKind(String toolName) =>
-      kAcpSyscallCatalog[toolName]?.kind ?? 'other';
+  String mapToolKind(String toolName) =>
+      _lookupDescriptor(toolName)?.kind ?? 'other';
 
   /// Formats a human-readable ACP `tool_call.title` ([D-1921]).
-  static String formatToolTitle(String toolName, Map<String, dynamic> args) {
-    final descriptor = kAcpSyscallCatalog[toolName];
+  String formatToolTitle(String toolName, Map<String, dynamic> args) {
+    final descriptor = _lookupDescriptor(toolName);
     if (descriptor != null) {
       return descriptor.formatTitle(args);
     }
@@ -455,7 +465,7 @@ class AcpEventMapper {
     }
 
     final value = result?.value;
-    final descriptor = kAcpSyscallCatalog[toolName];
+    final descriptor = _lookupDescriptor(toolName);
     final customContent = descriptor?.buildResultContent?.call(
       args: args,
       resultValue: value,

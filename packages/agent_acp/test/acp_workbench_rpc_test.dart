@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:agent_acp/agent_acp.dart';
 import 'package:agent_drivers/agent_drivers.dart';
+import 'package:agent_kanban/agent_kanban.dart' as kanban;
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:agent_runtime/agent_runtime.dart';
 import 'package:path/path.dart' as p;
@@ -411,25 +412,7 @@ void main() {
           defaultAgentHomeDir: botHome.path,
           startupModel: 'local-ollama/gemma4:12b',
           bootstrapFactory: (cfg) => KernelBootstrap.create(
-            KernelBootstrapConfig(
-              workspaceHostRoot: cfg.workspaceHostRoot,
-              agentHomeDir: cfg.agentHomeDir,
-              personaId: cfg.personaId,
-              executionRoots: cfg.executionRoots,
-              sessionId: cfg.sessionId,
-              sessionUuid: cfg.sessionUuid,
-              startupModel: cfg.startupModel,
-              approvalHandler: cfg.approvalHandler,
-              hooks: cfg.hooks,
-              enableStage2Multiprocess: cfg.enableStage2Multiprocess,
-              enableStage3Team: cfg.enableStage3Team,
-              stackedTaskManager: cfg.stackedTaskManager,
-              boardCoordinator: cfg.boardCoordinator,
-              onTeamEvent: cfg.onTeamEvent,
-              repoLockRegistry: cfg.repoLockRegistry,
-              providerExecutionQueue: cfg.providerExecutionQueue,
-              onPagingReport: cfg.onPagingReport,
-              onLlmStreamEvent: cfg.onLlmStreamEvent,
+            cfg.copyWith(
               llmDrivers: <LlmProviderId, LlmDriver>{
                 LlmProviderId.localOllama: driver1,
               },
@@ -475,8 +458,8 @@ void main() {
       final originalChangeId =
           (createdQ['card'] as Map<String, dynamic>)['workingChangeId'] as String;
 
-      // Deterministically wait for BoardEventBus to reach idle via boardRegistry.
-      final coord1 = server1.boardRegistry.getExisting(
+      // Deterministically wait for BoardEventBus to reach idle via findService<kanban.KanbanSystemService>()!.boardRegistry.
+      final coord1 = server1.findService<kanban.KanbanSystemService>()!.boardRegistry.getExisting(
         agentHomeDir: botHome.path,
         targetWorkspaceDir: botHome.path,
       )!;
@@ -584,25 +567,7 @@ void main() {
           defaultAgentHomeDir: botHome.path,
           startupModel: 'local-ollama/gemma4:12b',
           bootstrapFactory: (cfg) => KernelBootstrap.create(
-            KernelBootstrapConfig(
-              workspaceHostRoot: cfg.workspaceHostRoot,
-              agentHomeDir: cfg.agentHomeDir,
-              personaId: cfg.personaId,
-              executionRoots: cfg.executionRoots,
-              sessionId: cfg.sessionId,
-              sessionUuid: cfg.sessionUuid,
-              startupModel: cfg.startupModel,
-              approvalHandler: cfg.approvalHandler,
-              hooks: cfg.hooks,
-              enableStage2Multiprocess: cfg.enableStage2Multiprocess,
-              enableStage3Team: cfg.enableStage3Team,
-              stackedTaskManager: cfg.stackedTaskManager,
-              boardCoordinator: cfg.boardCoordinator,
-              onTeamEvent: cfg.onTeamEvent,
-              repoLockRegistry: cfg.repoLockRegistry,
-              providerExecutionQueue: cfg.providerExecutionQueue,
-              onPagingReport: cfg.onPagingReport,
-              onLlmStreamEvent: cfg.onLlmStreamEvent,
+            cfg.copyWith(
               llmDrivers: <LlmProviderId, LlmDriver>{
                 LlmProviderId.localOllama: driver2,
               },
@@ -698,21 +663,7 @@ void main() {
         config: AcpServerConfig(
           startupModel: 'local-ollama/gemma4:12b',
           bootstrapFactory: (cfg) => KernelBootstrap.create(
-            KernelBootstrapConfig(
-              workspaceHostRoot: cfg.workspaceHostRoot,
-              sessionId: cfg.sessionId,
-              sessionUuid: cfg.sessionUuid,
-              startupModel: cfg.startupModel,
-              approvalHandler: cfg.approvalHandler,
-              hooks: cfg.hooks,
-              enableStage2Multiprocess: cfg.enableStage2Multiprocess,
-              enableStage3Team: cfg.enableStage3Team,
-              stackedTaskManager: cfg.stackedTaskManager,
-              boardCoordinator: cfg.boardCoordinator,
-              repoLockRegistry: cfg.repoLockRegistry,
-              providerExecutionQueue: cfg.providerExecutionQueue,
-              onPagingReport: cfg.onPagingReport,
-              onLlmStreamEvent: cfg.onLlmStreamEvent,
+            cfg.copyWith(
               llmDrivers: <LlmProviderId, LlmDriver>{
                 LlmProviderId.localOllama: modeADriver1,
               },
@@ -732,11 +683,11 @@ void main() {
       }) as Map<String, dynamic>;
       final modeAOrigChangeId =
           (mCreated['card'] as Map<String, dynamic>)['workingChangeId'] as String;
-      final mCoord1 = mServer1.boardRegistry.getExisting(
+      final mCoord1 = mServer1.findService<kanban.KanbanSystemService>()!.boardRegistry.getExisting(
         targetWorkspaceDir: modeARepo.path,
       )!;
       await mCoord1.waitForIdle(timeout: const Duration(seconds: 15));
-      expect(mCoord1.getCard('mode_a_card')!.state, equals(BoardCardState.needsInput));
+      expect(mCoord1.getCard('mode_a_card')!.state, equals(kanban.BoardCardState.needsInput));
       expect(
         File(p.join(modeARepo.path, '.agent_os', 'kanban', 'cards', 'mode_a_card.json')).existsSync(),
         isTrue,
@@ -771,21 +722,7 @@ void main() {
         config: AcpServerConfig(
           startupModel: 'local-ollama/gemma4:12b',
           bootstrapFactory: (cfg) => KernelBootstrap.create(
-            KernelBootstrapConfig(
-              workspaceHostRoot: cfg.workspaceHostRoot,
-              sessionId: cfg.sessionId,
-              sessionUuid: cfg.sessionUuid,
-              startupModel: cfg.startupModel,
-              approvalHandler: cfg.approvalHandler,
-              hooks: cfg.hooks,
-              enableStage2Multiprocess: cfg.enableStage2Multiprocess,
-              enableStage3Team: cfg.enableStage3Team,
-              stackedTaskManager: cfg.stackedTaskManager,
-              boardCoordinator: cfg.boardCoordinator,
-              repoLockRegistry: cfg.repoLockRegistry,
-              providerExecutionQueue: cfg.providerExecutionQueue,
-              onPagingReport: cfg.onPagingReport,
-              onLlmStreamEvent: cfg.onLlmStreamEvent,
+            cfg.copyWith(
               llmDrivers: <LlmProviderId, LlmDriver>{
                 LlmProviderId.localOllama: modeADriver2,
               },
@@ -1112,25 +1049,7 @@ void main() {
           defaultAgentHomeDir: botHome.path,
           startupModel: 'local-ollama/gemma4:12b',
           bootstrapFactory: (cfg) => KernelBootstrap.create(
-            KernelBootstrapConfig(
-              workspaceHostRoot: cfg.workspaceHostRoot,
-              agentHomeDir: cfg.agentHomeDir,
-              personaId: cfg.personaId,
-              executionRoots: cfg.executionRoots,
-              sessionId: cfg.sessionId,
-              sessionUuid: cfg.sessionUuid,
-              startupModel: cfg.startupModel,
-              approvalHandler: cfg.approvalHandler,
-              hooks: cfg.hooks,
-              enableStage2Multiprocess: cfg.enableStage2Multiprocess,
-              enableStage3Team: cfg.enableStage3Team,
-              stackedTaskManager: cfg.stackedTaskManager,
-              boardCoordinator: cfg.boardCoordinator,
-              onTeamEvent: cfg.onTeamEvent,
-              repoLockRegistry: cfg.repoLockRegistry,
-              providerExecutionQueue: cfg.providerExecutionQueue,
-              onPagingReport: cfg.onPagingReport,
-              onLlmStreamEvent: cfg.onLlmStreamEvent,
+            cfg.copyWith(
               llmDrivers: <LlmProviderId, LlmDriver>{
                 LlmProviderId.localOllama: driver,
               },
@@ -1187,7 +1106,7 @@ void main() {
       }) as Map<String, dynamic>;
       expect(mentionRes['stopReason'], equals('end_turn'));
 
-      final coord = server.boardRegistry.getExisting(
+      final coord = server.findService<kanban.KanbanSystemService>()!.boardRegistry.getExisting(
         agentHomeDir: botHome.path,
         targetWorkspaceDir: botHome.path,
       )!;

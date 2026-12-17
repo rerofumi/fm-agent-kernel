@@ -30,6 +30,7 @@ class ContextInspectionRequest {
     this.explicitOpenAiCompatBaseUrl,
     this.enableStructuredStopSyscalls = false,
     this.services = const <SystemService>[],
+    this.serviceMountConfigured = false,
   });
 
   final String? cwd;
@@ -59,6 +60,13 @@ class ContextInspectionRequest {
   /// Ring 1 services whose session contributions are reflected in offline
   /// inspection ([D-2011]; empty by default for legacy offline callers).
   final List<SystemService> services;
+
+  /// Whether the caller is on the service-mount path (ACP daemon / CLI
+  /// `--no-kanban` aware callers). When true, offline inspection uses the
+  /// core catalog path even with `services: []` (WP-3A-2h follow-up;
+  /// direct runtime callers keep the legacy path for 1-for-1 parity with
+  /// standalone `KernelBootstrap.create`).
+  final bool serviceMountConfigured;
 }
 
 /// Structured offline diagnostic report matching `_fm_agent_os/context_inspect` JSON schema ([D-807] §6.3).
@@ -270,6 +278,13 @@ class ContextInspectionService {
       enableStructuredStopSyscalls: request.enableStructuredStopSyscalls,
       extraServiceCapabilities: serviceCapabilities,
       extensionCatalogEntries: serviceCatalogEntries,
+      // WP-3A-2h follow-up: service-mount callers (ACP daemon RPC / CLI
+      // context inspect, which always decide the mount state explicitly)
+      // mirror the core catalog path even when `services` is empty, so
+      // legacy Kanban syscalls are never reported in Segment 0. Direct
+      // runtime callers keep the legacy path for 1-for-1 parity with
+      // standalone `KernelBootstrap.create` (Drift #4).
+      useLegacyEntries: !request.serviceMountConfigured,
       extraBotHomeReadOnlySubpaths: serviceReadOnlySubpaths,
       extraBotHomeWritableExceptionSubpaths: serviceWritableExceptions,
       extraStage3ToolBullets: serviceStage3Bullets,

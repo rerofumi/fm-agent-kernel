@@ -122,13 +122,7 @@ void main() {
           modelPolicy: policy,
           modelCatalogService: catalogService,
           bootstrapFactory: (cfg) => KernelBootstrap.create(
-            KernelBootstrapConfig(
-              workspaceHostRoot: cfg.workspaceHostRoot,
-              sessionId: cfg.sessionId,
-              startupModel: cfg.startupModel,
-              modelPolicy: cfg.modelPolicy,
-              approvalHandler: cfg.approvalHandler,
-              hooks: cfg.hooks,
+            cfg.copyWith(
               llmDrivers: <LlmProviderId, LlmDriver>{
                 LlmProviderId.localOllama: _NoopLlmDriver(
                   LlmProviderId.localOllama,
@@ -239,13 +233,7 @@ void main() {
           modelPolicy: policy,
           modelCatalogService: catalogService,
           bootstrapFactory: (cfg) => KernelBootstrap.create(
-            KernelBootstrapConfig(
-              workspaceHostRoot: cfg.workspaceHostRoot,
-              sessionId: cfg.sessionId,
-              startupModel: cfg.startupModel,
-              modelPolicy: cfg.modelPolicy,
-              approvalHandler: cfg.approvalHandler,
-              hooks: cfg.hooks,
+            cfg.copyWith(
               llmDrivers: <LlmProviderId, LlmDriver>{
                 LlmProviderId.localOllama: _NoopLlmDriver(
                   LlmProviderId.localOllama,

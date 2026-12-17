@@ -905,18 +905,31 @@ void main() {
             retrospectiveIdleDelay: const Duration(minutes: 3),
             onGrowthEvent: growthEvents.add,
           );
-          final actorManager = ActorSessionManager(
-            providerQueue: providerQueue,
-            repoLockRegistry: repoLocks,
-            jobScheduler: scheduler,
-          );
+          // The kanban coordinator cannot be carried by
+          // `KernelBootstrapConfig.boardCoordinator` (still typed with the
+          // runtime coordinator), so the legacy
+          // `bootstrap.boardCoordinator?.recordCardTurnTrajectory` channel
+          // used by the runtime original is unavailable here. Wire the
+          // standalone equivalent of the service lifecycle contribution
+          // instead: its deferred policy forwards each captured card turn
+          // (incl. `activatedSkills` from `sys_skill_read`) to
+          // `coord.recordCardTurnTrajectory` for promotion on `done`.
           final coord = BoardCoordinator(
             agentHomeDir: botHome,
             defaultTargetWorkspaceDir: botHome,
             repoLockRegistry: repoLocks,
-            actorSessionManager: actorManager,
             jobScheduler: scheduler,
           );
+          final actorManager = ActorSessionManager(
+            providerQueue: providerQueue,
+            repoLockRegistry: repoLocks,
+            jobScheduler: scheduler,
+            sessionPolicyResolver:
+                KanbanSystemService.buildSessionPolicyResolver(
+              boardCoordinatorProvider: () => coord,
+            ),
+          );
+          coord.attachRuntime(actorSessionManager: actorManager);
 
           final steps = <String, int>{};
           final driver = _CallbackLlmDriver((req) {

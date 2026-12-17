@@ -14,15 +14,19 @@ abstract interface class AcpRuntimeServicesHost {
   JjRepositoryLockRegistry get repoLockRegistry;
   BackgroundJobScheduler get jobScheduler;
   ActorSessionManager get actorManager;
-  BoardCoordinatorRegistry get boardRegistry;
   SharedBoardCoordinatorRegistry get sharedBoardRegistry;
   PersonaInspectionService get personaInspectionService;
   PersonaManagementService get personaManagementService;
   GroupChatOrchestrator get groupChatOrchestrator;
-  TaskDecompositionService get taskDecompositionService;
-  TaskBoundTurnRunner get taskBoundTurnRunner;
   ProcessSignalDispatcher get processSignalDispatcher;
   bool get isDisposed;
+
+  /// Ring 1 services mounted on this server, in mount order ([D-2010]).
+  List<SystemService> get mountedServices;
+
+  /// The single `taskId`-bound delegate registered by a mounted service,
+  /// or `null` when no task-capable service is mounted ([D-2010] §6.3).
+  TaskBoundRpcDelegate? get taskBoundRpcDelegate;
 }
 
 /// Role-segregated host interface exposing active workspace / Bot Home scope and runtime settings ([D-1920]).
@@ -48,12 +52,6 @@ abstract interface class AcpWorkspaceScopeHost {
     bool detachBotHome = false,
   });
 
-  /// Obtains or creates a [BoardCoordinator] with ACP event & chat notification wiring.
-  BoardCoordinator getOrCreateBoardCoordinatorForScope({
-    String? agentHomeDir,
-    required String targetWorkspaceDir,
-  });
-
   /// Obtains or creates a [SharedBoardCoordinator] with ACP event wiring ([D-1413]).
   SharedBoardCoordinator getOrCreateSharedBoardCoordinator(String agentHomeDir);
 
@@ -62,13 +60,6 @@ abstract interface class AcpWorkspaceScopeHost {
   Future<String> resolveRequiredAgentHomeDir(
     Map<String, dynamic> params, {
     required String missingReason,
-  });
-
-  Future<({BoardCoordinator coordinator, String? cwd})>
-      resolveAndRestoreBoardCoordinator(Map<String, dynamic> params);
-
-  Map<String, dynamic> buildBoardStatusSummary({
-    BoardCoordinator? coordinator,
   });
 
   /// Resolves the active workspace `cwd` for diagnostics (`_fm_agent_os/persona_list` etc.; [D-1504], [D-1513]).
@@ -120,8 +111,6 @@ abstract interface class AcpSessionRegistryHost {
     required int? effectiveMaxContextTokens,
     required List<McpServerSpec> mergedMcpServers,
     required AcpEventBinding binding,
-    BoardCoordinator? boardCoordinator,
-    StackedTaskManager? stackedTaskManager,
   });
 
   ModelPolicy resolvePolicyForConfig(KernelBootstrapConfig base);
@@ -130,8 +119,6 @@ abstract interface class AcpSessionRegistryHost {
     required String? agentHomeDir,
     required String cwd,
   });
-
-  StackedTaskManager requireStackedTaskManager(AcpSessionEntry session);
 }
 
 /// Role-segregated host interface exposing ACP extension event notifications ([D-1920]).

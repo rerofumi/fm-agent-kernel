@@ -729,7 +729,7 @@ void main() {
 
       // formatToolTitle for sys_request_approval
       expect(
-        AcpEventMapper.formatToolTitle(
+        mapper.formatToolTitle(
           'sys_request_approval',
           const <String, dynamic>{'syscall': 'sys_exec'},
         ),

@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:agent_kanban/agent_kanban.dart'
+    show KanbanRpcNotifications;
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:agent_wire/agent_wire.dart';
 import 'package:args/args.dart';
@@ -72,6 +74,7 @@ class AcpCliRunner {
     List<String> skillsDirs = const <String>[],
     int? maxContextTokens,
     List<String> mcpServerArgs = const <String>[],
+    bool noKanban = false,
     String? resolvedExecutableOverride,
     String? currentDirectoryOverride,
     Uri? scriptUriOverride,
@@ -89,6 +92,7 @@ class AcpCliRunner {
       skillsDirs: skillsDirs,
       maxContextTokens: maxContextTokens,
       mcpServerArgs: mcpServerArgs,
+      extraDaemonArgs: <String>[if (noKanban) '--no-kanban'],
       resolvedExecutableOverride: resolvedExecutableOverride,
       currentDirectoryOverride: currentDirectoryOverride,
       scriptUriOverride: scriptUriOverride,
@@ -159,6 +163,12 @@ class AcpCliRunner {
         'kanban-max-steps',
         help:
             'Maximum autonomous ReAct steps per Kanban card turn (1..1000).',
+      )
+      ..addFlag(
+        'no-kanban',
+        negatable: false,
+        help:
+            'Start the child daemon without mounting the Ring 1 Kanban / StackedTask system service.',
       )
       ..addOption(
         'max-syscalls',
@@ -244,7 +254,7 @@ class AcpCliRunner {
             .run(args.sublist(2));
       }
       _err.writeln(
-        'Usage: acp_cli_client context inspect [--mode auto|single|bot] [--cwd <dir>] [--bot-home <dir>] [--persona <id>] [--model <id>] [--reasoning-effort <level>] [--json]',
+        'Usage: acp_cli_client context inspect [--mode auto|single|bot] [--cwd <dir>] [--bot-home <dir>] [--persona <id>] [--model <id>] [--reasoning-effort <level>] [--json] [--no-kanban]',
       );
       return 64;
     }
@@ -264,7 +274,7 @@ class AcpCliRunner {
         'FM Agent OS (束石 / Tsuka-Ishi) — ACP v1 CLI Client (acp_cli_client)',
       );
       _out.writeln(
-        'Subcommands:\n  context inspect [--mode auto|single|bot] [--cwd <dir>] [--bot-home <dir>] [--persona <id>] [--model <id>] [--reasoning-effort <level>] [--json]\n',
+        'Subcommands:\n  context inspect [--mode auto|single|bot] [--cwd <dir>] [--bot-home <dir>] [--persona <id>] [--model <id>] [--reasoning-effort <level>] [--json] [--no-kanban]\n',
       );
       _out.writeln(parser.usage);
       return 0;
@@ -438,6 +448,7 @@ class AcpCliRunner {
 
     final quiet = parsed.flag('quiet');
     final verbose = parsed.flag('verbose');
+    final noKanban = parsed.flag('no-kanban');
     final failOnError = parsed.flag('fail-on-error');
     final failFast = parsed.flag('fail-fast');
     final useColor = _useAnsiColor && !parsed.flag('no-color');
@@ -467,6 +478,7 @@ class AcpCliRunner {
       skillsDirs: skillsDirs,
       maxContextTokens: maxContextTokens,
       mcpServerArgs: mcpServerArgs,
+      noKanban: noKanban,
     );
     final launchSpec = resolvedLaunchSpec == null
         ? null
@@ -567,7 +579,7 @@ class AcpCliRunner {
           permissionHandler.handlePermissionCancelled(params);
         case AcpNotifications.growthEvent:
           renderer.handleGrowthEvent(params, quiet: state.quiet);
-        case AcpNotifications.boardEvent:
+        case KanbanRpcNotifications.boardEvent:
           renderer.handleBoardEvent(params, state);
         case AcpNotifications.sharedBoardEvent:
           renderer.handleSharedBoardEvent(params, state);

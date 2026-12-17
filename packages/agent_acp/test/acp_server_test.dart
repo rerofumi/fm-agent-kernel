@@ -333,14 +333,7 @@ void main() {
             ),
           ),
           bootstrapFactory: (cfg) => KernelBootstrap.create(
-            KernelBootstrapConfig(
-              workspaceHostRoot: cfg.workspaceHostRoot,
-              sessionId: cfg.sessionId,
-              startupModel: cfg.startupModel,
-              modelPolicy: cfg.modelPolicy,
-              approvalHandler: cfg.approvalHandler,
-              hooks: cfg.hooks,
-              onLlmStreamEvent: cfg.onLlmStreamEvent,
+            cfg.copyWith(
               llmDrivers: <LlmProviderId, LlmDriver>{
                 LlmProviderId.localOllama: fakeLocal,
                 LlmProviderId.openRouter: fakeOpenRouter,
@@ -619,13 +612,7 @@ void main() {
             ),
           ),
           bootstrapFactory: (cfg) => KernelBootstrap.create(
-            KernelBootstrapConfig(
-              workspaceHostRoot: cfg.workspaceHostRoot,
-              sessionId: cfg.sessionId,
-              startupModel: cfg.startupModel,
-              approvalHandler: cfg.approvalHandler,
-              hooks: cfg.hooks,
-              onLlmStreamEvent: cfg.onLlmStreamEvent,
+            cfg.copyWith(
               llmDrivers: <LlmProviderId, LlmDriver>{
                 LlmProviderId.localOllama: fakeLocal,
               },
@@ -803,13 +790,7 @@ void main() {
             ),
           ),
           bootstrapFactory: (cfg) => KernelBootstrap.create(
-            KernelBootstrapConfig(
-              workspaceHostRoot: cfg.workspaceHostRoot,
-              sessionId: cfg.sessionId,
-              startupModel: cfg.startupModel,
-              approvalHandler: cfg.approvalHandler,
-              hooks: cfg.hooks,
-              onLlmStreamEvent: cfg.onLlmStreamEvent,
+            cfg.copyWith(
               llmDrivers: <LlmProviderId, LlmDriver>{
                 LlmProviderId.localOllama: fakeLocal,
               },
@@ -994,13 +975,7 @@ void main() {
             ),
           ),
           bootstrapFactory: (cfg) => KernelBootstrap.create(
-            KernelBootstrapConfig(
-              workspaceHostRoot: cfg.workspaceHostRoot,
-              sessionId: cfg.sessionId,
-              startupModel: cfg.startupModel,
-              approvalHandler: cfg.approvalHandler,
-              hooks: cfg.hooks,
-              onLlmStreamEvent: cfg.onLlmStreamEvent,
+            cfg.copyWith(
               llmDrivers: <LlmProviderId, LlmDriver>{
                 LlmProviderId.localOllama: fakeLocal,
               },
@@ -1102,15 +1077,7 @@ void main() {
       KernelBootstrap captureFactory(KernelBootstrapConfig cfg) {
         capturedConfigs.add(cfg);
         return KernelBootstrap.create(
-          KernelBootstrapConfig(
-            workspaceHostRoot: cfg.workspaceHostRoot,
-            sessionId: cfg.sessionId,
-            startupModel: cfg.startupModel,
-            approvalHandler: cfg.approvalHandler,
-            hooks: cfg.hooks,
-            quota: cfg.quota,
-            maxStepsPerTurn: cfg.maxStepsPerTurn,
-            onLlmStreamEvent: cfg.onLlmStreamEvent,
+          cfg.copyWith(
             llmDrivers: <LlmProviderId, LlmDriver>{
               LlmProviderId.localOllama: _ScriptedLlmDriver(
                 providerId: LlmProviderId.localOllama,
@@ -1247,13 +1214,7 @@ void main() {
             ),
           ),
           bootstrapFactory: (cfg) => KernelBootstrap.create(
-            KernelBootstrapConfig(
-              workspaceHostRoot: cfg.workspaceHostRoot,
-              sessionId: cfg.sessionId,
-              startupModel: cfg.startupModel,
-              approvalHandler: cfg.approvalHandler,
-              hooks: cfg.hooks,
-              onLlmStreamEvent: cfg.onLlmStreamEvent,
+            cfg.copyWith(
               llmDrivers: <LlmProviderId, LlmDriver>{
                 LlmProviderId.localOllama: fakeLocal,
               },

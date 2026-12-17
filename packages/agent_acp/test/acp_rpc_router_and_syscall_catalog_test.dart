@@ -1,10 +1,51 @@
 import 'dart:async';
 
 import 'package:agent_acp/agent_acp.dart';
+import 'package:agent_kanban/agent_kanban.dart' as kanban;
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:agent_runtime/agent_runtime.dart';
 import 'package:agent_wire/agent_wire.dart';
 import 'package:test/test.dart';
+
+/// Synthesizes Kanban display descriptors exactly as `AcpServer` does when
+/// mounting a service ([D-2010]): each `syscallDisplayDescriptors` entry is
+/// copied 1:1 into an [AcpSyscallDescriptor] keyed by name.
+Map<String, AcpSyscallDescriptor> _kanbanExtraSyscallDescriptors() {
+  return <String, AcpSyscallDescriptor>{
+    for (final descriptor
+        in kanban.KanbanSystemService().syscallDisplayDescriptors)
+      descriptor.name: AcpSyscallDescriptor(
+        name: descriptor.name,
+        kind: descriptor.kind,
+        formatTitle: descriptor.formatTitle,
+        isSubprocess: descriptor.isSubprocess,
+        buildResultContent: descriptor.buildResultContent,
+      ),
+  };
+}
+
+/// Builds a display-only [AcpEventMapper] (`mapToolKind`/`formatToolTitle`
+/// never emit), reusing the broadcast-controller peer pattern used above.
+AcpEventMapper _buildTestMapper({
+  Map<String, AcpSyscallDescriptor> extraSyscallDescriptors =
+      const <String, AcpSyscallDescriptor>{},
+}) {
+  final inbound = StreamController<List<int>>.broadcast();
+  final outbound = StreamController<List<int>>.broadcast();
+  final peer = JsonRpcPeer(input: inbound.stream, output: outbound.sink);
+  addTearDown(() async {
+    await peer.close(closeOutput: false);
+    await inbound.close();
+    await outbound.close();
+  });
+  return AcpEventMapper(
+    sessionId: 'sess_catalog_test',
+    peer: peer,
+    namespace: const VfsNamespace.empty(),
+    jjContext: JjTxContext(),
+    extraSyscallDescriptors: extraSyscallDescriptors,
+  );
+}
 
 void main() {
   group('AcpRpcRouter & AcpServer self-registration [D-1920]', () {
@@ -161,15 +202,47 @@ void main() {
       'other',
     };
 
-    test('covers every standard syscall in SyscallCatalog (excluding internal sys_llm_chat)',
+    test('covers SyscallCatalog.coreEntries display descriptors (excluding internal sys_llm_chat) plus mounted Kanban descriptors [D-2010][D-2018]',
         () {
+      // Count basis, counted from the real catalog lists (not the plan
+      // text, whose 43/49 figures miscount them): SyscallCatalog.entries
+      // holds 51 entries; coreEntries drops the six Kanban/stacked-task
+      // names below, leaving 45. kAcpSyscallCatalog holds 44 because the
+      // internal sys_llm_chat has no ACP display descriptor. The six
+      // Kanban names are contributed only by the mounted Kanban service.
+      const kanbanNames = <String>{
+        'sys_dispatch_card',
+        'sys_board_list',
+        'sys_board_update',
+        'sys_board_reorder',
+        'sys_board_transition',
+        'sys_task_stack',
+      };
+
+      expect(SyscallCatalog.coreEntries, hasLength(45));
+      final coreNames =
+          SyscallCatalog.coreEntries.map((entry) => entry.name).toSet();
+      expect(
+        coreNames.intersection(kanbanNames),
+        isEmpty,
+        reason: 'Kanban six must not be in SyscallCatalog.coreEntries: '
+            '${coreNames.intersection(kanbanNames)}',
+      );
+      expect(kAcpSyscallCatalog, hasLength(44));
+      expect(
+        kAcpSyscallCatalog.keys.toSet().intersection(kanbanNames),
+        isEmpty,
+        reason: 'Kanban six must not be in core kAcpSyscallCatalog: '
+            '${kAcpSyscallCatalog.keys.toSet().intersection(kanbanNames)}',
+      );
+
       final missing = <String>[];
-      for (final name in SyscallCatalog.entriesByName.keys) {
-        if (name == 'sys_llm_chat') {
+      for (final entry in SyscallCatalog.coreEntries) {
+        if (entry.name == 'sys_llm_chat') {
           continue;
         }
-        if (!kAcpSyscallCatalog.containsKey(name)) {
-          missing.add(name);
+        if (!kAcpSyscallCatalog.containsKey(entry.name)) {
+          missing.add(entry.name);
         }
       }
       expect(
@@ -177,6 +250,13 @@ void main() {
         isEmpty,
         reason: 'Missing kAcpSyscallCatalog descriptors for: $missing',
       );
+      for (final name in kAcpSyscallCatalog.keys) {
+        expect(
+          coreNames,
+          contains(name),
+          reason: 'kAcpSyscallCatalog entry not in coreEntries: $name',
+        );
+      }
 
       for (final entry in kAcpSyscallCatalog.entries) {
         expect(
@@ -192,28 +272,70 @@ void main() {
           reason: 'Unexpected isSubprocess flag for ${entry.key}',
         );
       }
+
+      // Mounted-service display descriptors: exactly the Kanban six, none
+      // of them core, and resolvable once synthesized the AcpServer way.
+      final kanbanDescriptors =
+          kanban.KanbanSystemService().syscallDisplayDescriptors;
+      expect(kanbanDescriptors, hasLength(6));
+      expect(
+        kanbanDescriptors.map((descriptor) => descriptor.name).toSet(),
+        equals(kanbanNames),
+      );
+      for (final descriptor in kanbanDescriptors) {
+        expect(
+          validKinds,
+          contains(descriptor.kind),
+          reason: 'Invalid ACP tool kind for ${descriptor.name}: '
+              '${descriptor.kind}',
+        );
+        expect(
+          descriptor.isSubprocess,
+          isFalse,
+          reason: 'Unexpected isSubprocess flag for ${descriptor.name}',
+        );
+      }
+      final mountedMapper = _buildTestMapper(
+        extraSyscallDescriptors: _kanbanExtraSyscallDescriptors(),
+      );
+      for (final descriptor in kanbanDescriptors) {
+        expect(
+          mountedMapper.mapToolKind(descriptor.name),
+          equals(descriptor.kind),
+          reason: 'Mounted mapper must resolve ${descriptor.name}',
+        );
+      }
+      expect(mountedMapper.mapToolKind('sys_board_list'), equals('read'));
+      expect(
+        mountedMapper.formatToolTitle(
+          'sys_board_list',
+          const <String, dynamic>{},
+        ),
+        equals('List board cards'),
+      );
     });
 
     test('mapToolKind and formatToolTitle match expected outputs and fallback cleanly',
         () {
-      expect(AcpEventMapper.mapToolKind('sys_read_lines'), equals('read'));
-      expect(AcpEventMapper.mapToolKind('sys_grep'), equals('search'));
-      expect(AcpEventMapper.mapToolKind('sys_web_fetch'), equals('fetch'));
-      expect(AcpEventMapper.mapToolKind('sys_edit_block'), equals('edit'));
-      expect(AcpEventMapper.mapToolKind('sys_ask_persona'), equals('think'));
-      expect(AcpEventMapper.mapToolKind('sys_exec'), equals('execute'));
-      expect(AcpEventMapper.mapToolKind('sys_spawn'), equals('other'));
-      expect(AcpEventMapper.mapToolKind('custom_unknown_tool'), equals('other'));
+      final mapper = _buildTestMapper();
+      expect(mapper.mapToolKind('sys_read_lines'), equals('read'));
+      expect(mapper.mapToolKind('sys_grep'), equals('search'));
+      expect(mapper.mapToolKind('sys_web_fetch'), equals('fetch'));
+      expect(mapper.mapToolKind('sys_edit_block'), equals('edit'));
+      expect(mapper.mapToolKind('sys_ask_persona'), equals('think'));
+      expect(mapper.mapToolKind('sys_exec'), equals('execute'));
+      expect(mapper.mapToolKind('sys_spawn'), equals('other'));
+      expect(mapper.mapToolKind('custom_unknown_tool'), equals('other'));
 
       expect(
-        AcpEventMapper.formatToolTitle(
+        mapper.formatToolTitle(
           'sys_read_lines',
           const <String, dynamic>{'path': '/workspace/a.dart', 'startLine': 1, 'endLine': 10},
         ),
         equals('Read /workspace/a.dart (1..10)'),
       );
       expect(
-        AcpEventMapper.formatToolTitle(
+        mapper.formatToolTitle(
           'sys_exec',
           const <String, dynamic>{
             'command': 'dart',
@@ -223,14 +345,14 @@ void main() {
         equals('Execute: dart test'),
       );
       expect(
-        AcpEventMapper.formatToolTitle(
+        mapper.formatToolTitle(
           'sys_shared_board_write',
           const <String, dynamic>{'boardId': 'b1', 'mode': 'append'},
         ),
         equals('Write shared board b1 (append)'),
       );
       expect(
-        AcpEventMapper.formatToolTitle(
+        mapper.formatToolTitle(
           'custom_unknown_tool',
           const <String, dynamic>{'x': 1},
         ),

@@ -59,17 +59,7 @@ void main() {
           config: AcpServerConfig(
             startupModel: 'local-ollama/gemma4:12b',
             bootstrapFactory: (cfg) => KernelBootstrap.create(
-              KernelBootstrapConfig(
-                workspaceHostRoot: cfg.workspaceHostRoot,
-                sessionId: cfg.sessionId,
-                startupModel: cfg.startupModel,
-                approvalHandler: cfg.approvalHandler,
-                hooks: cfg.hooks,
-                onLlmStreamEvent: cfg.onLlmStreamEvent,
-                onProcessLlmStreamEvent: cfg.onProcessLlmStreamEvent,
-                enableStage2Multiprocess: cfg.enableStage2Multiprocess,
-                enableStage3Team: cfg.enableStage3Team,
-                execPolicy: cfg.execPolicy,
+              cfg.copyWith(
                 llmDrivers: <LlmProviderId, LlmDriver>{
                   LlmProviderId.localOllama: llmDriver,
                 },

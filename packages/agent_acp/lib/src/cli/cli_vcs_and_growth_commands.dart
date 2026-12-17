@@ -1,3 +1,5 @@
+import 'package:agent_kanban/agent_kanban.dart'
+    show KanbanRpcMethods;
 import 'package:agent_wire/agent_wire.dart';
 
 import 'cli_args_cursor.dart';
@@ -73,7 +75,7 @@ class CliVcsAndGrowthCommands {
       switch (sub) {
         case 'list':
           final raw = await peer.sendRequest(
-            AcpMethods.stackList,
+            KanbanRpcMethods.stackList,
             <String, dynamic>{'sessionId': state.sessionId},
           );
           final map = cliAsStringMap(raw);
@@ -140,7 +142,7 @@ class CliVcsAndGrowthCommands {
           }
           final title = titleParts.isEmpty ? taskId : titleParts.join(' ');
           final raw = await peer.sendRequest(
-            AcpMethods.stackCreate,
+            KanbanRpcMethods.stackCreate,
             <String, dynamic>{
               'sessionId': state.sessionId,
               'taskId': taskId,
@@ -170,7 +172,7 @@ class CliVcsAndGrowthCommands {
           final rawContent = tokens.sublist(3).join(' ');
           final content = rawContent.replaceAll(r'\n', '\n');
           final raw = await peer.sendRequest(
-            AcpMethods.stackEdit,
+            KanbanRpcMethods.stackEdit,
             <String, dynamic>{
               'sessionId': state.sessionId,
               'taskId': taskId,
@@ -190,7 +192,7 @@ class CliVcsAndGrowthCommands {
         case 'sync':
           final taskId = tokens.length >= 2 ? tokens[1] : null;
           final raw = await peer.sendRequest(
-            AcpMethods.stackSync,
+            KanbanRpcMethods.stackSync,
             <String, dynamic>{
               'sessionId': state.sessionId,
               'taskId': ?taskId,
@@ -299,7 +301,7 @@ class CliVcsAndGrowthCommands {
         var matchedTask = false;
         try {
           final stackRaw = await peer.sendRequest(
-            AcpMethods.stackList,
+            KanbanRpcMethods.stackList,
             <String, dynamic>{'sessionId': state.sessionId},
           );
           final stackMap = cliAsStringMap(stackRaw);

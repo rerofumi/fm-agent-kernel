@@ -1,8 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:agent_drivers/agent_drivers.dart' hide BoardCard, BoardCardState, BoardIntegrationStatus, MainlineMergeOutcomeKind, StackedTaskNode;
-import 'package:agent_kanban/agent_kanban.dart';
+import 'package:agent_drivers/agent_drivers.dart' hide BoardCard, BoardCardState, BoardIntegrationStatus, StackedTaskNode;
+import 'package:agent_kanban/agent_kanban.dart' hide MainlineMergeOutcomeKind, MainlineMergeResult;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 

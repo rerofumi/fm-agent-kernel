@@ -4,6 +4,7 @@ import 'package:path/path.dart' as p;
 
 import '../core_deps.dart';
 import '../domain/board_card.dart';
+import '../kanban_system_service.dart';
 import '../ledger/board_coordinator.dart';
 
 /// Binds isolated card Jujutsu workspaces, `JjTxContext`, and implementation/review
@@ -71,7 +72,17 @@ class BoardCardSessionBinder {
     final wsRoot = WorkspaceTaskLedger.normalizeOptional(card.workspaceRoot);
     final isIsolatedCardWs =
         wsName != null && wsName != 'default' && wsRoot != null;
-    return base
+    // Apply the kanban service contribution idempotently before deriving
+    // the child session: `autonomousTaskExecution` inherits the service
+    // fields (capability, catalog entries, builders, VFS subpaths, hints)
+    // from the receiver, and the guard in `applyContributionToConfig`
+    // prevents duplication on already-contributed sessions.
+    final contributedBase = KanbanSystemService.applyContributionToConfig(
+      base,
+      boardCoordinatorProvider: () => coordinator,
+      stackedTaskManagerProvider: () => ledger.stackedTaskManager,
+    );
+    return contributedBase
         .deriveChildSession(
           kind: DerivedSessionKind.autonomousTaskExecution,
           workspaceHostRoot: base.workspaceHostRoot,
@@ -106,7 +117,9 @@ class BoardCardSessionBinder {
         // (`agent_runtime`) classes, so the kanban [coordinator] /
         // `ledger.stackedTaskManager` must NOT be assigned here. They remain
         // reachable via this binder's/coordinator's kanban-typed fields
-        // (the hooks above capture [coordinator] directly).
+        // (the hooks above capture [coordinator] directly), and the syscalls
+        // themselves are supplied via the kanban contribution applied above
+        // (`applyContributionToConfig`, inherited by `deriveChildSession`).
         .copyWith(
           quotaLedger: base.quotaLedger,
           onTeamEvent: base.onTeamEvent ?? coordinator.onTeamEvent,

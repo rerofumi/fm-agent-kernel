@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:agent_kanban/agent_kanban.dart' show KanbanSystemService;
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:agent_runtime/agent_runtime.dart';
 import 'package:agent_wire/agent_wire.dart';
@@ -64,6 +65,12 @@ class ContextInspectSubcommand {
         help: 'Emit structured JSON instead of human-readable text.',
       )
       ..addFlag(
+        'no-kanban',
+        negatable: false,
+        help:
+            'Inspect without the Ring 1 Kanban / StackedTask system service.',
+      )
+      ..addFlag(
         'help',
         abbr: 'h',
         negatable: false,
@@ -86,7 +93,7 @@ class ContextInspectSubcommand {
 
     if (parsed.flag('help')) {
       out.writeln(
-        'Usage: acp_cli_client context inspect [--mode auto|single|bot] [--cwd <dir>] [--bot-home <dir>] [--persona <id>] [--model <id>] [--reasoning-effort <level>] [--json]',
+        'Usage: acp_cli_client context inspect [--mode auto|single|bot] [--cwd <dir>] [--bot-home <dir>] [--persona <id>] [--model <id>] [--reasoning-effort <level>] [--json] [--no-kanban]',
       );
       out.writeln(parser.usage);
       return 0;
@@ -142,6 +149,10 @@ class ContextInspectSubcommand {
       cliExplicitReasoningEffort: cliExplicitReasoningEffort,
       skillsDirs: skillsDirs,
       skillsDirEnv: Platform.environment['AGENT_OS_SKILLS_DIR'],
+      services: parsed.flag('no-kanban')
+          ? const <SystemService>[]
+          : <SystemService>[KanbanSystemService()],
+      serviceMountConfigured: true,
     );
 
     final res = const ContextInspectionService().inspect(req);

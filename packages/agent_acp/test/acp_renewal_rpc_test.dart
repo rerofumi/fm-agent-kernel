@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:agent_acp/agent_acp.dart';
 import 'package:agent_drivers/agent_drivers.dart';
+import 'package:agent_kanban/agent_kanban.dart' as kanban;
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:agent_runtime/agent_runtime.dart';
 import 'package:path/path.dart' as p;
@@ -56,56 +57,123 @@ ModelPolicy _testAllowLocalPolicy() => ModelPolicy(
       envLoader: LlmEnvLoader(processEnvironment: const <String, String>{}),
     );
 
+/// Synthesizes Kanban display descriptors exactly as `AcpServer` does when
+/// mounting a service ([D-2010]): each `syscallDisplayDescriptors` entry is
+/// copied 1:1 into an [AcpSyscallDescriptor] keyed by name.
+Map<String, AcpSyscallDescriptor> _kanbanExtraSyscallDescriptors() {
+  return <String, AcpSyscallDescriptor>{
+    for (final descriptor
+        in kanban.KanbanSystemService().syscallDisplayDescriptors)
+      descriptor.name: AcpSyscallDescriptor(
+        name: descriptor.name,
+        kind: descriptor.kind,
+        formatTitle: descriptor.formatTitle,
+        isSubprocess: descriptor.isSubprocess,
+        buildResultContent: descriptor.buildResultContent,
+      ),
+  };
+}
+
+/// Builds a display-only [AcpEventMapper] (`mapToolKind`/`formatToolTitle`
+/// never emit), reusing the in-memory peer pair from `acp_test_support`.
+AcpEventMapper _buildTestMapper({
+  Map<String, AcpSyscallDescriptor> extraSyscallDescriptors =
+      const <String, AcpSyscallDescriptor>{},
+}) {
+  final pair = InMemoryAcpStreamPair();
+  addTearDown(pair.close);
+  return AcpEventMapper(
+    sessionId: 'sess_mapper_test',
+    peer: JsonRpcPeer(input: pair.serverIn, output: pair.serverOut),
+    namespace: const VfsNamespace.empty(),
+    jjContext: JjTxContext(),
+    extraSyscallDescriptors: extraSyscallDescriptors,
+  );
+}
+
 void main() {
   group('WP-4 ACP Renewal RPCs & EventMapper [D-1403][D-1404][D-1411]..[D-1415]',
       () {
     test('AcpEventMapper maps new board & shared board syscalls ([D-1403], [D-1404])',
         () {
-      expect(AcpEventMapper.mapToolKind('sys_board_list'), equals('read'));
-      expect(AcpEventMapper.mapToolKind('sys_shared_board_list'), equals('read'));
-      expect(AcpEventMapper.mapToolKind('sys_shared_board_read'), equals('read'));
-      expect(AcpEventMapper.mapToolKind('sys_board_update'), equals('edit'));
-      expect(AcpEventMapper.mapToolKind('sys_board_reorder'), equals('edit'));
-      expect(AcpEventMapper.mapToolKind('sys_shared_board_write'), equals('edit'));
+      // Kanban board syscalls are no longer in the core catalog ([D-2010]):
+      // they resolve only via the mounted Kanban service descriptors.
+      final kanbanMapper = _buildTestMapper(
+        extraSyscallDescriptors: _kanbanExtraSyscallDescriptors(),
+      );
+      // Shared-board syscalls remain core descriptors: no extra needed.
+      final coreMapper = _buildTestMapper();
+
+      expect(kanbanMapper.mapToolKind('sys_board_list'), equals('read'));
+      expect(coreMapper.mapToolKind('sys_shared_board_list'), equals('read'));
+      expect(coreMapper.mapToolKind('sys_shared_board_read'), equals('read'));
+      expect(kanbanMapper.mapToolKind('sys_board_update'), equals('edit'));
+      expect(kanbanMapper.mapToolKind('sys_board_reorder'), equals('edit'));
+      expect(coreMapper.mapToolKind('sys_shared_board_write'), equals('edit'));
+      // Remaining Kanban six kinds, via the same mounted descriptors.
+      expect(kanbanMapper.mapToolKind('sys_dispatch_card'), equals('edit'));
+      expect(kanbanMapper.mapToolKind('sys_board_transition'), equals('edit'));
+      expect(kanbanMapper.mapToolKind('sys_task_stack'), equals('edit'));
 
       expect(
-        AcpEventMapper.formatToolTitle('sys_board_list', const <String, dynamic>{}),
+        kanbanMapper.formatToolTitle('sys_board_list', const <String, dynamic>{}),
         equals('List board cards'),
       );
       expect(
-        AcpEventMapper.formatToolTitle(
+        kanbanMapper.formatToolTitle(
           'sys_board_update',
           const <String, dynamic>{'cardId': 'card_01'},
         ),
         equals('Update card card_01'),
       );
       expect(
-        AcpEventMapper.formatToolTitle('sys_board_reorder', const <String, dynamic>{}),
+        kanbanMapper.formatToolTitle('sys_board_reorder', const <String, dynamic>{}),
         equals('Reorder board cards'),
       );
       expect(
-        AcpEventMapper.formatToolTitle(
+        kanbanMapper.formatToolTitle(
+          'sys_dispatch_card',
+          const <String, dynamic>{'title': 'Hello'},
+        ),
+        equals('Dispatch card: Hello'),
+      );
+      expect(
+        kanbanMapper.formatToolTitle(
+          'sys_board_transition',
+          const <String, dynamic>{'cardId': 'card_01', 'toState': 'ready'},
+        ),
+        equals('Board card_01 -> ready'),
+      );
+      expect(
+        kanbanMapper.formatToolTitle(
+          'sys_task_stack',
+          const <String, dynamic>{'action': 'list', 'taskId': 'task_01'},
+        ),
+        equals('Task stack list task_01'),
+      );
+      expect(
+        coreMapper.formatToolTitle(
           'sys_shared_board_list',
           const <String, dynamic>{},
         ),
         equals('List shared boards'),
       );
       expect(
-        AcpEventMapper.formatToolTitle(
+        coreMapper.formatToolTitle(
           'sys_shared_board_read',
           const <String, dynamic>{'boardId': 'notes_1'},
         ),
         equals('Read shared board notes_1'),
       );
       expect(
-        AcpEventMapper.formatToolTitle(
+        coreMapper.formatToolTitle(
           'sys_shared_board_read',
           const <String, dynamic>{},
         ),
         equals('Read active shared board'),
       );
       expect(
-        AcpEventMapper.formatToolTitle(
+        coreMapper.formatToolTitle(
           'sys_shared_board_write',
           const <String, dynamic>{'mode': 'append', 'boardId': 'notes_1'},
         ),
@@ -547,7 +615,7 @@ void main() {
           'comment': 'Waiting for API spec',
         },
       );
-      final coord = server.boardRegistry.getExisting(
+      final coord = server.findService<kanban.KanbanSystemService>()!.boardRegistry.getExisting(
         agentHomeDir: botHome.path,
         targetWorkspaceDir: repoDir.path,
       )!;
@@ -1077,7 +1145,7 @@ void main() {
         'cwd': botHome.path,
       }) as Map<String, dynamic>;
       final sid = modeANew['sessionId'] as String;
-      final modeACoord = server.boardRegistry.getExisting(
+      final modeACoord = server.findService<kanban.KanbanSystemService>()!.boardRegistry.getExisting(
         agentHomeDir: null,
         targetWorkspaceDir: botHome.path,
       );
@@ -1122,7 +1190,7 @@ void main() {
       final createdCard = Map<String, dynamic>.from(createRes['card'] as Map);
       expect(createdCard['cardId'], equals('card_bot_mode'));
 
-      final botCoord = server.boardRegistry.getExisting(
+      final botCoord = server.findService<kanban.KanbanSystemService>()!.boardRegistry.getExisting(
         agentHomeDir: botHome.path,
         targetWorkspaceDir: repoDir.path,
       );

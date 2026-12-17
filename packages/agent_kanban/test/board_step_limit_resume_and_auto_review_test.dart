@@ -739,7 +739,12 @@ void main() {
           expect(primaryOpen.ok, isTrue, reason: '${primaryOpen.error}');
           final primarySession = primaryOpen.value!.session;
 
-          final runner = TaskBoundTurnRunner(actorManager: manager1);
+          final runner = TaskBoundTurnRunner(
+            actorManager: manager1,
+            boardCoordinatorProvider: (_) => coord1,
+            stackedTaskManagerProvider: (_) => coord1.stackedTaskManager,
+            ledgerProvider: (_) => coord1.ledger,
+          );
           final turnRes = await runner.runTurn(
             session: primarySession,
             userInput: 'Do isolated Mode A work',

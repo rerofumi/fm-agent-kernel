@@ -75,6 +75,8 @@ class ContextInspectRpcHandlers {
         snapshotGeneration: b.snapshotGeneration,
         leadCspace: b.pcb.cspace,
         explicitOpenAiCompatBaseUrl: host.config.openAiCompatBaseUrl,
+        services: host.mountedServices,
+        serviceMountConfigured: true,
       );
     }
 
@@ -91,6 +93,8 @@ class ContextInspectRpcHandlers {
       skillsDirs: host.config.skillsDirs,
       skillsDirEnv: host.config.skillsDirEnv,
       explicitOpenAiCompatBaseUrl: host.config.openAiCompatBaseUrl,
+      services: host.mountedServices,
+      serviceMountConfigured: true,
     );
   }
 

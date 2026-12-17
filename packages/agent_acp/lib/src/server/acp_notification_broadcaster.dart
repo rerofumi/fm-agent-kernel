@@ -1,10 +1,11 @@
-import 'dart:async';
-
 import 'package:agent_runtime/agent_runtime.dart';
 import 'package:agent_wire/agent_wire.dart';
 
-/// Broadcasts ACP extension notifications (`_fm_agent_os/*`) and manages
-/// [BoardCoordinator.events] stream subscriptions ([D-1920]).
+/// Broadcasts ACP extension notifications (`_fm_agent_os/*`) to the peer.
+///
+/// Board-event forwarding moved to the mounted Ring 1 Kanban service, which
+/// sends `KanbanRpcNotifications.boardEvent` via
+/// `SystemServiceHost.sendNotification` ([D-2010], [D-2012]).
 class AcpNotificationBroadcaster {
   AcpNotificationBroadcaster({
     required JsonRpcPeer peer,
@@ -14,35 +15,13 @@ class AcpNotificationBroadcaster {
 
   final JsonRpcPeer _peer;
   final bool Function() _isDisposed;
-  final Map<BoardCoordinator, StreamSubscription<BoardEvent>> _boardEventSubs =
-      <BoardCoordinator, StreamSubscription<BoardEvent>>{};
 
-  /// Subscribes to [coordinator.events] once per coordinator instance.
-  void ensureSubscribedToBoard(BoardCoordinator coordinator) {
-    _boardEventSubs.putIfAbsent(
-      coordinator,
-      () => coordinator.events.listen(emitBoardEventNotification),
-    );
-  }
-
-  void emitBoardEventNotification(BoardEvent event) {
+  /// Sends an arbitrary extension notification (`method`, `params`) unless disposed.
+  void sendNotification(String method, Map<String, dynamic> params) {
     if (_isDisposed()) {
       return;
     }
-    final payload = event.toJson();
-    final effectiveState = event.toState ?? event.card?.state;
-    if (!payload.containsKey('state') && effectiveState != null) {
-      payload['state'] = effectiveState.wireValue;
-    }
-    if (!payload.containsKey('message')) {
-      final detailMsg = event.details['message'];
-      if (detailMsg is String && detailMsg.isNotEmpty) {
-        payload['message'] = detailMsg;
-      } else if (event.card != null && event.card!.discussionLog.isNotEmpty) {
-        payload['message'] = event.card!.discussionLog.last.message;
-      }
-    }
-    _peer.sendNotification(AcpNotifications.boardEvent, payload);
+    _peer.sendNotification(method, params);
   }
 
   void emitTeamEventNotification(TeamEvent event) {
@@ -99,14 +78,5 @@ class AcpNotificationBroadcaster {
       'entry': entry.toJson(),
       'timestampUtc': entry.timestampUtc,
     });
-  }
-
-  /// Cancels all active board event subscriptions.
-  Future<void> cancelBoardSubscriptions() async {
-    final boardSubs = _boardEventSubs.values.toList(growable: false);
-    _boardEventSubs.clear();
-    for (final sub in boardSubs) {
-      await sub.cancel();
-    }
   }
 }

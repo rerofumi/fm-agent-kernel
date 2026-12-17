@@ -72,7 +72,9 @@ class AcpServerConfig {
     this.retrospectiveExecutor,
     this.providerExecutionQueue,
     this.repoLockRegistry,
-    this.boardCoordinatorRegistry,
+    this.enableKanban = true,
+    this.services,
+    this.extraServices = const <SystemService>[],
   });
 
   final String? startupModel;
@@ -148,8 +150,18 @@ class AcpServerConfig {
   /// Optional shared [JjRepositoryLockRegistry] (defaults to a single daemon-wide instance, [D-813]).
   final JjRepositoryLockRegistry? repoLockRegistry;
 
-  /// Optional shared [BoardCoordinatorRegistry] (defaults to a single daemon-wide instance, [D-905]).
-  final BoardCoordinatorRegistry? boardCoordinatorRegistry;
+  /// Mounts the default Ring 1 `KanbanSystemService` when `true` (default
+  /// `true`; set to `false` by `agent_os_daemon --no-kanban`; [D-2011]).
+  final bool enableKanban;
+
+  /// Optional explicit list of [SystemService]s to mount. When non-null,
+  /// overrides [enableKanban] completely (e.g. `services: const []` or
+  /// `services: [MockEchoService()]`; [D-2011]).
+  final List<SystemService>? services;
+
+  /// Additional [SystemService]s mounted after the default service list
+  /// when [services] is `null` ([D-2011]).
+  final List<SystemService> extraServices;
 }
 
 /// Converts a kernel/runtime [SyscallError] into a structured [JsonRpcException] ([D-1314]).
@@ -177,11 +189,30 @@ Never throwSyscallRpcError(
   throw JsonRpcException(rpcCode, message, data: data);
 }
 
+/// Fail-closed rejection for `taskId`-bound core RPCs when no mounted Ring 1
+/// `SystemService` registered a `TaskBoundRpcDelegate` ([D-2010] §6.3).
+///
+/// Throws JSON-RPC `-32602` (`Invalid params`) with
+/// `data: {code: EINVAL, reason: TASK_SERVICE_NOT_MOUNTED}` before any
+/// side effect (image ingest, timeline append, syscall dispatch).
+Never throwTaskServiceNotMountedError() {
+  throw const JsonRpcException(
+    JsonRpcErrorCodes.invalidParams,
+    'EINVAL: TASK_SERVICE_NOT_MOUNTED: No mounted system service handles '
+    'taskId-bound operations.',
+    data: <String, dynamic>{
+      'code': 'EINVAL',
+      'reason': 'TASK_SERVICE_NOT_MOUNTED',
+    },
+  );
+}
+
 /// Type-safe parameter reader for ACP JSON-RPC 2.0 request handlers ([D-1314], [D-1902], [D-1920]).
 ///
 /// Delegates primitive/collection/enum parsing to [WireJsonParamsReader.jsonRpc] while
-/// providing domain-specific parsers (`optionalReasoningEffort`, `optionalModelId`,
-/// `optionalCardBudget`). Always throws [JsonRpcException] with [JsonRpcErrorCodes.invalidParams] (`-32602`).
+/// providing domain-specific parsers (`optionalReasoningEffort`, `optionalModelId`).
+/// The Kanban-specific `optionalCardBudget` parser lives in `agent_kanban`
+/// ([D-2012]). Always throws [JsonRpcException] with [JsonRpcErrorCodes.invalidParams] (`-32602`).
 class AcpRpcParams {
   const AcpRpcParams(
     this.raw, {
@@ -393,7 +424,7 @@ class AcpRpcParams {
     String primaryKey = 'cardId',
     String fallbackKey = 'taskId',
   }) =>
-      _wire.requireCardId(
+      _wire.requirePrimaryOrFallbackString(
         primaryKey: primaryKey,
         fallbackKey: fallbackKey,
       );
@@ -553,22 +584,6 @@ class AcpRpcParams {
     return check.value!.canonicalId;
   }
 
-  /// Parses an optional [CardBudget] JSON object parameter [key].
-  CardBudget? optionalCardBudget(String key) {
-    final obj = optionalObject(
-      key,
-      fieldFormatter: (child) => 'budget.$child',
-      message: 'Invalid params: budget must be an object.',
-    );
-    if (obj == null) {
-      return null;
-    }
-    return CardBudget(
-      maxTotalTokens: obj.optionalInt('maxTotalTokens'),
-      maxUncachedPromptTokens: obj.optionalInt('maxUncachedPromptTokens'),
-      maxCostMicroUsd: obj.optionalInt('maxCostMicroUsd'),
-    );
-  }
 }
 
 /// Deferred binding between a [ManagedActorSession] and its [AcpEventMapper] subscription.

@@ -19,8 +19,7 @@ class AcpRuntimeContainer {
         defaultCustomizeConfig,
     required void Function(ManagedActorSession, {required bool restored})
         onSessionMaterialized,
-    required KernelBootstrapConfig Function(KernelBootstrapConfig)
-        customizeDecompositionConfig,
+    SessionLifecyclePolicyResolver? sessionPolicyResolver,
   }) {
     if (config.modelCatalogService != null) {
       modelCatalogService = config.modelCatalogService!;
@@ -90,6 +89,7 @@ class AcpRuntimeContainer {
       bootstrapFactory: bootstrapFactory,
       defaultCustomizeConfig: defaultCustomizeConfig,
       onSessionMaterialized: onSessionMaterialized,
+      sessionPolicyResolver: sessionPolicyResolver,
       turnExecutionLimitsProvider: (session, {bool hasBoundTask = false}) {
         final steps = scopeState.effectiveMaxStepsForSession(
           session,
@@ -103,25 +103,17 @@ class AcpRuntimeContainer {
       jjExecutable: config.jjExecutable,
     );
 
-    boardRegistry = config.boardCoordinatorRegistry ??
-        BoardCoordinatorRegistry(
-          repoLockRegistry: repoLockRegistry,
-          jjExecutable: config.jjExecutable,
-          clock: config.clock,
-        );
-
     sharedBoardRegistry = SharedBoardCoordinatorRegistry(
       clock: config.clock,
     );
 
     personaInspectionService = const PersonaInspectionService();
+    // Persona-in-use protection is contributed by mounted Ring 1 services
+    // via `PersonaManagementService.addUsageGuard` during `onMount`
+    // (`SystemServiceHost.registerPersonaUsageGuard`; [D-2008], [D-2010]).
     personaManagementService = PersonaManagementService(
       repoLockRegistry: repoLockRegistry,
       actorSessionManager: actorManager,
-      boardCoordinatorProvider: (homeDir) => boardRegistry.getExisting(
-        agentHomeDir: homeDir,
-        targetWorkspaceDir: scopeState.activeWorkspaceCwd ?? homeDir,
-      ),
       clock: config.clock,
       onEvent: broadcaster.emitPersonaEventNotification,
     );
@@ -129,19 +121,6 @@ class AcpRuntimeContainer {
       sessionManager: actorManager,
       clock: config.clock,
       onEvent: broadcaster.emitGroupChatEventNotification,
-    );
-    taskDecompositionService = TaskDecompositionService(
-      bootstrapFactory: config.bootstrapFactory,
-      customizeConfig: customizeDecompositionConfig,
-      personaInspectionService: personaInspectionService,
-      providerExecutionQueue: providerQueue,
-      repoLockRegistry: repoLockRegistry,
-      jjExecutable: config.jjExecutable,
-      clock: config.clock,
-    );
-    taskBoundTurnRunner = TaskBoundTurnRunner(
-      actorManager: actorManager,
-      clock: config.clock,
     );
     processSignalDispatcher = ProcessSignalDispatcher(
       actorManager: actorManager,
@@ -154,26 +133,23 @@ class AcpRuntimeContainer {
   late final JjRepositoryLockRegistry repoLockRegistry;
   late final BackgroundJobScheduler jobScheduler;
   late final ActorSessionManager actorManager;
-  late final BoardCoordinatorRegistry boardRegistry;
   late final SharedBoardCoordinatorRegistry sharedBoardRegistry;
   late final PersonaInspectionService personaInspectionService;
   late final PersonaManagementService personaManagementService;
   late final GroupChatOrchestrator groupChatOrchestrator;
-  late final TaskDecompositionService taskDecompositionService;
-  late final TaskBoundTurnRunner taskBoundTurnRunner;
   late final ProcessSignalDispatcher processSignalDispatcher;
 
   /// Disposes runtime services in safe reverse dependency order.
+  ///
+  /// Mounted Ring 1 services are disposed by `AcpServer.dispose` before this
+  /// runs ([D-2011] §6.4).
   Future<void> dispose({
-    required Future<void> Function() cancelBoardSubscriptions,
     required Future<void> Function() disposeSessions,
   }) async {
     await groupChatOrchestrator.dispose();
     await personaManagementService.dispose();
     await sharedBoardRegistry.disposeAll();
     await jobScheduler.dispose();
-    await cancelBoardSubscriptions();
-    await boardRegistry.disposeAll();
     await disposeSessions();
     await actorManager.dispose();
     if (_ownsModelCatalogService) {

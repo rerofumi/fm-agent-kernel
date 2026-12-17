@@ -126,6 +126,18 @@ class KanbanSystemService
     _taskBoundTurnRunner = TaskBoundTurnRunner(
       actorManager: host.actorManager,
       clock: _effectiveClock,
+      boardCoordinatorProvider: (session) => _coordinatorForRoots(
+        session.bootstrap.executionRoots,
+        createIfMissing: false,
+      ),
+      stackedTaskManagerProvider: (session) => _coordinatorForRoots(
+        session.bootstrap.executionRoots,
+        createIfMissing: false,
+      )?.stackedTaskManager,
+      ledgerProvider: (session) => _coordinatorForRoots(
+        session.bootstrap.executionRoots,
+        createIfMissing: false,
+      )?.ledger,
     );
     host.registerTaskBoundRpcDelegate(this);
     host.registerPersonaUsageGuard(_checkPersonaInUse);
@@ -731,6 +743,7 @@ class KanbanSystemService
     return base.copyWith(
       extraServiceCapabilities: mergedCapabilities,
       extensionCatalogEntries: mergedEntries,
+      serviceMountConfigured: true,
       extraBotHomeReadOnlySubpaths: isBotMode
           ? mergeStrings(
               base.extraBotHomeReadOnlySubpaths,
@@ -1120,13 +1133,37 @@ class KanbanSystemService
         session.bootstrap.executionRoots,
         createIfMissing: false,
       );
+      if (coordinator == null) {
+        // Session-scoped status keeps the existing getExisting-only
+        // behaviour (the same createIfMissing:false resolution used by
+        // the session-scoped ledger / stacked-task providers above):
+        // the session's roots are the authoritative scope, so do not
+        // fall back to the daemon-wide active scope (that could
+        // misattribute another workspace's board to this session), and
+        // do not getOrCreate the session scope here either — status is
+        // a read-only probe, and the scope's coordinator is created by
+        // the board/session setup paths. Hence 'board' may be absent
+        // for a session whose board was never opened.
+        return const <String, dynamic>{};
+      }
     }
     if (coordinator == null && _mounted) {
-      coordinator = _registryOrNull?.getExisting(
+      // Daemon-wide status (session == null): the original
+      // AcpRuntimeContainer.buildBoardStatusSummary resolved the scope
+      // via a getOrCreate-equivalent, so 'board' was always present —
+      // even before any session was opened, when activeWorkspaceCwd /
+      // activeAgentHomeDir are both null and getExisting finds nothing.
+      // Reproduce that by creating (or reusing) the active scope's
+      // coordinator via _getOrCreateCoordinator, whose registry
+      // getOrCreate returns the existing entry for the scope when one
+      // is already registered. targetWorkspaceDir falls back to
+      // p.current so a scope key can always be formed (package:path
+      // only, no dart:io).
+      coordinator = _getOrCreateCoordinator(
         agentHomeDir: _host.activeAgentHomeDir,
         targetWorkspaceDir: _host.activeWorkspaceCwd ??
             _host.activeAgentHomeDir ??
-            '',
+            p.current,
       );
     }
     if (coordinator == null) {

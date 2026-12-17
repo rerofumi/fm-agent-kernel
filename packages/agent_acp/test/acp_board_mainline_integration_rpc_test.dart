@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:agent_acp/agent_acp.dart';
 import 'package:agent_drivers/agent_drivers.dart';
+import 'package:agent_kanban/agent_kanban.dart' as kanban;
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:agent_runtime/agent_runtime.dart';
 import 'package:path/path.dart' as p;
@@ -265,7 +266,7 @@ void main() {
             'toState': 'ready',
           },
         );
-        final coord = server.boardRegistry.getExisting(
+        final coord = server.findService<kanban.KanbanSystemService>()!.boardRegistry.getExisting(
           agentHomeDir: botHome.path,
           targetWorkspaceDir: repo.path,
         )!;
@@ -399,7 +400,7 @@ void main() {
           'title': 'Unapproved Conflict',
         });
 
-        final coord = server.boardRegistry.getExisting(
+        final coord = server.findService<kanban.KanbanSystemService>()!.boardRegistry.getExisting(
           agentHomeDir: botHome.path,
           targetWorkspaceDir: repo.path,
         )!;
@@ -407,15 +408,15 @@ void main() {
         // Unapproved card in conflict cannot bypass review via board_retry_integrate (SoD).
         await coord.transitionCard(
           cardId: 'c_unapproved',
-          toState: BoardCardState.ready,
+          toState: kanban.BoardCardState.ready,
         );
         await coord.transitionCard(
           cardId: 'c_unapproved',
-          toState: BoardCardState.inProgress,
+          toState: kanban.BoardCardState.inProgress,
         );
         await coord.transitionCard(
           cardId: 'c_unapproved',
-          toState: BoardCardState.conflict,
+          toState: kanban.BoardCardState.conflict,
         );
         await expectLater(
           client.sendRequest(
@@ -436,43 +437,43 @@ void main() {
 
         // Edit shared.txt differently in c_win and c_lose.
         for (final cid in const <String>['c_win', 'c_lose']) {
-          await coord.transitionCard(cardId: cid, toState: BoardCardState.ready);
+          await coord.transitionCard(cardId: cid, toState: kanban.BoardCardState.ready);
           await coord.transitionCard(
             cardId: cid,
-            toState: BoardCardState.inProgress,
+            toState: kanban.BoardCardState.inProgress,
           );
           File(p.join(coord.getCard(cid)!.workspaceRoot, 'shared.txt'))
               .writeAsStringSync('from $cid\n');
           await coord.syncCardAndCascade(cid);
           await coord.transitionCard(
             cardId: cid,
-            toState: BoardCardState.review,
+            toState: kanban.BoardCardState.review,
           );
         }
 
         await coord.transitionCard(
           cardId: 'c_win',
-          toState: BoardCardState.done,
-          actorType: BoardActorType.human,
+          toState: kanban.BoardCardState.done,
+          actorType: kanban.BoardActorType.human,
         );
         await coord.waitForIdle(timeout: const Duration(seconds: 20));
         expect(
           coord.getCard('c_win')!.integrationStatus,
-          BoardIntegrationStatus.integrated,
+          kanban.BoardIntegrationStatus.integrated,
         );
 
         await coord.transitionCard(
           cardId: 'c_lose',
-          toState: BoardCardState.done,
-          actorType: BoardActorType.human,
+          toState: kanban.BoardCardState.done,
+          actorType: kanban.BoardActorType.human,
         );
         await coord.waitForIdle(timeout: const Duration(seconds: 20));
 
         final loseAfterFail = coord.getCard('c_lose')!;
-        expect(loseAfterFail.state, BoardCardState.conflict);
+        expect(loseAfterFail.state, kanban.BoardCardState.conflict);
         expect(
           loseAfterFail.integrationStatus,
-          BoardIntegrationStatus.conflict,
+          kanban.BoardIntegrationStatus.conflict,
         );
         expect(
           boardEvents.any(
@@ -581,20 +582,20 @@ void main() {
         // Complete p_card while child_card is still backlog so p_card is not auto-archived.
         await coord.transitionCard(
           cardId: 'p_card',
-          toState: BoardCardState.ready,
+          toState: kanban.BoardCardState.ready,
         );
         await coord.transitionCard(
           cardId: 'p_card',
-          toState: BoardCardState.inProgress,
+          toState: kanban.BoardCardState.inProgress,
         );
         await coord.transitionCard(
           cardId: 'p_card',
-          toState: BoardCardState.review,
+          toState: kanban.BoardCardState.review,
         );
         await coord.transitionCard(
           cardId: 'p_card',
-          toState: BoardCardState.done,
-          actorType: BoardActorType.human,
+          toState: kanban.BoardCardState.done,
+          actorType: kanban.BoardActorType.human,
         );
         await coord.waitForIdle(timeout: const Duration(seconds: 20));
         // p_card is done, child_card is unarchived backlog -> p_card is NOT auto-archived!
@@ -776,49 +777,49 @@ void main() {
           'dependsOnCardIds': const <String>['sq_wp1'],
         });
 
-        final coord = server.boardRegistry.getExisting(
+        final coord = server.findService<kanban.KanbanSystemService>()!.boardRegistry.getExisting(
           agentHomeDir: botHome.path,
           targetWorkspaceDir: repo.path,
         )!;
         await coord.transitionCard(
           cardId: 'sq_wp1',
-          toState: BoardCardState.ready,
+          toState: kanban.BoardCardState.ready,
         );
         await coord.transitionCard(
           cardId: 'sq_wp1',
-          toState: BoardCardState.inProgress,
+          toState: kanban.BoardCardState.inProgress,
         );
         File(p.join(coord.getCard('sq_wp1')!.workspaceRoot, 'wp1_work.txt'))
             .writeAsStringSync('wp1 work\n');
         await coord.syncCardAndCascade('sq_wp1');
         await coord.transitionCard(
           cardId: 'sq_wp1',
-          toState: BoardCardState.review,
+          toState: kanban.BoardCardState.review,
         );
         await coord.transitionCard(
           cardId: 'sq_wp1',
-          toState: BoardCardState.done,
-          actorType: BoardActorType.human,
+          toState: kanban.BoardCardState.done,
+          actorType: kanban.BoardActorType.human,
         );
         await coord.waitForIdle(timeout: const Duration(seconds: 20));
 
         // sq_acc auto-promoted to ready. Complete it so Finalizer runs.
-        expect(coord.getCard('sq_acc')!.state, BoardCardState.ready);
+        expect(coord.getCard('sq_acc')!.state, kanban.BoardCardState.ready);
         await coord.transitionCard(
           cardId: 'sq_acc',
-          toState: BoardCardState.inProgress,
+          toState: kanban.BoardCardState.inProgress,
         );
         File(p.join(coord.getCard('sq_acc')!.workspaceRoot, 'acc_note.txt'))
             .writeAsStringSync('accepted\n');
         await coord.syncCardAndCascade('sq_acc');
         await coord.transitionCard(
           cardId: 'sq_acc',
-          toState: BoardCardState.review,
+          toState: kanban.BoardCardState.review,
         );
         await coord.transitionCard(
           cardId: 'sq_acc',
-          toState: BoardCardState.done,
-          actorType: BoardActorType.human,
+          toState: kanban.BoardCardState.done,
+          actorType: kanban.BoardActorType.human,
         );
         await coord.waitForIdle(timeout: const Duration(seconds: 20));
         expect(coord.getCard('sq_acc')!.finalizerCommitId, isNotNull);

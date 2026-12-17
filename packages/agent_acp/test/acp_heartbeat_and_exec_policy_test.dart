@@ -179,6 +179,15 @@ void main() {
         config: AcpServerConfig(
           startupModel: 'local-ollama/gemma4:12b',
           bootstrapFactory: (cfg) => KernelBootstrap.create(
+            // WP-3A-2i/2j: manual reconstruction retained for THIS factory
+            // only. cfg.copyWith preserves wiring-injected closures
+            // (customWorkingCopySyncForPcb / onTeamEvent / session
+            // context provider capturing host+coordinator) that cannot
+            // be sent to the IsolateChildWorkerBackend child isolate;
+            // the child then never reaches step 2 (30s timeout). The
+            // pre-conversion manual field selection below is the
+            // original test intent; this test does not exercise board
+            // syscalls. (子isolateへclosureを送れないため手動構成を維持)
             KernelBootstrapConfig(
               workspaceHostRoot: cfg.workspaceHostRoot,
               sessionId: cfg.sessionId,
@@ -319,16 +328,7 @@ void main() {
           startupModel: 'local-ollama/gemma4:12b',
           bootstrapFactory: (cfg) {
             final b = KernelBootstrap.create(
-              KernelBootstrapConfig(
-                workspaceHostRoot: cfg.workspaceHostRoot,
-                sessionId: cfg.sessionId,
-                startupModel: cfg.startupModel,
-                approvalHandler: cfg.approvalHandler,
-                hooks: cfg.hooks,
-                quota: cfg.quota,
-                enableStage2Multiprocess: cfg.enableStage2Multiprocess,
-                enableStage3Team: cfg.enableStage3Team,
-                execPolicy: cfg.execPolicy,
+              cfg.copyWith(
                 contextWindowSource: _staticWindowSource(32768),
                 llmDrivers: <LlmProviderId, LlmDriver>{
                   LlmProviderId.localOllama: _AsyncRoutingLlmDriver(
@@ -413,16 +413,7 @@ void main() {
           execPolicy: diPolicy,
           bootstrapFactory: (cfg) {
             final b = KernelBootstrap.create(
-              KernelBootstrapConfig(
-                workspaceHostRoot: cfg.workspaceHostRoot,
-                sessionId: cfg.sessionId,
-                startupModel: cfg.startupModel,
-                approvalHandler: cfg.approvalHandler,
-                hooks: cfg.hooks,
-                quota: cfg.quota,
-                enableStage2Multiprocess: cfg.enableStage2Multiprocess,
-                enableStage3Team: cfg.enableStage3Team,
-                execPolicy: cfg.execPolicy,
+              cfg.copyWith(
                 contextWindowSource: _staticWindowSource(32768),
                 llmDrivers: <LlmProviderId, LlmDriver>{
                   LlmProviderId.localOllama: _AsyncRoutingLlmDriver(

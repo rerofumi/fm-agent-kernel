@@ -263,6 +263,8 @@ Manually edited description without section comments.
     test('SecretRedactor scrubs API keys and Bearer <REDACTED> before writing card.md', () async {
       final botHome = _createTempDir('fm_wp2_card_redact_');
       final redactor = SecretRedactor(initialSecrets: const <String>['super-secret-xyz-999']);
+      final apiKey = 'sk-${'a' * 24}';
+      final orKey = 'sk-or-v1-${'b' * 16}';
       final store = BoardCardStore(
         agentHomeDir: botHome.path,
         redactor: redactor,
@@ -270,16 +272,16 @@ Manually edited description without section comments.
 
       final card = BoardCard(
         cardId: 'card_sec',
-        title: 'Rotate <REDACTED>',
+        title: 'Rotate $apiKey',
         state: BoardCardState.needsInput,
         targetWorkspaceDir: botHome.path,
         workspaceRoot: p.join(botHome.path, '.agent_os', 'ws', 'card_card_sec'),
-        description: 'Authorization: Bearer <REDACTED> and super-secret-xyz-999',
-        acceptanceCriteria: 'Ensure <REDACTED> is redacted',
+        description: 'Authorization: Bearer $apiKey and super-secret-xyz-999',
+        acceptanceCriteria: 'Ensure $orKey is redacted',
         pendingInput: PendingInputPrompt(
           question: 'Confirm super-secret-xyz-999?',
-          options: const <String>['Use <REDACTED>'],
-          contextSummary: 'Bearer <REDACTED>',
+          options: <String>['Use $orKey'],
+          contextSummary: 'Bearer $apiKey',
           requestedAtUtc: '2026-11-29T12:00:00.000Z',
         ),
         discussionLog: const <BoardDiscussionEntry>[
@@ -299,8 +301,8 @@ Manually edited description without section comments.
 
       final rawDisk = File(store.cardFilePath('card_sec')).readAsStringSync();
       expect(rawDisk, isNot(contains('super-secret-xyz-999')));
-      expect(rawDisk, isNot(contains('<REDACTED>')));
-      expect(rawDisk, isNot(contains('<REDACTED>')));
+      expect(rawDisk, isNot(contains(apiKey)));
+      expect(rawDisk, isNot(contains(orKey)));
       expect(rawDisk, isNot(contains('token1234567890')));
       expect(rawDisk, contains(SecretRedactor.redactedToken));
     });
@@ -569,10 +571,11 @@ Manually edited description without section comments.
         () async {
       final homeDir = _createTempDir('fm_wp1_board_md_');
       final store = BoardCardStore(agentHomeDir: homeDir.path);
+      final apiKey = 'sk-${'a' * 24}';
 
       final card1 = BoardCard(
         cardId: 'card_01',
-        title: 'First card with <REDACTED>',
+        title: 'First card with $apiKey',
         state: BoardCardState.ready,
         targetWorkspaceDir: homeDir.path,
         workspaceRoot: p.join(homeDir.path, '.agent_os', 'ws', 'card_01'),
@@ -596,7 +599,7 @@ Manually edited description without section comments.
       expect((await store.save(card2)).ok, isTrue);
 
       final rawMd = File(store.cardFilePath('card_01')).readAsStringSync();
-      expect(rawMd, isNot(contains('<REDACTED>')));
+      expect(rawMd, isNot(contains(apiKey)));
       expect(rawMd, contains('sortOrder: 20'));
       expect(rawMd, contains('originChatContextId: "chat:direct:architect"'));
 

@@ -89,6 +89,12 @@ Future<void> _runDaemon(List<String> args) async {
       help:
           'Maximum ReAct steps per turn for Kanban tasks/reviews (1..1000; defaults to max(200, maxSteps)).',
     )
+    ..addFlag(
+      'no-kanban',
+      negatable: false,
+      help:
+          'Start without mounting the Ring 1 Kanban / StackedTask system service.',
+    )
     ..addOption(
       'max-syscalls',
       help:
@@ -347,6 +353,7 @@ Future<void> _runDaemon(List<String> args) async {
       modelCatalogService: catalogService,
       maxStepsPerTurn: maxSteps,
       kanbanMaxStepsPerTurn: kanbanMaxSteps,
+      enableKanban: !parsed.flag('no-kanban'),
       maxSyscallsPerTurn: maxSyscalls,
       skillsDirs: skillsDirs,
       skillsDirEnv: Platform.environment['AGENT_OS_SKILLS_DIR'],

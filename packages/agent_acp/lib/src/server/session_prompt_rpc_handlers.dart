@@ -80,6 +80,14 @@ class SessionPromptRpcHandlers {
     final effectiveUserInput = routed.userInput;
     final explicitPriority = routed.priority;
 
+    // Fail-closed ([D-2010] §6.3): a taskId-bound turn without a mounted
+    // task service is rejected before image ingest / timeline side effects.
+    final taskDelegate =
+        metaOpts.taskId != null ? host.taskBoundRpcDelegate : null;
+    if (metaOpts.taskId != null && taskDelegate == null) {
+      throwTaskServiceNotMountedError();
+    }
+
     // Fail-closed image validation, EXIF stripping, and context-scoped atomic blob persistence
     // strictly after `effectiveSession` routing and before any timeline/turn side effects ([D-1706], [D-1709]).
     final ingestedImages = await _ingestPromptImages(
@@ -96,42 +104,67 @@ class SessionPromptRpcHandlers {
       ingestedImages: ingestedImages,
     );
 
-    final runRes = await host.taskBoundTurnRunner.runTurn(
-      session: effectiveSession.managed,
-      userInput: effectiveUserInput,
-      userImages: ingestedImages,
-      taskId: metaOpts.taskId,
-      executionMode: metaOpts.executionMode,
-      explicitPriority: explicitPriority,
-      modelOverride: metaOpts.modelOverride,
-      reasoningEffortOverride: metaOpts.reasoningEffortOverride,
-      hasReasoningEffortOverride: metaOpts.hasReasoningEffortOverride,
-      hasExplicitReasoningEffortOverride:
-          metaOpts.hasMetaReasoningEffortOverride,
-      onTaskStarted: (task) {
-        effectiveSession.mapper.emitTeamEvent(<String, dynamic>{
-          'kind': 'task_started',
-          'task': task.toJson(),
-        });
-      },
-      onTaskCompleted: (task, cascadedTasks) {
-        effectiveSession.mapper.emitTeamEvent(<String, dynamic>{
-          'kind': 'task_completed',
-          'task': task.toJson(),
-          'cascadedTasks': ?cascadedTasks,
-        });
-      },
-    );
-    if (!runRes.ok) {
-      throwSyscallRpcError(
-        runRes.error!,
-        redactor: effectiveSession.bootstrap.redactor,
-        mapEnoentToInvalidParams: true,
+    final ActorTurnExecutionResult execution;
+    final SessionRunPhase phaseBefore;
+    if (taskDelegate != null) {
+      final runRes = await taskDelegate.runTaskBoundPromptTurn(
+        session: effectiveSession.managed,
+        taskId: metaOpts.taskId!,
+        userInput: effectiveUserInput,
+        userImages: ingestedImages,
+        executionMode: metaOpts.executionMode,
+        explicitPriority: explicitPriority,
+        modelOverride: metaOpts.modelOverride,
+        reasoningEffortOverride: metaOpts.reasoningEffortOverride,
+        hasReasoningEffortOverride: metaOpts.hasReasoningEffortOverride,
+        hasExplicitReasoningEffortOverride:
+            metaOpts.hasMetaReasoningEffortOverride,
+        emitSessionTeamEvent: effectiveSession.mapper.emitTeamEvent,
       );
+      if (!runRes.ok) {
+        throwSyscallRpcError(
+          runRes.error!,
+          redactor: effectiveSession.bootstrap.redactor,
+          mapEnoentToInvalidParams: true,
+        );
+      }
+      execution = runRes.value!.execution;
+      phaseBefore = runRes.value!.phaseBefore;
+    } else {
+      phaseBefore = effectiveSession.bootstrap.runPhase;
+      final dynamicContextParts = <String>[];
+      final mcpSummary =
+          effectiveSession.bootstrap.renderDynamicContextSummary();
+      if (mcpSummary.isNotEmpty) {
+        dynamicContextParts.add(mcpSummary);
+      }
+      if (metaOpts.executionMode == 'parallel_team') {
+        dynamicContextParts.add(
+          AgentPrompts.buildParallelTeamInstruction(boundTaskId: null),
+        );
+      }
+      final coreRes = await host.actorManager.runPrompt(
+        sessionId: effectiveSession.sessionId,
+        userInput: effectiveUserInput,
+        userImages: ingestedImages,
+        explicitPriority: explicitPriority,
+        modelOverride: metaOpts.modelOverride,
+        reasoningEffortOverride: metaOpts.reasoningEffortOverride,
+        hasReasoningEffortOverride: metaOpts.hasReasoningEffortOverride,
+        dynamicContextSummary:
+            dynamicContextParts.isEmpty ? null : dynamicContextParts.join('\n'),
+      );
+      if (!coreRes.ok) {
+        throwSyscallRpcError(
+          coreRes.error!,
+          redactor: effectiveSession.bootstrap.redactor,
+          mapEnoentToInvalidParams: true,
+        );
+      }
+      execution = coreRes.value!;
     }
 
-    final outcome = runRes.value!;
-    final result = outcome.execution.turnResult;
+    final result = execution.turnResult;
 
     if (timeline.store != null &&
         timeline.streamId != null &&
@@ -154,7 +187,7 @@ class SessionPromptRpcHandlers {
     }
 
     // Notify clients immediately when a Bootstrap session completes genesis commit (`bootstrap -> task`).
-    if (outcome.phaseBefore == SessionRunPhase.bootstrap &&
+    if (phaseBefore == SessionRunPhase.bootstrap &&
         effectiveSession.bootstrap.runPhase == SessionRunPhase.task &&
         effectiveSession.bootstrap.executionRoots.agentHomeDir != null &&
         !host.isDisposed) {

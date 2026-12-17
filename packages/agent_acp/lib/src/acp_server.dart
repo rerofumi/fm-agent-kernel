@@ -1,9 +1,13 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kernel/agent_kernel.dart';
+import 'package:agent_kanban/agent_kanban.dart' show KanbanSystemService;
 import 'package:agent_runtime/agent_runtime.dart';
+import 'package:agent_wire/agent_wire.dart' show AcpMetaKeys, AcpNotifications;
 
+import 'acp_syscall_catalog.dart';
 import 'json_rpc_peer.dart';
 import 'server/acp_bootstrap_wiring.dart';
 import 'server/acp_notification_broadcaster.dart';
@@ -11,12 +15,11 @@ import 'server/acp_rpc_params.dart';
 import 'server/acp_rpc_router.dart';
 import 'server/acp_runtime_container.dart';
 import 'server/acp_workspace_scope_state.dart';
-import 'server/board_rpc_handlers.dart';
 import 'server/chat_rpc_handlers.dart';
 import 'server/context_growth_rpc_handlers.dart';
 import 'server/session_rpc_handlers.dart';
 import 'server/shared_board_rpc_handlers.dart';
-import 'server/vcs_stack_rpc_handlers.dart';
+import 'server/vcs_rpc_handlers.dart';
 import 'server/workspace_rpc_handlers.dart';
 
 export 'server/acp_host_interfaces.dart';
@@ -26,7 +29,8 @@ export 'server/acp_rpc_params.dart'
         AcpModelOption,
         AcpRpcParams,
         AcpServerConfig,
-        throwSyscallRpcError;
+        throwSyscallRpcError,
+        throwTaskServiceNotMountedError;
 export 'server/acp_rpc_router.dart'
     show
         AcpRpcModule,
@@ -38,7 +42,12 @@ export 'server/acp_rpc_router.dart'
 /// (`AcpRuntimeContainer`, `AcpWorkspaceScopeState`, `AcpBootstrapWiring`,
 /// `AcpNotificationBroadcaster`) and a self-registering [AcpRpcRouter]
 /// ([D-018]..[D-020], [D-801]..[D-818], [D-1311], [D-1920]).
-class AcpServer implements AcpServerHost {
+///
+/// Also implements the Ring 1 [SystemServiceHost] contract: mounted
+/// [SystemService]s (the Kanban service by default) are synchronously
+/// mounted, contribute RPC routes and syscall display descriptors, and are
+/// disposed in reverse order ([D-2010], [D-2011]).
+class AcpServer implements AcpServerHost, SystemServiceHost {
   AcpServer({
     required JsonRpcPeer peer,
     this.config = const AcpServerConfig(),
@@ -60,8 +69,15 @@ class AcpServer implements AcpServerHost {
           _wiring.defaultCustomizeBootstrapConfig(base),
       onSessionMaterialized: (managed, {required restored}) =>
           _wiring.onSessionMaterialized(managed, restored: restored),
-      customizeDecompositionConfig: (base) =>
-          _wiring.customizeDecompositionBootstrapConfig(base),
+      sessionPolicyResolver: (sessionKey, roots) {
+        for (final service in _mountedServices) {
+          final policy = service.resolveSessionPolicy(sessionKey, roots);
+          if (policy != null) {
+            return policy;
+          }
+        }
+        return SessionLifecyclePolicy.interactiveDefault;
+      },
     );
     _wiring = AcpBootstrapWiring(
       peer: _peer,
@@ -70,6 +86,8 @@ class AcpServer implements AcpServerHost {
       scopeState: _scopeState,
       broadcaster: _broadcaster,
       defaultModelCatalog: defaultModelCatalog,
+      mountedServicesProvider: () => _mountedServices,
+      extraSyscallDescriptorsProvider: () => _extraSyscallDescriptors,
     );
     _scopeState.attach(
       container: _container,
@@ -79,15 +97,56 @@ class AcpServer implements AcpServerHost {
 
     final modules = <AcpRpcModule>[
       SessionRpcHandlers(this),
-      VcsStackRpcHandlers(this),
+      VcsRpcHandlers(this),
       ContextGrowthRpcHandlers(this),
-      BoardRpcHandlers(this),
       WorkspaceRpcHandlers(this),
       SharedBoardRpcHandlers(this),
       ChatRpcHandlers(this),
     ];
     for (final module in modules) {
       _router.registerModule(module);
+    }
+
+    // Synchronous Ring 1 mount ([D-2010] §6.1(3), [D-2011] §6.4): explicit
+    // `config.services` overrides `enableKanban` completely; otherwise the
+    // Kanban service is mounted first, followed by `extraServices`.
+    final resolvedServices = config.services ??
+        <SystemService>[
+          if (config.enableKanban)
+            KanbanSystemService(
+              jjExecutable: config.jjExecutable,
+              clock: config.clock,
+            ),
+          ...config.extraServices,
+        ];
+    final registrar = _AcpServiceRpcRegistrar(_router);
+    final seenServiceIds = <String>{};
+    for (final service in resolvedServices) {
+      final serviceId = service.serviceId;
+      if (!seenServiceIds.add(serviceId)) {
+        throw StateError(
+          'Duplicate SystemService serviceId: "$serviceId".',
+        );
+      }
+      service.onMount(this);
+      service.registerRpcRoutes(registrar);
+      for (final descriptor in service.syscallDisplayDescriptors) {
+        if (kAcpSyscallCatalog.containsKey(descriptor.name) ||
+            _extraSyscallDescriptors.containsKey(descriptor.name)) {
+          throw StateError(
+            'Duplicate ACP syscall display descriptor: "${descriptor.name}" '
+            '(service "$serviceId").',
+          );
+        }
+        _extraSyscallDescriptors[descriptor.name] = AcpSyscallDescriptor(
+          name: descriptor.name,
+          kind: descriptor.kind,
+          formatTitle: descriptor.formatTitle,
+          isSubprocess: descriptor.isSubprocess,
+          buildResultContent: descriptor.buildResultContent,
+        );
+      }
+      _mountedServices.add(service);
     }
 
     _peer.onRequest = _router.dispatchRequest;
@@ -137,6 +196,11 @@ class AcpServer implements AcpServerHost {
   late final AcpRuntimeContainer _container;
   late final AcpBootstrapWiring _wiring;
 
+  final List<SystemService> _mountedServices = <SystemService>[];
+  final Map<String, AcpSyscallDescriptor> _extraSyscallDescriptors =
+      <String, AcpSyscallDescriptor>{};
+  TaskBoundRpcDelegate? _taskBoundRpcDelegate;
+
   bool _disposed = false;
 
   /// Self-registering RPC router backing this server ([D-1920]).
@@ -144,6 +208,26 @@ class AcpServer implements AcpServerHost {
 
   @override
   final AcpServerConfig config;
+
+  /// Ring 1 services mounted on this server, in mount order ([D-2010]).
+  @override
+  List<SystemService> get mountedServices =>
+      List<SystemService>.unmodifiable(_mountedServices);
+
+  /// The registered `taskId`-bound delegate, if any ([D-2010] §6.3).
+  @override
+  TaskBoundRpcDelegate? get taskBoundRpcDelegate => _taskBoundRpcDelegate;
+
+  /// Typed accessor for a mounted [SystemService] (e.g.
+  /// `findService<KanbanSystemService>()`; [D-2010]).
+  T? findService<T>() {
+    for (final service in _mountedServices) {
+      if (service is T) {
+        return service as T;
+      }
+    }
+    return null;
+  }
 
   @override
   ModelCatalogService get modelCatalogService => _container.modelCatalogService;
@@ -159,9 +243,6 @@ class AcpServer implements AcpServerHost {
 
   @override
   ActorSessionManager get actorManager => _container.actorManager;
-
-  @override
-  BoardCoordinatorRegistry get boardRegistry => _container.boardRegistry;
 
   @override
   SharedBoardCoordinatorRegistry get sharedBoardRegistry =>
@@ -180,15 +261,17 @@ class AcpServer implements AcpServerHost {
       _container.groupChatOrchestrator;
 
   @override
-  TaskDecompositionService get taskDecompositionService =>
-      _container.taskDecompositionService;
-
-  @override
-  TaskBoundTurnRunner get taskBoundTurnRunner => _container.taskBoundTurnRunner;
-
-  @override
   ProcessSignalDispatcher get processSignalDispatcher =>
       _container.processSignalDispatcher;
+
+  @override
+  ActorBootstrapFactory? get bootstrapFactory => config.bootstrapFactory;
+
+  @override
+  String get jjExecutable => config.jjExecutable;
+
+  @override
+  DateTime Function() get clock => config.clock ?? DateTime.now;
 
   @override
   Set<String> get knownAgentHomeDirs => _scopeState.knownAgentHomeDirs;
@@ -206,7 +289,12 @@ class AcpServer implements AcpServerHost {
   String? get activeAgentHomeDir => _scopeState.activeAgentHomeDir;
 
   /// Current dynamic ReAct step limit for chat sessions ([D-1505]).
+  @override
   int get chatMaxStepsPerTurn => _scopeState.chatMaxStepsPerTurn;
+
+  /// Current dynamic ReAct step limit for autonomous task sessions.
+  @override
+  int get autonomousMaxStepsPerTurn => _scopeState.autonomousMaxStepsPerTurn;
 
   /// Current dynamic ReAct step limit for Kanban task/review sessions ([D-1505]).
   int get kanbanMaxStepsPerTurn => _scopeState.kanbanMaxStepsPerTurn;
@@ -232,19 +320,102 @@ class AcpServer implements AcpServerHost {
   void cancelActiveTurns([String reason = 'Server shutting down']) =>
       _wiring.cancelActiveTurns(reason);
 
-  /// Cancels active turns, cleanly stops background jobs (`TA-03`), persists & disposes
-  /// all actor sessions, and flushes audit logs without deleting persisted card workspaces ([D-905]).
+  /// Disposes mounted Ring 1 services in reverse mount order, then cancels
+  /// active turns, stops background jobs, persists & disposes all actor
+  /// sessions, and flushes audit logs ([D-2011] §6.4).
   Future<void> dispose() async {
     if (_disposed) {
       return;
     }
     _disposed = true;
     cancelActiveTurns('AcpServer.dispose');
+    for (final service in _mountedServices.reversed.toList(growable: false)) {
+      try {
+        await service.dispose();
+      } catch (e) {
+        stderr.writeln(
+          '[system_service:${service.serviceId}] dispose error: $e',
+        );
+      }
+    }
     await _container.dispose(
-      cancelBoardSubscriptions: _broadcaster.cancelBoardSubscriptions,
       disposeSessions: _wiring.disposeSessions,
     );
   }
+
+  // ---------------------------------------------------------------------------
+  // SystemServiceHost ([D-2010])
+  // ---------------------------------------------------------------------------
+
+  @override
+  ManagedActorSession requireActiveSession(Map<String, dynamic> params) =>
+      requireSession(params).managed;
+
+  @override
+  Future<ManagedActorSession> requireOrReloadManagedSession(
+    Map<String, dynamic> params,
+  ) async =>
+      (await requireOrReloadSession(params)).managed;
+
+  @override
+  ModelPolicy resolvePolicyForScope({
+    required String? agentHomeDir,
+    required String cwd,
+  }) =>
+      _wiring.resolvePolicyForBoardScope(
+        agentHomeDir: agentHomeDir,
+        cwd: cwd,
+      );
+
+  @override
+  KernelBootstrapConfig customizeAuxiliaryBootstrapConfig(
+    KernelBootstrapConfig base,
+  ) =>
+      _wiring.customizeDecompositionBootstrapConfig(base);
+
+  @override
+  void sendNotification(String method, Map<String, dynamic> params) =>
+      _broadcaster.sendNotification(method, params);
+
+  @override
+  void emitTeamEvent(TeamEvent event, {String? sessionId}) {
+    if (sessionId != null && sessionId.isNotEmpty) {
+      sendNotification(AcpNotifications.sessionUpdate, <String, dynamic>{
+        'sessionId': sessionId,
+        'update': <String, dynamic>{
+          'sessionUpdate': 'plan',
+          'entries': const <Object>[],
+          '_meta': <String, dynamic>{
+            AcpMetaKeys.teamEvent: event.toJson(),
+          },
+        },
+      });
+      return;
+    }
+    _broadcaster.emitTeamEventNotification(event);
+  }
+
+  @override
+  void emitChatTaskNotification(ChatTimelineEntry entry) =>
+      _broadcaster.emitChatTaskNotification(entry);
+
+  @override
+  void registerPersonaUsageGuard(PersonaUsageGuard guard) =>
+      _container.personaManagementService.addUsageGuard(guard);
+
+  @override
+  void registerTaskBoundRpcDelegate(TaskBoundRpcDelegate delegate) {
+    if (_taskBoundRpcDelegate != null) {
+      throw StateError(
+        'A TaskBoundRpcDelegate is already registered on this AcpServer.',
+      );
+    }
+    _taskBoundRpcDelegate = delegate;
+  }
+
+  // ---------------------------------------------------------------------------
+  // AcpServerHost delegation (workspace scope / sessions / events)
+  // ---------------------------------------------------------------------------
 
   @override
   String? resolveActiveWorkspaceCwd(Map<String, dynamic> params) =>
@@ -293,22 +464,6 @@ class AcpServer implements AcpServerHost {
       _scopeState.getOrCreateSharedBoardCoordinator(agentHomeDir);
 
   @override
-  BoardCoordinator getOrCreateBoardCoordinatorForScope({
-    String? agentHomeDir,
-    required String targetWorkspaceDir,
-  }) =>
-      _scopeState.getOrCreateBoardCoordinatorForScope(
-        agentHomeDir: agentHomeDir,
-        targetWorkspaceDir: targetWorkspaceDir,
-      );
-
-  @override
-  Map<String, dynamic> buildBoardStatusSummary({
-    BoardCoordinator? coordinator,
-  }) =>
-      _scopeState.buildBoardStatusSummary(coordinator: coordinator);
-
-  @override
   Future<String?> resolveOptionalAgentHomeDir(Map<String, dynamic> params) =>
       _scopeState.resolveOptionalAgentHomeDir(params);
 
@@ -321,11 +476,6 @@ class AcpServer implements AcpServerHost {
         params,
         missingReason: missingReason,
       );
-
-  @override
-  Future<({BoardCoordinator coordinator, String? cwd})>
-      resolveAndRestoreBoardCoordinator(Map<String, dynamic> params) =>
-          _scopeState.resolveAndRestoreBoardCoordinator(params);
 
   @override
   void emitTeamEventNotification(TeamEvent event) =>
@@ -390,8 +540,6 @@ class AcpServer implements AcpServerHost {
     required int? effectiveMaxContextTokens,
     required List<McpServerSpec> mergedMcpServers,
     required AcpEventBinding binding,
-    BoardCoordinator? boardCoordinator,
-    StackedTaskManager? stackedTaskManager,
   }) =>
       _wiring.customizeBootstrapConfig(
         base: base,
@@ -399,8 +547,6 @@ class AcpServer implements AcpServerHost {
         effectiveMaxContextTokens: effectiveMaxContextTokens,
         mergedMcpServers: mergedMcpServers,
         binding: binding,
-        boardCoordinator: boardCoordinator,
-        stackedTaskManager: stackedTaskManager,
       );
 
   @override
@@ -438,10 +584,24 @@ class AcpServer implements AcpServerHost {
       _wiring.requireOrReloadSession(params);
 
   @override
-  StackedTaskManager requireStackedTaskManager(AcpSessionEntry session) =>
-      _wiring.requireStackedTaskManager(session);
-
-  @override
   AcpSessionEntry requireSession(Map<String, dynamic> params) =>
       _wiring.requireSession(params);
+}
+
+/// [ServiceRpcRegistrar] adapter over [AcpRpcRouter] ([D-2010]).
+final class _AcpServiceRpcRegistrar implements ServiceRpcRegistrar {
+  const _AcpServiceRpcRegistrar(this._router);
+
+  final AcpRpcRouter _router;
+
+  @override
+  void registerRequest(String method, ServiceRpcRequestHandler handler) =>
+      _router.registerRequest(method, handler);
+
+  @override
+  void registerNotification(
+    String method,
+    ServiceRpcNotificationHandler handler,
+  ) =>
+      _router.registerNotification(method, handler);
 }

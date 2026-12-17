@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:agent_acp/agent_acp.dart';
 import 'package:agent_drivers/agent_drivers.dart';
+import 'package:agent_kanban/agent_kanban.dart' as kanban;
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:test/test.dart';
 
@@ -260,7 +261,7 @@ void main() {
       );
     });
 
-    test('optionalReasoningEffort, optionalModelId, and optionalCardBudget validate domain fields',
+    test('optionalReasoningEffort, optionalModelId, and kanban optionalCardBudget validate domain fields',
         () {
       const p = AcpRpcParams(<String, dynamic>{
         'effortHigh': 'HIGH',
@@ -335,13 +336,13 @@ void main() {
         ),
       );
 
-      final budget = p.optionalCardBudget('budgetOk')!;
+      final budget = kanban.KanbanRpcParams(kanban.AcpRpcParams(p.raw)).optionalCardBudget('budgetOk')!;
       expect(budget.maxTotalTokens, equals(1000));
       expect(budget.maxUncachedPromptTokens, isNull);
       expect(budget.maxCostMicroUsd, equals(500));
 
       expect(
-        () => p.optionalCardBudget('budgetBadField'),
+        () => kanban.KanbanRpcParams(kanban.AcpRpcParams(p.raw)).optionalCardBudget('budgetBadField'),
         throwsA(
           isA<JsonRpcException>()
               .having((e) => e.code, 'code', JsonRpcErrorCodes.invalidParams)

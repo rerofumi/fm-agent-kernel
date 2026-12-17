@@ -7,6 +7,7 @@ import 'package:agent_acp/src/cli/cli_permission_and_stdin.dart';
 import 'package:agent_acp/src/cli/cli_session_renderer.dart';
 import 'package:agent_acp/src/cli/cli_slash_commands.dart';
 import 'package:agent_drivers/agent_drivers.dart';
+import 'package:agent_kanban/agent_kanban.dart' as kanban;
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:agent_runtime/agent_runtime.dart';
 import 'package:agent_wire/agent_wire.dart';
@@ -516,7 +517,7 @@ void main() {
           '/kanban create "Acceptance" --id cli_acc --ac "Plan: $planDir | Kind: acceptance" --depends-on cli_wp1',
         );
 
-        final coord = server.boardRegistry.getExisting(
+        final coord = server.findService<kanban.KanbanSystemService>()!.boardRegistry.getExisting(
           agentHomeDir: botHome.path,
           targetWorkspaceDir: repo.path,
         )!;
@@ -524,42 +525,42 @@ void main() {
         // Complete cli_wp1
         await coord.transitionCard(
           cardId: 'cli_wp1',
-          toState: BoardCardState.ready,
+          toState: kanban.BoardCardState.ready,
         );
         await coord.transitionCard(
           cardId: 'cli_wp1',
-          toState: BoardCardState.inProgress,
+          toState: kanban.BoardCardState.inProgress,
         );
         File(p.join(coord.getCard('cli_wp1')!.workspaceRoot, 'cli_feat.txt'))
             .writeAsStringSync('cli feat\n');
         await coord.syncCardAndCascade('cli_wp1');
         await coord.transitionCard(
           cardId: 'cli_wp1',
-          toState: BoardCardState.review,
+          toState: kanban.BoardCardState.review,
         );
         await coord.transitionCard(
           cardId: 'cli_wp1',
-          toState: BoardCardState.done,
-          actorType: BoardActorType.human,
+          toState: kanban.BoardCardState.done,
+          actorType: kanban.BoardActorType.human,
         );
         await coord.waitForIdle(timeout: const Duration(seconds: 20));
 
         // Complete cli_acc (auto-promoted to ready)
         await coord.transitionCard(
           cardId: 'cli_acc',
-          toState: BoardCardState.inProgress,
+          toState: kanban.BoardCardState.inProgress,
         );
         File(p.join(coord.getCard('cli_acc')!.workspaceRoot, 'cli_acc.txt'))
             .writeAsStringSync('cli acc\n');
         await coord.syncCardAndCascade('cli_acc');
         await coord.transitionCard(
           cardId: 'cli_acc',
-          toState: BoardCardState.review,
+          toState: kanban.BoardCardState.review,
         );
         await coord.transitionCard(
           cardId: 'cli_acc',
-          toState: BoardCardState.done,
-          actorType: BoardActorType.human,
+          toState: kanban.BoardCardState.done,
+          actorType: kanban.BoardActorType.human,
         );
         await coord.waitForIdle(timeout: const Duration(seconds: 20));
 

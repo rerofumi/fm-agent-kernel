@@ -72,6 +72,7 @@ class SyscallSchemaBuildContext {
     this.isGroupChatSession = false,
     this.extraToolSchemas = const <SyscallToolSchema>[],
     this.extensionEntries = const <SyscallCatalogEntry>[],
+    this.useLegacyEntries = true,
   });
 
   final ExecutionRoots roots;
@@ -87,6 +88,12 @@ class SyscallSchemaBuildContext {
   final bool isGroupChatSession;
   final List<SyscallToolSchema> extraToolSchemas;
   final List<SyscallCatalogEntry> extensionEntries;
+
+  /// WP-3A-2h discriminator (default `true`): when `false` and
+  /// [extensionEntries] is empty, [SyscallCatalog.coreEntries] is used
+  /// instead of the legacy `entries` (incl. the Kanban syscalls, until
+  /// WP-3B). When `true`, the legacy path is preserved unchanged.
+  final bool useLegacyEntries;
 
   int get effectiveStage {
     if (isStage3Team) {
@@ -109,12 +116,18 @@ class SyscallRuntimeBindContext {
     this.definitions = const <SyscallDefinition>[],
     this.definitionsByName = const <String, SyscallDefinition>{},
     this.extensionEntries = const <SyscallCatalogEntry>[],
+    this.useLegacyEntries = true,
   });
 
   final bool isGroupChatSession;
   final List<SyscallDefinition> definitions;
   final Map<String, SyscallDefinition> definitionsByName;
   final List<SyscallCatalogEntry> extensionEntries;
+
+  /// WP-3A-2h discriminator (default `true`): when `false` and
+  /// [extensionEntries] is empty, [SyscallCatalog.coreEntries] is used
+  /// instead of the legacy `entries`. See [SyscallSchemaBuildContext].
+  final bool useLegacyEntries;
 
   SyscallDefinition? lookupDefinition(String name) => definitionsByName[name];
 }
@@ -786,15 +799,20 @@ final class SyscallCatalog {
 
   /// Derives the set of tool names with `exposure.opensPassGateOnMutation == true`.
   ///
-  /// Migration bridge (WP-1C, [D-2003]): when [extensionEntries] is empty,
+  /// Migration bridges (WP-1C, [D-2003]; WP-3A-2h discriminator): when
+  /// [extensionEntries] is empty and [useLegacyEntries] is `true` (default),
   /// derives from the legacy [entries] (49 entries) so the default
   /// `LeadingPassStreamGate` keeps opening on `sys_board_update` etc. as
-  /// before. When non-empty, derives from `composeEntries(extensionEntries)`
-  /// (core [coreEntries] + extensions) as before. WP-3Bで entries 43件化時にブリッジ撤去.
+  /// before. When [extensionEntries] is empty and [useLegacyEntries] is
+  /// `false`, derives from `composeEntries([])` (core [coreEntries] only),
+  /// so the legacy Kanban tools no longer open the gate. When non-empty,
+  /// derives from `composeEntries(extensionEntries)` (core + extensions)
+  /// regardless. WP-3Bで entries 43件化時にブリッジ撤去.
   static Set<String> passGateOpeningToolNames([
     List<SyscallCatalogEntry> extensionEntries = const <SyscallCatalogEntry>[],
+    bool useLegacyEntries = true,
   ]) {
-    final sourceEntries = extensionEntries.isEmpty
+    final sourceEntries = extensionEntries.isEmpty && useLegacyEntries
         ? entries
         : composeEntries(extensionEntries);
     return Set<String>.unmodifiable(<String>{
@@ -856,9 +874,11 @@ final class SyscallCatalog {
     SyscallSchemaBuildContext ctx,
   ) {
     final schemas = <SyscallToolSchema>[];
-    // Legacy path (no service extensions) preserves the exact 49-entry
-    // sequence; the service-mount path composes core (43) + extensions.
-    final baseEntries = ctx.extensionEntries.isEmpty
+    // Legacy path (no service extensions, `useLegacyEntries == true`)
+    // preserves the exact 49-entry sequence; the service-mount path
+    // (`useLegacyEntries == false`, WP-3A-2h) composes core (43) +
+    // extensions, i.e. `composeEntries([])` (core only) when empty.
+    final baseEntries = ctx.extensionEntries.isEmpty && ctx.useLegacyEntries
         ? entries
         : composeEntries(ctx.extensionEntries);
     if (ctx.phase == SessionRunPhase.bootstrap) {
@@ -945,9 +965,14 @@ final class SyscallCatalog {
     bool alwaysExposeSkillReadTools = false,
     bool isConsultSession = false,
     bool isGroupChatSession = false,
+    bool useLegacyEntries = true,
   }) {
     final scopesMap = requiredScopesBySyscall;
-    final composedEntries = extensionEntries.isEmpty
+    // WP-3A-2h: with `useLegacyEntries == false`, treat the composed
+    // entries as the core catalog even when [extensionEntries] is empty
+    // (`composeEntries([])` == [coreEntries]); with `true` (default),
+    // preserve the legacy empty-composed behaviour.
+    final composedEntries = extensionEntries.isEmpty && useLegacyEntries
         ? const <SyscallCatalogEntry>[]
         : composeEntries(extensionEntries);
     final extensionEntryByName = <String, SyscallCatalogEntry>{
@@ -956,7 +981,7 @@ final class SyscallCatalog {
     final Map<String, CapRight> rightsMap;
     if (requiredRightsBySyscall != null) {
       rightsMap = requiredRightsBySyscall;
-    } else if (extensionEntries.isNotEmpty) {
+    } else if (extensionEntries.isNotEmpty || !useLegacyEntries) {
       rightsMap = <String, CapRight>{
         for (final entry in composedEntries)
           if (entry.exposure.includeInDefaultRequiredRights)
@@ -1054,9 +1079,11 @@ final class SyscallCatalog {
     List<SyscallDefinition> extraSyscalls = const <SyscallDefinition>[],
   }) {
     final registeredNames = <String>{};
-    // Legacy path (no service extensions) preserves the 49-entry loop; the
-    // service-mount path registers composeEntries(ctx.extensionEntries).
-    final baseEntries = ctx.extensionEntries.isEmpty
+    // Legacy path (no service extensions, `ctx.useLegacyEntries == true`)
+    // preserves the 49-entry loop; the service-mount path
+    // (`ctx.useLegacyEntries == false`, WP-3A-2h) registers
+    // composeEntries(ctx.extensionEntries) (core only when empty).
+    final baseEntries = ctx.extensionEntries.isEmpty && ctx.useLegacyEntries
         ? entries
         : composeEntries(ctx.extensionEntries);
     final baseEntryByName = <String, SyscallCatalogEntry>{

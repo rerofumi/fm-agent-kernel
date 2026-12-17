@@ -101,6 +101,7 @@ class KernelBootstrap {
         const <CapabilityEntry>[],
     List<SyscallCatalogEntry> extensionCatalogEntries =
         const <SyscallCatalogEntry>[],
+    bool serviceMountConfigured = false,
     List<String> extraBotHomeReadOnlySubpaths = const <String>[],
     List<String> extraBotHomeWritableExceptionSubpaths = const <String>[],
     List<String> extraStage3ToolBullets = const <String>[],
@@ -127,6 +128,7 @@ class KernelBootstrap {
             List<CapabilityEntry>.unmodifiable(extraServiceCapabilities),
         _extensionCatalogEntries =
             List<SyscallCatalogEntry>.unmodifiable(extensionCatalogEntries),
+        _serviceMountConfigured = serviceMountConfigured,
         _extraBotHomeReadOnlySubpaths =
             List<String>.unmodifiable(extraBotHomeReadOnlySubpaths),
         _extraBotHomeWritableExceptionSubpaths = List<String>.unmodifiable(
@@ -207,6 +209,7 @@ class KernelBootstrap {
   final bool _hasExplicitCustomLeadCspace;
   final List<CapabilityEntry> _extraServiceCapabilities;
   final List<SyscallCatalogEntry> _extensionCatalogEntries;
+  final bool _serviceMountConfigured;
   final List<String> _extraBotHomeReadOnlySubpaths;
   final List<String> _extraBotHomeWritableExceptionSubpaths;
   final List<String> _extraStage3ToolBullets;
@@ -219,6 +222,7 @@ class KernelBootstrap {
       _extraServiceCapabilities;
   List<SyscallCatalogEntry> get extensionCatalogEntries =>
       _extensionCatalogEntries;
+  bool get serviceMountConfigured => _serviceMountConfigured;
   List<String> get extraBotHomeReadOnlySubpaths =>
       _extraBotHomeReadOnlySubpaths;
   List<String> get extraBotHomeWritableExceptionSubpaths =>
@@ -391,6 +395,7 @@ class KernelBootstrap {
       extraToolSchemas: config.extraToolSchemas,
       extraServiceCapabilities: config.extraServiceCapabilities,
       extensionCatalogEntries: config.extensionCatalogEntries,
+      useLegacyEntries: !config.serviceMountConfigured,
       extraBotHomeReadOnlySubpaths: config.extraBotHomeReadOnlySubpaths,
       extraBotHomeWritableExceptionSubpaths:
           config.extraBotHomeWritableExceptionSubpaths,
@@ -550,6 +555,7 @@ class KernelBootstrap {
           isGroupChatSession: config.isGroupChatSession,
           extraToolSchemas: config.extraToolSchemas,
           extensionCatalogEntries: config.extensionCatalogEntries,
+          useLegacyEntries: !config.serviceMountConfigured,
           pcb: childPcb,
         ),
         parentCurrentModelProvider: () =>
@@ -587,6 +593,7 @@ class KernelBootstrap {
       },
       passGateOpeningTools: SyscallCatalog.passGateOpeningToolNames(
         config.extensionCatalogEntries,
+        !config.serviceMountConfigured,
       ),
     );
 
@@ -751,6 +758,43 @@ class KernelBootstrap {
       ),
     );
 
+    // Transitional bridge (Gate G2, WP-2A follow-up): when a service mount
+    // contributes extension catalog entries, their definitions are supplied
+    // by `runtimeSyscallBuilders`, so drop legacy `activeDefinitions` with
+    // the same names to prevent duplicate registration. This bridge can be
+    // removed in WP-3B once the legacy board definitions are gone.
+    // Definitions not contributed as extension entries (e.g.
+    // `sys_ask_persona`) are intentionally retained.
+    //
+    // WP-3A-2h extension: when the session was configured through the
+    // service-mount path (`serviceMountConfigured == true`) but no service
+    // is mounted (empty `extensionCatalogEntries`, e.g. `--no-kanban`),
+    // also drop the legacy Kanban definitions. They are derived as the
+    // names present in the legacy `entries` but absent from `coreEntries`
+    // (the 6 Kanban syscalls); `sys_ask_persona` survives because it
+    // remains in `coreEntries`. Without this, `registerDefinitionsToGate`
+    // would leave the legacy gate definitions registered and dispatch
+    // would fail with `EPERM` instead of `UNKNOWN_SYSCALL`.
+    final extensionNames = config.extensionCatalogEntries
+        .map((entry) => entry.name)
+        .toSet();
+    final excludedDefinitionNames = <String>{...extensionNames};
+    if (config.serviceMountConfigured &&
+        config.extensionCatalogEntries.isEmpty) {
+      final coreNames = SyscallCatalog.coreEntries
+          .map((entry) => entry.name)
+          .toSet();
+      for (final entry in SyscallCatalog.entries) {
+        if (!coreNames.contains(entry.name)) {
+          excludedDefinitionNames.add(entry.name);
+        }
+      }
+    }
+    if (excludedDefinitionNames.isNotEmpty) {
+      activeDefinitions
+          .removeWhere((def) => excludedDefinitionNames.contains(def.name));
+    }
+
     final definitionsByName = <String, SyscallDefinition>{
       for (final def in activeDefinitions) def.name: def,
     };
@@ -761,6 +805,7 @@ class KernelBootstrap {
         definitions: activeDefinitions,
         definitionsByName: definitionsByName,
         extensionEntries: config.extensionCatalogEntries,
+        useLegacyEntries: !config.serviceMountConfigured,
       ),
       extraSyscalls: config.extraSyscalls,
     );
@@ -831,6 +876,7 @@ class KernelBootstrap {
       hasExplicitCustomLeadCspace: config.leadCspace != null,
       extraServiceCapabilities: config.extraServiceCapabilities,
       extensionCatalogEntries: config.extensionCatalogEntries,
+      serviceMountConfigured: config.serviceMountConfigured,
       extraBotHomeReadOnlySubpaths: config.extraBotHomeReadOnlySubpaths,
       extraBotHomeWritableExceptionSubpaths:
           config.extraBotHomeWritableExceptionSubpaths,
@@ -913,6 +959,7 @@ class KernelBootstrap {
       extraToolSchemas: _extraToolSchemas,
       extraServiceCapabilities: _extraServiceCapabilities,
       extensionCatalogEntries: _extensionCatalogEntries,
+      useLegacyEntries: !_serviceMountConfigured,
       extraBotHomeReadOnlySubpaths: _extraBotHomeReadOnlySubpaths,
       extraBotHomeWritableExceptionSubpaths:
           _extraBotHomeWritableExceptionSubpaths,

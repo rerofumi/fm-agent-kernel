@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:agent_acp/agent_acp.dart';
+import 'package:agent_kanban/agent_kanban.dart' as kanban;
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:agent_runtime/agent_runtime.dart';
 import 'package:path/path.dart' as p;
@@ -638,14 +639,14 @@ void main() {
           },
         );
 
-        final coord = server.boardRegistry.getExisting(
+        final coord = server.findService<kanban.KanbanSystemService>()!.boardRegistry.getExisting(
           agentHomeDir: botHome.path,
           targetWorkspaceDir: repoDir.path,
         )!;
         await coord.waitForIdle(timeout: const Duration(seconds: 15));
 
         final pausedCard = coord.getCard('card_pause')!;
-        expect(pausedCard.state, equals(BoardCardState.needsInput));
+        expect(pausedCard.state, equals(kanban.BoardCardState.needsInput));
         expect(
           pausedCard.pendingInput?.escalationReason,
           equals(PendingInputPrompt.reasonStepLimitReached),
@@ -666,7 +667,7 @@ void main() {
         await coord.waitForIdle(timeout: const Duration(seconds: 15));
         expect(
           coord.getCard('card_pause')!.state,
-          equals(BoardCardState.review),
+          equals(kanban.BoardCardState.review),
         );
 
         // 2. Calling board_answer_input on non-needs_input card returns structured ECONFLICT
@@ -706,7 +707,7 @@ void main() {
           },
         );
         await coord.waitForIdle(timeout: const Duration(seconds: 15));
-        expect(coord.getCard('card_rev')!.state, equals(BoardCardState.review));
+        expect(coord.getCard('card_rev')!.state, equals(kanban.BoardCardState.review));
 
         final reviewRes = await clientPeer.sendRequest(
           '_fm_agent_os/board_run_review',

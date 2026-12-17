@@ -1,6 +1,5 @@
 import 'dart:math';
 
-import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_runtime/agent_runtime.dart';
 import 'package:path/path.dart' as p;
 
@@ -10,7 +9,8 @@ import 'acp_rpc_params.dart';
 import 'acp_runtime_container.dart';
 
 /// Holds mutable workspace / Bot Home scope state, dynamic ReAct step limits,
-/// and board/shared-board coordinator resolution for `AcpServer` ([D-1920]).
+/// and shared-board coordinator resolution for `AcpServer` ([D-1920]).
+/// Kanban board resolution lives in the mounted Ring 1 Kanban service ([D-2010]).
 class AcpWorkspaceScopeState {
   AcpWorkspaceScopeState({
     required this.config,
@@ -73,6 +73,9 @@ class AcpWorkspaceScopeState {
 
   /// Current dynamic ReAct step limit for Kanban task/review sessions ([D-1505]).
   int get kanbanMaxStepsPerTurn => _kanbanMaxStepsPerTurn;
+
+  /// Autonomous-task step limit exposed to Ring 1 services ([D-2010]).
+  int get autonomousMaxStepsPerTurn => _kanbanMaxStepsPerTurn;
 
   /// Resolves the effective ReAct step limit for [session] ([D-1505]).
   int effectiveMaxStepsForSession(
@@ -213,71 +216,6 @@ class AcpWorkspaceScopeState {
     );
   }
 
-  BoardCoordinator getOrCreateBoardCoordinatorForScope({
-    String? agentHomeDir,
-    required String targetWorkspaceDir,
-  }) {
-    final normalizedHome =
-        (agentHomeDir != null && agentHomeDir.trim().isNotEmpty)
-            ? p.normalize(p.absolute(agentHomeDir.trim()))
-            : null;
-    final effectiveTarget = normalizedHome != null
-        ? p.normalize(p.absolute(targetWorkspaceDir))
-        : HostPathUtils.inferMainRepositoryRoot(targetWorkspaceDir);
-    if (normalizedHome != null) {
-      knownAgentHomeDirs.add(normalizedHome);
-    }
-    final coordinator = _container.boardRegistry.getOrCreate(
-      agentHomeDir: normalizedHome,
-      targetWorkspaceDir: effectiveTarget,
-      actorSessionManager: _container.actorManager,
-      jobScheduler: _container.jobScheduler,
-      onTeamEvent: _broadcaster.emitTeamEventNotification,
-      onChatNotification: _broadcaster.emitChatTaskNotification,
-    );
-    _broadcaster.ensureSubscribedToBoard(coordinator);
-    return coordinator;
-  }
-
-  Map<String, dynamic> buildBoardStatusSummary({
-    BoardCoordinator? coordinator,
-  }) {
-    if (coordinator != null) {
-      return coordinator.statusSummary();
-    }
-    var activeRuns = 0;
-    var queuedEvents = 0;
-    var integratingCards = 0;
-    var queuedIntegrations = 0;
-    var allIdle = true;
-    final activeCardIds = <String>{};
-    final activeReviewCardIds = <String>{};
-    for (final coord in _container.boardRegistry.allCoordinators) {
-      activeRuns += coord.activeCardRunCount;
-      queuedEvents += coord.queuedCardEventCount;
-      integratingCards += coord.integratingCardCount;
-      queuedIntegrations += coord.queuedIntegrationCount;
-      activeCardIds.addAll(coord.activeCardIds);
-      activeReviewCardIds.addAll(coord.activeReviewCardIds);
-      if (!coord.isIdle) {
-        allIdle = false;
-      }
-    }
-    return <String, dynamic>{
-      'activeCardRuns': activeRuns,
-      'queuedCardEvents': queuedEvents,
-      'integratingCardCount': integratingCards,
-      'queuedIntegrationCount': queuedIntegrations,
-      'isIdle': allIdle &&
-          activeRuns == 0 &&
-          queuedEvents == 0 &&
-          integratingCards == 0 &&
-          queuedIntegrations == 0,
-      'activeCardIds': activeCardIds.toList(growable: false),
-      'activeReviewCardIds': activeReviewCardIds.toList(growable: false),
-    };
-  }
-
   Future<String?> resolveOptionalAgentHomeDir(
     Map<String, dynamic> params,
   ) async {
@@ -337,40 +275,5 @@ class AcpWorkspaceScopeState {
       );
     }
     return home;
-  }
-
-  Future<({BoardCoordinator coordinator, String? cwd})>
-      resolveAndRestoreBoardCoordinator(Map<String, dynamic> params) async {
-    final reader = AcpRpcParams(params);
-    var homeDir = await resolveOptionalAgentHomeDir(params);
-    var cwd = reader.optionalNonEmptyString('cwd');
-
-    if (cwd == null) {
-      final rawSid = reader.optionalNonEmptyString('sessionId');
-      if (rawSid != null) {
-        final session = await _requireOrReloadSession(
-          <String, dynamic>{'sessionId': rawSid},
-        );
-        homeDir ??= session.bootstrap.executionRoots.agentHomeDir;
-        cwd = session.bootstrap.executionRoots.targetWorkspaceDir;
-      }
-    }
-
-    final effectiveTarget = cwd ?? _activeWorkspaceCwd ?? homeDir;
-    if (effectiveTarget == null || effectiveTarget.trim().isEmpty) {
-      throw const JsonRpcException(
-        JsonRpcErrorCodes.invalidParams,
-        'Invalid params: sessionId, agentHomeDir, or cwd is required to resolve the Kanban board.',
-      );
-    }
-
-    final coordinator = getOrCreateBoardCoordinatorForScope(
-      agentHomeDir: homeDir,
-      targetWorkspaceDir: effectiveTarget,
-    );
-    if (!coordinator.isRestored) {
-      await coordinator.restoreAndReconcile();
-    }
-    return (coordinator: coordinator, cwd: cwd);
   }
 }

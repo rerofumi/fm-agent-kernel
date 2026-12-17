@@ -186,17 +186,9 @@ void main() {
           startupModel: 'local-ollama/gemma4:12b',
           bootstrapFactory: (cfg) {
             capturedBootstrap = KernelBootstrap.create(
-              KernelBootstrapConfig(
-                workspaceHostRoot: cfg.workspaceHostRoot,
-                sessionId: cfg.sessionId,
-                startupModel: cfg.startupModel,
-                approvalHandler: cfg.approvalHandler,
-                hooks: cfg.hooks,
+              cfg.copyWith(
                 enableStage2Multiprocess: true,
                 enableStage3Team: true,
-                mcpServers: cfg.mcpServers,
-                onPagingReport: cfg.onPagingReport,
-                onLlmStreamEvent: cfg.onLlmStreamEvent,
                 llmRouter: LlmRouter(
                   drivers: <LlmProviderId, LlmDriver>{
                     LlmProviderId.localOllama: mockDriver,
@@ -342,16 +334,9 @@ void main() {
           startupModel: 'local-ollama/gemma4:12b',
           bootstrapFactory: (cfg) {
             return KernelBootstrap.create(
-              KernelBootstrapConfig(
-                workspaceHostRoot: cfg.workspaceHostRoot,
-                sessionId: cfg.sessionId,
-                startupModel: cfg.startupModel,
-                approvalHandler: cfg.approvalHandler,
-                hooks: cfg.hooks,
+              cfg.copyWith(
                 enableStage2Multiprocess: true,
                 enableStage3Team: true,
-                onPagingReport: cfg.onPagingReport,
-                onLlmStreamEvent: cfg.onLlmStreamEvent,
                 llmRouter: LlmRouter(
                   drivers: <LlmProviderId, LlmDriver>{
                     LlmProviderId.localOllama: mockDriver,
@@ -619,16 +604,9 @@ void main() {
           startupModel: 'local-ollama/gemma4:12b',
           bootstrapFactory: (cfg) {
             return KernelBootstrap.create(
-              KernelBootstrapConfig(
-                workspaceHostRoot: cfg.workspaceHostRoot,
-                sessionId: cfg.sessionId,
-                startupModel: cfg.startupModel,
-                approvalHandler: cfg.approvalHandler,
-                hooks: cfg.hooks,
+              cfg.copyWith(
                 enableStage2Multiprocess: true,
                 enableStage3Team: true,
-                onPagingReport: cfg.onPagingReport,
-                onLlmStreamEvent: cfg.onLlmStreamEvent,
                 llmRouter: LlmRouter(
                   drivers: <LlmProviderId, LlmDriver>{
                     LlmProviderId.localOllama: mockDriver,

@@ -533,16 +533,24 @@ Always verify before writing.
     );
 
     test('AcpEventMapper maps new Phase 1-3 syscalls to valid ACP tool kinds', () {
-      expect(AcpEventMapper.mapToolKind('sys_skill_noop'), equals('other'));
-      expect(AcpEventMapper.mapToolKind('sys_skill_create'), equals('edit'));
-      expect(AcpEventMapper.mapToolKind('sys_skill_patch'), equals('edit'));
-      expect(AcpEventMapper.mapToolKind('sys_skill_consolidate'), equals('edit'));
-      expect(AcpEventMapper.mapToolKind('sys_skill_propose_shared'), equals('edit'));
-      expect(AcpEventMapper.mapToolKind('sys_memory_journal_append'), equals('edit'));
-      expect(AcpEventMapper.mapToolKind('sys_memory_consolidate'), equals('edit'));
-      expect(AcpEventMapper.mapToolKind('sys_persona_bootstrap_commit'), equals('edit'));
-      expect(AcpEventMapper.mapToolKind('sys_request_input'), equals('think'));
-      expect(AcpEventMapper.mapToolKind('sys_report_blocked'), equals('think'));
+      final pair = createStreamPair();
+      addTearDown(pair.close);
+      final mapper = AcpEventMapper(
+        sessionId: 'sess_mapper_test',
+        peer: JsonRpcPeer(input: pair.serverIn, output: pair.serverOut),
+        namespace: const VfsNamespace.empty(),
+        jjContext: JjTxContext(),
+      );
+      expect(mapper.mapToolKind('sys_skill_noop'), equals('other'));
+      expect(mapper.mapToolKind('sys_skill_create'), equals('edit'));
+      expect(mapper.mapToolKind('sys_skill_patch'), equals('edit'));
+      expect(mapper.mapToolKind('sys_skill_consolidate'), equals('edit'));
+      expect(mapper.mapToolKind('sys_skill_propose_shared'), equals('edit'));
+      expect(mapper.mapToolKind('sys_memory_journal_append'), equals('edit'));
+      expect(mapper.mapToolKind('sys_memory_consolidate'), equals('edit'));
+      expect(mapper.mapToolKind('sys_persona_bootstrap_commit'), equals('edit'));
+      expect(mapper.mapToolKind('sys_request_input'), equals('think'));
+      expect(mapper.mapToolKind('sys_report_blocked'), equals('think'));
     });
 
     test(
@@ -797,39 +805,10 @@ KernelBootstrapConfig _withMockDriver(
   KernelBootstrapConfig cfg,
   LlmDriver driver,
 ) {
-  return KernelBootstrapConfig(
-    workspaceHostRoot: cfg.workspaceHostRoot,
-    agentHomeDir: cfg.agentHomeDir,
-    personaId: cfg.personaId,
-    executionRoots: cfg.executionRoots,
-    runPhaseOverride: cfg.runPhaseOverride,
-    sessionId: cfg.sessionId,
-    sessionUuid: cfg.sessionUuid,
-    startupModel: cfg.startupModel,
-    startupFallbackModel: cfg.startupFallbackModel,
-    systemInstruction: cfg.systemInstruction,
-    approvalHandler: cfg.approvalHandler,
-    hooks: cfg.hooks,
+  return cfg.copyWith(
     llmDrivers: <LlmProviderId, LlmDriver>{
       LlmProviderId.localOllama: driver,
     },
-    modelPolicy: cfg.modelPolicy,
-    execPolicy: cfg.execPolicy,
-    quota: cfg.quota,
-    maxStepsPerTurn: cfg.maxStepsPerTurn,
-    jjExecutable: cfg.jjExecutable,
-    onLlmStreamEvent: cfg.onLlmStreamEvent,
-    onPagingReport: cfg.onPagingReport,
-    enableStage2Multiprocess: cfg.enableStage2Multiprocess,
-    enableStage3Team: cfg.enableStage3Team,
-    maxContextTokens: cfg.maxContextTokens,
-    mcpServers: cfg.mcpServers,
-    skillsDirs: cfg.skillsDirs,
-    skillsDirEnv: cfg.skillsDirEnv,
-    repoLockRegistry: cfg.repoLockRegistry,
-    providerExecutionQueue: cfg.providerExecutionQueue,
-    clock: cfg.clock,
-    contextReloadIdleThreshold: cfg.contextReloadIdleThreshold,
   );
 }
 

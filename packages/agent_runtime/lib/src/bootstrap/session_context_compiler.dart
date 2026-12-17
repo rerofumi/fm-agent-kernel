@@ -490,6 +490,7 @@ class SessionContextCompiler {
     List<SyscallToolSchema> extraToolSchemas = const <SyscallToolSchema>[],
     List<SyscallCatalogEntry> extensionCatalogEntries =
         const <SyscallCatalogEntry>[],
+    bool useLegacyEntries = true,
   }) {
     return SyscallCatalog.buildSchemasForPhase(
       SyscallSchemaBuildContext(
@@ -506,6 +507,7 @@ class SessionContextCompiler {
         isGroupChatSession: isGroupChatSession,
         extraToolSchemas: extraToolSchemas,
         extensionEntries: extensionCatalogEntries,
+        useLegacyEntries: useLegacyEntries,
       ),
     );
   }
@@ -527,6 +529,7 @@ class SessionContextCompiler {
     List<SyscallToolSchema> extraToolSchemas = const <SyscallToolSchema>[],
     List<SyscallCatalogEntry> extensionCatalogEntries =
         const <SyscallCatalogEntry>[],
+    bool useLegacyEntries = true,
     ProcessControlBlock? pcb,
   }) {
     final isStage2 = stage >= 2;
@@ -552,6 +555,7 @@ class SessionContextCompiler {
       isGroupChatSession: isGroupChatSession,
       extraToolSchemas: extraToolSchemas,
       extensionCatalogEntries: extensionCatalogEntries,
+      useLegacyEntries: useLegacyEntries,
     );
 
     if (!isStage2 &&
@@ -586,6 +590,7 @@ class SessionContextCompiler {
       alwaysExposeSkillReadTools: alwaysExposeSkills,
       isConsultSession: isConsultSession,
       isGroupChatSession: isGroupChatSession,
+      useLegacyEntries: useLegacyEntries,
     );
   }
 
@@ -640,6 +645,7 @@ class SessionContextCompiler {
         const <CapabilityEntry>[],
     List<SyscallCatalogEntry> extensionCatalogEntries =
         const <SyscallCatalogEntry>[],
+    bool useLegacyEntries = true,
     List<String> extraBotHomeReadOnlySubpaths = const <String>[],
     List<String> extraBotHomeWritableExceptionSubpaths = const <String>[],
     List<String> extraStage3ToolBullets = const <String>[],
@@ -778,6 +784,7 @@ class SessionContextCompiler {
       isGroupChatSession: isGroupChatSession,
       extraToolSchemas: extraToolSchemas,
       extensionCatalogEntries: extensionCatalogEntries,
+      useLegacyEntries: useLegacyEntries,
     );
     final leadToolSchemas = buildLeadToolSchemas(
       roots: roots,
@@ -794,6 +801,7 @@ class SessionContextCompiler {
       isGroupChatSession: isGroupChatSession,
       extraToolSchemas: extraToolSchemas,
       extensionCatalogEntries: extensionCatalogEntries,
+      useLegacyEntries: useLegacyEntries,
     );
 
     final pinnedSystemInstruction = PinnedSystemInstruction(

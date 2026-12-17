@@ -1,3 +1,5 @@
+import 'package:agent_kanban/agent_kanban.dart'
+    show KanbanRpcMethods;
 import 'package:agent_wire/agent_wire.dart';
 
 import 'cli_args_cursor.dart';
@@ -193,7 +195,7 @@ class CliKanbanMutationCommands {
 
     try {
       final raw = await peer.sendRequest(
-        AcpMethods.boardCreate,
+        KanbanRpcMethods.boardCreate,
         <String, dynamic>{
           ..._kanbanScopeParams(),
           'title': title,
@@ -359,7 +361,7 @@ class CliKanbanMutationCommands {
 
     try {
       final raw = await peer.sendRequest(
-        AcpMethods.boardUpdate,
+        KanbanRpcMethods.boardUpdate,
         <String, dynamic>{
           ..._kanbanScopeParams(),
           'cardId': cardId,
@@ -464,7 +466,7 @@ class CliKanbanMutationCommands {
 
     try {
       final raw = await peer.sendRequest(
-        AcpMethods.boardTransition,
+        KanbanRpcMethods.boardTransition,
         <String, dynamic>{
           ..._kanbanScopeParams(),
           'cardId': cardId,
@@ -513,7 +515,7 @@ class CliKanbanMutationCommands {
 
     try {
       final raw = await peer.sendRequest(
-        AcpMethods.boardTransition,
+        KanbanRpcMethods.boardTransition,
         <String, dynamic>{
           ..._kanbanScopeParams(),
           'dispatchNextReady': true,
@@ -577,7 +579,7 @@ class CliKanbanMutationCommands {
 
     try {
       final raw = await peer.sendRequest(
-        AcpMethods.boardAnswerInput,
+        KanbanRpcMethods.boardAnswerInput,
         <String, dynamic>{
           ..._kanbanScopeParams(),
           'cardId': cardId,
@@ -643,7 +645,7 @@ class CliKanbanMutationCommands {
     final cardId = positionals.first.trim();
     try {
       final raw = await peer.sendRequest(
-        AcpMethods.boardAnswerInput,
+        KanbanRpcMethods.boardAnswerInput,
         <String, dynamic>{
           ..._kanbanScopeParams(),
           'cardId': cardId,
@@ -706,7 +708,7 @@ class CliKanbanMutationCommands {
     final cardId = positionals.first.trim();
     try {
       final raw = await peer.sendRequest(
-        AcpMethods.boardRunReview,
+        KanbanRpcMethods.boardRunReview,
         <String, dynamic>{
           ..._kanbanScopeParams(),
           'cardId': cardId,
@@ -744,7 +746,7 @@ class CliKanbanMutationCommands {
 
     try {
       final raw = await peer.sendRequest(
-        AcpMethods.boardRetryIntegrate,
+        KanbanRpcMethods.boardRetryIntegrate,
         <String, dynamic>{
           ..._kanbanScopeParams(),
           'cardId': cardId,
@@ -781,7 +783,7 @@ class CliKanbanMutationCommands {
 
     try {
       final raw = await peer.sendRequest(
-        AcpMethods.boardArchive,
+        KanbanRpcMethods.boardArchive,
         <String, dynamic>{
           ..._kanbanScopeParams(),
           'cardId': cardId,
@@ -839,7 +841,7 @@ class CliKanbanMutationCommands {
 
     try {
       final raw = await peer.sendRequest(
-        AcpMethods.boardDelete,
+        KanbanRpcMethods.boardDelete,
         <String, dynamic>{
           ..._kanbanScopeParams(),
           'cardId': cardId,
@@ -904,7 +906,7 @@ class CliKanbanMutationCommands {
 
     try {
       final raw = await peer.sendRequest(
-        AcpMethods.boardBatchDelete,
+        KanbanRpcMethods.boardBatchDelete,
         <String, dynamic>{
           ..._kanbanScopeParams(),
           'states': states,
@@ -974,7 +976,7 @@ class CliKanbanMutationCommands {
         target.startsWith('docs/');
     try {
       final raw = await peer.sendRequest(
-        AcpMethods.boardPlanSquash,
+        KanbanRpcMethods.boardPlanSquash,
         <String, dynamic>{
           ..._kanbanScopeParams(),
           if (isPlanDir) 'planDir': target else 'cardId': target,
