@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:collection';
-import 'dart:io';
 import 'dart:math';
 
 import 'package:agent_drivers/agent_drivers.dart';
@@ -8,7 +7,8 @@ import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 
 import '../actor_session_manager.dart';
-import '../board/persona_board_syscalls.dart';
+import '../board/persona_directory_router.dart';
+import '../common/workspace_scoped_registry.dart';
 import '../kernel_bootstrap.dart';
 import '../prompts/agent_prompts.dart';
 
@@ -93,7 +93,63 @@ class _ActiveGroupRound {
   String? currentSessionId;
 }
 
-/// Deterministic `U-01` hybrid multi-persona group chat orchestrator ([D-1407]).
+enum _ParticipantTurnMode { mention, roundRobinIntent }
+
+enum _ParticipantTurnOutcome { spoke, passed, skipped, halt }
+
+class _GroupRoundContext {
+  _GroupRoundContext({
+    required this.normHome,
+    required this.normCwd,
+    required this.maxBotTurns,
+    required this.participants,
+    required this.userMentions,
+    required this.store,
+    required this.blobStore,
+    required this.round,
+    required this.transcript,
+    required this.appendedEntries,
+    required this.mentionQueue,
+    this.modelOverride,
+    this.reasoningEffortOverride,
+    required this.hasReasoningEffortOverride,
+    this.customizeConfig,
+  });
+
+  final String normHome;
+  final String normCwd;
+  final int maxBotTurns;
+  final List<String> participants;
+  final List<String> userMentions;
+  final ChatTimelineStore store;
+  final MediaBlobStore blobStore;
+  final _ActiveGroupRound round;
+  final List<ChatTimelineEntry> transcript;
+  final List<ChatTimelineEntry> appendedEntries;
+  final Queue<String> mentionQueue;
+  final String? modelOverride;
+  final String? reasoningEffortOverride;
+  final bool hasReasoningEffortOverride;
+  final KernelBootstrapConfig? Function(KernelBootstrapConfig baseConfig)?
+      customizeConfig;
+
+  final Map<String, int> lastSeenIndexByPersona = <String, int>{};
+  // Separated from `lastSeenIndexByPersona` so `[PASS]` rollbacks and
+  // `VISION_NOT_SUPPORTED` skips never mark unread images as committed ([D-1713], RV-002).
+  final Map<String, int> lastCommittedImageIndexByPersona = <String, int>{};
+  final Set<String> triedSpeakersInRound = <String>{};
+
+  int botTurnCount = 0;
+  int passCount = 0;
+  String? lastSpeaker;
+  bool enqueuedFallbackParticipants = false;
+  String? stopReason;
+  SyscallError? fatalError;
+  String? fatalPersonaId;
+  String? fatalModelId;
+}
+
+/// Deterministic `U-01` hybrid multi-persona group chat orchestrator ([D-1407], [D-1918]).
 ///
 /// Combines explicit `@mention` chaining with round-robin intent checks (`[PASS]`
 /// suppressed at the single `agent_runtime` stream gate with zero timeline writes
@@ -126,8 +182,8 @@ class GroupChatOrchestrator {
 
   final StreamController<GroupChatEvent> _eventController =
       StreamController<GroupChatEvent>.broadcast();
-  final Map<String, _ActiveGroupRound> _activeRoundsByHome =
-      <String, _ActiveGroupRound>{};
+  final WorkspaceScopedRegistry<_ActiveGroupRound> _activeRoundsByHome =
+      WorkspaceScopedRegistry<_ActiveGroupRound>();
   int _entrySeq = 0;
   bool _disposed = false;
 
@@ -152,7 +208,7 @@ class GroupChatOrchestrator {
     if (trimmed.isEmpty) {
       return false;
     }
-    final active = _activeRoundsByHome[_homeKey(trimmed)];
+    final active = _activeRoundsByHome.getExisting(_homeKey(trimmed));
     if (active == null) {
       return false;
     }
@@ -275,7 +331,7 @@ class GroupChatOrchestrator {
     final normCwd = p.normalize(p.absolute(cwd.trim()));
     final homeKey = _homeKey(normHome);
 
-    final existingRound = _activeRoundsByHome[homeKey];
+    final existingRound = _activeRoundsByHome.getExisting(homeKey);
     if (existingRound != null) {
       if (!interrupt) {
         return SyscallResult<GroupChatResult>.failure(
@@ -331,19 +387,14 @@ class GroupChatOrchestrator {
       cancelSource: cancelSource,
       completion: Completer<void>(),
     );
-    _activeRoundsByHome[homeKey] = round;
+    _activeRoundsByHome.getOrCreate(homeKey, () => round);
 
     final store = ChatTimelineStore(
       stateRootDir: normHome,
       redactor: _redactor,
     );
     final appendedEntries = <ChatTimelineEntry>[];
-    var botTurnCount = 0;
-    var passCount = 0;
-    String? stopReason;
-    SyscallError? fatalError;
-    String? fatalPersonaId;
-    String? fatalModelId;
+    _GroupRoundContext? ctx;
 
     try {
       final participants = listPersonaIdsInBotHome(normHome);
@@ -379,28 +430,21 @@ class GroupChatOrchestrator {
           agentHomeDir: normHome,
           entry: userEntry,
           personaId: 'human',
-          botTurnCount: botTurnCount,
+          botTurnCount: 0,
           maxBotTurns: maxBotTurns,
           timestampUtc: userEntry.timestampUtc,
         ),
       );
 
-      final transcript = <ChatTimelineEntry>[...priorEntries, userEntry];
-      final lastSeenIndexByPersona = <String, int>{};
-      // Separated from `lastSeenIndexByPersona` so `[PASS]` rollbacks and
-      // `VISION_NOT_SUPPORTED` skips never mark unread images as committed ([D-1713], RV-002).
-      final lastCommittedImageIndexByPersona = <String, int>{};
-
-      // Build initial mention queue from original `cleanUserText` ONLY (never from placeholder).
-      final mentionQueue = Queue<String>();
       final userMentions = extractValidMentions(
         text: cleanUserText,
         participants: participants,
       );
+      final mentionQueue = Queue<String>();
       if (userMentions.isNotEmpty) {
         mentionQueue.addAll(userMentions);
       } else {
-        String initialSpeaker = 'default';
+        var initialSpeaker = 'default';
         if (defaultResponderPersonaId != null &&
             defaultResponderPersonaId.trim().isNotEmpty) {
           final match = participants.where(
@@ -415,376 +459,113 @@ class GroupChatOrchestrator {
         mentionQueue.add(initialSpeaker);
       }
 
-      String? lastSpeaker;
-      final triedSpeakersInRound = <String>{};
-      var enqueuedFallbackParticipants = false;
+      final roundCtx = _GroupRoundContext(
+        normHome: normHome,
+        normCwd: normCwd,
+        maxBotTurns: maxBotTurns,
+        participants: participants,
+        userMentions: userMentions,
+        store: store,
+        blobStore: effectiveBlobStore,
+        round: round,
+        transcript: <ChatTimelineEntry>[...priorEntries, userEntry],
+        appendedEntries: appendedEntries,
+        mentionQueue: mentionQueue,
+        modelOverride: modelOverride,
+        reasoningEffortOverride: reasoningEffortOverride,
+        hasReasoningEffortOverride: hasReasoningEffortOverride,
+        customizeConfig: customizeConfig,
+      );
+      ctx = roundCtx;
 
-      // U-01 Hybrid state machine loop.
-      while (!cancelSource.token.isCancelled && botTurnCount < maxBotTurns) {
-        if (mentionQueue.isNotEmpty) {
-          final speaker = mentionQueue.removeFirst();
-          triedSpeakersInRound.add(speaker.toLowerCase());
+      // U-01 Hybrid state machine loop using unified `_executeParticipantTurn` template ([D-1918]).
+      while (!cancelSource.token.isCancelled &&
+          roundCtx.botTurnCount < maxBotTurns) {
+        if (roundCtx.mentionQueue.isNotEmpty) {
+          final speaker = roundCtx.mentionQueue.removeFirst();
+          roundCtx.triedSpeakersInRound.add(speaker.toLowerCase());
           final wasExplicitlyMentioned =
-              lastSpeaker != null || userMentions.isNotEmpty;
+              roundCtx.lastSpeaker != null || roundCtx.userMentions.isNotEmpty;
 
-          _emitSpeakingState(
-            agentHomeDir: normHome,
-            personaId: speaker,
-            activity: 'speaking',
-            botTurnCount: botTurnCount + 1,
-            maxBotTurns: maxBotTurns,
-          );
-
-          final openRes = await sessionManager.openOrRestoreSession(
-            cwd: normCwd,
-            agentHomeDir: normHome,
-            personaId: speaker,
-            contextId: groupStreamContextId,
-            customizeConfig: customizeConfig,
-          );
-          if (!openRes.ok) {
-            fatalError = openRes.error;
-            stopReason = 'error';
-            break;
-          }
-          final session = openRes.value!.session;
-          round.currentSessionId = session.sessionId;
-
-          final unseenStart = lastSeenIndexByPersona[speaker] ??
-              (transcript.length > 10 ? transcript.length - 10 : 0);
-          final unreadImages = await _collectUnreadImagesForPersona(
-            session: session,
-            personaId: speaker,
-            transcript: transcript,
-            lastCommittedImageIndexByPersona: lastCommittedImageIndexByPersona,
-            blobStore: effectiveBlobStore,
-          );
-          final prompt = AgentPrompts.buildGroupMentionTurnPrompt(
+          final outcome = await _executeParticipantTurn(
+            mode: _ParticipantTurnMode.mention,
             speakerPersonaId: speaker,
-            participants: participants,
-            recentTranscript: _formatTranscript(
-              transcript.sublist(unseenStart),
-            ),
             addressedByMention: wasExplicitlyMentioned,
+            ctx: roundCtx,
           );
-
-          final turnRes = await sessionManager.runPrompt(
-            sessionId: session.sessionId,
-            userInput: prompt,
-            userImages: unreadImages,
-            explicitPriority: ExecutionPriority.high,
-            modelOverride: modelOverride,
-            reasoningEffortOverride: reasoningEffortOverride,
-            hasReasoningEffortOverride: hasReasoningEffortOverride,
-            cancelToken: cancelSource.token,
-            customizeConfig: customizeConfig,
-          );
-          round.currentSessionId = null;
-
-          if (!turnRes.ok || !turnRes.value!.turnResult.ok) {
-            final err = turnRes.ok ? turnRes.value!.turnResult.error : turnRes.error;
-            if (cancelSource.token.isCancelled ||
-                err?.code == SyscallErrorCode.ecancelled) {
-              stopReason = 'cancelled';
-              break;
-            }
-            if (unreadImages.isNotEmpty &&
-                err?.reason == 'VISION_NOT_SUPPORTED') {
-              final failedModel =
-                  (turnRes.ok ? turnRes.value!.turnResult.model?.canonicalId : null) ??
-                  modelOverride ??
-                  session.bootstrap.modelResolver.effectiveModelString();
-              if (userMentions.isEmpty &&
-                  botTurnCount == 0 &&
-                  mentionQueue.isEmpty &&
-                  !enqueuedFallbackParticipants) {
-                enqueuedFallbackParticipants = true;
-                for (final candidate in participants) {
-                  if (!triedSpeakersInRound.contains(candidate.toLowerCase())) {
-                    mentionQueue.add(candidate);
-                  }
-                }
-              }
-              if (mentionQueue.isNotEmpty || botTurnCount > 0) {
-                // Keep `lastCommittedImageIndexByPersona[speaker]` unchanged ([D-1713], RV-002).
-                lastSeenIndexByPersona[speaker] = transcript.length;
-                final skipNotice = await store.append(
-                  ChatTimelineEntry(
-                    entryId: _nextEntryId('grp_sys'),
-                    streamContextId: groupStreamContextId,
-                    kind: ChatTimelineEntryKind.systemNotice,
-                    timestampUtc: _clock().toUtc().toIso8601String(),
-                    personaId: speaker,
-                    text:
-                        '@$speaker ($failedModel) は画像入力（Vision）非対応モデルのため発言をスキップしました (VISION_NOT_SUPPORTED)。',
-                    cwd: normCwd,
-                    metadata: <String, dynamic>{
-                      'reason': 'VISION_NOT_SUPPORTED',
-                      'personaId': speaker,
-                      'model': failedModel,
-                    },
-                  ),
-                );
-                appendedEntries.add(skipNotice);
-                transcript.add(skipNotice);
-                _emit(
-                  GroupChatEvent(
-                    eventKind: 'system_notice',
-                    agentHomeDir: normHome,
-                    entry: skipNotice,
-                    personaId: speaker,
-                    botTurnCount: botTurnCount,
-                    maxBotTurns: maxBotTurns,
-                    timestampUtc: skipNotice.timestampUtc,
-                  ),
-                );
-                continue;
-              }
-              fatalError = err;
-              fatalPersonaId = speaker;
-              fatalModelId = failedModel;
-              stopReason = 'error';
-              break;
-            }
-            fatalError = err;
-            stopReason = 'error';
+          if (outcome == _ParticipantTurnOutcome.halt) {
             break;
           }
-
-          final replyText = turnRes.value!.turnResult.finalText.trim();
-          final botEntry = await store.append(
-            ChatTimelineEntry(
-              entryId: _nextEntryId('grp_bot'),
-              streamContextId: groupStreamContextId,
-              kind: ChatTimelineEntryKind.botMessage,
-              timestampUtc: _clock().toUtc().toIso8601String(),
-              personaId: speaker,
-              displayName:
-                  session.bootstrap.personaManifest?.displayName ?? speaker,
-              text: replyText,
-              cwd: normCwd,
-            ),
-          );
-          appendedEntries.add(botEntry);
-          transcript.add(botEntry);
-          botTurnCount += 1;
-          lastSpeaker = speaker;
-          lastSeenIndexByPersona[speaker] = transcript.length;
-          lastCommittedImageIndexByPersona[speaker] = transcript.length;
-
-          _emit(
-            GroupChatEvent(
-              eventKind: 'message_appended',
-              agentHomeDir: normHome,
-              entry: botEntry,
-              personaId: speaker,
-              botTurnCount: botTurnCount,
-              maxBotTurns: maxBotTurns,
-              timestampUtc: botEntry.timestampUtc,
-            ),
-          );
-
-          final nextMentions = extractValidMentions(
-            text: replyText,
-            participants: participants,
-            excludePersonaId: speaker,
-          );
-          for (final target in nextMentions) {
-            mentionQueue.add(target);
-          }
-
-          if (participants.length <= 1) {
-            stopReason = 'single_participant_completed';
+          if (outcome == _ParticipantTurnOutcome.spoke &&
+              roundCtx.participants.length <= 1) {
+            roundCtx.stopReason = 'single_participant_completed';
             break;
           }
         } else {
           // Mention chain paused -> round-robin intent checks.
-          final rrOrder = rotateParticipantsAfter(participants, lastSpeaker);
+          final rrOrder = rotateParticipantsAfter(
+            roundCtx.participants,
+            roundCtx.lastSpeaker,
+          );
           if (rrOrder.isEmpty) {
-            stopReason = 'single_participant_completed';
+            roundCtx.stopReason = 'single_participant_completed';
             break;
           }
 
           var someoneSpokeInRound = false;
           for (final candidate in rrOrder) {
-            if (cancelSource.token.isCancelled || botTurnCount >= maxBotTurns) {
+            if (cancelSource.token.isCancelled ||
+                roundCtx.botTurnCount >= maxBotTurns) {
               break;
             }
-
-            _emitSpeakingState(
-              agentHomeDir: normHome,
-              personaId: candidate,
-              activity: 'checking_intent',
-              botTurnCount: botTurnCount,
-              maxBotTurns: maxBotTurns,
+            final outcome = await _executeParticipantTurn(
+              mode: _ParticipantTurnMode.roundRobinIntent,
+              speakerPersonaId: candidate,
+              addressedByMention: false,
+              ctx: roundCtx,
             );
-
-            final openRes = await sessionManager.openOrRestoreSession(
-              cwd: normCwd,
-              agentHomeDir: normHome,
-              personaId: candidate,
-              contextId: groupStreamContextId,
-              customizeConfig: customizeConfig,
-            );
-            if (!openRes.ok) {
-              fatalError = openRes.error;
-              stopReason = 'error';
+            if (outcome == _ParticipantTurnOutcome.halt) {
               break;
             }
-            final session = openRes.value!.session;
-            round.currentSessionId = session.sessionId;
-
-            final unseenStart = lastSeenIndexByPersona[candidate] ??
-                (transcript.length > 10 ? transcript.length - 10 : 0);
-            final unreadImages = await _collectUnreadImagesForPersona(
-              session: session,
-              personaId: candidate,
-              transcript: transcript,
-              lastCommittedImageIndexByPersona: lastCommittedImageIndexByPersona,
-              blobStore: effectiveBlobStore,
-            );
-            final intentPrompt = AgentPrompts.buildGroupRoundRobinIntentPrompt(
-              _formatTranscript(transcript.sublist(unseenStart)),
-              candidatePersonaId: candidate,
-              participants: participants,
-            );
-
-            final turnRes = await sessionManager.runPrompt(
-              sessionId: session.sessionId,
-              userInput: intentPrompt,
-              userImages: unreadImages,
-              explicitPriority: ExecutionPriority.high,
-              modelOverride: modelOverride,
-              reasoningEffortOverride: reasoningEffortOverride,
-              hasReasoningEffortOverride: hasReasoningEffortOverride,
-              cancelToken: cancelSource.token,
-              suppressLeadingPassStream: true,
-              customizeConfig: customizeConfig,
-            );
-            round.currentSessionId = null;
-
-            if (!turnRes.ok || !turnRes.value!.turnResult.ok) {
-              final err =
-                  turnRes.ok ? turnRes.value!.turnResult.error : turnRes.error;
-              if (cancelSource.token.isCancelled ||
-                  err?.code == SyscallErrorCode.ecancelled) {
-                stopReason = 'cancelled';
-                break;
-              }
-              if (unreadImages.isNotEmpty &&
-                  err?.reason == 'VISION_NOT_SUPPORTED') {
-                // Non-consuming skip in `checking_intent`: do NOT advance
-                // `lastCommittedImageIndexByPersona[candidate]` ([D-1713] §4.3, RV-002).
-                lastSeenIndexByPersona[candidate] = transcript.length;
-                _emitSpeakingState(
-                  agentHomeDir: normHome,
-                  personaId: candidate,
-                  activity: 'skipped_vision_unsupported',
-                  botTurnCount: botTurnCount,
-                  maxBotTurns: maxBotTurns,
-                );
-                continue;
-              }
-              fatalError = err;
-              stopReason = 'error';
+            if (outcome == _ParticipantTurnOutcome.spoke) {
+              someoneSpokeInRound = true;
               break;
             }
-
-            final turnResult = turnRes.value!.turnResult;
-            if (turnResult.suppressedPass) {
-              // [PASS]: zero timeline writes, zero botTurnCount consumption, zero chunks emitted.
-              // Keep `lastCommittedImageIndexByPersona[candidate]` unchanged because
-              // `pcb.memory` rolled back to pre-turn state ([D-1713], RV-002).
-              passCount += 1;
-              lastSeenIndexByPersona[candidate] = transcript.length;
-              _emitSpeakingState(
-                agentHomeDir: normHome,
-                personaId: candidate,
-                activity: 'passed',
-                botTurnCount: botTurnCount,
-                maxBotTurns: maxBotTurns,
-              );
-              continue;
-            }
-
-            // Substantive contribution during round-robin check.
-            final replyText = turnResult.finalText.trim();
-            final botEntry = await store.append(
-              ChatTimelineEntry(
-                entryId: _nextEntryId('grp_bot'),
-                streamContextId: groupStreamContextId,
-                kind: ChatTimelineEntryKind.botMessage,
-                timestampUtc: _clock().toUtc().toIso8601String(),
-                personaId: candidate,
-                displayName:
-                    session.bootstrap.personaManifest?.displayName ?? candidate,
-                text: replyText,
-                cwd: normCwd,
-              ),
-            );
-            appendedEntries.add(botEntry);
-            transcript.add(botEntry);
-            botTurnCount += 1;
-            lastSpeaker = candidate;
-            someoneSpokeInRound = true;
-            lastSeenIndexByPersona[candidate] = transcript.length;
-            lastCommittedImageIndexByPersona[candidate] = transcript.length;
-
-            _emit(
-              GroupChatEvent(
-                eventKind: 'message_appended',
-                agentHomeDir: normHome,
-                entry: botEntry,
-                personaId: candidate,
-                botTurnCount: botTurnCount,
-                maxBotTurns: maxBotTurns,
-                timestampUtc: botEntry.timestampUtc,
-              ),
-            );
-
-            final nextMentions = extractValidMentions(
-              text: replyText,
-              participants: participants,
-              excludePersonaId: candidate,
-            );
-            for (final target in nextMentions) {
-              mentionQueue.add(target);
-            }
-            break;
           }
 
-          if (stopReason != null) {
+          if (roundCtx.stopReason != null) {
             break;
           }
           if (!someoneSpokeInRound &&
               !cancelSource.token.isCancelled &&
-              botTurnCount < maxBotTurns) {
-            stopReason = 'converged_all_pass';
+              roundCtx.botTurnCount < maxBotTurns) {
+            roundCtx.stopReason = 'converged_all_pass';
             break;
           }
         }
       }
 
       // Resolve terminal stop reason & persist system_notice when halted abnormally or by limit.
-      if (stopReason == null) {
+      if (roundCtx.stopReason == null) {
         if (cancelSource.token.isCancelled) {
-          stopReason = 'cancelled';
-        } else if (botTurnCount >= maxBotTurns) {
-          stopReason = 'max_bot_turns_reached';
+          roundCtx.stopReason = 'cancelled';
+        } else if (roundCtx.botTurnCount >= maxBotTurns) {
+          roundCtx.stopReason = 'max_bot_turns_reached';
         } else {
-          stopReason = 'converged_all_pass';
+          roundCtx.stopReason = 'converged_all_pass';
         }
       }
 
-      if (stopReason == 'max_bot_turns_reached' ||
-          stopReason == 'cancelled' ||
-          stopReason == 'error') {
-        final noticeText = switch (stopReason) {
+      final terminalStopReason = roundCtx.stopReason!;
+      if (terminalStopReason == 'max_bot_turns_reached' ||
+          terminalStopReason == 'cancelled' ||
+          terminalStopReason == 'error') {
+        final noticeText = switch (terminalStopReason) {
           'max_bot_turns_reached' =>
             '発言上限 $maxBotTurns 回に到達したため議論を一時停止しました。',
           'cancelled' => 'グループ議論はユーザーにより停止されました。',
           _ =>
-            'グループ議論中にエラーが発生したため安全停止しました: ${fatalError?.message ?? 'unknown error'}',
+            'グループ議論中にエラーが発生したため安全停止しました: ${roundCtx.fatalError?.message ?? 'unknown error'}',
         };
         final noticeEntry = await store.append(
           ChatTimelineEntry(
@@ -795,12 +576,12 @@ class GroupChatOrchestrator {
             text: noticeText,
             cwd: normCwd,
             metadata: <String, dynamic>{
-              'stopReason': stopReason,
-              'botTurnCount': botTurnCount,
+              'stopReason': terminalStopReason,
+              'botTurnCount': roundCtx.botTurnCount,
               'maxBotTurns': maxBotTurns,
-              'errorReason': ?fatalError?.reason,
-              'personaId': ?fatalPersonaId,
-              'model': ?fatalModelId,
+              'errorReason': ?roundCtx.fatalError?.reason,
+              'personaId': ?roundCtx.fatalPersonaId,
+              'model': ?roundCtx.fatalModelId,
             },
           ),
         );
@@ -810,9 +591,9 @@ class GroupChatOrchestrator {
             eventKind: 'system_notice',
             agentHomeDir: normHome,
             entry: noticeEntry,
-            botTurnCount: botTurnCount,
+            botTurnCount: roundCtx.botTurnCount,
             maxBotTurns: maxBotTurns,
-            stopReason: stopReason,
+            stopReason: terminalStopReason,
             timestampUtc: noticeEntry.timestampUtc,
           ),
         );
@@ -820,12 +601,12 @@ class GroupChatOrchestrator {
 
       return SyscallResult<GroupChatResult>.success(
         GroupChatResult(
-          stopReason: stopReason,
-          botTurnCount: botTurnCount,
+          stopReason: terminalStopReason,
+          botTurnCount: roundCtx.botTurnCount,
           maxBotTurns: maxBotTurns,
-          passCount: passCount,
+          passCount: roundCtx.passCount,
           appendedEntries: appendedEntries,
-          error: fatalError,
+          error: roundCtx.fatalError,
         ),
       );
     } finally {
@@ -834,11 +615,11 @@ class GroupChatOrchestrator {
         agentHomeDir: normHome,
         personaId: null,
         activity: 'idle',
-        botTurnCount: botTurnCount,
+        botTurnCount: ctx?.botTurnCount ?? 0,
         maxBotTurns: maxBotTurns,
-        stopReason: stopReason,
+        stopReason: ctx?.stopReason,
       );
-      if (identical(_activeRoundsByHome[homeKey], round)) {
+      if (identical(_activeRoundsByHome.getExisting(homeKey), round)) {
         _activeRoundsByHome.remove(homeKey);
       }
       if (!round.completion.isCompleted) {
@@ -847,21 +628,235 @@ class GroupChatOrchestrator {
     }
   }
 
+  /// Unified participant turn template shared by `@mention` turns and round-robin
+  /// intent-check turns ([D-1918]), preserving `VISION_NOT_SUPPORTED` unread image
+  /// index protection (`lastCommittedImageIndexByPersona` untouched on skip/pass).
+  Future<_ParticipantTurnOutcome> _executeParticipantTurn({
+    required _ParticipantTurnMode mode,
+    required String speakerPersonaId,
+    required bool addressedByMention,
+    required _GroupRoundContext ctx,
+  }) async {
+    final isMention = mode == _ParticipantTurnMode.mention;
+    _emitSpeakingState(
+      agentHomeDir: ctx.normHome,
+      personaId: speakerPersonaId,
+      activity: isMention ? 'speaking' : 'checking_intent',
+      botTurnCount: isMention ? ctx.botTurnCount + 1 : ctx.botTurnCount,
+      maxBotTurns: ctx.maxBotTurns,
+    );
+
+    final openRes = await sessionManager.openOrRestoreSession(
+      cwd: ctx.normCwd,
+      agentHomeDir: ctx.normHome,
+      personaId: speakerPersonaId,
+      contextId: groupStreamContextId,
+      customizeConfig: ctx.customizeConfig,
+    );
+    if (!openRes.ok) {
+      ctx.fatalError = openRes.error;
+      ctx.stopReason = 'error';
+      return _ParticipantTurnOutcome.halt;
+    }
+    final session = openRes.value!.session;
+    ctx.round.currentSessionId = session.sessionId;
+
+    final unseenStart = ctx.lastSeenIndexByPersona[speakerPersonaId] ??
+        (ctx.transcript.length > 10 ? ctx.transcript.length - 10 : 0);
+    final unreadImages = await _collectUnreadImagesForPersona(
+      session: session,
+      personaId: speakerPersonaId,
+      transcript: ctx.transcript,
+      lastCommittedImageIndexByPersona: ctx.lastCommittedImageIndexByPersona,
+      blobStore: ctx.blobStore,
+    );
+    final recentTranscript = _formatTranscript(
+      ctx.transcript.sublist(unseenStart),
+    );
+    final prompt = isMention
+        ? AgentPrompts.buildGroupMentionTurnPrompt(
+            speakerPersonaId: speakerPersonaId,
+            participants: ctx.participants,
+            recentTranscript: recentTranscript,
+            addressedByMention: addressedByMention,
+          )
+        : AgentPrompts.buildGroupRoundRobinIntentPrompt(
+            recentTranscript,
+            candidatePersonaId: speakerPersonaId,
+            participants: ctx.participants,
+          );
+
+    final turnRes = await sessionManager.runPrompt(
+      sessionId: session.sessionId,
+      userInput: prompt,
+      userImages: unreadImages,
+      explicitPriority: ExecutionPriority.high,
+      modelOverride: ctx.modelOverride,
+      reasoningEffortOverride: ctx.reasoningEffortOverride,
+      hasReasoningEffortOverride: ctx.hasReasoningEffortOverride,
+      cancelToken: ctx.round.cancelSource.token,
+      suppressLeadingPassStream: !isMention,
+      customizeConfig: ctx.customizeConfig,
+    );
+    ctx.round.currentSessionId = null;
+
+    if (!turnRes.ok || !turnRes.value!.turnResult.ok) {
+      final err = turnRes.ok ? turnRes.value!.turnResult.error : turnRes.error;
+      if (ctx.round.cancelSource.token.isCancelled ||
+          err?.code == SyscallErrorCode.ecancelled) {
+        ctx.stopReason = 'cancelled';
+        return _ParticipantTurnOutcome.halt;
+      }
+      if (unreadImages.isNotEmpty && err?.reason == 'VISION_NOT_SUPPORTED') {
+        if (!isMention) {
+          // Non-consuming skip in `checking_intent`: do NOT advance
+          // `lastCommittedImageIndexByPersona[speakerPersonaId]` ([D-1713] §4.3, RV-002).
+          ctx.lastSeenIndexByPersona[speakerPersonaId] = ctx.transcript.length;
+          _emitSpeakingState(
+            agentHomeDir: ctx.normHome,
+            personaId: speakerPersonaId,
+            activity: 'skipped_vision_unsupported',
+            botTurnCount: ctx.botTurnCount,
+            maxBotTurns: ctx.maxBotTurns,
+          );
+          return _ParticipantTurnOutcome.skipped;
+        }
+
+        final failedModel =
+            (turnRes.ok ? turnRes.value!.turnResult.model?.canonicalId : null) ??
+                ctx.modelOverride ??
+                session.bootstrap.modelResolver.effectiveModelString();
+        if (ctx.userMentions.isEmpty &&
+            ctx.botTurnCount == 0 &&
+            ctx.mentionQueue.isEmpty &&
+            !ctx.enqueuedFallbackParticipants) {
+          ctx.enqueuedFallbackParticipants = true;
+          for (final candidate in ctx.participants) {
+            if (!ctx.triedSpeakersInRound.contains(candidate.toLowerCase())) {
+              ctx.mentionQueue.add(candidate);
+            }
+          }
+        }
+        if (ctx.mentionQueue.isNotEmpty || ctx.botTurnCount > 0) {
+          // Keep `lastCommittedImageIndexByPersona[speakerPersonaId]` unchanged ([D-1713], RV-002).
+          ctx.lastSeenIndexByPersona[speakerPersonaId] = ctx.transcript.length;
+          final skipNotice = await ctx.store.append(
+            ChatTimelineEntry(
+              entryId: _nextEntryId('grp_sys'),
+              streamContextId: groupStreamContextId,
+              kind: ChatTimelineEntryKind.systemNotice,
+              timestampUtc: _clock().toUtc().toIso8601String(),
+              personaId: speakerPersonaId,
+              text:
+                  '@$speakerPersonaId ($failedModel) は画像入力（Vision）非対応モデルのため発言をスキップしました (VISION_NOT_SUPPORTED)。',
+              cwd: ctx.normCwd,
+              metadata: <String, dynamic>{
+                'reason': 'VISION_NOT_SUPPORTED',
+                'personaId': speakerPersonaId,
+                'model': failedModel,
+              },
+            ),
+          );
+          ctx.appendedEntries.add(skipNotice);
+          ctx.transcript.add(skipNotice);
+          _emit(
+            GroupChatEvent(
+              eventKind: 'system_notice',
+              agentHomeDir: ctx.normHome,
+              entry: skipNotice,
+              personaId: speakerPersonaId,
+              botTurnCount: ctx.botTurnCount,
+              maxBotTurns: ctx.maxBotTurns,
+              timestampUtc: skipNotice.timestampUtc,
+            ),
+          );
+          return _ParticipantTurnOutcome.skipped;
+        }
+        ctx.fatalError = err;
+        ctx.fatalPersonaId = speakerPersonaId;
+        ctx.fatalModelId = failedModel;
+        ctx.stopReason = 'error';
+        return _ParticipantTurnOutcome.halt;
+      }
+      ctx.fatalError = err;
+      ctx.stopReason = 'error';
+      return _ParticipantTurnOutcome.halt;
+    }
+
+    final turnResult = turnRes.value!.turnResult;
+    if (!isMention && turnResult.suppressedPass) {
+      // [PASS]: zero timeline writes, zero botTurnCount consumption, zero chunks emitted.
+      // Keep `lastCommittedImageIndexByPersona[speakerPersonaId]` unchanged because
+      // `pcb.memory` rolled back to pre-turn state ([D-1713], RV-002).
+      ctx.passCount += 1;
+      ctx.lastSeenIndexByPersona[speakerPersonaId] = ctx.transcript.length;
+      _emitSpeakingState(
+        agentHomeDir: ctx.normHome,
+        personaId: speakerPersonaId,
+        activity: 'passed',
+        botTurnCount: ctx.botTurnCount,
+        maxBotTurns: ctx.maxBotTurns,
+      );
+      return _ParticipantTurnOutcome.passed;
+    }
+
+    final replyText = turnResult.finalText.trim();
+    final botEntry = await ctx.store.append(
+      ChatTimelineEntry(
+        entryId: _nextEntryId('grp_bot'),
+        streamContextId: groupStreamContextId,
+        kind: ChatTimelineEntryKind.botMessage,
+        timestampUtc: _clock().toUtc().toIso8601String(),
+        personaId: speakerPersonaId,
+        displayName:
+            session.bootstrap.personaManifest?.displayName ?? speakerPersonaId,
+        text: replyText,
+        cwd: ctx.normCwd,
+      ),
+    );
+    ctx.appendedEntries.add(botEntry);
+    ctx.transcript.add(botEntry);
+    ctx.botTurnCount += 1;
+    ctx.lastSpeaker = speakerPersonaId;
+    ctx.lastSeenIndexByPersona[speakerPersonaId] = ctx.transcript.length;
+    ctx.lastCommittedImageIndexByPersona[speakerPersonaId] =
+        ctx.transcript.length;
+
+    _emit(
+      GroupChatEvent(
+        eventKind: 'message_appended',
+        agentHomeDir: ctx.normHome,
+        entry: botEntry,
+        personaId: speakerPersonaId,
+        botTurnCount: ctx.botTurnCount,
+        maxBotTurns: ctx.maxBotTurns,
+        timestampUtc: botEntry.timestampUtc,
+      ),
+    );
+
+    final nextMentions = extractValidMentions(
+      text: replyText,
+      participants: ctx.participants,
+      excludePersonaId: speakerPersonaId,
+    );
+    for (final target in nextMentions) {
+      ctx.mentionQueue.add(target);
+    }
+    return _ParticipantTurnOutcome.spoke;
+  }
+
   Future<void> dispose() async {
     if (_disposed) {
       return;
     }
     _disposed = true;
-    for (final key in _activeRoundsByHome.keys.toList(growable: false)) {
-      final active = _activeRoundsByHome[key];
-      if (active != null) {
-        active.cancelSource.cancel('GroupChatOrchestrator.dispose');
-        if (active.currentSessionId != null) {
-          sessionManager.cancelPrompt(
-            active.currentSessionId!,
-            'GroupChatOrchestrator.dispose',
-          );
-        }
+    for (final active in _activeRoundsByHome.values) {
+      active.cancelSource.cancel('GroupChatOrchestrator.dispose');
+      if (active.currentSessionId != null) {
+        sessionManager.cancelPrompt(
+          active.currentSessionId!,
+          'GroupChatOrchestrator.dispose',
+        );
       }
     }
     await _eventController.close();
@@ -1052,8 +1047,6 @@ class GroupChatOrchestrator {
     return buf.toString().trimRight();
   }
 
-  static String _homeKey(String agentHomeDir) {
-    final normalized = p.normalize(p.absolute(agentHomeDir.trim()));
-    return Platform.isWindows ? normalized.toLowerCase() : normalized;
-  }
+  static String _homeKey(String agentHomeDir) =>
+      WorkspaceScopedRegistry.normalizePathKey(agentHomeDir);
 }

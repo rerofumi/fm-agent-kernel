@@ -1,6 +1,7 @@
 import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 
+import '../syscalls/syscall_access_guard.dart';
 import 'shared_board_coordinator.dart';
 
 /// Syscall name for listing Bot-home shared Markdown boards ([D-1404]).
@@ -113,44 +114,32 @@ List<SyscallDefinition> buildSharedBoardSyscallDefinitions({
   final callerPersonaId =
       executionRoots.isBotMode ? (executionRoots.personaId ?? 'default') : 'mode_a';
 
-  SyscallError? checkAccess({ProcessControlBlock? pcb}) {
-    if (pcb != null && pcb.ring == ProtectionRing.ring3) {
-      return const SyscallError(
-        code: SyscallErrorCode.eperm,
-        reason: 'RING3_SYSCALL_DENIED',
-        message: 'Ring 3 child workers cannot invoke shared board syscalls.',
-        recoverable: false,
+  SyscallAccessContext buildAccessContext({ProcessControlBlock? pcb}) =>
+      SyscallAccessContext(
+        executionRoots: executionRoots,
+        runPhase: runPhaseProvider(),
+        isConsultSession: isConsultSession,
+        isGroupChatSession: false,
+        pcb: pcb,
       );
-    }
-    if (isConsultSession) {
-      return const SyscallError(
-        code: SyscallErrorCode.eperm,
-        reason: 'CONSULT_MUTATION_DENIED',
-        message:
-            'Shared board syscalls are forbidden inside a read-only consultation session.',
-        recoverable: false,
-      );
-    }
-    if (!executionRoots.isBotMode || executionRoots.agentHomeDir == null) {
-      return const SyscallError(
-        code: SyscallErrorCode.eperm,
-        reason: 'BOT_MODE_REQUIRED',
-        message: 'Shared board syscalls require Bot Mode (--bot-home).',
-        recoverable: false,
-      );
-    }
-    final phase = runPhaseProvider();
-    if (phase != SessionRunPhase.task) {
-      return SyscallError(
-        code: SyscallErrorCode.eperm,
-        reason: 'PHASE_SYSCALL_DENIED',
-        message:
-            'Shared board syscalls are only permitted during Task Phase (current: ${phase.wireValue}).',
-        recoverable: false,
-      );
-    }
-    return null;
-  }
+
+  final accessGuard = SyscallAccessGuard.compose(<SyscallAccessGuard>[
+    SyscallAccessGuard.denyRing3(
+      message: 'Ring 3 child workers cannot invoke shared board syscalls.',
+    ),
+    SyscallAccessGuard.denyConsultSession(
+      reason: 'CONSULT_MUTATION_DENIED',
+      message:
+          'Shared board syscalls are forbidden inside a read-only consultation session.',
+    ),
+    SyscallAccessGuard.requireBotMode(
+      message: 'Shared board syscalls require Bot Mode (--bot-home).',
+    ),
+    SyscallAccessGuard.requireTaskPhase(
+      messageBuilder: (phase) =>
+          'Shared board syscalls are only permitted during Task Phase (current: ${phase.wireValue}).',
+    ),
+  ]);
 
   SharedBoardCoordinator resolveCoordinator() {
     final provided = sharedBoardCoordinatorProvider?.call();
@@ -167,229 +156,218 @@ List<SyscallDefinition> buildSharedBoardSyscallDefinitions({
     // -------------------------------------------------------------------------
     // 1. sys_shared_board_list (CapRight.llmInfer, read)
     // -------------------------------------------------------------------------
-    SyscallDefinition(
-      name: sysSharedBoardListName,
-      requiredRight: CapRight.llmInfer,
-      kind: 'read',
-      applyIoCap: false,
-      validateArgs: (args) => checkAccess(),
-      evaluatePolicy: (_, _) async => RingDecision.allow,
-      resultSummaryBuilder: (_, result) {
-        if (!result.ok || result.value == null) {
-          return null;
-        }
-        final boards = result.value!['boards'];
-        return <String, dynamic>{
-          'activeBoardId': result.value!['activeBoardId'],
-          'count': boards is List ? boards.length : 0,
-        };
-      },
-      handler: (exec) async {
-        final accessErr = checkAccess(pcb: exec.pcb);
-        if (accessErr != null) {
-          return SyscallResult<Map<String, dynamic>>.failure(accessErr);
-        }
-        final coordinator = resolveCoordinator();
-        final listed = await coordinator.listBoards();
-        return SyscallResult<Map<String, dynamic>>.success(<String, dynamic>{
-          'activeBoardId': listed.activeBoardId,
-          'boards': listed.boards
-              .map((b) => b.toSummaryJson())
-              .toList(growable: false),
-        });
-      },
+    accessGuard.wrap(
+      SyscallDefinition(
+        name: sysSharedBoardListName,
+        requiredRight: CapRight.llmInfer,
+        kind: 'read',
+        applyIoCap: false,
+        evaluatePolicy: (_, _) async => RingDecision.allow,
+        resultSummaryBuilder: (_, result) {
+          if (!result.ok || result.value == null) {
+            return null;
+          }
+          final boards = result.value!['boards'];
+          return <String, dynamic>{
+            'activeBoardId': result.value!['activeBoardId'],
+            'count': boards is List ? boards.length : 0,
+          };
+        },
+        handler: (exec) async {
+          final coordinator = resolveCoordinator();
+          final listed = await coordinator.listBoards();
+          return SyscallResult<Map<String, dynamic>>.success(<String, dynamic>{
+            'activeBoardId': listed.activeBoardId,
+            'boards': listed.boards
+                .map((b) => b.toSummaryJson())
+                .toList(growable: false),
+          });
+        },
+      ),
+      buildAccessContext,
     ),
 
     // -------------------------------------------------------------------------
     // 2. sys_shared_board_read (CapRight.llmInfer, read)
     // -------------------------------------------------------------------------
-    SyscallDefinition(
-      name: sysSharedBoardReadName,
-      requiredRight: CapRight.llmInfer,
-      kind: 'read',
-      applyIoCap: false,
-      validateArgs: (args) {
-        final accessErr = checkAccess();
-        if (accessErr != null) {
-          return accessErr;
-        }
-        return SyscallArgsReader.validate(args, (reader) {
-          final boardId = reader.optionalString(
-            'boardId',
-            trim: true,
-            emptyAsNull: true,
-            reason: 'INVALID_SHARED_BOARD_ID',
-          );
-          if (boardId != null) {
-            final idErr = SharedBoardDocument.validateBoardId(boardId);
-            if (idErr != null) {
-              throw SyscallArgValidationException(idErr);
+    accessGuard.wrap(
+      SyscallDefinition(
+        name: sysSharedBoardReadName,
+        requiredRight: CapRight.llmInfer,
+        kind: 'read',
+        applyIoCap: false,
+        validateArgs: (args) {
+          return SyscallArgsReader.validate(args, (reader) {
+            final boardId = reader.optionalString(
+              'boardId',
+              trim: true,
+              emptyAsNull: true,
+              reason: 'INVALID_SHARED_BOARD_ID',
+            );
+            if (boardId != null) {
+              final idErr = SharedBoardDocument.validateBoardId(boardId);
+              if (idErr != null) {
+                throw SyscallArgValidationException(idErr);
+              }
             }
-          }
-        });
-      },
-      evaluatePolicy: (_, _) async => RingDecision.allow,
-      resultSummaryBuilder: (_, result) {
-        if (!result.ok || result.value == null) {
-          return null;
-        }
-        final board = result.value!['board'];
-        return <String, dynamic>{
-          if (board is Map) 'boardId': board['boardId'],
-          if (board is Map) 'charCount': board['charCount'],
-        };
-      },
-      handler: (exec) => SyscallArgsReader.runHandler<Map<String, dynamic>>(
-        exec.args,
-        (reader) async {
-          final accessErr = checkAccess(pcb: exec.pcb);
-          if (accessErr != null) {
-            return SyscallResult<Map<String, dynamic>>.failure(accessErr);
-          }
-          final boardId = reader.optionalString(
-            'boardId',
-            trim: true,
-            emptyAsNull: true,
-            reason: 'INVALID_SHARED_BOARD_ID',
-          );
-          final coordinator = resolveCoordinator();
-          final res = await coordinator.getBoard(boardId: boardId);
-          if (!res.ok) {
-            return SyscallResult<Map<String, dynamic>>.failure(res.error!);
-          }
-          return SyscallResult<Map<String, dynamic>>.success(<String, dynamic>{
-            'board': res.value!.toJson(),
           });
         },
+        evaluatePolicy: (_, _) async => RingDecision.allow,
+        resultSummaryBuilder: (_, result) {
+          if (!result.ok || result.value == null) {
+            return null;
+          }
+          final board = result.value!['board'];
+          return <String, dynamic>{
+            if (board is Map) 'boardId': board['boardId'],
+            if (board is Map) 'charCount': board['charCount'],
+          };
+        },
+        handler: (exec) => SyscallArgsReader.runHandler<Map<String, dynamic>>(
+          exec.args,
+          (reader) async {
+            final boardId = reader.optionalString(
+              'boardId',
+              trim: true,
+              emptyAsNull: true,
+              reason: 'INVALID_SHARED_BOARD_ID',
+            );
+            final coordinator = resolveCoordinator();
+            final res = await coordinator.getBoard(boardId: boardId);
+            if (!res.ok) {
+              return SyscallResult<Map<String, dynamic>>.failure(res.error!);
+            }
+            return SyscallResult<Map<String, dynamic>>.success(<String, dynamic>{
+              'board': res.value!.toJson(),
+            });
+          },
+        ),
       ),
+      buildAccessContext,
     ),
 
     // -------------------------------------------------------------------------
     // 3. sys_shared_board_write (CapRight.vcsTx, edit)
     // -------------------------------------------------------------------------
-    SyscallDefinition(
-      name: sysSharedBoardWriteName,
-      requiredRight: CapRight.vcsTx,
-      kind: 'edit',
-      applyIoCap: false,
-      validateArgs: (args) {
-        final accessErr = checkAccess();
-        if (accessErr != null) {
-          return accessErr;
-        }
-        return SyscallArgsReader.validate(args, (reader) {
-          final mode = reader.requireString(
-            'mode',
-            reason: 'INVALID_SHARED_BOARD_WRITE_MODE',
-            message: 'Argument "mode" must be a non-empty string.',
-          );
-          const allowedModes = <String>{
-            'overwrite',
-            'append',
-            'prepend',
-            'replace_text',
-            'clear',
-          };
-          if (!allowedModes.contains(mode.toLowerCase())) {
-            throw SyscallArgValidationException(
-              SyscallError(
-                code: SyscallErrorCode.einval,
-                reason: 'INVALID_SHARED_BOARD_WRITE_MODE',
-                message:
-                    'Unsupported mode "$mode". Expected one of: overwrite, append, prepend, replace_text, clear.',
-                recoverable: true,
-              ),
+    accessGuard.wrap(
+      SyscallDefinition(
+        name: sysSharedBoardWriteName,
+        requiredRight: CapRight.vcsTx,
+        kind: 'edit',
+        applyIoCap: false,
+        validateArgs: (args) {
+          return SyscallArgsReader.validate(args, (reader) {
+            final mode = reader.requireString(
+              'mode',
+              reason: 'INVALID_SHARED_BOARD_WRITE_MODE',
+              message: 'Argument "mode" must be a non-empty string.',
             );
-          }
-          final boardId = reader.optionalString(
-            'boardId',
-            trim: true,
-            emptyAsNull: true,
-            reason: 'INVALID_SHARED_BOARD_ID',
-          );
-          if (boardId != null) {
-            final idErr = SharedBoardDocument.validateBoardId(boardId);
-            if (idErr != null) {
-              throw SyscallArgValidationException(idErr);
+            const allowedModes = <String>{
+              'overwrite',
+              'append',
+              'prepend',
+              'replace_text',
+              'clear',
+            };
+            if (!allowedModes.contains(mode.toLowerCase())) {
+              throw SyscallArgValidationException(
+                SyscallError(
+                  code: SyscallErrorCode.einval,
+                  reason: 'INVALID_SHARED_BOARD_WRITE_MODE',
+                  message:
+                      'Unsupported mode "$mode". Expected one of: overwrite, append, prepend, replace_text, clear.',
+                  recoverable: true,
+                ),
+              );
             }
-          }
-          reader.optionalString('title', trim: false);
-          reader.optionalString('content', trim: false);
-          final oldText = reader.optionalString('oldText', trim: false);
-          reader.optionalString('newText', trim: false);
-          if (mode.toLowerCase() == 'replace_text' &&
-              (oldText == null || oldText.isEmpty)) {
-            throw const SyscallArgValidationException(
-              SyscallError(
-                code: SyscallErrorCode.einval,
-                reason: 'INVALID_ARGS',
-                message:
-                    'Mode "replace_text" requires a non-empty "oldText" argument.',
-                recoverable: true,
-              ),
+            final boardId = reader.optionalString(
+              'boardId',
+              trim: true,
+              emptyAsNull: true,
+              reason: 'INVALID_SHARED_BOARD_ID',
             );
-          }
-          reader.optionalBool('setActive', defaultValue: true);
-        });
-      },
-      evaluatePolicy: (_, _) async => RingDecision.allow,
-      resultSummaryBuilder: (_, result) {
-        if (!result.ok || result.value == null) {
-          return null;
-        }
-        final board = result.value!['board'];
-        return <String, dynamic>{
-          if (board is Map) 'boardId': board['boardId'],
-          'activeBoardId': result.value!['activeBoardId'],
-          'created': result.value!['created'],
-        };
-      },
-      handler: (exec) => SyscallArgsReader.runHandler<Map<String, dynamic>>(
-        exec.args,
-        (reader) async {
-          final accessErr = checkAccess(pcb: exec.pcb);
-          if (accessErr != null) {
-            return SyscallResult<Map<String, dynamic>>.failure(accessErr);
-          }
-          final mode = reader.requireString(
-            'mode',
-            reason: 'INVALID_SHARED_BOARD_WRITE_MODE',
-          );
-          final boardId = reader.optionalString(
-            'boardId',
-            trim: true,
-            emptyAsNull: true,
-            reason: 'INVALID_SHARED_BOARD_ID',
-          );
-          final title = reader.optionalString('title', trim: false);
-          final content = reader.optionalString('content', trim: false);
-          final oldText = reader.optionalString('oldText', trim: false);
-          final newText = reader.optionalString('newText', trim: false);
-          final setActive = reader.optionalBool('setActive', defaultValue: true);
-
-          final coordinator = resolveCoordinator();
-          final res = await coordinator.writeBoard(
-            mode: mode,
-            boardId: boardId,
-            title: title,
-            content: content,
-            oldText: oldText,
-            newText: newText,
-            setActive: setActive,
-            actorType: 'bot',
-            actorId: callerPersonaId,
-          );
-          if (!res.ok) {
-            return SyscallResult<Map<String, dynamic>>.failure(res.error!);
-          }
-          final out = res.value!;
-          return SyscallResult<Map<String, dynamic>>.success(<String, dynamic>{
-            'board': out.board.toJson(),
-            'activeBoardId': out.activeBoardId,
-            'created': out.created,
+            if (boardId != null) {
+              final idErr = SharedBoardDocument.validateBoardId(boardId);
+              if (idErr != null) {
+                throw SyscallArgValidationException(idErr);
+              }
+            }
+            reader.optionalString('title', trim: false);
+            reader.optionalString('content', trim: false);
+            final oldText = reader.optionalString('oldText', trim: false);
+            reader.optionalString('newText', trim: false);
+            if (mode.toLowerCase() == 'replace_text' &&
+                (oldText == null || oldText.isEmpty)) {
+              throw const SyscallArgValidationException(
+                SyscallError(
+                  code: SyscallErrorCode.einval,
+                  reason: 'INVALID_ARGS',
+                  message:
+                      'Mode "replace_text" requires a non-empty "oldText" argument.',
+                  recoverable: true,
+                ),
+              );
+            }
+            reader.optionalBool('setActive', defaultValue: true);
           });
         },
+        evaluatePolicy: (_, _) async => RingDecision.allow,
+        resultSummaryBuilder: (_, result) {
+          if (!result.ok || result.value == null) {
+            return null;
+          }
+          final board = result.value!['board'];
+          return <String, dynamic>{
+            if (board is Map) 'boardId': board['boardId'],
+            'activeBoardId': result.value!['activeBoardId'],
+            'created': result.value!['created'],
+          };
+        },
+        handler: (exec) => SyscallArgsReader.runHandler<Map<String, dynamic>>(
+          exec.args,
+          (reader) async {
+            final mode = reader.requireString(
+              'mode',
+              reason: 'INVALID_SHARED_BOARD_WRITE_MODE',
+            );
+            final boardId = reader.optionalString(
+              'boardId',
+              trim: true,
+              emptyAsNull: true,
+              reason: 'INVALID_SHARED_BOARD_ID',
+            );
+            final title = reader.optionalString('title', trim: false);
+            final content = reader.optionalString('content', trim: false);
+            final oldText = reader.optionalString('oldText', trim: false);
+            final newText = reader.optionalString('newText', trim: false);
+            final setActive =
+                reader.optionalBool('setActive', defaultValue: true);
+
+            final coordinator = resolveCoordinator();
+            final res = await coordinator.writeBoard(
+              mode: mode,
+              boardId: boardId,
+              title: title,
+              content: content,
+              oldText: oldText,
+              newText: newText,
+              setActive: setActive,
+              actorType: 'bot',
+              actorId: callerPersonaId,
+            );
+            if (!res.ok) {
+              return SyscallResult<Map<String, dynamic>>.failure(res.error!);
+            }
+            final out = res.value!;
+            return SyscallResult<Map<String, dynamic>>.success(<String, dynamic>{
+              'board': out.board.toJson(),
+              'activeBoardId': out.activeBoardId,
+              'created': out.created,
+            });
+          },
+        ),
       ),
+      buildAccessContext,
     ),
   ];
 }

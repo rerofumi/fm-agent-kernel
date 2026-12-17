@@ -23,7 +23,79 @@ class JjStackedMergeOps {
   final JjTxContext txContext;
   final String workspaceHostRoot;
 
-  /// Non-destructively inspects First-Class Conflicts on [rev] (`sys_jj_conflicts`) ([D-310]).
+  /// Validates [rev] before `inspectConflictsNonDestructive` ([D-1910]).
+  static SyscallResult<String> validateInspectConflictsRev(String rev) {
+    final trimmedRev = rev.trim();
+    if (trimmedRev.isEmpty || trimmedRev.startsWith('-')) {
+      return const SyscallResult<String>.failure(
+        SyscallError(
+          code: SyscallErrorCode.einval,
+          reason: 'INVALID_ARGS',
+          message:
+              'Argument "rev" must be a non-empty revision expression not starting with "-".',
+          recoverable: true,
+        ),
+      );
+    }
+    return SyscallResult<String>.success(trimmedRev);
+  }
+
+  /// Validates [sourceRev] and [destinationRev] before `rebaseRevision` ([D-1910]).
+  static SyscallResult<({String sourceRev, String destinationRev})>
+      validateRebaseRevisionArgs({
+    required String sourceRev,
+    required String destinationRev,
+  }) {
+    final trimmedSrc = sourceRev.trim();
+    final trimmedDst = destinationRev.trim();
+    if (trimmedSrc.isEmpty ||
+        trimmedSrc.startsWith('-') ||
+        trimmedDst.isEmpty ||
+        trimmedDst.startsWith('-')) {
+      return const SyscallResult<
+          ({String sourceRev, String destinationRev})>.failure(
+        SyscallError(
+          code: SyscallErrorCode.einval,
+          reason: 'INVALID_REVISION',
+          message:
+              'sourceRev and destinationRev must be non-empty non-flag revisions.',
+          recoverable: true,
+        ),
+      );
+    }
+    return SyscallResult<({String sourceRev, String destinationRev})>.success(
+      (sourceRev: trimmedSrc, destinationRev: trimmedDst),
+    );
+  }
+
+  /// Validates [workerChangeIds] before `integrateWorkerChangesIntoTask` ([D-1910]).
+  static SyscallError? validateIntegrateWorkerChangeIds(
+    List<String> workerChangeIds,
+  ) {
+    if (workerChangeIds.isEmpty) {
+      return const SyscallError(
+        code: SyscallErrorCode.einval,
+        reason: 'INVALID_ARGS',
+        message: 'workerChangeIds must contain at least one Change ID.',
+        recoverable: true,
+      );
+    }
+    for (final id in workerChangeIds) {
+      final trimmed = id.trim();
+      if (trimmed.isEmpty || trimmed.startsWith('-')) {
+        return const SyscallError(
+          code: SyscallErrorCode.einval,
+          reason: 'INVALID_REVISION',
+          message:
+              'Each entry in workerChangeIds must be a non-empty non-flag revision string.',
+          recoverable: true,
+        );
+      }
+    }
+    return null;
+  }
+
+  /// Non-destructively inspects First-Class Conflicts on [rev] (`sys_jj_conflicts`) ([D-310], [D-1910]).
   Future<SyscallResult<Map<String, dynamic>>>
       inspectConflictsNonDestructiveLocked({
     String rev = '@',
@@ -35,74 +107,38 @@ class JjStackedMergeOps {
     );
     final opId = opRes.ok ? opRes.value! : '';
 
-    final res = await cliRunner.runWithAutoUpdateStale(
-      <String>[
-        'log',
-        '--no-graph',
-        '-r',
-        rev,
-        '--ignore-working-copy',
-        '-T',
-        JjWorkspaceOps.conflictsJsonTemplate,
-      ],
+    final conflictRes = await cliRunner.readConflictedFiles(
+      rev: rev,
+      ignoreWorkingCopy: true,
+      autoUpdateStale: true,
       repositoryPath: repositoryPath,
+      projectToNamespace: namespaceOverride,
     );
-    if (!res.ok) {
+    if (!conflictRes.ok) {
+      final err = conflictRes.error!;
+      if (err.reason == 'AMBIGUOUS_REVISION' ||
+          err.reason == 'JJ_JSON_PARSE_ERROR' ||
+          err.reason == 'JJ_TARGET_NOT_FOUND') {
+        return SyscallResult<Map<String, dynamic>>.failure(err);
+      }
       return SyscallResult<Map<String, dynamic>>.failure(
         SyscallError(
           code: SyscallErrorCode.enoent,
           reason: 'JJ_TARGET_NOT_FOUND',
           message:
-              'Revision "$rev" could not be resolved for conflict inspection: ${res.error!.message}',
+              'Revision "$rev" could not be resolved for conflict inspection: ${err.message}',
           recoverable: true,
         ),
       );
     }
 
-    final parsedRes = JjCliRunner.parseJsonLines(res.value!.stdout as String);
-    if (!parsedRes.ok) {
-      return SyscallResult<Map<String, dynamic>>.failure(parsedRes.error!);
-    }
-    final rows = parsedRes.value!;
-    if (rows.isEmpty) {
-      return SyscallResult<Map<String, dynamic>>.failure(
-        SyscallError(
-          code: SyscallErrorCode.enoent,
-          reason: 'JJ_TARGET_NOT_FOUND',
-          message: 'Revision "$rev" matched 0 commits.',
-          recoverable: true,
-        ),
-      );
-    }
-    if (rows.length > 1) {
-      return SyscallResult<Map<String, dynamic>>.failure(
-        SyscallError(
-          code: SyscallErrorCode.einval,
-          reason: 'AMBIGUOUS_REVISION',
-          message:
-              'Revision "$rev" matched ${rows.length} commits; specify a single revision.',
-          recoverable: true,
-        ),
-      );
-    }
-
-    final row = rows.first;
-    final changeId = (row['change_id'] as String?)?.trim() ?? '';
-    final commitId = (row['commit_id'] as String?)?.trim() ?? '';
-    final hasConflicts = row['conflict'] == true;
-    final rawFiles =
-        row['files'] is List ? row['files'] as List : const <dynamic>[];
-    final files = JjWorkspaceOps.normalizeConflictedVirtualPaths(
-      rawFiles,
-      namespace: namespaceOverride,
-    );
-
+    final info = conflictRes.value!;
     return SyscallResult<Map<String, dynamic>>.success(<String, dynamic>{
       'rev': rev,
-      'changeId': changeId,
-      'commitId': commitId,
-      'hasConflicts': hasConflicts,
-      'files': files,
+      'changeId': info.changeId,
+      'commitId': info.commitId,
+      'hasConflicts': info.hasConflicts,
+      'files': info.conflictedFiles,
       'opId': ?(opId.isNotEmpty ? opId : null),
     });
   }
@@ -131,45 +167,13 @@ class JjStackedMergeOps {
     final resolvedParents = <String>[];
     final seenParents = <String>{};
     for (final rawId in changeIds) {
-      final target = rawId.trim();
-      final verifyRes = await cliRunner.logLines(
-        revset: target,
-        template: r'change_id.short(12) ++ "\n"',
+      final resolvedRes = await cliRunner.resolveSingleShortChangeId(
+        rev: rawId,
       );
-      if (!verifyRes.ok) {
-        return SyscallResult<Map<String, dynamic>>.failure(
-          SyscallError(
-            code: SyscallErrorCode.enoent,
-            reason: 'JJ_TARGET_NOT_FOUND',
-            message:
-                'Merge parent revision "$target" was not found: ${verifyRes.error!.message}',
-            recoverable: true,
-          ),
-        );
+      if (!resolvedRes.ok) {
+        return SyscallResult<Map<String, dynamic>>.failure(resolvedRes.error!);
       }
-      final lines = verifyRes.value!;
-      if (lines.isEmpty) {
-        return SyscallResult<Map<String, dynamic>>.failure(
-          SyscallError(
-            code: SyscallErrorCode.enoent,
-            reason: 'JJ_TARGET_NOT_FOUND',
-            message: 'Merge parent revision "$target" resolved to 0 commits.',
-            recoverable: true,
-          ),
-        );
-      }
-      if (lines.length > 1) {
-        return SyscallResult<Map<String, dynamic>>.failure(
-          SyscallError(
-            code: SyscallErrorCode.einval,
-            reason: 'AMBIGUOUS_REVISION',
-            message:
-                'Merge parent "$target" resolved to ${lines.length} commits.',
-            recoverable: true,
-          ),
-        );
-      }
-      final resolved = lines.first;
+      final resolved = resolvedRes.value!;
       if (seenParents.add(resolved)) {
         resolvedParents.add(resolved);
       }
@@ -493,48 +497,16 @@ class JjStackedMergeOps {
     final resolvedWorkers = <String>[];
     final seen = <String>{};
     for (final raw in workerChangeIds) {
-      final trimmed = raw.trim();
-      final verifyRes = await cliRunner.run(<String>[
-        'log',
-        '--no-graph',
-        '-r',
-        trimmed,
-        '--ignore-working-copy',
-        '-T',
-        'change_id.short(12)',
-      ]);
-      if (!verifyRes.ok) {
+      final resolvedRes = await cliRunner.resolveSingleShortChangeId(rev: raw);
+      if (!resolvedRes.ok) {
         return SyscallResult<
             ({
               StackedCascadeTaskResult task,
               List<StackedCascadeTaskResult> cascaded,
               String opId,
-            })>.failure(
-          SyscallError(
-            code: SyscallErrorCode.enoent,
-            reason: 'JJ_TARGET_NOT_FOUND',
-            message:
-                'Worker revision "$trimmed" was not found: ${verifyRes.error!.message}',
-            recoverable: true,
-          ),
-        );
+            })>.failure(resolvedRes.error!);
       }
-      final resolved = (verifyRes.value!.stdout as String).trim();
-      if (resolved.isEmpty) {
-        return SyscallResult<
-            ({
-              StackedCascadeTaskResult task,
-              List<StackedCascadeTaskResult> cascaded,
-              String opId,
-            })>.failure(
-          SyscallError(
-            code: SyscallErrorCode.enoent,
-            reason: 'JJ_TARGET_NOT_FOUND',
-            message: 'Worker revision "$trimmed" resolved to empty.',
-            recoverable: true,
-          ),
-        );
-      }
+      final resolved = resolvedRes.value!;
       if (resolved != taskNode.workingChangeId && seen.add(resolved)) {
         resolvedWorkers.add(resolved);
       }

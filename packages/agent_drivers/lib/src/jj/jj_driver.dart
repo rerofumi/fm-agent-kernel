@@ -256,35 +256,18 @@ class JjDriver implements JjSyscallHost {
     bool forceIgnoreWorkingCopy = false,
     String? repositoryPath,
   }) async {
-    final trimmedRevset = revset.trim();
-    if (trimmedRevset.isEmpty || trimmedRevset.startsWith('-')) {
-      return const SyscallResult<Map<String, dynamic>>.failure(
-        SyscallError(
-          code: SyscallErrorCode.einval,
-          reason: 'INVALID_REVSET',
-          message: 'Argument "revset" must be a valid non-flag revset string.',
-          recoverable: true,
-        ),
-      );
-    }
-    if (limit < 1 || limit > 500) {
-      return SyscallResult<Map<String, dynamic>>.failure(
-        SyscallError(
-          code: SyscallErrorCode.einval,
-          reason: 'INVALID_LIMIT',
-          message: 'Argument "limit" must be between 1 and 500 (got $limit).',
-          recoverable: true,
-        ),
-      );
-    }
-    final opValidation = JjTxManager.validateOptionalAtOp(atOp);
-    if (opValidation != null) {
-      return SyscallResult<Map<String, dynamic>>.failure(opValidation);
+    final validation = JjTxManager.validateLogArgs(
+      revset: revset,
+      limit: limit,
+      atOp: atOp,
+    );
+    if (!validation.ok) {
+      return SyscallResult<Map<String, dynamic>>.failure(validation.error!);
     }
 
     return _mutex.synchronized(
       () => _txManager.logLocked(
-        trimmedRevset: trimmedRevset,
+        trimmedRevset: validation.value!,
         limit: limit,
         atOp: atOp,
         forceIgnoreWorkingCopy: forceIgnoreWorkingCopy,
@@ -303,46 +286,21 @@ class JjDriver implements JjSyscallHost {
     VfsNamespace? namespaceOverride,
     String? repositoryPath,
   }) async {
-    final effectiveNamespace = namespaceOverride ?? namespace;
-    final trimmedRev = rev.trim();
-    if (trimmedRev.isEmpty || trimmedRev.startsWith('-')) {
-      return const SyscallResult<Map<String, dynamic>>.failure(
-        SyscallError(
-          code: SyscallErrorCode.einval,
-          reason: 'INVALID_REVISION',
-          message: 'Argument "rev" must be a valid non-flag revision string.',
-          recoverable: true,
-        ),
-      );
+    final validation = JjTxManager.validateDiffArgs(
+      rev: rev,
+      paths: paths,
+      atOp: atOp,
+      namespace: namespaceOverride ?? namespace,
+    );
+    if (!validation.ok) {
+      return SyscallResult<Map<String, dynamic>>.failure(validation.error!);
     }
-    final opValidation = JjTxManager.validateOptionalAtOp(atOp);
-    if (opValidation != null) {
-      return SyscallResult<Map<String, dynamic>>.failure(opValidation);
-    }
-
-    final resolvedRelPaths = <String>[];
-    if (paths != null) {
-      for (final rawPath in paths) {
-        final vfsRes = effectiveNamespace.resolveVirtualPath(
-          rawPath,
-          allowRoot: true,
-          checkProtected: true,
-          checkSymlinks: true,
-        );
-        if (!vfsRes.ok) {
-          return SyscallResult<Map<String, dynamic>>.failure(vfsRes.error!);
-        }
-        final resolved = vfsRes.value!;
-        resolvedRelPaths.add(
-          resolved.isRoot ? '.' : resolved.relativeSegments.join('/'),
-        );
-      }
-    }
+    final args = validation.value!;
 
     return _mutex.synchronized(
       () => _txManager.diffLocked(
-        trimmedRev: trimmedRev,
-        resolvedRelPaths: resolvedRelPaths,
+        trimmedRev: args.trimmedRev,
+        resolvedRelPaths: args.resolvedRelPaths,
         atOp: atOp,
         forceIgnoreWorkingCopy: forceIgnoreWorkingCopy,
         repositoryPath: repositoryPath,
@@ -576,17 +534,12 @@ class JjDriver implements JjSyscallHost {
     required String workspaceRoot,
     required String targetChangeId,
   }) {
-    final trimmedRev = targetChangeId.trim();
-    if (trimmedRev.isEmpty || trimmedRev.startsWith('-')) {
+    final validation = JjWorkspaceManager.validateReattachTargetRev(
+      targetChangeId,
+    );
+    if (!validation.ok) {
       return Future<SyscallResult<AllocatedWorkspace>>.value(
-        const SyscallResult<AllocatedWorkspace>.failure(
-          SyscallError(
-            code: SyscallErrorCode.einval,
-            reason: 'INVALID_REVISION',
-            message: 'targetChangeId must be a non-empty non-flag revision.',
-            recoverable: true,
-          ),
-        ),
+        SyscallResult<AllocatedWorkspace>.failure(validation.error!),
       );
     }
 
@@ -594,7 +547,7 @@ class JjDriver implements JjSyscallHost {
       () => _workspaceManager.reattachCardWorkspaceLocked(
         workspaceName: workspaceName,
         workspaceRoot: workspaceRoot,
-        trimmedRev: trimmedRev,
+        trimmedRev: validation.value!,
       ),
     );
   }
@@ -605,29 +558,21 @@ class JjDriver implements JjSyscallHost {
     required String destinationRev,
     String? workspaceRoot,
   }) {
-    final trimmedSrc = sourceRev.trim();
-    final trimmedDst = destinationRev.trim();
-    if (trimmedSrc.isEmpty ||
-        trimmedSrc.startsWith('-') ||
-        trimmedDst.isEmpty ||
-        trimmedDst.startsWith('-')) {
+    final validation = JjStackedMergeOps.validateRebaseRevisionArgs(
+      sourceRev: sourceRev,
+      destinationRev: destinationRev,
+    );
+    if (!validation.ok) {
       return Future<SyscallResult<String>>.value(
-        const SyscallResult<String>.failure(
-          SyscallError(
-            code: SyscallErrorCode.einval,
-            reason: 'INVALID_REVISION',
-            message:
-                'sourceRev and destinationRev must be non-empty non-flag revisions.',
-            recoverable: true,
-          ),
-        ),
+        SyscallResult<String>.failure(validation.error!),
       );
     }
+    final args = validation.value!;
 
     return _mutex.synchronized(
       () => _stackedOps.rebaseRevisionLocked(
-        sourceRev: trimmedSrc,
-        destinationRev: trimmedDst,
+        sourceRev: args.sourceRev,
+        destinationRev: args.destinationRev,
         workspaceRoot: workspaceRoot,
       ),
     );
@@ -689,7 +634,10 @@ class JjDriver implements JjSyscallHost {
     bool abandonWorkerChanges = true,
     List<StackedTaskNode> descendants = const <StackedTaskNode>[],
   }) {
-    if (workerChangeIds.isEmpty) {
+    final err = JjStackedMergeOps.validateIntegrateWorkerChangeIds(
+      workerChangeIds,
+    );
+    if (err != null) {
       return Future<
           SyscallResult<
               ({
@@ -697,47 +645,13 @@ class JjDriver implements JjSyscallHost {
                 List<StackedCascadeTaskResult> cascaded,
                 String opId,
               })>>.value(
-        const SyscallResult<
+        SyscallResult<
             ({
               StackedCascadeTaskResult task,
               List<StackedCascadeTaskResult> cascaded,
               String opId,
-            })>.failure(
-          SyscallError(
-            code: SyscallErrorCode.einval,
-            reason: 'INVALID_ARGS',
-            message: 'workerChangeIds must contain at least one Change ID.',
-            recoverable: true,
-          ),
-        ),
+            })>.failure(err),
       );
-    }
-    for (final id in workerChangeIds) {
-      final trimmed = id.trim();
-      if (trimmed.isEmpty || trimmed.startsWith('-')) {
-        return Future<
-            SyscallResult<
-                ({
-                  StackedCascadeTaskResult task,
-                  List<StackedCascadeTaskResult> cascaded,
-                  String opId,
-                })>>.value(
-          const SyscallResult<
-              ({
-                StackedCascadeTaskResult task,
-                List<StackedCascadeTaskResult> cascaded,
-                String opId,
-              })>.failure(
-            SyscallError(
-              code: SyscallErrorCode.einval,
-              reason: 'INVALID_REVISION',
-              message:
-                  'Each entry in workerChangeIds must be a non-empty non-flag revision string.',
-              recoverable: true,
-            ),
-          ),
-        );
-      }
     }
 
     return _mutex.synchronized(
@@ -833,15 +747,9 @@ class JjDriver implements JjSyscallHost {
   Future<SyscallResult<Map<String, dynamic>>> txDescribe({
     required String message,
   }) async {
-    if (message.trim().isEmpty) {
-      return const SyscallResult<Map<String, dynamic>>.failure(
-        SyscallError(
-          code: SyscallErrorCode.einval,
-          reason: 'INVALID_ARGS',
-          message: 'Argument "message" must be a non-empty string.',
-          recoverable: true,
-        ),
-      );
+    final err = JjTxManager.validateTxDescribeArgs(message);
+    if (err != null) {
+      return SyscallResult<Map<String, dynamic>>.failure(err);
     }
 
     return _mutex.synchronized(() => _txManager.txDescribeLocked(message: message));
@@ -854,23 +762,15 @@ class JjDriver implements JjSyscallHost {
     VfsNamespace? namespaceOverride,
     String? repositoryPath,
   }) {
-    final trimmedRev = rev.trim();
-    if (trimmedRev.isEmpty || trimmedRev.startsWith('-')) {
+    final validation = JjStackedMergeOps.validateInspectConflictsRev(rev);
+    if (!validation.ok) {
       return Future<SyscallResult<Map<String, dynamic>>>.value(
-        const SyscallResult<Map<String, dynamic>>.failure(
-          SyscallError(
-            code: SyscallErrorCode.einval,
-            reason: 'INVALID_ARGS',
-            message:
-                'Argument "rev" must be a non-empty revision expression not starting with "-".',
-            recoverable: true,
-          ),
-        ),
+        SyscallResult<Map<String, dynamic>>.failure(validation.error!),
       );
     }
     return _mutex.synchronized(
       () => _stackedOps.inspectConflictsNonDestructiveLocked(
-        rev: trimmedRev,
+        rev: validation.value!,
         namespaceOverride: namespaceOverride,
         repositoryPath: repositoryPath,
       ),

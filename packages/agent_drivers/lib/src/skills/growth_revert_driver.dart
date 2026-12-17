@@ -6,7 +6,6 @@ import 'package:agent_kernel/agent_kernel.dart';
 import '../jj/jj_cli_runner.dart';
 import '../jj/jj_driver.dart';
 import '../jj/jj_repository_lock_registry.dart';
-import '../jj/jj_workspace_ops.dart';
 import '../jobs/background_job_store.dart';
 
 /// Outcome returned by [GrowthRevertDriver.revert] ([D-913] §5.2).
@@ -382,27 +381,11 @@ class GrowthRevertDriver {
     final baseChangeId =
         parentIds.isNotEmpty ? parentIds.first : wcChangeId;
 
-    final beforeChildrenRes = await _runJj(
-      cliRunner,
-      <String>[
-        'log',
-        '--no-graph',
-        '-r',
-        'children($baseChangeId)',
-        '--ignore-working-copy',
-        '-T',
-        r'change_id.short(12) ++ "\n"',
-      ],
-      workingDirectory: agentHomeDir,
-    );
-    final beforeChildren = beforeChildrenRes.ok
-        ? _parseNonEmptyLines(beforeChildrenRes.value!.stdout as String).toSet()
-        : <String>{};
-
     // 3. Stage 1: Side-branch staging via `jj revert -r <target> --onto <base>`.
-    final revertProc = await _runJj(
-      cliRunner,
-      <String>[
+    final revChangeRes = await cliRunner.runAndDiscoverNewChildChangeId(
+      parentRevset: baseChangeId,
+      excludeChangeIds: <String>{wcChangeId},
+      commandArgs: <String>[
         'revert',
         '-r',
         resolvedTargetId,
@@ -410,51 +393,13 @@ class GrowthRevertDriver {
         baseChangeId,
       ],
       workingDirectory: agentHomeDir,
+      notFoundReason: 'JJ_REVERT_STAGING_NOT_FOUND',
+      commandFailureReason: 'JJ_REVERT_FAILED',
     );
-    if (!revertProc.ok) {
-      return SyscallResult<GrowthRevertResult>.failure(
-        SyscallError(
-          code: SyscallErrorCode.eio,
-          reason: 'JJ_REVERT_FAILED',
-          message:
-              'jj revert -r $resolvedTargetId --onto $baseChangeId failed: ${revertProc.error!.message}',
-          recoverable: false,
-        ),
-      );
+    if (!revChangeRes.ok) {
+      return SyscallResult<GrowthRevertResult>.failure(revChangeRes.error!);
     }
-
-    final afterChildrenRes = await _runJj(
-      cliRunner,
-      <String>[
-        'log',
-        '--no-graph',
-        '-r',
-        'children($baseChangeId)',
-        '--ignore-working-copy',
-        '-T',
-        r'change_id.short(12) ++ "\n"',
-      ],
-      workingDirectory: agentHomeDir,
-    );
-    if (!afterChildrenRes.ok) {
-      return SyscallResult<GrowthRevertResult>.failure(afterChildrenRes.error!);
-    }
-    final afterChildren =
-        _parseNonEmptyLines(afterChildrenRes.value!.stdout as String).toSet();
-    final newChildren = afterChildren.difference(beforeChildren)
-      ..remove(wcChangeId);
-    if (newChildren.length != 1) {
-      return SyscallResult<GrowthRevertResult>.failure(
-        SyscallError(
-          code: SyscallErrorCode.eio,
-          reason: 'JJ_REVERT_STAGING_NOT_FOUND',
-          message:
-              'Expected 1 staged revert change on "$baseChangeId", found ${newChildren.length}.',
-          recoverable: false,
-        ),
-      );
-    }
-    final revChangeId = newChildren.single;
+    final revChangeId = revChangeRes.value!;
 
     // 4. Stage 2: Non-destructive First-Class Conflict check on staged change.
     final stageConflictRes = await _inspectConflicts(
@@ -614,47 +559,31 @@ class GrowthRevertDriver {
     required String agentHomeDir,
     required String rev,
   }) async {
-    final res = await _runJj(
-      cliRunner,
-      <String>[
-        'log',
-        '--no-graph',
-        '-r',
-        rev,
-        '--ignore-working-copy',
-        '-T',
-        JjWorkspaceOps.conflictsJsonTemplate,
-      ],
+    final res = await cliRunner.readConflictedFiles(
+      rev: rev,
+      ignoreWorkingCopy: true,
       workingDirectory: agentHomeDir,
     );
     if (!res.ok) {
+      final err = res.error!;
+      if (err.reason == 'JJ_TARGET_NOT_FOUND') {
+        return const SyscallResult<
+            ({bool hasConflicts, List<String> files})>.failure(
+          SyscallError(
+            code: SyscallErrorCode.enoent,
+            reason: 'CHANGE_NOT_FOUND',
+            message: 'Conflict inspection returned 0 rows.',
+            recoverable: false,
+          ),
+        );
+      }
       return SyscallResult<({bool hasConflicts, List<String> files})>.failure(
-        res.error!,
+        err,
       );
     }
-    final rows = _parseJsonLines(res.value!.stdout as String);
-    if (rows.isEmpty) {
-      return const SyscallResult<
-          ({bool hasConflicts, List<String> files})>.failure(
-        SyscallError(
-          code: SyscallErrorCode.enoent,
-          reason: 'CHANGE_NOT_FOUND',
-          message: 'Conflict inspection returned 0 rows.',
-          recoverable: false,
-        ),
-      );
-    }
-    final row = rows.first;
-    final hasConflicts = row['conflict'] == true;
-    final rawFiles =
-        row['files'] is List ? row['files'] as List<dynamic> : const <dynamic>[];
-    final files = rawFiles
-        .whereType<String>()
-        .map((f) => f.replaceAll('\\', '/').trim())
-        .where((f) => f.isNotEmpty)
-        .toList(growable: false);
+    final info = res.value!;
     return SyscallResult<({bool hasConflicts, List<String> files})>.success(
-      (hasConflicts: hasConflicts, files: files),
+      (hasConflicts: info.hasConflicts, files: info.conflictedFiles),
     );
   }
 

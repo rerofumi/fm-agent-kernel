@@ -1,11 +1,11 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 
+import 'growth/retro_vcs_integrator.dart';
 import 'kernel_bootstrap.dart';
 import 'process_runner.dart';
 import 'prompts/agent_prompts.dart';
@@ -67,7 +67,7 @@ abstract interface class RetrospectiveJobExecutor {
 
 /// Isolated `ws-retro-<jobId>` retrospective runner with `CapRight.skillGrow`,
 /// non-polluting `[growth:<personaId>]` mainline integration, and First-Class Conflict
-/// `conflict_pending` preservation ([D-811], [D-814]).
+/// `conflict_pending` preservation ([D-811], [D-814], [D-1919]).
 ///
 /// Strictly enforces the `[D-801]` §4.2 non-deadlock lock hierarchy:
 /// - Never holds `JjRepositoryLockRegistry` mutex while awaiting `ProviderExecutionQueue` / LLM inference.
@@ -98,9 +98,11 @@ class RetrospectiveRunner implements RetrospectiveJobExecutor {
     this.requestTimeout = const Duration(seconds: 120),
     DateTime Function()? clock,
   })  : _clock = clock ?? DateTime.now,
-        _jjCliRunner = JjCliRunner(jjExecutable: jjExecutable);
+        _vcsIntegrator = RetroVcsIntegrator(
+          jjCliRunner: JjCliRunner(jjExecutable: jjExecutable),
+        );
 
-  final JjCliRunner _jjCliRunner;
+  final RetroVcsIntegrator _vcsIntegrator;
 
   final JjRepositoryLockRegistry repoLockRegistry;
   final ProviderExecutionQueue providerQueue;
@@ -125,6 +127,59 @@ class RetrospectiveRunner implements RetrospectiveJobExecutor {
   final int maxStepsPerTurn;
   final Duration requestTimeout;
   final DateTime Function() _clock;
+
+  /// Derives a retrospective-scoped [KernelBootstrapConfig] via
+  /// [KernelBootstrapConfig.deriveChildSession] (`DerivedSessionKind.retrospective`),
+  /// preserving all 7 provider URLs, resolvers, and shared daemon registries ([D-1917], [D-1919]).
+  KernelBootstrapConfig buildDerivedRetroConfig({
+    required String agentHomeDir,
+    required String wsRoot,
+    required ExecutionRoots retroRoots,
+    required SessionRunPhase runPhase,
+    required String retroSessionId,
+    required CapabilityTable retroCspace,
+    required SecretRedactor effectiveRedactor,
+  }) {
+    final baseConfig = KernelBootstrapConfig(
+      workspaceHostRoot: agentHomeDir,
+      agentHomeDir: agentHomeDir,
+      startupModel: startupModel,
+      startupFallbackModel: startupFallbackModel,
+      localOllamaBaseUrl: localOllamaBaseUrl,
+      ollamaCloudBaseUrl: ollamaCloudBaseUrl,
+      openRouterBaseUrl: openRouterBaseUrl,
+      openAiBaseUrl: openAiBaseUrl,
+      geminiBaseUrl: geminiBaseUrl,
+      nousPortalBaseUrl: nousPortalBaseUrl,
+      openAiCompatBaseUrl: openAiCompatBaseUrl,
+      keepAlive: keepAlive,
+      requestTimeout: requestTimeout,
+      modelPolicy: modelPolicy,
+      llmDrivers: llmDrivers,
+      llmRouter: llmRouter,
+      envLoader: envLoader,
+      redactor: effectiveRedactor,
+      contextWindowSource: contextWindowSource,
+      ollamaMetadataClient: ollamaMetadataClient,
+      repoLockRegistry: repoLockRegistry,
+      providerExecutionQueue: providerQueue,
+      jjExecutable: jjExecutable,
+      clock: _clock,
+    );
+    return baseConfig.deriveChildSession(
+      kind: DerivedSessionKind.retrospective,
+      workspaceHostRoot: wsRoot,
+      agentHomeDir: wsRoot,
+      personaId: retroRoots.personaId,
+      executionRoots: retroRoots,
+      runPhaseOverride: runPhase,
+      sessionId: retroSessionId,
+      quota: ResourceQuota.stage1Default,
+      maxStepsPerTurn: maxStepsPerTurn,
+      executionPriority: ExecutionPriority.low,
+      leadCspace: retroCspace,
+    );
+  }
 
   @override
   Future<RetrospectiveRunResult> runJob(
@@ -154,51 +209,12 @@ class RetrospectiveRunner implements RetrospectiveJobExecutor {
       // Phase 1 (short JjRepositoryLockRegistry critical section):
       // Allocate isolated ws-retro-<jobId> from mainline committed head.
       // -----------------------------------------------------------------------
-      final allocRes = await repoMutex.synchronized(() async {
-        final baseRev = await _resolveMainlineBaseRevLocked(agentHomeDir);
-        if (!baseRev.ok) {
-          return SyscallResult<String>.failure(baseRev.error!);
-        }
-
-        // Ensure `.agent_os/ws` parent directory exists before `jj workspace add` ([PT-02]).
-        final wsParent = Directory(p.dirname(wsRoot));
-        await wsParent.create(recursive: true);
-
-        // Clean any stale directory at wsRoot before creating.
-        final wsDir = Directory(wsRoot);
-        if (wsDir.existsSync()) {
-          await _deleteDirectoryWithRetry(wsDir);
-        }
-
-        final addRes = await _runJj(
-          <String>[
-            '--no-pager',
-            ...JjWorkspaceOps.buildWorkspaceAddArgs(
-              workspaceRoot: wsRoot,
-              workspaceName: wsName,
-              baseChangeId: baseRev.value!,
-              description: 'agent-os: $wsName',
-            ),
-          ],
-          workingDirectory: agentHomeDir,
-        );
-        if (!addRes.ok) {
-          return SyscallResult<String>.failure(addRes.error!);
-        }
-
-        final idRes = await _readCommitInfoLocked(
-          workingDirectory: wsRoot,
-          rev: '@',
-          ignoreWorkingCopy: true,
-        );
-        if (!idRes.ok) {
-          return SyscallResult<String>.failure(idRes.error!);
-        }
-        return SyscallResult<String>.success(
-          idRes.value!['change_id'] as String,
-        );
-      });
-
+      final allocRes = await _vcsIntegrator.allocateRetroWorkspace(
+        agentHomeDir: agentHomeDir,
+        wsName: wsName,
+        wsRoot: wsRoot,
+        repoMutex: repoMutex,
+      );
       if (!allocRes.ok) {
         return RetrospectiveRunResult(
           status: BackgroundJobStatus.failed,
@@ -275,6 +291,19 @@ class RetrospectiveRunner implements RetrospectiveJobExecutor {
         ),
       );
 
+      final retroSessionId = 'retro_${job.jobId}';
+      final effectiveRedactor =
+          redactor ?? envLoader?.redactor ?? SecretRedactor();
+      final derivedConfig = buildDerivedRetroConfig(
+        agentHomeDir: agentHomeDir,
+        wsRoot: wsRoot,
+        retroRoots: retroRoots,
+        runPhase: runPhase,
+        retroSessionId: retroSessionId,
+        retroCspace: retroCspace,
+        effectiveRedactor: effectiveRedactor,
+      );
+
       // Compute persona's normal Task Phase capability ceiling (never includes skillGrow/admin).
       final defaultTaskCspace = CapabilityTable.stage3LeadAgent();
       final taskCeiling = Set<CapRight>.from(
@@ -329,13 +358,12 @@ class RetrospectiveRunner implements RetrospectiveJobExecutor {
         ),
       ];
 
-      final retroSessionId = 'retro_${job.jobId}';
       final pcb = ProcessControlBlock(
         pid: 1,
         name: 'retrospective-runner',
         ring: ProtectionRing.ring2,
-        cspace: retroCspace,
-        quota: ResourceQuota.stage1Default,
+        cspace: derivedConfig.leadCspace ?? retroCspace,
+        quota: derivedConfig.quota,
         namespace: retroNamespace,
         memory: VirtualContextMemory(
           sessionId: retroSessionId,
@@ -344,16 +372,15 @@ class RetrospectiveRunner implements RetrospectiveJobExecutor {
             tools: retroToolSchemas,
           ),
         ),
-        executionPriority: ExecutionPriority.low,
+        executionPriority: derivedConfig.executionPriority,
       );
 
       final processTable = KernelProcessTable();
       processTable.registerProcess(pcb);
 
-      final effectiveRedactor = redactor ?? envLoader?.redactor ?? SecretRedactor();
-      final llmBundle = buildLlmRuntimeBundle(
+      final llmBundle = _buildLlmRuntimeBundleFromConfig(
         agentHomeDir: agentHomeDir,
-        effectiveRedactor: effectiveRedactor,
+        config: derivedConfig,
       );
       ownedClosers.add(llmBundle.dispose);
 
@@ -377,7 +404,7 @@ class RetrospectiveRunner implements RetrospectiveJobExecutor {
 
       final retroJjDriver = JjDriver(
         namespace: retroNamespace,
-        jjExecutable: jjExecutable,
+        jjExecutable: derivedConfig.jjExecutable,
         sharedMutex: repoMutex,
       );
       final hostFsDriver = HostFsDriver(
@@ -387,13 +414,10 @@ class RetrospectiveRunner implements RetrospectiveJobExecutor {
       );
       const skillSyscallDriver = SkillSyscallDriver();
 
-      final effectiveRouter = llmBundle.router;
-      final effectiveWindowSource = llmBundle.contextWindowResolver;
-
       final freshnessChecker = WorkspacePageFreshnessChecker(
         namespace: retroNamespace,
         jjDriver: retroJjDriver,
-        jjExecutable: jjExecutable,
+        jjExecutable: derivedConfig.jjExecutable,
       );
 
       final syscallGate = SyscallGate(
@@ -421,10 +445,10 @@ class RetrospectiveRunner implements RetrospectiveJobExecutor {
       );
       syscallGate.registerSyscall(
         buildLlmChatSyscallDefinition(
-          router: effectiveRouter,
+          router: llmBundle.router,
           auditLogger: auditLogger,
           projector: const CanonicalIrProjector(),
-          contextWindowSource: effectiveWindowSource,
+          contextWindowSource: llmBundle.contextWindowResolver,
           freshnessChecker: freshnessChecker,
           contextPager: ContextPager(),
           executionQueue: providerQueue,
@@ -432,11 +456,11 @@ class RetrospectiveRunner implements RetrospectiveJobExecutor {
       );
 
       final modelResolver = ModelResolver(
-        cliExplicitModel: startupModel,
+        cliExplicitModel: derivedConfig.startupModel,
         personaPreferredModel: personaBundle.manifest?.preferredModel,
         personaFallbackModel: personaBundle.manifest?.fallbackModel,
-        startupFallbackModel: startupFallbackModel,
-        modelValidator: modelPolicy?.validateModel,
+        startupFallbackModel: derivedConfig.startupFallbackModel,
+        modelValidator: derivedConfig.modelPolicy?.validateModel,
       );
       final reasoningEffortResolver = ReasoningEffortResolver(
         personaPreferredReasoningEffort:
@@ -449,7 +473,7 @@ class RetrospectiveRunner implements RetrospectiveJobExecutor {
         capHandle: capHandle,
         modelResolver: modelResolver,
         reasoningEffortResolver: reasoningEffortResolver,
-        maxStepsPerTurn: maxStepsPerTurn,
+        maxStepsPerTurn: derivedConfig.maxStepsPerTurn,
       );
 
       final trajectory = DistilledTrajectory.fromJson(job.trajectory);
@@ -520,189 +544,19 @@ class RetrospectiveRunner implements RetrospectiveJobExecutor {
         );
       }
 
-      final integrateRes = await repoMutex.synchronized(() async {
-        final primaryAction = mutationDriver.mutations.first.action;
-        final targetSummary = mutationDriver.mutatedSkillNames.isNotEmpty
-            ? mutationDriver.mutatedSkillNames.join(', ')
-            : (mutationDriver.memoryConsolidated ? 'MEMORY.md' : 'journal');
-        final commitDescription =
-            '[growth:$personaId] $primaryAction: $targetSummary '
-            '(origin: ${job.originSessionId}, job: ${job.jobId})';
-
-        // Describe snapshots ws-retro-<jobId>'s working-copy file mutations into R_retro.
-        final descRes = await _runJj(
-          <String>['--no-pager', 'describe', '-m', commitDescription],
-          workingDirectory: wsRoot,
-        );
-        if (!descRes.ok) {
-          return RetrospectiveRunResult(
-            status: BackgroundJobStatus.failed,
-            errorMessage: descRes.error!.message,
-          );
-        }
-
-        final retroInfoRes = await _readCommitInfoLocked(
-          workingDirectory: wsRoot,
-          rev: '@',
-          ignoreWorkingCopy: true,
-        );
-        if (!retroInfoRes.ok) {
-          return RetrospectiveRunResult(
-            status: BackgroundJobStatus.failed,
-            errorMessage: retroInfoRes.error!.message,
-          );
-        }
-        final retroInfo = retroInfoRes.value!;
-        retroChangeId = retroInfo['change_id'] as String;
-        final retroIsEmpty = retroInfo['empty'] == true;
-        if (retroIsEmpty) {
-          return RetrospectiveRunResult(
-            status: BackgroundJobStatus.noop,
-            action: 'noop',
-            noopReason: 'Retrospective workspace produced an empty diff.',
-          );
-        }
-
-        // Snapshot mainline @ so any concurrent human edits are captured before rebase preflight.
-        final mainInfoRes = await _readCommitInfoLocked(
-          workingDirectory: agentHomeDir,
-          rev: '@',
-          ignoreWorkingCopy: false,
-        );
-        if (!mainInfoRes.ok) {
-          return RetrospectiveRunResult(
-            status: BackgroundJobStatus.failed,
-            errorMessage: mainInfoRes.error!.message,
-          );
-        }
-        final mainInfo = mainInfoRes.value!;
-        final mainChangeId = mainInfo['change_id'] as String;
-        final mainIsEmpty = mainInfo['empty'] == true;
-
-        String targetParentRev;
-        if (mainIsEmpty) {
-          final parentRes = await _readCommitInfoLocked(
-            workingDirectory: agentHomeDir,
-            rev: '@-',
-            ignoreWorkingCopy: true,
-          );
-          targetParentRev =
-              parentRes.ok ? (parentRes.value!['commit_id'] as String) : mainChangeId;
-        } else {
-          targetParentRev = mainChangeId;
-        }
-
-        // Rebase R_retro inside ws-retro ONLY (never touches mainline @ yet!).
-        final rebaseRetroRes = await _runJj(
-          <String>[
-            '--no-pager',
-            'rebase',
-            '-r',
-            retroChangeId!,
-            '-d',
-            targetParentRev,
-          ],
-          workingDirectory: wsRoot,
-        );
-        if (!rebaseRetroRes.ok) {
-          return RetrospectiveRunResult(
-            status: BackgroundJobStatus.failed,
-            errorMessage: rebaseRetroRes.error!.message,
-          );
-        }
-
-        // Non-destructively inspect conflicts on R_retro ([D-814]).
-        final conflictRes = await _inspectConflictsLocked(
-          workingDirectory: wsRoot,
-          rev: retroChangeId!,
-        );
-        if (!conflictRes.ok) {
-          return RetrospectiveRunResult(
-            status: BackgroundJobStatus.failed,
-            errorMessage: conflictRes.error!.message,
-          );
-        }
-        final conflictInfo = conflictRes.value!;
-        if (conflictInfo.hasConflicts) {
-          // Preserve R_retro without touching mainline @!
-          keepRetroChange = true;
-          return RetrospectiveRunResult(
-            status: BackgroundJobStatus.conflictPending,
-            action: primaryAction,
-            mutatedSkills: mutationDriver.mutatedSkillNames,
-            journalAppended: mutationDriver.journalAppended,
-            conflictedChangeId: conflictInfo.changeId,
-            conflictedCommitId: conflictInfo.commitId,
-            conflictedFiles: conflictInfo.files,
-            errorMessage:
-                'CONFLICT_PENDING: Concurrent edit detected on mainline; '
-                'preserved in change ${conflictInfo.changeId} without modifying mainline working copy.',
-          );
-        }
-
-        // Clean rebase -> advance mainline onto R_retro!
-        if (mainIsEmpty) {
-          final advanceRes = await _runJj(
-            <String>[
-              '--no-pager',
-              'rebase',
-              '-s',
-              mainChangeId,
-              '-d',
-              retroChangeId!,
-            ],
-            workingDirectory: agentHomeDir,
-          );
-          if (!advanceRes.ok) {
-            return RetrospectiveRunResult(
-              status: BackgroundJobStatus.failed,
-              errorMessage: advanceRes.error!.message,
-            );
-          }
-          // Ensure mainline working copy reflects R_retro cleanly.
-          await _runJj(
-            const <String>['--no-pager', 'workspace', 'update-stale'],
-            workingDirectory: agentHomeDir,
-          );
-        } else {
-          final newRes = await _runJj(
-            <String>[
-              '--no-pager',
-              'new',
-              retroChangeId!,
-              '-m',
-              'agent-os: working change',
-            ],
-            workingDirectory: agentHomeDir,
-          );
-          if (!newRes.ok) {
-            return RetrospectiveRunResult(
-              status: BackgroundJobStatus.failed,
-              errorMessage: newRes.error!.message,
-            );
-          }
-        }
-
-        keepRetroChange = true;
-
-        // Load updated SkillManifest snapshots from mainline for live overlay into active sessions.
-        final learnedManifests = _loadLearnedSkillManifests(
-          agentHomeDir: agentHomeDir,
-          personaId: personaId,
-          skillNames: mutationDriver.mutatedSkillNames,
-        );
-
-        return RetrospectiveRunResult(
-          status: BackgroundJobStatus.completed,
-          action: primaryAction,
-          mutatedSkills: mutationDriver.mutatedSkillNames,
-          journalAppended: mutationDriver.journalAppended,
-          integratedChangeId: retroChangeId,
-          learnedSkillManifests: learnedManifests,
-        );
-      });
-
-      return integrateRes;
+      final integrationOutcome = await _vcsIntegrator.integrateRetroChanges(
+        agentHomeDir: agentHomeDir,
+        personaId: personaId,
+        wsRoot: wsRoot,
+        job: job,
+        mutationDriver: mutationDriver,
+        repoMutex: repoMutex,
+      );
+      if (integrationOutcome.retroChangeId != null) {
+        retroChangeId = integrationOutcome.retroChangeId;
+      }
+      keepRetroChange = integrationOutcome.keepRetroChange;
+      return integrationOutcome.result;
     } on Object catch (e) {
       return RetrospectiveRunResult(
         status: BackgroundJobStatus.failed,
@@ -710,24 +564,15 @@ class RetrospectiveRunner implements RetrospectiveJobExecutor {
       );
     } finally {
       // Guaranteed 100% ws-retro-<jobId> cleanup on all paths ([D-811] §4.1).
-      if (workspaceCreated) {
-        await repoMutex.synchronized(() async {
-          await _runJj(
-            <String>['--no-pager', 'workspace', 'forget', wsName],
-            workingDirectory: agentHomeDir,
-          );
-          if (!keepRetroChange && retroChangeId != null) {
-            await _runJj(
-              <String>['--no-pager', 'abandon', retroChangeId!],
-              workingDirectory: agentHomeDir,
-            );
-          }
-        });
-      }
-      final wsDir = Directory(wsRoot);
-      if (wsDir.existsSync()) {
-        await _deleteDirectoryWithRetry(wsDir);
-      }
+      await _vcsIntegrator.cleanupRetroWorkspace(
+        agentHomeDir: agentHomeDir,
+        wsName: wsName,
+        wsRoot: wsRoot,
+        workspaceCreated: workspaceCreated,
+        keepRetroChange: keepRetroChange,
+        retroChangeId: retroChangeId,
+        repoMutex: repoMutex,
+      );
       for (final closer in ownedClosers) {
         try {
           await closer();
@@ -745,17 +590,9 @@ class RetrospectiveRunner implements RetrospectiveJobExecutor {
     required String agentHomeDir,
     SecretRedactor? effectiveRedactor,
   }) {
-    return LlmRuntimeFactory.build(
+    final derived = KernelBootstrapConfig(
       workspaceHostRoot: agentHomeDir,
       agentHomeDir: agentHomeDir,
-      redactor: effectiveRedactor ?? redactor ?? envLoader?.redactor,
-      envLoader: envLoader,
-      modelPolicy: modelPolicy,
-      llmRouter: llmRouter,
-      llmDrivers: llmDrivers,
-      contextWindowSource: contextWindowSource,
-      ollamaMetadataClient: ollamaMetadataClient,
-      executionQueue: providerQueue,
       localOllamaBaseUrl: localOllamaBaseUrl,
       ollamaCloudBaseUrl: ollamaCloudBaseUrl,
       openRouterBaseUrl: openRouterBaseUrl,
@@ -765,221 +602,51 @@ class RetrospectiveRunner implements RetrospectiveJobExecutor {
       openAiCompatBaseUrl: openAiCompatBaseUrl,
       keepAlive: keepAlive,
       requestTimeout: requestTimeout,
+      modelPolicy: modelPolicy,
+      llmDrivers: llmDrivers,
+      llmRouter: llmRouter,
+      envLoader: envLoader,
+      redactor: effectiveRedactor ?? redactor ?? envLoader?.redactor,
+      contextWindowSource: contextWindowSource,
+      ollamaMetadataClient: ollamaMetadataClient,
+      providerExecutionQueue: providerQueue,
       clock: _clock,
-    );
-  }
-
-  List<SkillManifest> _loadLearnedSkillManifests({
-    required String agentHomeDir,
-    required String personaId,
-    required List<String> skillNames,
-  }) {
-    if (skillNames.isEmpty) {
-      return const <SkillManifest>[];
-    }
-    final roots = ExecutionRoots(
-      targetWorkspaceDir: agentHomeDir,
+    ).deriveChildSession(
+      kind: DerivedSessionKind.retrospective,
+      workspaceHostRoot: agentHomeDir,
       agentHomeDir: agentHomeDir,
-      personaId: personaId,
-      personaDir: personaId == 'default'
-          ? agentHomeDir
-          : p.normalize(p.join(agentHomeDir, 'profiles', personaId)),
-      isTargetDerivedFromAgentHome: true,
     );
-    final registry = SkillDirectoryLoader().loadForExecutionRoots(
-      executionRoots: roots,
-      captureSnapshot: true,
-    );
-    final out = <SkillManifest>[];
-    for (final name in skillNames) {
-      final manifest = registry.lookup(name);
-      if (manifest != null) {
-        out.add(manifest);
-      }
-    }
-    return out;
-  }
-
-  Future<SyscallResult<String>> _resolveMainlineBaseRevLocked(
-    String agentHomeDir,
-  ) async {
-    // Always branch `ws-retro-*` from the immutable mainline committed head
-    // (`@- & ~root()`) when present so concurrent snapshots/commits on `default@`
-    // (board card updates, SharedSkillPromoter, or human edits) never create a
-    // divergent change ID or make `ws-retro-*` stale.
-    final parentInfo = await _readCommitInfoLocked(
-      workingDirectory: agentHomeDir,
-      rev: '@- & ~root()',
-      ignoreWorkingCopy: true,
-    );
-    if (parentInfo.ok) {
-      return SyscallResult<String>.success(
-        parentInfo.value!['commit_id'] as String,
-      );
-    }
-    final atInfo = await _readCommitInfoLocked(
-      workingDirectory: agentHomeDir,
-      rev: '@',
-      ignoreWorkingCopy: false,
-    );
-    if (!atInfo.ok) {
-      return SyscallResult<String>.failure(atInfo.error!);
-    }
-    return SyscallResult<String>.success(
-      atInfo.value!['change_id'] as String,
+    return _buildLlmRuntimeBundleFromConfig(
+      agentHomeDir: agentHomeDir,
+      config: derived,
     );
   }
 
-  Future<SyscallResult<Map<String, dynamic>>> _readCommitInfoLocked({
-    required String workingDirectory,
-    required String rev,
-    required bool ignoreWorkingCopy,
-  }) async {
-    final res = await _runJj(
-      <String>[
-        '--no-pager',
-        'log',
-        '--no-graph',
-        '-r',
-        rev,
-        if (ignoreWorkingCopy) '--ignore-working-copy',
-        '-T',
-        JjDriver.commitJsonTemplate,
-      ],
-      workingDirectory: workingDirectory,
-    );
-    if (!res.ok) {
-      return SyscallResult<Map<String, dynamic>>.failure(res.error!);
-    }
-    final lines = const LineSplitter()
-        .convert(res.value!)
-        .where((l) => l.trim().isNotEmpty)
-        .toList(growable: false);
-    if (lines.isEmpty) {
-      return SyscallResult<Map<String, dynamic>>.failure(
-        SyscallError(
-          code: SyscallErrorCode.enoent,
-          reason: 'JJ_REV_NOT_FOUND',
-          message: 'Revision "$rev" not found in "$workingDirectory".',
-          recoverable: false,
-        ),
-      );
-    }
-    try {
-      final decoded = jsonDecode(lines.first);
-      if (decoded is Map<String, dynamic>) {
-        return SyscallResult<Map<String, dynamic>>.success(decoded);
-      }
-    } on FormatException catch (e) {
-      return SyscallResult<Map<String, dynamic>>.failure(
-        SyscallError(
-          code: SyscallErrorCode.eio,
-          reason: 'JJ_JSON_PARSE_FAILED',
-          message: 'Failed to parse jj log output: ${e.message}',
-          recoverable: false,
-        ),
-      );
-    }
-    return const SyscallResult<Map<String, dynamic>>.failure(
-      SyscallError(
-        code: SyscallErrorCode.eio,
-        reason: 'JJ_JSON_PARSE_FAILED',
-        message: 'Unexpected non-object JSON from jj log.',
-        recoverable: false,
-      ),
+  LlmRuntimeBundle _buildLlmRuntimeBundleFromConfig({
+    required String agentHomeDir,
+    required KernelBootstrapConfig config,
+  }) {
+    return LlmRuntimeFactory.build(
+      workspaceHostRoot: agentHomeDir,
+      agentHomeDir: agentHomeDir,
+      redactor: config.redactor,
+      envLoader: config.envLoader,
+      modelPolicy: config.modelPolicy,
+      llmRouter: config.llmRouter,
+      llmDrivers: config.llmDrivers,
+      contextWindowSource: config.contextWindowSource,
+      ollamaMetadataClient: config.ollamaMetadataClient,
+      executionQueue: config.providerExecutionQueue ?? providerQueue,
+      localOllamaBaseUrl: config.localOllamaBaseUrl,
+      ollamaCloudBaseUrl: config.ollamaCloudBaseUrl,
+      openRouterBaseUrl: config.openRouterBaseUrl,
+      openAiBaseUrl: config.openAiBaseUrl,
+      geminiBaseUrl: config.geminiBaseUrl,
+      nousPortalBaseUrl: config.nousPortalBaseUrl,
+      openAiCompatBaseUrl: config.openAiCompatBaseUrl,
+      keepAlive: config.keepAlive,
+      requestTimeout: config.requestTimeout,
+      clock: config.clock ?? _clock,
     );
   }
-
-  Future<SyscallResult<_ConflictInspection>> _inspectConflictsLocked({
-    required String workingDirectory,
-    required String rev,
-  }) async {
-    final res = await _runJj(
-      <String>[
-        '--no-pager',
-        'log',
-        '--no-graph',
-        '--ignore-working-copy',
-        '-r',
-        rev,
-        '-T',
-        JjWorkspaceOps.conflictsJsonTemplate,
-      ],
-      workingDirectory: workingDirectory,
-    );
-    if (!res.ok) {
-      return SyscallResult<_ConflictInspection>.failure(res.error!);
-    }
-    final lines = const LineSplitter()
-        .convert(res.value!)
-        .where((l) => l.trim().isNotEmpty)
-        .toList(growable: false);
-    if (lines.isEmpty) {
-      return SyscallResult<_ConflictInspection>.failure(
-        SyscallError(
-          code: SyscallErrorCode.enoent,
-          reason: 'JJ_REV_NOT_FOUND',
-          message: 'Revision "$rev" not found during conflict inspection.',
-          recoverable: false,
-        ),
-      );
-    }
-    final decoded = jsonDecode(lines.first) as Map<String, dynamic>;
-    final rawFiles = (decoded['files'] as List?) ?? const <dynamic>[];
-    final files = rawFiles
-        .whereType<String>()
-        .map((s) => s.replaceAll(r'\', '/').trim())
-        .where((s) => s.isNotEmpty)
-        .toList(growable: false);
-    return SyscallResult<_ConflictInspection>.success(
-      _ConflictInspection(
-        changeId: (decoded['change_id'] as String?) ?? rev,
-        commitId: (decoded['commit_id'] as String?) ?? '',
-        hasConflicts: decoded['conflict'] == true,
-        files: files,
-      ),
-    );
-  }
-
-  Future<SyscallResult<String>> _runJj(
-    List<String> args, {
-    required String workingDirectory,
-  }) async {
-    final res = await _jjCliRunner.run(
-      args,
-      workingDirectory: workingDirectory,
-    );
-    if (!res.ok) {
-      return SyscallResult<String>.failure(res.error!);
-    }
-    return SyscallResult<String>.success(res.value!.stdout as String);
-  }
-
-  static Future<void> _deleteDirectoryWithRetry(Directory dir) async {
-    for (var attempt = 0; attempt < 5; attempt++) {
-      if (!dir.existsSync()) {
-        return;
-      }
-      try {
-        await dir.delete(recursive: true);
-        return;
-      } on FileSystemException {
-        await Future<void>.delayed(Duration(milliseconds: 40 * (attempt + 1)));
-      }
-    }
-  }
-}
-
-class _ConflictInspection {
-  const _ConflictInspection({
-    required this.changeId,
-    required this.commitId,
-    required this.hasConflicts,
-    required this.files,
-  });
-
-  final String changeId;
-  final String commitId;
-  final bool hasConflicts;
-  final List<String> files;
 }

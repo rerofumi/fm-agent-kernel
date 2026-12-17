@@ -4,6 +4,9 @@ import 'package:agent_domain/agent_domain.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 
 import '../common/yaml_frontmatter_parser.dart';
+import 'board_card_frontmatter_schema.dart';
+
+export 'board_card_frontmatter_schema.dart';
 
 /// Reversible YAML Frontmatter + Markdown codec for Mode B/C `card.md` files ([D-903]).
 ///
@@ -103,138 +106,45 @@ final class BoardCardMarkdownCodec {
     );
   }
 
-  /// Encodes [card] into deterministic YAML Frontmatter + Markdown (`card.md`).
+  /// Encodes [card] into deterministic YAML Frontmatter + Markdown (`card.md`)
+  /// driven by [BoardCardFrontmatterSchema] ([D-903], [D-1912]).
   static String encode(
     BoardCard card, {
     SecretRedactor? redactor,
   }) {
     final safe = redactCard(card, redactor: redactor);
+    final cardJson = safe.toJson();
+    assert(() {
+      BoardCardFrontmatterSchema.assertCompleteSchemaCoverage(cardJson);
+      return true;
+    }());
+
     final buf = StringBuffer()
       ..writeln('---')
-      ..writeln('schemaVersion: $currentSchemaVersion')
-      ..writeln('cardId: ${_yamlScalar(safe.cardId)}')
-      ..writeln('title: ${_yamlScalar(safe.title)}')
-      ..writeln('state: ${safe.state.wireValue}')
-      ..writeln('sortOrder: ${safe.sortOrder}')
-      ..writeln(
-        'originChatContextId: ${_yamlNullableScalar(safe.originChatContextId)}',
-      )
-      ..writeln(
-        'originPersonaId: ${_yamlNullableScalar(safe.originPersonaId)}',
-      )
-      ..writeln(
-        'decomposedFromCardId: ${_yamlNullableScalar(safe.decomposedFromCardId)}',
-      )
-      ..writeln('parentTaskId: ${_yamlNullableScalar(safe.parentTaskId)}')
-      ..writeln(
-        'targetWorkspaceDir: ${_yamlScalar(safe.targetWorkspaceDir)}',
-      )
-      ..writeln('workspaceName: ${_yamlScalar(safe.workspaceName)}')
-      ..writeln('workspaceRoot: ${_yamlScalar(safe.workspaceRoot)}')
-      ..writeln('baseChangeId: ${_yamlScalar(safe.baseChangeId)}')
-      ..writeln('workingChangeId: ${_yamlScalar(safe.workingChangeId)}')
-      ..writeln('commitId: ${_yamlScalar(safe.commitId)}')
-      ..writeln('lastSyncedOpId: ${_yamlNullableScalar(safe.lastSyncedOpId)}')
-      ..writeln('hasConflicts: ${safe.hasConflicts}');
+      ..writeln('schemaVersion: $currentSchemaVersion');
 
-    _writeStringList(buf, 'conflictedFiles', safe.conflictedFiles, indent: 0);
-
-    buf
-      ..writeln(
-        'assigneePersonaId: ${_yamlNullableScalar(safe.assigneePersonaId)}',
-      )
-      ..writeln(
-        'reviewerPersonaId: ${_yamlNullableScalar(safe.reviewerPersonaId)}',
-      );
-
-    _writeStringList(
-      buf,
-      'implementedByPersonaIds',
-      safe.implementedByPersonaIds,
-      indent: 0,
-    );
-
-    buf
-      ..writeln('assignedModel: ${_yamlNullableScalar(safe.assignedModel)}')
-      ..writeln(
-        'assigned_reasoning_effort: ${_yamlNullableScalar(safe.assignedReasoningEffort?.wireValue)}',
-      )
-      ..writeln('reworkCount: ${safe.reworkCount}')
-      ..writeln('maxReworks: ${safe.maxReworks}')
-      ..writeln('replanCount: ${safe.replanCount}')
-      ..writeln('maxReplans: ${safe.maxReplans}')
-      ..writeln('budget:')
-      ..writeln(
-        '  maxTotalTokens: ${_yamlNullableInt(safe.budget.maxTotalTokens)}',
-      )
-      ..writeln(
-        '  maxUncachedPromptTokens: ${_yamlNullableInt(safe.budget.maxUncachedPromptTokens)}',
-      )
-      ..writeln(
-        '  maxCostMicroUsd: ${_yamlNullableInt(safe.budget.maxCostMicroUsd)}',
-      )
-      ..writeln('  consumedTotalTokens: ${safe.budget.consumedTotalTokens}')
-      ..writeln(
-        '  consumedUncachedPromptTokens: ${safe.budget.consumedUncachedPromptTokens}',
-      )
-      ..writeln('  consumedCostMicroUsd: ${safe.budget.consumedCostMicroUsd}');
-
-    final pending = safe.pendingInput;
-    if (pending == null) {
-      buf.writeln('pendingInput: null');
-    } else {
-      buf
-        ..writeln('pendingInput:')
-        ..writeln('  question: ${_yamlScalar(pending.question)}');
-      _writeStringList(buf, 'options', pending.options, indent: 2);
-      buf
-        ..writeln('  contextSummary: ${_yamlScalar(pending.contextSummary)}')
-        ..writeln('  sessionKey: ${_yamlNullableScalar(pending.sessionKey)}')
-        ..writeln(
-          '  escalationReason: ${_yamlNullableScalar(pending.escalationReason)}',
-        )
-        ..writeln('  requestedAtUtc: ${_yamlScalar(pending.requestedAtUtc)}');
+    for (final spec in BoardCardFrontmatterSchema.orderedFields) {
+      BoardCardFrontmatterSchema.writeField(buf, spec, cardJson[spec.jsonKey]);
     }
 
-    buf.writeln(
-      'diagnosticReason: ${_yamlNullableScalar(safe.diagnosticReason)}',
-    );
-    _writeStringList(
-      buf,
-      'dependsOnCardIds',
-      safe.dependsOnCardIds,
-      indent: 0,
-    );
+    final extraKeys = cardJson.keys
+        .where(
+          (key) =>
+              !BoardCardFrontmatterSchema.mappedJsonKeys.contains(key) &&
+              !BoardCard.derivedJsonKeys.contains(key) &&
+              !BoardCard.markdownBodyJsonKeys.contains(key),
+        )
+        .toList()
+      ..sort();
+    for (final extraKey in extraKeys) {
+      BoardCardFrontmatterSchema.writeGenericExtraField(
+        buf,
+        extraKey,
+        cardJson[extraKey],
+      );
+    }
+
     buf
-      ..writeln('integrationStatus: ${safe.integrationStatus.wireValue}')
-      ..writeln(
-        'integratedCommitId: ${_yamlNullableScalar(safe.integratedCommitId)}',
-      )
-      ..writeln(
-        'integrationMergeChangeId: ${_yamlNullableScalar(safe.integrationMergeChangeId)}',
-      )
-      ..writeln(
-        'finalizerChangeId: ${_yamlNullableScalar(safe.finalizerChangeId)}',
-      )
-      ..writeln(
-        'finalizerCommitId: ${_yamlNullableScalar(safe.finalizerCommitId)}',
-      )
-      ..writeln(
-        'squashedChangeId: ${_yamlNullableScalar(safe.squashedChangeId)}',
-      )
-      ..writeln(
-        'squashedCommitId: ${_yamlNullableScalar(safe.squashedCommitId)}',
-      )
-      ..writeln(
-        'integratedAtUtc: ${_yamlNullableScalar(safe.integratedAtUtc)}',
-      )
-      ..writeln('integratedBy: ${_yamlNullableScalar(safe.integratedBy)}')
-      ..writeln(
-        'integrationOpId: ${_yamlNullableScalar(safe.integrationOpId)}',
-      )
-      ..writeln('workspaceArchived: ${safe.workspaceArchived}')
-      ..writeln('createdAtUtc: ${_yamlScalar(safe.createdAtUtc)}')
-      ..writeln('updatedAtUtc: ${_yamlScalar(safe.updatedAtUtc)}')
       ..writeln('---')
       ..writeln('## Description')
       ..writeln()
@@ -368,7 +278,7 @@ final class BoardCardMarkdownCodec {
       discussionLogJson = const <Map<String, dynamic>>[];
     }
 
-    final merged = Map<String, dynamic>.from(unwrapped)
+    final merged = BoardCardFrontmatterSchema.normalizeYamlKeysToJson(unwrapped)
       ..['description'] = description
       ..['acceptanceCriteria'] = acceptanceCriteria
       ..['discussionLog'] = discussionLogJson;
@@ -584,31 +494,6 @@ final class BoardCardMarkdownCodec {
     }
     return slice.join('\n');
   }
-
-  static void _writeStringList(
-    StringBuffer buf,
-    String key,
-    List<String> values, {
-    required int indent,
-  }) {
-    final pad = ' ' * indent;
-    if (values.isEmpty) {
-      buf.writeln('$pad$key: []');
-      return;
-    }
-    buf.writeln('$pad$key:');
-    for (final v in values) {
-      buf.writeln('$pad  - ${_yamlScalar(v)}');
-    }
-  }
-
-  static String _yamlScalar(String value) => jsonEncode(value);
-
-  static String _yamlNullableScalar(String? value) =>
-      value == null ? 'null' : jsonEncode(value);
-
-  static String _yamlNullableInt(int? value) =>
-      value == null ? 'null' : value.toString();
 
   static String _normalizeNewlines(String text) =>
       text.replaceAll('\r\n', '\n').replaceAll('\r', '\n');

@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
@@ -7,80 +6,16 @@ import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 
-import 'board/persona_board_syscalls.dart' show listPersonaIdsInBotHome;
+import 'common/drainable_async_queue.dart';
+import 'common/workspace_scoped_registry.dart';
+import 'growth/growth_status_inspector.dart';
+import 'growth/retro_job_recovery_service.dart';
 import 'retrospective_runner.dart';
 import 'skill_usage_tracker_hook.dart';
 import 'trajectory_distiller.dart';
 
-/// Structured notification payload for `_fm_agent_os/growth_event` ([D-811] §4.4, [D-814], [D-914]).
-class GrowthEvent {
-  GrowthEvent({
-    required this.agentHomeDir,
-    required this.personaId,
-    required this.jobId,
-    required this.kind,
-    List<String> skills = const <String>[],
-    this.jjChangeId,
-    List<String> conflictedFiles = const <String>[],
-    String? contextId,
-    this.runPhase = 'retrospective',
-    this.triggerReason,
-    this.noopReason,
-    this.errorMessage,
-  })  : skills = List<String>.unmodifiable(skills),
-        conflictedFiles = List<String>.unmodifiable(conflictedFiles),
-        contextId = (contextId != null && contextId.trim().isNotEmpty)
-            ? contextId.trim()
-            : 'retro:$jobId';
-
-  final String agentHomeDir;
-  final String personaId;
-  final String jobId;
-
-  /// One of `'job_started'`, `'skill_created'`, `'skill_patched'`,
-  /// `'skill_consolidated'`, `'skill_promoted'`, `'skill_promoted_shared'`,
-  /// `'growth_reverted'`, `'journal_appended'`, `'noop'`, `'conflict_pending'`,
-  /// `'job_failed'`.
-  final String kind;
-  final List<String> skills;
-  final String? jjChangeId;
-  final List<String> conflictedFiles;
-
-  /// Context identifier (`'retro:<jobId>'` for retrospective jobs, `'growth:governance'` for promotions/reverts; [D-914]).
-  final String contextId;
-
-  /// Execution phase identifier (defaults to `'retrospective'`; [D-914]).
-  final String runPhase;
-
-  /// Trigger reason for the job (e.g. `'idle_after_task'`, `'manual_reflect'`, `'card_done'`) ([D-1410]).
-  final String? triggerReason;
-
-  /// Diagnostic explanation when `kind == 'noop'` ([D-1410]).
-  final String? noopReason;
-
-  /// Failure explanation when `kind == 'job_failed'` ([D-1410]).
-  final String? errorMessage;
-
-  Map<String, dynamic> toJson() => <String, dynamic>{
-        'agentHomeDir': agentHomeDir,
-        'personaId': personaId,
-        'contextId': contextId,
-        'runPhase': runPhase,
-        'actor': <String, dynamic>{
-          'personaId': personaId,
-          'contextId': contextId,
-          'runPhase': runPhase,
-        },
-        'jobId': jobId,
-        'kind': kind,
-        'skills': skills,
-        'jjChangeId': jjChangeId,
-        if (conflictedFiles.isNotEmpty) 'conflictedFiles': conflictedFiles,
-        if (triggerReason != null) 'triggerReason': triggerReason,
-        if (noopReason != null) 'noopReason': noopReason,
-        if (errorMessage != null) 'errorMessage': errorMessage,
-      };
-}
+export 'growth/growth_status_inspector.dart'
+    show GrowthEvent, GrowthTimelineEntry, GrowthTimelineSnapshot;
 
 /// Callback invoked when new/updated skills are integrated into mainline so active sessions can overlay them.
 typedef SkillsLearnedCallback = void Function(
@@ -90,79 +25,9 @@ typedef SkillsLearnedCallback = void Function(
   String? growthNotice,
 });
 
-/// Growth timeline entry parsed from Bot Home `jj` history ([D-811] §4.4, [D-913] §5.1).
-class GrowthTimelineEntry {
-  GrowthTimelineEntry({
-    required this.changeId,
-    required this.commitId,
-    required this.description,
-    String? personaId,
-    this.timestamp = '',
-    List<String> changedFiles = const <String>[],
-    this.diffStat = '',
-  })  : personaId = (personaId != null && personaId.trim().isNotEmpty)
-            ? personaId.trim()
-            : extractPersonaIdFromDescription(description),
-        changedFiles = List<String>.unmodifiable(changedFiles);
-
-  final String changeId;
-  final String commitId;
-  final String description;
-  final String personaId;
-  final String timestamp;
-  final List<String> changedFiles;
-  final String diffStat;
-
-  /// Extracts `<personaId>` from `[growth:<personaId>]` or `[genesis:<personaId>]` commit descriptions.
-  static String extractPersonaIdFromDescription(String description) {
-    final match = RegExp(r'\[(?:growth|genesis):([a-zA-Z0-9_-]+)\]')
-        .firstMatch(description);
-    return match?.group(1) ?? 'default';
-  }
-
-  Map<String, dynamic> toJson() => <String, dynamic>{
-        'changeId': changeId,
-        'commitId': commitId,
-        'description': description,
-        'personaId': personaId,
-        'timestamp': timestamp,
-        'changedFiles': changedFiles,
-        'diffStat': diffStat,
-      };
-}
-
-/// Combined growth timeline, pending conflict jobs, and shared skill promotion proposals
-/// for `/growth` (`_fm_agent_os/growth_timeline`; [D-811] §4.4, [D-913] §5.1).
-class GrowthTimelineSnapshot {
-  GrowthTimelineSnapshot({
-    List<GrowthTimelineEntry> commits = const <GrowthTimelineEntry>[],
-    List<BackgroundJobRecord> conflictPendingJobs =
-        const <BackgroundJobRecord>[],
-    List<Map<String, dynamic>> sharedSkillProposals =
-        const <Map<String, dynamic>>[],
-  })  : commits = List<GrowthTimelineEntry>.unmodifiable(commits),
-        conflictPendingJobs =
-            List<BackgroundJobRecord>.unmodifiable(conflictPendingJobs),
-        sharedSkillProposals = List<Map<String, dynamic>>.unmodifiable(
-          sharedSkillProposals
-              .map((m) => Map<String, dynamic>.unmodifiable(m)),
-        );
-
-  final List<GrowthTimelineEntry> commits;
-  final List<BackgroundJobRecord> conflictPendingJobs;
-  final List<Map<String, dynamic>> sharedSkillProposals;
-
-  Map<String, dynamic> toJson() => <String, dynamic>{
-        'commits': commits.map((c) => c.toJson()).toList(growable: false),
-        'conflictPendingJobs':
-            conflictPendingJobs.map((j) => j.toJson()).toList(growable: false),
-        'sharedSkillProposals': sharedSkillProposals,
-      };
-}
-
 /// Daemon-level persistent background job scheduler independent of parent turns (`PARENT_TURN_ENDED`),
 /// enforcing per-persona FIFO serialization, Clock DI idle triggering, startup crash recovery,
-/// and clean `dispose()` rollback to `pending` ([D-808], [D-811], [D-814], `TA-03`).
+/// and clean `dispose()` rollback to `pending` ([D-808], [D-811], [D-814], [D-1919], `TA-03`).
 class BackgroundJobScheduler {
   BackgroundJobScheduler({
     required this.repoLockRegistry,
@@ -184,7 +49,22 @@ class BackgroundJobScheduler {
               jjExecutable: jjExecutable,
               redactor: redactor,
               clock: clock,
-            );
+            ) {
+    _statusInspector = GrowthStatusInspector(
+      repoLockRegistry: repoLockRegistry,
+      jjCliRunner: _jjCliRunner,
+      clock: _clock,
+    );
+    _recoveryService = RetroJobRecoveryService(
+      repoLockRegistry: repoLockRegistry,
+      jjCliRunner: _jjCliRunner,
+      clock: _clock,
+    );
+    _idleWaiters = IdleWaiterGroup(
+      isIdle: () => _inFlightJobs.isEmpty,
+      isClosed: () => _disposed && _inFlightJobs.isEmpty,
+    );
+  }
 
   final JjRepositoryLockRegistry repoLockRegistry;
   final ProviderExecutionQueue providerQueue;
@@ -198,7 +78,12 @@ class BackgroundJobScheduler {
   final SkillsLearnedCallback? onSkillsLearned;
   final DateTime Function() _clock;
 
-  final Map<String, AsyncMutex> _personaJobLocks = <String, AsyncMutex>{};
+  late final GrowthStatusInspector _statusInspector;
+  late final RetroJobRecoveryService _recoveryService;
+  late final IdleWaiterGroup _idleWaiters;
+
+  final WorkspaceScopedRegistry<AsyncMutex> _personaJobLocks =
+      WorkspaceScopedRegistry<AsyncMutex>();
   final Map<String, _PendingSessionTrajectory> _pendingBuffers =
       <String, _PendingSessionTrajectory>{};
   final Map<String, Timer> _idleTimers = <String, Timer>{};
@@ -206,7 +91,6 @@ class BackgroundJobScheduler {
   final Map<String, String> _runningJobIdsByHomePersona = <String, String>{};
   final Map<String, List<ActivatedSkillRecord>> _lastTurnSkillsBySession =
       <String, List<ActivatedSkillRecord>>{};
-  final Set<String> _recoveredHomes = <String>{};
 
   final Map<String, CancellationTokenSource> _activeCancelSources =
       <String, CancellationTokenSource>{};
@@ -381,7 +265,6 @@ class BackgroundJobScheduler {
             : (_lastTurnSkillsBySession[sessionId] ??
                 const <ActivatedSkillRecord>[]));
 
-    // Apply rollback telemetry correction (success_count - 1, rework_count + 1).
     if (skills.isNotEmpty) {
       await _runTelemetryUpdate(
         agentHomeDir: normalizedHome,
@@ -443,9 +326,6 @@ class BackgroundJobScheduler {
   }
 
   /// Manually triggers a retrospective job (`_fm_agent_os/reflect` / CLI `/reflect`; `TA-03`).
-  ///
-  /// When [wait] is `true` (default), awaits full execution, mainline integration, and
-  /// `ws-retro-<jobId>` directory deletion before returning the final [BackgroundJobRecord].
   Future<BackgroundJobRecord> triggerReflectNow({
     required String agentHomeDir,
     required String personaId,
@@ -547,10 +427,6 @@ class BackgroundJobScheduler {
   }
 
   /// Records final skill telemetry outcome for a completed or reworked Kanban card (`[D-911]` §3.2).
-  ///
-  /// Invoked strictly on confirmed board transitions (`review -> done` with `succeeded: true`,
-  /// or `review -> in_progress` / rework escalation with `succeeded: false`), never on
-  /// intermediate card turns.
   Future<SkillTelemetryUpdateResult?> recordCardOutcome({
     required String? agentHomeDir,
     required String personaId,
@@ -574,10 +450,6 @@ class BackgroundJobScheduler {
 
   /// Immediately enqueues a persistent retrospective job for a completed or reworked Kanban card
   /// without waiting for the 3-minute idle delay (`[D-911]` §3.2).
-  ///
-  /// When [outcome] is `'rework_requested'`, any activated `tentative` skill is flagged with
-  /// `[Suspect Tentative Skill: <name>]` and [reworkComment] is injected at the head of
-  /// friction events so `RetrospectiveRunner` learns failure-avoidance lessons.
   Future<BackgroundJobRecord?> enqueueCardRetrospective({
     required String? agentHomeDir,
     required String personaId,
@@ -698,83 +570,12 @@ class BackgroundJobScheduler {
   Future<List<BackgroundJobRecord>> recoverJobsForAgentHome(
     String agentHomeDir, {
     bool force = false,
-  }) async {
-    final normalizedHome = p.normalize(p.absolute(agentHomeDir));
-    final key = _canonicalKeyForHome(normalizedHome);
-    if (!force && !_recoveredHomes.add(key)) {
-      return const <BackgroundJobRecord>[];
-    }
-    if (force) {
-      _recoveredHomes.add(key);
-    }
-
-    final store = BackgroundJobStore(agentHomeDir: normalizedHome);
-    final allJobs = await store.listAll();
-    final recovered = <BackgroundJobRecord>[];
-
-    for (final job in allJobs) {
-      if (job.status == BackgroundJobStatus.running) {
-        final alreadyIntegratedChangeId = await _findIntegratedChangeId(
-          agentHomeDir: normalizedHome,
-          job: job,
-        );
-        if (alreadyIntegratedChangeId != null) {
-          // Crash occurred right after integration -> clean leftover ws-retro without abandoning change!
-          await _cleanupStaleRetroWorkspace(
-            agentHomeDir: normalizedHome,
-            jobId: job.jobId,
-            abandonUnintegratedChange: false,
-          );
-          final finalized = job.copyWith(
-            status: BackgroundJobStatus.completed,
-            updatedAtUtc: _clock().toUtc().toIso8601String(),
-            result: BackgroundJobResult(
-              action: job.result.action,
-              mutatedSkills: job.result.mutatedSkills,
-              journalAppended: job.result.journalAppended,
-              integratedChangeId: alreadyIntegratedChangeId,
-            ),
-          );
-          await store.save(finalized);
-          recovered.add(finalized);
-        } else {
-          // Unintegrated crash -> clean stale ws-retro + abandon temp change, then retry if < 2 attempts.
-          await _cleanupStaleRetroWorkspace(
-            agentHomeDir: normalizedHome,
-            jobId: job.jobId,
-            abandonUnintegratedChange: true,
-          );
-          if (job.recoveryAttempts < 2) {
-            final retried = job.copyWith(
-              status: BackgroundJobStatus.pending,
-              recoveryAttempts: job.recoveryAttempts + 1,
-              updatedAtUtc: _clock().toUtc().toIso8601String(),
-            );
-            await store.save(retried);
-            _dispatchJob(retried);
-            recovered.add(retried);
-          } else {
-            final failed = job.copyWith(
-              status: BackgroundJobStatus.failed,
-              updatedAtUtc: _clock().toUtc().toIso8601String(),
-              result: BackgroundJobResult(
-                errorMessage:
-                    'Exceeded maximum recovery attempts (${job.recoveryAttempts}).',
-              ),
-            );
-            await store.save(failed);
-            recovered.add(failed);
-          }
-        }
-      } else if (job.status == BackgroundJobStatus.pending) {
-        _dispatchJob(job);
-        recovered.add(job);
-      }
-      // conflict_pending / completed / noop / failed / cancelled are preserved without re-running.
-    }
-
-    return recovered;
-  }
+  }) =>
+      _recoveryService.recoverJobsForAgentHome(
+        agentHomeDir,
+        force: force,
+        dispatchJob: _dispatchJob,
+      );
 
   /// Waits for all currently in-flight jobs to complete (useful in tests and graceful drains).
   Future<void> waitForAllInFlight() async {
@@ -787,412 +588,52 @@ class BackgroundJobScheduler {
   }
 
   /// Deterministically waits until all in-flight and freshly scheduled jobs settle (`TA-P4-05`).
-  Future<void> waitForIdle({Duration? timeout}) {
-    Future<void> drain() async {
-      while (true) {
-        if (_inFlightJobs.isNotEmpty) {
-          await waitForAllInFlight();
-        }
-        await Future<void>.delayed(Duration.zero);
-        if (_inFlightJobs.isEmpty) {
-          return;
-        }
-      }
-    }
-
-    final future = drain();
-    return timeout != null ? future.timeout(timeout) : future;
-  }
+  Future<void> waitForIdle({Duration? timeout}) =>
+      _idleWaiters.waitForIdle(timeout: timeout);
 
   /// Queries Bot Home `[growth:*]` / `[genesis:*]` commit history, changed files/diff stats,
   /// `conflict_pending` jobs, and shared skill promotion proposals (`[D-811]` §4.4, `[D-913]` §5.1, `TA-P4-03`).
-  ///
-  /// Strictly uses `description(substring:"[growth:") | description(substring:"[genesis:")`
-  /// (never `glob:`) for `jj 0.47.1` compatibility (`TA-P4-03`).
-  Future<GrowthTimelineSnapshot> growthTimeline(String agentHomeDir) async {
-    final normalizedHome = p.normalize(p.absolute(agentHomeDir));
-    final commits = <GrowthTimelineEntry>[];
-
-    if (Directory(p.join(normalizedHome, '.jj')).existsSync()) {
-      final repoMutex = repoLockRegistry.mutexForWorkspace(normalizedHome);
-      await repoMutex.synchronized(() async {
-        const timelineTemplate =
-            r'"{\"change_id\":" ++ json(change_id.short(12)) ++ '
-            r'",\"commit_id\":" ++ json(commit_id) ++ '
-            r'",\"description\":" ++ json(description) ++ '
-            r'",\"timestamp\":" ++ json(committer.timestamp()) ++ '
-            r'"}\n"';
-        final logRes = await _jjCliRunner.logJson(
-          revset:
-              'description(substring:"[growth:") | description(substring:"[genesis:")',
-          template: timelineTemplate,
-          ignoreWorkingCopy: true,
-          workingDirectory: normalizedHome,
-        );
-        if (logRes.ok && logRes.value != null) {
-          for (final decoded in logRes.value!) {
-            final changeId = (decoded['change_id'] as String?) ?? '';
-            final commitId = (decoded['commit_id'] as String?) ?? '';
-            final description =
-                ((decoded['description'] as String?) ?? '').trim();
-            final timestamp = ((decoded['timestamp'] as String?) ?? '').trim();
-            final changedFiles = changeId.isEmpty
-                ? const <String>[]
-                : await _readChangedFilesLocked(normalizedHome, changeId);
-            final diffStat = changeId.isEmpty
-                ? ''
-                : await _readDiffStatLocked(normalizedHome, changeId);
-            commits.add(
-              GrowthTimelineEntry(
-                changeId: changeId,
-                commitId: commitId,
-                description: description,
-                timestamp: timestamp,
-                changedFiles: changedFiles,
-                diffStat: diffStat,
-              ),
-            );
-          }
-        }
-      });
-    }
-
-    final store = BackgroundJobStore(agentHomeDir: normalizedHome);
-    final conflictPending = await store.listAll(
-      status: BackgroundJobStatus.conflictPending,
-    );
-    final proposals = await _loadSharedSkillProposals(normalizedHome);
-
-    return GrowthTimelineSnapshot(
-      commits: commits,
-      conflictPendingJobs: conflictPending,
-      sharedSkillProposals: proposals,
-    );
-  }
-
-  Future<List<String>> _readChangedFilesLocked(
-    String normalizedHome,
-    String rev,
-  ) async {
-    final res = await _jjCliRunner.diffSummary(
-      rev: rev,
-      ignoreWorkingCopy: true,
-      workingDirectory: normalizedHome,
-    );
-    if (!res.ok) {
-      return const <String>[];
-    }
-    final files = <String>[];
-    for (final line in const LineSplitter().convert(res.value!)) {
-      final trimmed = line.trim();
-      if (trimmed.isEmpty) {
-        continue;
-      }
-      final spaceIdx = trimmed.indexOf(' ');
-      final relPath = (spaceIdx >= 0 ? trimmed.substring(spaceIdx + 1) : trimmed)
-          .trim()
-          .replaceAll(r'\', '/');
-      if (relPath.isNotEmpty) {
-        files.add(relPath);
-      }
-    }
-    return files;
-  }
-
-  Future<String> _readDiffStatLocked(
-    String normalizedHome,
-    String rev,
-  ) async {
-    final res = await _jjCliRunner.diffStat(
-      rev: rev,
-      ignoreWorkingCopy: true,
-      workingDirectory: normalizedHome,
-    );
-    return res.ok ? res.value! : '';
-  }
-
-  Future<List<Map<String, dynamic>>> _loadSharedSkillProposals(
-    String normalizedHome,
-  ) async {
-    final proposalsDir = Directory(p.join(normalizedHome, 'board', 'proposals'));
-    if (!proposalsDir.existsSync()) {
-      return const <Map<String, dynamic>>[];
-    }
-    final proposals = <Map<String, dynamic>>[];
-    try {
-      final entities = proposalsDir.listSync(followLinks: false);
-      for (final entity in entities) {
-        if (entity is! File) {
-          continue;
-        }
-        final base = p.basename(entity.path);
-        if (!base.startsWith('shared_skill_') || !base.endsWith('.json')) {
-          continue;
-        }
-        try {
-          final decoded = jsonDecode(await entity.readAsString());
-          if (decoded is Map<String, dynamic>) {
-            proposals.add(<String, dynamic>{
-              ...decoded,
-              'fileName': base,
-            });
-          }
-        } on Object {
-          // Skip unreadable/corrupted proposal files non-fatally.
-        }
-      }
-    } on FileSystemException {
-      return const <Map<String, dynamic>>[];
-    }
-
-    proposals.sort((a, b) {
-      final aProposed = (a['status'] as String?) == 'proposed' ? 0 : 1;
-      final bProposed = (b['status'] as String?) == 'proposed' ? 0 : 1;
-      if (aProposed != bProposed) {
-        return aProposed.compareTo(bProposed);
-      }
-      final aName = (a['fileName'] as String?) ?? '';
-      final bName = (b['fileName'] as String?) ?? '';
-      return aName.compareTo(bName);
-    });
-    return proposals;
-  }
+  Future<GrowthTimelineSnapshot> growthTimeline(String agentHomeDir) =>
+      _statusInspector.growthTimeline(agentHomeDir);
 
   /// Returns counts of `pending`, `running`, and `conflictPending` jobs for `_fm_agent_os/status`.
-  Future<Map<String, int>> statusCountsForAgentHome(String agentHomeDir) async {
-    final store = BackgroundJobStore(
-      agentHomeDir: p.normalize(p.absolute(agentHomeDir)),
-    );
-    final all = await store.listAll();
-    var pending = 0;
-    var running = 0;
-    var conflictPending = 0;
-    for (final j in all) {
-      switch (j.status) {
-        case BackgroundJobStatus.pending:
-          pending += 1;
-        case BackgroundJobStatus.running:
-          running += 1;
-        case BackgroundJobStatus.conflictPending:
-          conflictPending += 1;
-        case BackgroundJobStatus.completed:
-        case BackgroundJobStatus.noop:
-        case BackgroundJobStatus.failed:
-        case BackgroundJobStatus.cancelled:
-          break;
-      }
-    }
-    return <String, int>{
-      'pending': pending,
-      'running': running,
-      'conflictPending': conflictPending,
-    };
-  }
+  Future<Map<String, int>> statusCountsForAgentHome(String agentHomeDir) =>
+      _statusInspector.statusCountsForAgentHome(agentHomeDir);
 
   /// Non-destructive, lock-free real-time snapshot of retrospective buffers, idle timers,
   /// active reflecting jobs, and recent job history for [agentHomeDir] ([D-1410]).
-  ///
-  /// Strictly NEVER acquires `_personaJobLocks` or `repoLockRegistry`, guaranteeing
-  /// zero blocking even while a retrospective LLM turn is actively running.
   Future<Map<String, dynamic>> inspectGrowthStatus(
     String agentHomeDir, {
     int recentJobLimit = 30,
-  }) async {
-    final normalizedHome = p.normalize(p.absolute(agentHomeDir));
-    final normHomeKey = _canonicalKeyForHome(normalizedHome);
-    final nowUtc = _clock().toUtc();
-
-    final store = BackgroundJobStore(agentHomeDir: normalizedHome);
-    final allJobs = List<BackgroundJobRecord>.from(await store.listAll())
-      ..sort((a, b) {
-        final updatedCmp = b.updatedAtUtc.compareTo(a.updatedAtUtc);
-        if (updatedCmp != 0) {
-          return updatedCmp;
-        }
-        final createdCmp = b.createdAtUtc.compareTo(a.createdAtUtc);
-        if (createdCmp != 0) {
-          return createdCmp;
-        }
-        return b.jobId.compareTo(a.jobId);
-      });
-
-    final personaOrder = <String>[];
-    final seenPersonas = <String>{};
-    void addPersona(String id) {
-      final trimmed = id.trim();
-      if (trimmed.isNotEmpty && seenPersonas.add(trimmed.toLowerCase())) {
-        personaOrder.add(trimmed);
-      }
-    }
-
-    for (final id in listPersonaIdsInBotHome(normalizedHome)) {
-      addPersona(id);
-    }
-    for (final buf in _pendingBuffers.values) {
-      if (_canonicalKeyForHome(buf.agentHomeDir) == normHomeKey) {
-        addPersona(buf.personaId);
-      }
-    }
-    for (final meta in _idleTimerMetas.values) {
-      if (_canonicalKeyForHome(meta.agentHomeDir) == normHomeKey) {
-        addPersona(meta.personaId);
-      }
-    }
-    for (final job in allJobs) {
-      addPersona(job.personaId);
-    }
-
-    final personaSnapshots = <Map<String, dynamic>>[];
-    for (final personaId in personaOrder) {
-      final personaLower = personaId.toLowerCase();
-      final lockKey = '$normHomeKey::$personaId';
-      String? activeRunningJobId = _runningJobIdsByHomePersona[lockKey];
-      if (activeRunningJobId == null) {
-        for (final entry in _runningJobIdsByHomePersona.entries) {
-          if (entry.key.toLowerCase() == lockKey.toLowerCase()) {
-            activeRunningJobId = entry.value;
-            break;
-          }
-        }
-      }
-
-      var pendingCount = 0;
-      var conflictCount = 0;
-      BackgroundJobRecord? lastTerminal;
-      for (final job in allJobs) {
-        if (job.personaId.trim().toLowerCase() != personaLower) {
-          continue;
-        }
-        if (job.status == BackgroundJobStatus.pending) {
-          pendingCount += 1;
-        } else if (job.status == BackgroundJobStatus.conflictPending) {
-          conflictCount += 1;
-        }
-        if (lastTerminal == null &&
-            (job.status == BackgroundJobStatus.completed ||
-                job.status == BackgroundJobStatus.noop ||
-                job.status == BackgroundJobStatus.failed ||
-                job.status == BackgroundJobStatus.conflictPending ||
-                job.status == BackgroundJobStatus.cancelled)) {
-          lastTerminal = job;
-        }
-      }
-
-      _PendingSessionTrajectory? matchingBuffer;
-      for (final buf in _pendingBuffers.values) {
-        if (_canonicalKeyForHome(buf.agentHomeDir) == normHomeKey &&
-            buf.personaId.trim().toLowerCase() == personaLower) {
-          matchingBuffer = buf;
-          break;
-        }
-      }
-
-      _IdleTimerMeta? matchingTimer;
-      for (final meta in _idleTimerMetas.values) {
-        if (_canonicalKeyForHome(meta.agentHomeDir) == normHomeKey &&
-            meta.personaId.trim().toLowerCase() == personaLower) {
-          matchingTimer = meta;
-          break;
-        }
-      }
-
-      final remainingMs = matchingTimer == null
-          ? 0
-          : max(0, matchingTimer.dueAtUtc.difference(nowUtc).inMilliseconds);
-
-      personaSnapshots.add(<String, dynamic>{
-        'personaId': personaId,
-        'isReflecting': activeRunningJobId != null,
-        'activeRunningJobId': activeRunningJobId,
-        'pendingJobCount': pendingCount,
-        'conflictPendingCount': conflictCount,
-        'pendingBuffer': matchingBuffer == null
-            ? <String, dynamic>{
-                'hasBuffer': false,
-                'sessionId': null,
-                'bufferedTurnCount': 0,
-                'bufferedFrictionCount': 0,
-                'activatedSkills': const <String>[],
-                'editedFileCount': 0,
-              }
-            : <String, dynamic>{
-                'hasBuffer': true,
-                'sessionId': matchingBuffer.originSessionId,
-                'bufferedTurnCount': matchingBuffer.bufferedTurnCount,
-                'bufferedFrictionCount':
-                    matchingBuffer.accumulator.frictionEvents.length,
-                'activatedSkills': matchingBuffer.accumulator.activatedSkills
-                    .map((s) => s.name)
-                    .toList(growable: false),
-                'editedFileCount':
-                    matchingBuffer.accumulator.editedFiles.length,
-              },
-        'idleTimer': matchingTimer == null
-            ? <String, dynamic>{
-                'active': false,
-                'sessionId': null,
-                'dueAtUtc': null,
-                'remainingMs': 0,
-              }
-            : <String, dynamic>{
-                'active': true,
-                'sessionId': matchingTimer.sessionId,
-                'dueAtUtc': matchingTimer.dueAtUtc.toIso8601String(),
-                'remainingMs': remainingMs,
-              },
-        'lastCompletedOrTerminalJob': lastTerminal == null
-            ? null
-            : <String, dynamic>{
-                'jobId': lastTerminal.jobId,
-                'status': lastTerminal.status.wireValue,
-                'triggerReason': lastTerminal.triggerReason,
-                'updatedAtUtc': lastTerminal.updatedAtUtc,
-                'action': lastTerminal.result.action,
-                'mutatedSkills':
-                    List<String>.from(lastTerminal.result.mutatedSkills),
-                'noopReason': lastTerminal.result.noopReason,
-                'errorMessage': lastTerminal.result.errorMessage,
-                'conflictedFiles':
-                    List<String>.from(lastTerminal.result.conflictedFiles),
-              },
-      });
-    }
-
-    final limitedJobs = recentJobLimit <= 0
-        ? const <BackgroundJobRecord>[]
-        : (allJobs.length <= recentJobLimit
-            ? allJobs
-            : allJobs.sublist(0, recentJobLimit));
-    final recentJobMaps = limitedJobs.map((job) {
-      final wsName = JjWorkspaceOps.retroWorkspaceName(job.jobId);
-      final wsRoot = JjWorkspaceOps.retroWorkspaceRoot(
-        normalizedHome,
-        job.jobId,
+  }) =>
+      _statusInspector.inspectGrowthStatus(
+        agentHomeDir,
+        recentJobLimit: recentJobLimit,
+        inFlightJobCount: inFlightJobCount,
+        retrospectiveIdleDelay: retrospectiveIdleDelay,
+        pendingBuffers: _pendingBuffers.values.map(
+          (b) => GrowthPendingBufferSnapshot(
+            agentHomeDir: b.agentHomeDir,
+            personaId: b.personaId,
+            originSessionId: b.originSessionId,
+            bufferedTurnCount: b.bufferedTurnCount,
+            bufferedFrictionCount: b.accumulator.frictionEvents.length,
+            activatedSkillNames: b.accumulator.activatedSkills
+                .map((s) => s.name)
+                .toList(growable: false),
+            editedFileCount: b.accumulator.editedFiles.length,
+          ),
+        ),
+        idleTimers: _idleTimerMetas.values.map(
+          (m) => GrowthIdleTimerSnapshot(
+            sessionId: m.sessionId,
+            agentHomeDir: m.agentHomeDir,
+            personaId: m.personaId,
+            dueAtUtc: m.dueAtUtc,
+          ),
+        ),
+        runningJobIdsByHomePersona: _runningJobIdsByHomePersona,
       );
-      return <String, dynamic>{
-        'jobId': job.jobId,
-        'personaId': job.personaId,
-        'kind': job.kind.wireValue,
-        'status': job.status.wireValue,
-        'triggerReason': job.triggerReason,
-        'originSessionId': job.originSessionId,
-        'createdAtUtc': job.createdAtUtc,
-        'updatedAtUtc': job.updatedAtUtc,
-        'retroWorkspaceName': wsName,
-        'retroWorkspaceExists': Directory(wsRoot).existsSync(),
-        'result': job.result.toJson(),
-      };
-    }).toList(growable: false);
-
-    return <String, dynamic>{
-      'agentHomeDir': normalizedHome,
-      'timestampUtc': nowUtc.toIso8601String(),
-      'inFlightJobCount': inFlightJobCount,
-      'retrospectiveIdleDelaySeconds': retrospectiveIdleDelay.inSeconds,
-      'personas': personaSnapshots,
-      'recentJobs': recentJobMaps,
-    };
-  }
 
   /// Cleanly stops the scheduler on daemon shutdown: cancels idle timers, cancels running jobs,
   /// awaits `ws-retro-*` cleanup, and atomically reverts interrupted jobs to `status: "pending"` (`TA-03`).
@@ -1213,6 +654,7 @@ class BackgroundJobScheduler {
     }
 
     await waitForAllInFlight();
+    _idleWaiters.closeAllWaiters();
   }
 
   Future<BackgroundJobRecord?> _flushPendingBuffer(
@@ -1258,7 +700,7 @@ class BackgroundJobScheduler {
     final personaLockKey =
         '${_canonicalKeyForHome(initialRecord.agentHomeDir)}::${initialRecord.personaId}';
     final personaLock =
-        _personaJobLocks.putIfAbsent(personaLockKey, AsyncMutex.new);
+        _personaJobLocks.getOrCreate(personaLockKey, AsyncMutex.new);
     final cancelSource = CancellationTokenSource();
     final cancelToken = cancelSource.token;
     _activeCancelSources[initialRecord.jobId] = cancelSource;
@@ -1269,7 +711,7 @@ class BackgroundJobScheduler {
       }
       final store = BackgroundJobStore(agentHomeDir: initialRecord.agentHomeDir);
 
-      // If disposed while waiting in persona FIFO queue, leave persisted as pending!
+      // If disposed while waiting in persona FIFO queue, leave persisted as pending.
       if (_disposed || cancelToken.isCancelled) {
         final pendingRec = initialRecord.copyWith(
           status: BackgroundJobStatus.pending,
@@ -1397,6 +839,7 @@ class BackgroundJobScheduler {
     future.whenComplete(() {
       _inFlightJobs.remove(initialRecord.jobId);
       _activeCancelSources.remove(initialRecord.jobId);
+      _idleWaiters.notifyStateChanged();
     });
     return future;
   }
@@ -1449,80 +892,6 @@ class BackgroundJobScheduler {
     return result;
   }
 
-  Future<String?> _findIntegratedChangeId({
-    required String agentHomeDir,
-    required BackgroundJobRecord job,
-  }) async {
-    if (job.result.integratedChangeId != null &&
-        job.result.integratedChangeId!.trim().isNotEmpty) {
-      return job.result.integratedChangeId!.trim();
-    }
-    if (!Directory(p.join(agentHomeDir, '.jj')).existsSync()) {
-      return null;
-    }
-    final repoMutex = repoLockRegistry.mutexForWorkspace(agentHomeDir);
-    return repoMutex.synchronized(() async {
-      final res = await _jjCliRunner.logLines(
-        revset: 'description(substring:"job: ${job.jobId}")',
-        template: r'change_id.short(12) ++ "\n"',
-        ignoreWorkingCopy: true,
-        workingDirectory: agentHomeDir,
-      );
-      if (!res.ok || res.value == null || res.value!.isEmpty) {
-        return null;
-      }
-      return res.value!.first;
-    });
-  }
-
-  Future<void> _cleanupStaleRetroWorkspace({
-    required String agentHomeDir,
-    required String jobId,
-    required bool abandonUnintegratedChange,
-  }) async {
-    final wsName = JjWorkspaceOps.retroWorkspaceName(jobId);
-    final wsRoot = JjWorkspaceOps.retroWorkspaceRoot(agentHomeDir, jobId);
-
-    if (Directory(p.join(agentHomeDir, '.jj')).existsSync()) {
-      final repoMutex = repoLockRegistry.mutexForWorkspace(agentHomeDir);
-      await repoMutex.synchronized(() async {
-        String? changeIdToAbandon;
-        if (abandonUnintegratedChange &&
-            Directory(p.join(wsRoot, '.jj')).existsSync()) {
-          changeIdToAbandon = await _jjCliRunner.readShortChangeId(
-            rev: '@',
-            ignoreWorkingCopy: true,
-            workingDirectory: wsRoot,
-          );
-        }
-
-        await _jjCliRunner.workspaceForget(
-          wsName,
-          workingDirectory: agentHomeDir,
-        );
-
-        if (changeIdToAbandon != null) {
-          await _jjCliRunner.abandon(
-            <String>[changeIdToAbandon],
-            workingDirectory: agentHomeDir,
-          );
-        }
-      });
-    }
-
-    final dir = Directory(wsRoot);
-    if (dir.existsSync()) {
-      for (var i = 0; i < 5; i++) {
-        try {
-          await dir.delete(recursive: true);
-          break;
-        } on FileSystemException {
-          await Future<void>.delayed(Duration(milliseconds: 40 * (i + 1)));
-        }
-      }
-    }
-  }
-
   BackgroundJobRecord _createRecord({
     required String agentHomeDir,
     required String personaId,
@@ -1565,18 +934,11 @@ class BackgroundJobScheduler {
     return '$y$m${d}T$hh$mm${ss}Z_${seq}_$rand';
   }
 
-  String _canonicalKeyForHome(String normalizedHome) {
-    if (Directory(p.join(normalizedHome, '.jj')).existsSync()) {
-      try {
-        return const JjRepositoryIdentityResolver()
-            .resolve(normalizedHome)
-            .canonicalStoreKey;
-      } on Object {
-        // Fallback to normalized path.
-      }
-    }
-    return Platform.isWindows ? normalizedHome.toLowerCase() : normalizedHome;
-  }
+  String _canonicalKeyForHome(String normalizedHome) =>
+      WorkspaceScopedRegistry.normalizePathKey(
+        normalizedHome,
+        resolveJjCanonicalStore: true,
+      );
 
   static String _mapActionToEventKind(String? action) {
     return switch (action) {

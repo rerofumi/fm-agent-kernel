@@ -4,12 +4,8 @@ import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 
-import '../board/persona_board_syscalls.dart';
-import '../board/shared_board_syscalls.dart';
-import '../process_syscalls.dart';
 import '../prompts/agent_prompts.dart';
-import '../stacked_task_manager.dart';
-import '../structured_stop_syscalls.dart';
+import '../syscalls/syscall_catalog.dart';
 
 /// Phase-aware VFS ACL policy computed for a session's [ExecutionRoots] and [SessionRunPhase] ([D-804] §3.2, [D-904]).
 class VfsAclPolicy {
@@ -360,68 +356,22 @@ class SessionContextCompiler {
     bool isGroupChatSession = false,
     List<SyscallToolSchema> extraToolSchemas = const <SyscallToolSchema>[],
   }) {
-    if (phase == SessionRunPhase.bootstrap) {
-      // Bootstrap Phase: read-only inspection + sys_request_input + sys_persona_bootstrap_commit ONLY ([D-812]).
-      const bootstrapReadTools = <String>{
-        'sys_read_lines',
-        'sys_glob',
-        'sys_grep',
-        'sys_jj_status',
-        'sys_jj_log',
-        'sys_jj_diff',
-      };
-      return <SyscallToolSchema>[
-        ...HostFsDriver.allToolSchemas()
-            .where((s) => bootstrapReadTools.contains(s.name)),
-        ...JjDriver.allToolSchemas()
-            .where((s) => bootstrapReadTools.contains(s.name)),
-        BootstrapCommitDriver.toolSchema(),
-        ...buildStructuredStopToolSchemas()
-            .where((s) => s.name == sysRequestInputName),
-        ...extraToolSchemas,
-      ];
-    }
-
-    final jjSchemas = isStage2Multiprocess
-        ? JjDriver.allToolSchemas()
-        : JjDriver.allToolSchemas()
-            .where(
-              (s) =>
-                  s.name != 'sys_jj_merge' &&
-                  s.name != 'sys_jj_conflicts' &&
-                  s.name != 'sys_jj_integrate',
-            )
-            .toList(growable: false);
-
-    final includeSkillSchemas = roots.isBotMode || skillRegistry.isNotEmpty;
-
-    final schemas = <SyscallToolSchema>[
-      ...HostFsDriver.allToolSchemas(),
-      ...jjSchemas,
-      ...Win32JobExecDriver.toolSchemas(policy: execPolicy),
-      buildMemPageinToolSchema(),
-      if (isStage2Multiprocess) ...buildProcessToolSchemas(),
-      if (isStage2Multiprocess) buildWebSearchToolSchema(),
-      if (isStage2Multiprocess) buildWebFetchToolSchema(),
-      if (isStage3Team || hasMcpManager) ...buildMcpToolSchemas(),
-      if (isStage3Team || hasStackedTaskManager)
-        StackedTaskManager.buildToolSchema(),
-      if (includeSkillSchemas) ...SkillSyscallDriver.toolSchemas(),
-      if (enableStructuredStop) ...buildStructuredStopToolSchemas(),
-      if (roots.isBotMode &&
-          phase == SessionRunPhase.task &&
-          !isConsultSession) ...<SyscallToolSchema>[
-        ...buildPersonaBoardToolSchemas(includeExtendedBoardTools: true),
-        ...buildSharedBoardToolSchemas(),
-      ],
-      ...extraToolSchemas,
-    ];
-    if (isGroupChatSession) {
-      return schemas
-          .where((s) => !groupChatDeniedSyscalls.contains(s.name))
-          .toList(growable: false);
-    }
-    return schemas;
+    return SyscallCatalog.buildSchemasForPhase(
+      SyscallSchemaBuildContext(
+        roots: roots,
+        phase: phase,
+        isStage2Multiprocess: isStage2Multiprocess,
+        isStage3Team: isStage3Team,
+        hasMcpManager: hasMcpManager,
+        hasStackedTaskManager: hasStackedTaskManager,
+        execPolicy: execPolicy,
+        skillRegistry: skillRegistry,
+        enableStructuredStop: enableStructuredStop,
+        isConsultSession: isConsultSession,
+        isGroupChatSession: isGroupChatSession,
+        extraToolSchemas: extraToolSchemas,
+      ),
+    );
   }
 
   /// Builds the CSpace-filtered [SyscallToolSchema] list exposed to a LeadAgent or child PCB ([D-1302], [D-1407]).
@@ -490,7 +440,7 @@ class SessionContextCompiler {
         );
 
     final alwaysExposeSkills = roots.isBotMode && phase == SessionRunPhase.task;
-    return filterToolSchemasForPcb(
+    return SyscallCatalog.filterSchemasForPcb(
       pcb: effectivePcb,
       allSchemas: allSchemas,
       alwaysExposeSkillReadTools: alwaysExposeSkills,

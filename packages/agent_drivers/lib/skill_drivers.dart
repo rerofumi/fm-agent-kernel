@@ -10,4 +10,5 @@ export 'src/skills/skill_memory_ops.dart';
 export 'src/skills/skill_mutation_driver.dart';
 export 'src/skills/skill_mutation_syscalls.dart';
 export 'src/skills/skill_mutation_validator.dart';
+export 'src/skills/skill_read_syscalls.dart';
 export 'src/skills/skill_telemetry_updater.dart';

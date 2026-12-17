@@ -1,16 +1,30 @@
 import 'package:agent_runtime/agent_runtime.dart';
+import 'package:agent_wire/agent_wire.dart';
 
 import 'acp_rpc_params.dart';
+import 'acp_rpc_router.dart';
 
-/// Handles collaborative shared Markdown board RPCs ([D-1413], U-04).
+/// Handles collaborative shared Markdown board RPCs ([D-1413], U-04, [D-1921]).
 ///
 /// Covers: `_fm_agent_os/shared_board_list`, `_fm_agent_os/shared_board_get`,
 /// `_fm_agent_os/shared_board_save`, `_fm_agent_os/shared_board_set_active`,
 /// and `_fm_agent_os/shared_board_delete`.
-class SharedBoardRpcHandlers {
+class SharedBoardRpcHandlers implements AcpRpcModule {
   const SharedBoardRpcHandlers(this.host);
 
   final AcpServerHost host;
+
+  @override
+  void registerRoutes(AcpRpcRouter router) {
+    router.registerRequest(AcpMethods.sharedBoardList, onSharedBoardList);
+    router.registerRequest(AcpMethods.sharedBoardGet, onSharedBoardGet);
+    router.registerRequest(AcpMethods.sharedBoardSave, onSharedBoardSave);
+    router.registerRequest(
+      AcpMethods.sharedBoardSetActive,
+      onSharedBoardSetActive,
+    );
+    router.registerRequest(AcpMethods.sharedBoardDelete, onSharedBoardDelete);
+  }
 
   Future<SharedBoardCoordinator> _resolveCoordinator(
     Map<String, dynamic> params,

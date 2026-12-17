@@ -1,4 +1,5 @@
 import 'package:agent_kernel/agent_kernel.dart';
+import 'package:agent_wire/agent_wire.dart';
 
 import 'json_rpc_peer.dart';
 
@@ -127,13 +128,13 @@ class AcpApprovalHandler implements ApprovalHandler {
           )
           .toList(growable: false),
       '_meta': <String, dynamic>{
-        'fm_agent_os/approval': approvalMeta,
+        AcpMetaKeys.approval: approvalMeta,
       },
     };
 
     try {
       final rawResult = await _peer.sendRequestWithToken(
-        'session/request_permission',
+        AcpMethods.sessionRequestPermission,
         params,
         cancelToken: cancelToken,
       );
@@ -199,7 +200,8 @@ class AcpApprovalHandler implements ApprovalHandler {
       return;
     }
     try {
-      _peer.sendNotification('_fm_agent_os/permission_cancelled', <String, dynamic>{
+      _peer.sendNotification(
+          AcpNotifications.permissionCancelled, <String, dynamic>{
         'sessionId': sessionId,
         'requestId': requestId,
         'toolCallId': toolCallId,

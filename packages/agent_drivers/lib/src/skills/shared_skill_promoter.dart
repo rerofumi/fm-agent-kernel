@@ -9,7 +9,7 @@ import '../common/utf8_text_guard.dart';
 import '../jj/jj_driver.dart';
 import '../jj/jj_repository_lock_registry.dart';
 import 'skill_frontmatter_codec.dart';
-import 'skill_mutation_driver.dart';
+import 'skill_mutation_validator.dart';
 
 /// Result returned by [SharedSkillPromoter.promoteShared] ([D-913] §5.3).
 class SharedSkillPromoteResult {
@@ -176,12 +176,33 @@ class SharedSkillPromoter {
       }
 
       // 2. Kernel Validator checks (description 1..200 no newlines, body <= 300 lines, safe resources).
-      final validatorErr = _validateSkillDocument(doc);
-      if (validatorErr != null) {
-        return SyscallResult<SharedSkillPromoteResult>.failure(validatorErr);
+      final rawDesc = doc.metadata['description'];
+      if (rawDesc is! String) {
+        return const SyscallResult<SharedSkillPromoteResult>.failure(
+          SyscallError(
+            code: SyscallErrorCode.einval,
+            reason: 'INVALID_SKILL_DESCRIPTION',
+            message: 'Skill frontmatter must include a string "description".',
+            recoverable: true,
+          ),
+        );
+      }
+      final descErr = SkillMutationValidator.validateDescription(rawDesc);
+      if (descErr != null) {
+        return SyscallResult<SharedSkillPromoteResult>.failure(descErr);
+      }
+      final bodyErr = SkillMutationValidator.validateSkillBodyLines(
+        doc.bodyMarkdown,
+        allowEmpty: true,
+      );
+      if (bodyErr != null) {
+        return SyscallResult<SharedSkillPromoteResult>.failure(bodyErr);
       }
 
-      final resourceRes = await _collectAndValidateResources(sourceSkillDir);
+      final resourceRes =
+          await SkillMutationValidator.collectAndValidateDirectoryResources(
+        sourceSkillDir,
+      );
       if (!resourceRes.ok) {
         return SyscallResult<SharedSkillPromoteResult>.failure(
           resourceRes.error!,
@@ -314,194 +335,6 @@ class SharedSkillPromoter {
       lockRegistry: lockRegistry,
       jjExecutable: jjExecutable,
     );
-  }
-
-  static SyscallError? _validateSkillDocument(ParsedSkillDocument doc) {
-    final rawDesc = doc.metadata['description'];
-    if (rawDesc is! String) {
-      return const SyscallError(
-        code: SyscallErrorCode.einval,
-        reason: 'INVALID_SKILL_DESCRIPTION',
-        message: 'Skill frontmatter must include a string "description".',
-        recoverable: true,
-      );
-    }
-    if (rawDesc.contains('\u0000') ||
-        rawDesc.contains('\n') ||
-        rawDesc.contains('\r')) {
-      return const SyscallError(
-        code: SyscallErrorCode.einval,
-        reason: 'INVALID_SKILL_DESCRIPTION',
-        message:
-            'Skill description must be a single line without newlines or NUL bytes.',
-        recoverable: true,
-      );
-    }
-    final trimmedDesc = rawDesc.trim();
-    if (trimmedDesc.isEmpty ||
-        trimmedDesc.length > SkillMutationDriver.maxDescriptionChars) {
-      return SyscallError(
-        code: SyscallErrorCode.einval,
-        reason: 'INVALID_SKILL_DESCRIPTION',
-        message:
-            'Skill description must be 1..${SkillMutationDriver.maxDescriptionChars} characters (got ${trimmedDesc.length}).',
-        recoverable: true,
-      );
-    }
-
-    if (doc.bodyMarkdown.contains('\u0000')) {
-      return const SyscallError(
-        code: SyscallErrorCode.einval,
-        reason: 'INVALID_UTF8_OR_NUL',
-        message: 'Skill bodyMarkdown contains NUL bytes.',
-        recoverable: true,
-      );
-    }
-    final lineCount = doc.bodyMarkdown.isEmpty
-        ? 0
-        : const LineSplitter().convert(doc.bodyMarkdown).length;
-    if (lineCount > SkillMutationDriver.maxSkillBodyLines) {
-      return SyscallError(
-        code: SyscallErrorCode.einval,
-        reason: 'SKILL_BODY_TOO_LONG',
-        message:
-            'Skill bodyMarkdown exceeds ${SkillMutationDriver.maxSkillBodyLines} lines (got $lineCount).',
-        recoverable: true,
-      );
-    }
-    return null;
-  }
-
-  static Future<SyscallResult<Map<String, String>>>
-      _collectAndValidateResources(Directory skillDir) async {
-    final resources = <String, String>{};
-    final entities = skillDir.listSync(recursive: true, followLinks: false);
-
-    for (final entity in entities) {
-      final relNative = p.relative(entity.path, from: skillDir.path);
-      final relPosix = relNative.replaceAll('\\', '/');
-      final segments =
-          relPosix.split('/').where((s) => s.isNotEmpty).toList(growable: false);
-      if (segments.isEmpty) {
-        continue;
-      }
-
-      if (entity is Link) {
-        return SyscallResult<Map<String, String>>.failure(
-          SyscallError(
-            code: SyscallErrorCode.eacces,
-            reason: 'SYMLINK_NOT_ALLOWED',
-            message:
-                'Symlink "$relPosix" is not allowed inside a promoted skill directory.',
-            recoverable: false,
-          ),
-        );
-      }
-
-      for (final seg in segments) {
-        if (seg == '.' || seg == '..' || _isProtectedSegment(seg)) {
-          return SyscallResult<Map<String, String>>.failure(
-            SyscallError(
-              code: SyscallErrorCode.einval,
-              reason: 'INVALID_SKILL_RESOURCE',
-              message:
-                  'Disallowed path segment "$seg" in skill resource "$relPosix".',
-              recoverable: false,
-            ),
-          );
-        }
-      }
-
-      if (segments.length == 1 && segments.first == 'SKILL.md') {
-        continue;
-      }
-
-      final topDir = segments.first;
-      if (!SkillMutationDriver.allowedResourcePrefixes.contains(topDir)) {
-        return SyscallResult<Map<String, String>>.failure(
-          SyscallError(
-            code: SyscallErrorCode.einval,
-            reason: 'INVALID_SKILL_RESOURCE',
-            message:
-                'Unexpected file or directory "$relPosix": only SKILL.md and references/, templates/, scripts/ are permitted.',
-            recoverable: false,
-          ),
-        );
-      }
-
-      if (entity is Directory) {
-        continue;
-      }
-
-      if (entity is File) {
-        final List<int> bytes;
-        try {
-          bytes = await entity.readAsBytes();
-        } on FileSystemException catch (e) {
-          return SyscallResult<Map<String, String>>.failure(
-            SyscallError(
-              code: SyscallErrorCode.eio,
-              reason: 'INVALID_SKILL_RESOURCE',
-              message: 'Failed to read skill resource "$relPosix": ${e.message}',
-              recoverable: false,
-            ),
-          );
-        }
-
-        if (bytes.length > SkillMutationDriver.maxResourceFileBytes) {
-          return SyscallResult<Map<String, String>>.failure(
-            SyscallError(
-              code: SyscallErrorCode.einval,
-              reason: 'INVALID_SKILL_RESOURCE',
-              message:
-                  'Skill resource "$relPosix" exceeds ${SkillMutationDriver.maxResourceFileBytes} bytes.',
-              recoverable: false,
-            ),
-          );
-        }
-        if (Utf8TextGuard.containsNulByte(bytes)) {
-          return SyscallResult<Map<String, String>>.failure(
-            SyscallError(
-              code: SyscallErrorCode.einval,
-              reason: 'INVALID_SKILL_RESOURCE',
-              message:
-                  'Skill resource "$relPosix" appears to be binary (contains NUL bytes).',
-              recoverable: false,
-            ),
-          );
-        }
-
-        final String decodedText;
-        try {
-          decodedText = Utf8TextGuard.decodeStrictUtf8OrThrow(
-            bytes,
-            rejectNulByte: false,
-          );
-        } on FormatException {
-          return SyscallResult<Map<String, String>>.failure(
-            SyscallError(
-              code: SyscallErrorCode.einval,
-              reason: 'INVALID_SKILL_RESOURCE',
-              message: 'Skill resource "$relPosix" is not valid UTF-8 text.',
-              recoverable: false,
-            ),
-          );
-        }
-
-        resources[relPosix] = decodedText;
-      }
-    }
-
-    return SyscallResult<Map<String, String>>.success(resources);
-  }
-
-  static bool _isProtectedSegment(String segment) {
-    final lower = segment.toLowerCase();
-    return lower == '.jj' ||
-        lower == '.git' ||
-        lower == '.agent_os' ||
-        lower == '.env' ||
-        lower.startsWith('.env.');
   }
 
   static Future<void> _writeFileAtomic(String targetPath, String content) =>

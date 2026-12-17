@@ -6,6 +6,7 @@ import 'package:agent_kernel/agent_kernel.dart';
 
 import '../sub_agent_worker.dart';
 import 'child_process_timers.dart';
+import 'retry_budget_policy.dart';
 
 /// Logical supervised task spanning an initial child attempt and any automatic
 /// Supervisor retry attempts ([D-303], [D-315], [D-1313]).
@@ -466,98 +467,31 @@ class SupervisedTaskRunner {
       return;
     }
 
-    // Check logical task remaining budget and parent remaining budget ([D-315] §4.3, [D-907] §6.2).
-    final int? remainingTokens = task.initialTaskMaxTokens != null
-        ? (task.initialTaskMaxTokens! - task.cumulativeConsumedTokens)
-        : null;
-    final int? remainingUncachedTokens =
-        task.initialTaskMaxUncachedPromptTokens != null
-            ? (task.initialTaskMaxUncachedPromptTokens! -
-                task.cumulativeConsumedUncachedPromptTokens)
-            : null;
-    final int? remainingCost = task.initialTaskMaxCostMicroUsd != null
-        ? (task.initialTaskMaxCostMicroUsd! -
-            task.cumulativeConsumedCostMicroUsd)
-        : null;
-
-    if (remainingTokens != null &&
-        remainingTokens < SupervisionPolicy.minRetryTokenReserve) {
+    // Check logical task remaining budget and parent remaining budget via RetryBudgetPolicy ([D-315], [D-907], [D-1919]).
+    final budgetDecision = RetryBudgetPolicy.evaluateRetryBudget(
+      initialTaskMaxTokens: task.initialTaskMaxTokens,
+      cumulativeConsumedTokens: task.cumulativeConsumedTokens,
+      initialTaskMaxUncachedPromptTokens:
+          task.initialTaskMaxUncachedPromptTokens,
+      cumulativeConsumedUncachedPromptTokens:
+          task.cumulativeConsumedUncachedPromptTokens,
+      initialTaskMaxCostMicroUsd: task.initialTaskMaxCostMicroUsd,
+      cumulativeConsumedCostMicroUsd: task.cumulativeConsumedCostMicroUsd,
+      parent: parent,
+    );
+    if (!budgetDecision.canRetry) {
       completeTask(
         finalOk: false,
-        finalExitCode: 77,
-        finalReason: 'RETRY_BUDGET_EXHAUSTED',
-        finalErrorCode: SyscallErrorCode.edquot.codeName,
-        finalSummary:
-            '$summary\n[Supervisor stopped: remaining token budget ($remainingTokens) < ${SupervisionPolicy.minRetryTokenReserve}]',
+        finalExitCode: budgetDecision.denyExitCode,
+        finalReason: budgetDecision.denyReason!,
+        finalErrorCode: budgetDecision.denyErrorCode,
+        finalSummary: '$summary\n${budgetDecision.denySummarySuffix}',
       );
       return;
     }
-    if (remainingUncachedTokens != null && remainingUncachedTokens <= 0) {
-      completeTask(
-        finalOk: false,
-        finalExitCode: 77,
-        finalReason: 'UNCACHED_TOKEN_QUOTA_EXCEEDED',
-        finalErrorCode: SyscallErrorCode.edquot.codeName,
-        finalSummary:
-            '$summary\n[Supervisor stopped: remaining uncached prompt token budget exhausted ($remainingUncachedTokens)]',
-      );
-      return;
-    }
-    if (remainingCost != null &&
-        (remainingCost < 0 ||
-            (task.initialTaskMaxCostMicroUsd! > 0 && remainingCost == 0))) {
-      completeTask(
-        finalOk: false,
-        finalExitCode: 77,
-        finalReason: 'COST_QUOTA_EXCEEDED',
-        finalErrorCode: SyscallErrorCode.edquot.codeName,
-        finalSummary:
-            '$summary\n[Supervisor stopped: remaining cost budget exhausted ($remainingCost micro-USD)]',
-      );
-      return;
-    }
-
-    final parentAvailTokens = parent.quotaUsage.availableTokens(parent.quota);
-    if (parentAvailTokens != null &&
-        parentAvailTokens < SupervisionPolicy.minRetryTokenReserve) {
-      completeTask(
-        finalOk: false,
-        finalExitCode: 77,
-        finalReason: 'RETRY_BUDGET_EXHAUSTED',
-        finalErrorCode: SyscallErrorCode.edquot.codeName,
-        finalSummary:
-            '$summary\n[Supervisor stopped: parent available tokens ($parentAvailTokens) < ${SupervisionPolicy.minRetryTokenReserve}]',
-      );
-      return;
-    }
-    final parentAvailUncached =
-        parent.quotaUsage.availableUncachedPromptTokens(parent.quota);
-    if (parentAvailUncached != null && parentAvailUncached <= 0) {
-      completeTask(
-        finalOk: false,
-        finalExitCode: 77,
-        finalReason: 'UNCACHED_TOKEN_QUOTA_EXCEEDED',
-        finalErrorCode: SyscallErrorCode.edquot.codeName,
-        finalSummary:
-            '$summary\n[Supervisor stopped: parent available uncached prompt token budget exhausted ($parentAvailUncached)]',
-      );
-      return;
-    }
-    final parentAvailCost =
-        parent.quotaUsage.availableCostMicroUsd(parent.quota);
-    if (parentAvailCost != null &&
-        parentAvailCost <= 0 &&
-        (parent.quota.maxCostMicroUsd ?? 0) > 0) {
-      completeTask(
-        finalOk: false,
-        finalExitCode: 77,
-        finalReason: 'COST_QUOTA_EXCEEDED',
-        finalErrorCode: SyscallErrorCode.edquot.codeName,
-        finalSummary:
-            '$summary\n[Supervisor stopped: parent available cost budget exhausted]',
-      );
-      return;
-    }
+    final remainingTokens = budgetDecision.remainingTokens;
+    final remainingUncachedTokens = budgetDecision.remainingUncachedTokens;
+    final remainingCost = budgetDecision.remainingCostMicroUsd;
 
     final nextAttemptIndex = child.attemptIndex + 1;
     final nextPid = processTable.allocateNextPid();
@@ -673,66 +607,13 @@ class SupervisedTaskRunner {
   static bool isNonRetryableFailure({
     required String reason,
     String? errorCode,
-  }) {
-    const nonRetryableReasons = <String>{
-      'KILLED_BY_SIGNAL',
-      'CANCELLED',
-      'PARENT_TURN_ENDED',
-      'HOST_DISPOSED',
-      'TOKEN_QUOTA_EXCEEDED',
-      'UNCACHED_TOKEN_QUOTA_EXCEEDED',
-      'COST_QUOTA_EXCEEDED',
-      'RETRY_BUDGET_EXHAUSTED',
-    };
-    return nonRetryableReasons.contains(reason);
-  }
+  }) =>
+      RetryBudgetPolicy.isNonRetryableFailure(
+        reason: reason,
+        errorCode: errorCode,
+      );
 
   /// Checks post-inference token/uncached-token/cost quotas before executing child tool calls ([D-214] §5.3(3)).
-  static SyscallError? checkPostUsageQuota(ProcessControlBlock pcb) {
-    final quota = pcb.quota;
-    final usage = pcb.quotaUsage;
-    if (quota.maxTotalTokens != null &&
-        usage.totalTokensUsed >= quota.maxTotalTokens!) {
-      return SyscallError(
-        code: SyscallErrorCode.edquot,
-        reason: 'TOKEN_QUOTA_EXCEEDED',
-        message:
-            'Child token quota reached after inference (${usage.totalTokensUsed}/${quota.maxTotalTokens}).',
-        recoverable: false,
-        details: <String, dynamic>{
-          'totalTokensUsed': usage.totalTokensUsed,
-          'maxTotalTokens': quota.maxTotalTokens,
-        },
-      );
-    }
-    if (quota.maxUncachedPromptTokens != null &&
-        usage.uncachedPromptTokensUsed >= quota.maxUncachedPromptTokens!) {
-      return SyscallError(
-        code: SyscallErrorCode.edquot,
-        reason: 'UNCACHED_TOKEN_QUOTA_EXCEEDED',
-        message:
-            'Child uncached prompt token quota reached after inference (${usage.uncachedPromptTokensUsed}/${quota.maxUncachedPromptTokens}).',
-        recoverable: false,
-        details: <String, dynamic>{
-          'uncachedPromptTokensUsed': usage.uncachedPromptTokensUsed,
-          'maxUncachedPromptTokens': quota.maxUncachedPromptTokens,
-        },
-      );
-    }
-    if (quota.maxCostMicroUsd != null &&
-        usage.costMicroUsdUsed >= quota.maxCostMicroUsd!) {
-      return SyscallError(
-        code: SyscallErrorCode.edquot,
-        reason: 'COST_QUOTA_EXCEEDED',
-        message:
-            'Child cost quota reached after inference (${usage.costMicroUsdUsed}/${quota.maxCostMicroUsd} micro-USD).',
-        recoverable: false,
-        details: <String, dynamic>{
-          'costMicroUsdUsed': usage.costMicroUsdUsed,
-          'maxCostMicroUsd': quota.maxCostMicroUsd,
-        },
-      );
-    }
-    return null;
-  }
+  static SyscallError? checkPostUsageQuota(ProcessControlBlock pcb) =>
+      RetryBudgetPolicy.checkPostUsageQuota(pcb);
 }

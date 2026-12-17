@@ -3,18 +3,26 @@ import 'dart:math';
 import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:agent_runtime/agent_runtime.dart';
+import 'package:agent_wire/agent_wire.dart';
 
-import '../json_rpc_peer.dart';
 import 'acp_rpc_params.dart';
+import 'acp_rpc_router.dart';
 
-/// Handles persistent chat history retrieval and `U-01` group chat orchestration RPCs ([D-1415]).
+/// Handles persistent chat history retrieval and `U-01` group chat orchestration RPCs ([D-1415], [D-1921]).
 ///
 /// Covers: `_fm_agent_os/chat_history`, `_fm_agent_os/group_chat_send`,
 /// and `_fm_agent_os/group_chat_cancel`.
-class ChatRpcHandlers {
+class ChatRpcHandlers implements AcpRpcModule {
   const ChatRpcHandlers(this.host);
 
   final AcpServerHost host;
+
+  @override
+  void registerRoutes(AcpRpcRouter router) {
+    router.registerRequest(AcpMethods.chatHistory, onChatHistory);
+    router.registerRequest(AcpMethods.groupChatSend, onGroupChatSend);
+    router.registerRequest(AcpMethods.groupChatCancel, onGroupChatCancel);
+  }
 
   /// Loads persistent chat timeline entries for single (`chat:direct:<personaId>` or
   /// Mode A `chat:direct:mode_a`) or group (`chat:group`) streams ([D-1406], [D-1415]).

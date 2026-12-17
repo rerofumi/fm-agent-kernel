@@ -2,8 +2,11 @@ import 'dart:convert';
 
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:agent_runtime/agent_runtime.dart';
+import 'package:agent_wire/agent_wire.dart';
 
-import 'json_rpc_peer.dart';
+import 'acp_syscall_catalog.dart';
+
+export 'acp_syscall_catalog.dart';
 
 /// Actor identity metadata attached to `session/update._meta["fm_agent_os/actor"]` ([D-914]).
 class AcpActorDescriptor {
@@ -24,11 +27,15 @@ class AcpActorDescriptor {
       };
 }
 
-/// Stage 3/6 [SyscallHook] capturing syscall arguments and results for [AcpEventMapper] ([D-019]).
+/// Stage 3/6 [SyscallHook] capturing syscall arguments and results for [AcpEventMapper]
+/// with both eager and deferred (lazy) mapper resolution ([D-019], [D-1920]).
 class AcpSyscallObserverHook extends BaseSyscallHook {
-  AcpSyscallObserverHook(this._mapper);
+  AcpSyscallObserverHook(AcpEventMapper mapper) : _mapperProvider = (() => mapper);
 
-  final AcpEventMapper _mapper;
+  /// Creates an observer hook that resolves [AcpEventMapper] lazily per syscall invocation.
+  AcpSyscallObserverHook.lazy(this._mapperProvider);
+
+  final AcpEventMapper? Function() _mapperProvider;
 
   @override
   String get name => 'acp_syscall_observer';
@@ -38,7 +45,7 @@ class AcpSyscallObserverHook extends BaseSyscallHook {
     if (!context.isApprovalPrecheck &&
         context.pid == 1 &&
         context.syscallName != 'sys_llm_chat') {
-      _mapper.recordBeforeSyscall(context);
+      _mapperProvider()?.recordBeforeSyscall(context);
     }
     return const HookAllow();
   }
@@ -51,13 +58,13 @@ class AcpSyscallObserverHook extends BaseSyscallHook {
     if (!context.isApprovalPrecheck &&
         context.pid == 1 &&
         context.syscallName != 'sys_llm_chat') {
-      _mapper.recordAfterSyscall(context, result);
+      _mapperProvider()?.recordAfterSyscall(context, result);
     }
   }
 }
 
 /// Maps [LeadAgent] loop events, [LlmDoneEvent]s, and syscall outputs into
-/// ACP v1 `session/update` notifications without placing custom keys at root ([D-019]).
+/// ACP v1 `session/update` notifications without placing custom keys at root ([D-019], [D-1921]).
 class AcpEventMapper {
   AcpEventMapper({
     required this.sessionId,
@@ -158,7 +165,7 @@ class AcpEventMapper {
       'sessionUpdate': 'plan',
       'entries': const <Object>[],
       '_meta': <String, dynamic>{
-        'fm_agent_os/teamEvent': _redactor.redactJson(teamEvent),
+        AcpMetaKeys.teamEvent: _redactor.redactJson(teamEvent),
       },
     });
   }
@@ -282,7 +289,7 @@ class AcpEventMapper {
           'kind': mapToolKind(toolName),
           'status': 'in_progress',
           '_meta': <String, dynamic>{
-            'fm_agent_os/tool': _buildToolMeta(toolName),
+            AcpMetaKeys.tool: _buildToolMeta(toolName),
           },
         });
       case AgentToolCallCompletedEvent(
@@ -312,12 +319,12 @@ class AcpEventMapper {
           'status': ok ? 'completed' : 'failed',
           if (content.isNotEmpty) 'content': content,
           '_meta': <String, dynamic>{
-            'fm_agent_os/jj': <String, dynamic>{
+            AcpMetaKeys.jj: <String, dynamic>{
               'jjChangeId': _jjContext.workingChangeId,
               'jjOpId': _jjContext.currentOpId,
               'decision': decision,
             },
-            'fm_agent_os/tool': _buildToolMeta(toolName),
+            AcpMetaKeys.tool: _buildToolMeta(toolName),
           },
         });
         _resetActiveCall();
@@ -336,198 +343,24 @@ class AcpEventMapper {
   }
 
   static Map<String, dynamic> _buildToolMeta(String toolName) {
+    final descriptor = kAcpSyscallCatalog[toolName];
     return <String, dynamic>{
       'syscallName': toolName,
-      'isSubprocess': toolName == 'sys_spawn' || toolName == 'sys_wait',
+      'isSubprocess': descriptor?.isSubprocess ?? false,
     };
   }
 
-  /// Maps syscall names to ACP standard `tool_call.kind` enumeration values ([D-019], [D-202]).
-  static String mapToolKind(String toolName) {
-    return switch (toolName) {
-      'sys_read_lines' ||
-      'sys_jj_status' ||
-      'sys_jj_log' ||
-      'sys_jj_diff' ||
-      'sys_jj_conflicts' ||
-      'sys_mem_pagein' ||
-      'sys_mcp_list_tools' ||
-      'sys_skill_list' ||
-      'sys_skill_read' ||
-      'sys_board_list' ||
-      'sys_shared_board_list' ||
-      'sys_shared_board_read' =>
-        'read',
-      'sys_glob' || 'sys_grep' || 'sys_web_search' => 'search',
-      'sys_web_fetch' => 'fetch',
-      'sys_edit_block' ||
-      'sys_write_file' ||
-      'sys_tx_begin' ||
-      'sys_tx_describe' ||
-      'sys_tx_squash' ||
-      'sys_tx_rollback' ||
-      'sys_jj_merge' ||
-      'sys_jj_integrate' ||
-      'sys_task_stack' ||
-      'sys_skill_create' ||
-      'sys_skill_patch' ||
-      'sys_skill_consolidate' ||
-      'sys_skill_propose_shared' ||
-      'sys_memory_journal_append' ||
-      'sys_memory_consolidate' ||
-      'sys_persona_bootstrap_commit' ||
-      'sys_dispatch_card' ||
-      'sys_board_transition' ||
-      'sys_board_update' ||
-      'sys_board_reorder' ||
-      'sys_shared_board_write' =>
-        'edit',
-      'sys_request_input' ||
-      'sys_report_blocked' ||
-      'sys_ask_persona' =>
-        'think',
-      'sys_exec' || 'sys_kill' => 'execute',
-      _ => 'other',
-    };
-  }
+  /// Maps syscall names to ACP standard `tool_call.kind` enumeration values ([D-019], [D-202], [D-1921]).
+  static String mapToolKind(String toolName) =>
+      kAcpSyscallCatalog[toolName]?.kind ?? 'other';
 
-  /// Formats a human-readable ACP `tool_call.title`.
+  /// Formats a human-readable ACP `tool_call.title` ([D-1921]).
   static String formatToolTitle(String toolName, Map<String, dynamic> args) {
-    switch (toolName) {
-      case 'sys_read_lines':
-        final path = args['path'] ?? '';
-        final start = args['startLine'];
-        final end = args['endLine'];
-        if (start != null || end != null) {
-          return 'Read $path (${start ?? 1}..${end ?? 'end'})';
-        }
-        return 'Read $path';
-      case 'sys_glob':
-        return 'Glob ${args['pattern'] ?? ''}';
-      case 'sys_grep':
-        return 'Grep "${args['pattern'] ?? ''}"';
-      case 'sys_jj_status':
-        return 'jj status';
-      case 'sys_jj_log':
-        return 'jj log (${args['revset'] ?? '::@ | @-'})';
-      case 'sys_jj_diff':
-        return 'jj diff (${args['rev'] ?? '@'})';
-      case 'sys_edit_block':
-        return 'Edit ${args['path'] ?? ''}';
-      case 'sys_write_file':
-        return 'Write ${args['path'] ?? ''}';
-      case 'sys_tx_begin':
-        return 'Begin jj transaction';
-      case 'sys_tx_describe':
-        return 'Describe jj working change';
-      case 'sys_tx_squash':
-        return 'Squash working change into @-';
-      case 'sys_tx_rollback':
-        return 'Rollback jj transaction';
-      case 'sys_exec':
-        final cmd = (args['command'] as String?) ?? '';
-        final rawArgs = args['args'] as List<dynamic>?;
-        final full = (rawArgs != null && rawArgs.isNotEmpty)
-            ? '$cmd ${rawArgs.join(' ')}'
-            : cmd;
-        return 'Execute: $full';
-      case 'sys_mem_pagein':
-        final mediaId = args['mediaId'];
-        if (mediaId != null) {
-          return 'Page in media $mediaId';
-        }
-        return 'Page in ${args['pageId'] ?? ''}';
-      case 'sys_spawn':
-        final profile = args['profile'] ?? 'child';
-        final name = args['name'];
-        return name is String && name.trim().isNotEmpty
-            ? 'Spawn $profile ($name)'
-            : 'Spawn $profile';
-      case 'sys_wait':
-        final pids = args['pids'];
-        return pids is List && pids.isNotEmpty
-            ? 'Wait for children (${pids.join(', ')})'
-            : 'Wait for children';
-      case 'sys_exit':
-        return 'Exit child process (${args['exitCode'] ?? 0})';
-      case 'sys_send':
-        return 'Send IPC to pid=${args['toPid'] ?? ''}';
-      case 'sys_recv':
-        return 'Receive IPC messages';
-      case 'sys_web_search':
-        return 'Web search "${args['query'] ?? ''}"';
-      case 'sys_web_fetch':
-        return 'Fetch ${args['url'] ?? ''}';
-      case 'sys_skill_list':
-        return 'List skills';
-      case 'sys_skill_read':
-        return 'Read skill ${args['name'] ?? ''}';
-      case 'sys_kill':
-        return 'Signal ${args['signal'] ?? ''} to pid=${args['pid'] ?? ''}';
-      case 'sys_task_stack':
-        return 'Task stack ${args['action'] ?? ''} ${args['taskId'] ?? ''}'.trim();
-      case 'sys_mcp_list_tools':
-        return 'List MCP tools (${args['server'] ?? 'all'})';
-      case 'sys_mcp_call':
-        return 'MCP ${args['server'] ?? ''}:${args['tool'] ?? ''}';
-      case 'sys_jj_merge':
-        return 'jj merge';
-      case 'sys_jj_conflicts':
-        return 'jj conflicts (${args['rev'] ?? '@'})';
-      case 'sys_jj_integrate':
-        return 'jj integrate';
-      case 'sys_request_approval':
-        return 'Request approval for ${args['syscall'] ?? ''}';
-      case 'sys_skill_noop':
-        return 'Skill retrospective no-op';
-      case 'sys_skill_create':
-        return 'Create skill ${args['name'] ?? ''}';
-      case 'sys_skill_patch':
-        return 'Patch skill ${args['name'] ?? ''}';
-      case 'sys_skill_consolidate':
-        return 'Consolidate skill ${args['targetName'] ?? args['name'] ?? ''}';
-      case 'sys_skill_propose_shared':
-        return 'Propose shared skill ${args['name'] ?? ''}';
-      case 'sys_memory_journal_append':
-        return 'Append memory journal';
-      case 'sys_memory_consolidate':
-        return 'Consolidate episodic memory';
-      case 'sys_persona_bootstrap_commit':
-        return 'Commit persona bootstrap genesis';
-      case 'sys_request_input':
-        return 'Request user input';
-      case 'sys_report_blocked':
-        return 'Report blocked (${args['blockerType'] ?? 'blocked'})';
-      case 'sys_ask_persona':
-        return 'Consult @${args['personaId'] ?? ''}';
-      case 'sys_dispatch_card':
-        return 'Dispatch card: ${args['title'] ?? ''}';
-      case 'sys_board_transition':
-        return 'Board ${args['cardId'] ?? ''} -> ${args['toState'] ?? ''}';
-      case 'sys_board_list':
-        return 'List board cards';
-      case 'sys_board_update':
-        return 'Update card ${args['cardId'] ?? ''}'.trim();
-      case 'sys_board_reorder':
-        return 'Reorder board cards';
-      case 'sys_shared_board_list':
-        return 'List shared boards';
-      case 'sys_shared_board_read':
-        final boardId = args['boardId'];
-        return boardId is String && boardId.trim().isNotEmpty
-            ? 'Read shared board ${boardId.trim()}'
-            : 'Read active shared board';
-      case 'sys_shared_board_write':
-        final mode = (args['mode'] as String?)?.trim();
-        final boardId = (args['boardId'] as String?)?.trim();
-        final modeLabel = (mode != null && mode.isNotEmpty) ? mode : 'update';
-        if (boardId != null && boardId.isNotEmpty) {
-          return 'Write shared board $boardId ($modeLabel)';
-        }
-        return 'Write shared board ($modeLabel)';
-      default:
-        return toolName;
+    final descriptor = kAcpSyscallCatalog[toolName];
+    if (descriptor != null) {
+      return descriptor.formatTitle(args);
     }
+    return toolName;
   }
 
   void _emitUsageUpdate(ModelIdentifier model, LlmUsageTelemetry usage) {
@@ -541,7 +374,7 @@ class AcpEventMapper {
           'currency': 'USD',
         },
       '_meta': <String, dynamic>{
-        'fm_agent_os/llmTelemetry': <String, dynamic>{
+        AcpMetaKeys.llmTelemetry: <String, dynamic>{
           'provider': model.provider.id,
           'model': model.modelName,
           'promptTokens': usage.promptTokens,
@@ -617,74 +450,26 @@ class AcpEventMapper {
               'tool': toolName,
             });
       return <Map<String, dynamic>>[
-        _textContentBlock(_redactor.redactString(text)),
+        acpTextContentBlock(_redactor.redactString(text)),
       ];
     }
 
     final value = result?.value;
-    switch (toolName) {
-      case 'sys_edit_block':
-        final hostPath = _resolveHostForwardSlash(args['path'] as String?);
-        if (hostPath != null) {
-          return <Map<String, dynamic>>[
-            <String, dynamic>{
-              'type': 'diff',
-              'path': hostPath,
-              'oldText': args['oldBlock'] as String?,
-              'newText': (args['newBlock'] as String?) ?? '',
-            },
-          ];
-        }
-        break;
-      case 'sys_write_file':
-        final hostPath = _resolveHostForwardSlash(args['path'] as String?);
-        if (hostPath != null) {
-          return <Map<String, dynamic>>[
-            <String, dynamic>{
-              'type': 'diff',
-              'path': hostPath,
-              'oldText': null,
-              'newText': (args['content'] as String?) ?? '',
-            },
-          ];
-        }
-        break;
-      case 'sys_jj_diff':
-        final diffText = (value?['diff'] as String?) ?? '';
-        return <Map<String, dynamic>>[
-          _textContentBlock(
-            diffText.trim().isEmpty ? '(no diff)' : _redactor.redactString(diffText),
-          ),
-        ];
-      case 'sys_tx_squash':
-        if (approvalContent.isNotEmpty) {
-          return approvalContent;
-        }
-        break;
-      case 'sys_exec':
-        if (value != null) {
-          final exitCodeVal = value['exitCode'];
-          final stdoutStr = ((value['stdout'] as String?) ?? '').trimRight();
-          final stderrStr = ((value['stderr'] as String?) ?? '').trimRight();
-          final buf = StringBuffer('exitCode=$exitCodeVal');
-          if (stdoutStr.isNotEmpty) {
-            buf.write('\n$stdoutStr');
-          }
-          if (stderrStr.isNotEmpty) {
-            buf.write('\n[stderr]\n$stderrStr');
-          }
-          return <Map<String, dynamic>>[
-            _textContentBlock(_redactor.redactString(buf.toString())),
-          ];
-        }
-        break;
-      default:
-        break;
+    final descriptor = kAcpSyscallCatalog[toolName];
+    final customContent = descriptor?.buildResultContent?.call(
+      args: args,
+      resultValue: value,
+      approvalContent: approvalContent,
+      resolveHostForwardSlash: _resolveHostForwardSlash,
+      redactor: _redactor,
+    );
+    if (customContent != null) {
+      return customContent;
     }
 
     if (value != null) {
       return <Map<String, dynamic>>[
-        _textContentBlock(_redactor.redactString(jsonEncode(value))),
+        acpTextContentBlock(_redactor.redactString(jsonEncode(value))),
       ];
     }
     return const <Map<String, dynamic>>[];
@@ -706,26 +491,16 @@ class AcpEventMapper {
     return res.value!.hostPath.replaceAll('\\', '/');
   }
 
-  static Map<String, dynamic> _textContentBlock(String text) {
-    return <String, dynamic>{
-      'type': 'content',
-      'content': <String, dynamic>{
-        'type': 'text',
-        'text': text,
-      },
-    };
-  }
-
   void _sendUpdate(Map<String, dynamic> update) {
     final payload = Map<String, dynamic>.from(update);
     final rawMeta = payload['_meta'];
     final mergedMeta = rawMeta is Map
         ? Map<String, dynamic>.from(rawMeta)
         : <String, dynamic>{};
-    mergedMeta['fm_agent_os/actor'] = currentActor.toJson();
+    mergedMeta[AcpMetaKeys.actor] = currentActor.toJson();
     payload['_meta'] = mergedMeta;
 
-    _peer.sendNotification('session/update', <String, dynamic>{
+    _peer.sendNotification(AcpNotifications.sessionUpdate, <String, dynamic>{
       'sessionId': sessionId,
       'update': payload,
     });

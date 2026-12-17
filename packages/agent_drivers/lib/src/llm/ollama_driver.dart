@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'llm_env_loader.dart';
 import 'llm_http_transport.dart';
 import 'llm_sse_decoder.dart';
+import 'llm_wire_json_codec.dart';
 import 'ollama_metadata_client.dart';
 import 'provider_endpoint_registry.dart';
 import 'reasoning_effort_mapper.dart';
@@ -454,25 +455,12 @@ class OllamaDriver implements LlmDriver {
         continue;
       }
 
-      final Map<String, dynamic> chunk;
-      try {
-        final decoded = jsonDecode(line);
-        if (decoded is! Map<String, dynamic>) {
-          throw const FormatException('Expected JSON object chunk.');
-        }
-        chunk = decoded;
-      } on FormatException catch (e) {
-        throw LlmDriverException(
-          SyscallError(
-            code: SyscallErrorCode.eprovider,
-            reason: 'INVALID_RESPONSE_FORMAT',
-            message: _redactor.redactString(
-              'Invalid NDJSON chunk from Ollama: $e',
-            ),
-            recoverable: true,
-          ),
-        );
-      }
+      final chunk = LlmWireJsonCodec.decodeResponseJsonObjectString(
+        line,
+        providerLabel: 'Ollama',
+        redactor: _redactor,
+        formatLabel: 'NDJSON chunk',
+      );
 
       if (chunk['error'] != null) {
         final errorText = chunk['error'].toString();
@@ -514,7 +502,11 @@ class OllamaDriver implements LlmDriver {
                 ? Map<String, dynamic>.from(fnRaw)
                 : const <String, dynamic>{};
             final name = (fnMap['name'] as String?) ?? '';
-            final args = _decodeArguments(fnMap['arguments']);
+            final args = LlmWireJsonCodec.decodeToolArgumentsObject(
+              fnMap['arguments'],
+              toolName: name,
+              redactor: _redactor,
+            );
             final rawId = (tcMap['id'] as String?)?.trim();
             final id = (rawId != null && rawId.isNotEmpty)
                 ? rawId
@@ -572,25 +564,5 @@ class OllamaDriver implements LlmDriver {
   /// Releases the internal HTTP client if owned by this driver.
   void close() {
     _transport.close();
-  }
-
-  Map<String, dynamic> _decodeArguments(Object? raw) {
-    if (raw == null) {
-      return const <String, dynamic>{};
-    }
-    if (raw is Map) {
-      return Map<String, dynamic>.from(raw);
-    }
-    if (raw is String) {
-      final trimmed = raw.trim();
-      if (trimmed.isEmpty) {
-        return const <String, dynamic>{};
-      }
-      final decoded = jsonDecode(trimmed);
-      if (decoded is Map) {
-        return Map<String, dynamic>.from(decoded);
-      }
-    }
-    throw const FormatException('Tool arguments must be a JSON object.');
   }
 }

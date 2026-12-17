@@ -2,6 +2,7 @@ import 'package:agent_kernel/agent_kernel.dart';
 import 'package:agent_wire/agent_wire.dart';
 import 'package:path/path.dart' as p;
 
+import 'cli_args_cursor.dart';
 import 'cli_mode_and_session_state.dart';
 
 /// Handles Bot-mode target switching (`/use`), persona listing/inspection
@@ -106,7 +107,7 @@ class CliBotPersonaWorkspaceCommands {
     var canonicalId = candidate;
     try {
       final inspectRaw = await peer.sendRequest(
-        '_fm_agent_os/persona_inspect',
+        AcpMethods.personaInspect,
         <String, dynamic>{
           if (state.agentHomeDir != null) 'agentHomeDir': state.agentHomeDir,
           'personaId': candidate,
@@ -157,17 +158,17 @@ class CliBotPersonaWorkspaceCommands {
     final Object? raw;
     try {
       raw = await peer.sendRequest(
-        'session/new',
+        AcpMethods.sessionNew,
         <String, dynamic>{
           'cwd': state.cwd,
           'mcpServers': state.mcpServersWire,
           '_meta': <String, dynamic>{
             if (state.agentHomeDir != null)
-              'fm_agent_os/agentHomeDir': state.agentHomeDir,
-            'fm_agent_os/personaId': personaId,
-            'fm_agent_os/contextId': 'chat:direct:$personaId',
+              AcpMetaKeys.agentHomeDir: state.agentHomeDir,
+            AcpMetaKeys.personaId: personaId,
+            AcpMetaKeys.contextId: 'chat:direct:$personaId',
             if (state.maxContextTokens != null)
-              'fm_agent_os/maxContextTokens': state.maxContextTokens,
+              AcpMetaKeys.maxContextTokens: state.maxContextTokens,
           },
         },
       );
@@ -186,9 +187,9 @@ class CliBotPersonaWorkspaceCommands {
     }
 
     final meta = cliAsStringMap(resMap['_meta']);
-    final rootsMeta = cliAsStringMap(meta['fm_agent_os/executionRoots']);
-    final sessionKeyMeta = cliAsStringMap(meta['fm_agent_os/sessionKey']);
-    final jjMeta = cliAsStringMap(meta['fm_agent_os/jj']);
+    final rootsMeta = cliAsStringMap(meta[AcpMetaKeys.executionRoots]);
+    final sessionKeyMeta = cliAsStringMap(meta[AcpMetaKeys.sessionKey]);
+    final jjMeta = cliAsStringMap(meta[AcpMetaKeys.jj]);
 
     final resolvedPersona =
         (rootsMeta['personaId'] as String?)?.trim().isNotEmpty == true
@@ -199,42 +200,24 @@ class CliBotPersonaWorkspaceCommands {
             ? (sessionKeyMeta['contextId'] as String).trim()
             : 'chat:direct:$resolvedPersona';
 
-    String? currentModel;
-    var modelOptions = <Map<String, dynamic>>[];
-    var currentEffort = ReasoningEffort.defaultToken;
-    var effortOptions = <Map<String, dynamic>>[];
-
-    final rawOptions = resMap['configOptions'];
-    if (rawOptions is List) {
-      for (final item in rawOptions) {
-        if (item is! Map) {
-          continue;
-        }
-        final opt = Map<String, dynamic>.from(item);
-        if (opt['id'] == 'model') {
-          currentModel = opt['currentValue'] as String?;
-          final rawList = opt['options'];
-          if (rawList is List) {
-            modelOptions = rawList
-                .whereType<Map<dynamic, dynamic>>()
-                .map((m) => Map<String, dynamic>.from(m))
-                .toList(growable: false);
-          }
-        } else if (opt['id'] == 'reasoning_effort') {
-          final val = (opt['currentValue'] as String?)?.trim();
-          if (val != null && val.isNotEmpty) {
-            currentEffort = val;
-          }
-          final rawList = opt['options'];
-          if (rawList is List) {
-            effortOptions = rawList
-                .whereType<Map<dynamic, dynamic>>()
-                .map((m) => Map<String, dynamic>.from(m))
-                .toList(growable: false);
-          }
-        }
-      }
-    }
+    final configSnapshot =
+        WireConfigOptionsSnapshot.parse(resMap['configOptions']);
+    final currentModel =
+        configSnapshot.hasModelEntry ? configSnapshot.modelCurrentValue : null;
+    final modelOptions = configSnapshot.hasModelEntry
+        ? List<Map<String, dynamic>>.from(configSnapshot.modelOptionMaps)
+        : <Map<String, dynamic>>[];
+    final rawEffort = configSnapshot.hasReasoningEffortEntry
+        ? configSnapshot.reasoningEffortCurrentValue?.trim()
+        : null;
+    final currentEffort = (rawEffort != null && rawEffort.isNotEmpty)
+        ? rawEffort
+        : ReasoningEffort.defaultToken;
+    final effortOptions = configSnapshot.hasReasoningEffortEntry
+        ? List<Map<String, dynamic>>.from(
+            configSnapshot.reasoningEffortOptionMaps,
+          )
+        : <Map<String, dynamic>>[];
 
     return CliPersonaSessionEntry(
       personaId: resolvedPersona,
@@ -305,7 +288,7 @@ class CliBotPersonaWorkspaceCommands {
   Future<CliLineAction> _handlePersonasList() async {
     try {
       final raw = await peer.sendRequest(
-        '_fm_agent_os/persona_list',
+        AcpMethods.personaList,
         <String, dynamic>{
           if (state.sessionId != null) 'sessionId': state.sessionId,
           if (state.agentHomeDir != null) 'agentHomeDir': state.agentHomeDir,
@@ -356,7 +339,7 @@ class CliBotPersonaWorkspaceCommands {
   Future<CliLineAction> _handlePersonasInspect(String personaId) async {
     try {
       final raw = await peer.sendRequest(
-        '_fm_agent_os/persona_inspect',
+        AcpMethods.personaInspect,
         <String, dynamic>{
           if (state.sessionId != null) 'sessionId': state.sessionId,
           if (state.agentHomeDir != null) 'agentHomeDir': state.agentHomeDir,
@@ -437,40 +420,33 @@ class CliBotPersonaWorkspaceCommands {
       out.writeln('[History Error] ${e.message}');
       return const CliLineAction(failed: true);
     }
-    final args = tokens.skip(1).toList(growable: false);
-
+    final cursor = CliArgsCursor(tokens.skip(1));
     int? limit;
     final positional = <String>[];
-    for (var i = 0; i < args.length; i++) {
-      final arg = args[i];
-      if (arg == '--limit') {
-        if (i + 1 >= args.length) {
+    while (cursor.hasMore) {
+      final limitFlag = cursor.takeFlagValue('--limit');
+      if (limitFlag.matched) {
+        if (limitFlag.missingValue) {
           out.writeln(
             '[History Error] Missing value for --limit: expected an integer between 1 and 1000.',
           );
           return const CliLineAction(failed: true);
         }
-        final rawLimit = args[++i];
-        final parsed = _parseHistoryLimit(rawLimit);
+        final parsed = _parseHistoryLimit(limitFlag.value!);
         if (parsed == null) {
           return const CliLineAction(failed: true);
         }
         limit = parsed;
-      } else if (arg.startsWith('--limit=')) {
-        final rawLimit = arg.substring('--limit='.length);
-        final parsed = _parseHistoryLimit(rawLimit);
-        if (parsed == null) {
-          return const CliLineAction(failed: true);
-        }
-        limit = parsed;
-      } else if (arg.startsWith('-')) {
+        continue;
+      }
+      final arg = cursor.takeNext()!;
+      if (arg.startsWith('-')) {
         out.writeln(
           '[History Error] Unknown option "$arg". Usage: /history [group | single [<personaId>]] [--limit <n>]',
         );
         return const CliLineAction(failed: true);
-      } else {
-        positional.add(arg);
       }
+      positional.add(arg);
     }
 
     late final String mode;
@@ -547,7 +523,7 @@ class CliBotPersonaWorkspaceCommands {
 
     try {
       final raw = await peer.sendRequest(
-        '_fm_agent_os/chat_history',
+        AcpMethods.chatHistory,
         <String, dynamic>{
           if (state.sessionId != null) 'sessionId': state.sessionId,
           if (state.isBotMode && state.agentHomeDir != null)
@@ -655,7 +631,7 @@ class CliBotPersonaWorkspaceCommands {
     final pathArg = args.isNotEmpty ? args.first.trim() : null;
     try {
       final raw = await peer.sendRequest(
-        '_fm_agent_os/workspace_browse',
+        AcpMethods.workspaceBrowse,
         <String, dynamic>{
           'sessionId': ?state.sessionId,
           if (pathArg != null && pathArg.isNotEmpty) 'path': pathArg,
@@ -699,46 +675,49 @@ class CliBotPersonaWorkspaceCommands {
   }
 
   Future<CliLineAction> _handleWorkspaceSwitch(List<String> args) async {
+    final cursor = CliArgsCursor(args);
     String? rawCwd;
     String? explicitBotHome;
     var detachBotHome = false;
     var initJj = false;
 
-    for (var i = 0; i < args.length; i++) {
-      final arg = args[i];
-      if (arg == '--bot-home') {
-        if (i + 1 >= args.length || args[i + 1].trim().isEmpty) {
+    while (cursor.hasMore) {
+      final botHomeFlag = cursor.takeFlagValue(
+        '--bot-home',
+        requireNonEmpty: true,
+      );
+      if (botHomeFlag.matched) {
+        if (botHomeFlag.missingValue) {
           out.writeln(
             '[Workspace Error] Missing value for --bot-home.',
           );
           return const CliLineAction(failed: true);
         }
-        explicitBotHome = args[++i].trim();
-      } else if (arg.startsWith('--bot-home=')) {
-        final val = arg.substring('--bot-home='.length).trim();
-        if (val.isEmpty) {
-          out.writeln('[Workspace Error] Missing value for --bot-home.');
-          return const CliLineAction(failed: true);
-        }
-        explicitBotHome = val;
-      } else if (arg == '--detach-bot-home') {
+        explicitBotHome = botHomeFlag.value!.trim();
+        continue;
+      }
+      if (cursor.takeFlag('--detach-bot-home')) {
         detachBotHome = true;
-      } else if (arg == '--init-jj') {
+        continue;
+      }
+      if (cursor.takeFlag('--init-jj')) {
         initJj = true;
-      } else if (arg.startsWith('-')) {
+        continue;
+      }
+      final arg = cursor.takeNext()!;
+      if (arg.startsWith('-')) {
         out.writeln(
           '[Workspace Error] Unknown option "$arg". Usage: /workspace switch <cwd> [--bot-home <dir> | --detach-bot-home] [--init-jj]',
         );
         return const CliLineAction(failed: true);
-      } else {
-        if (rawCwd != null) {
-          out.writeln(
-            '[Workspace Error] Usage: /workspace switch <cwd> [--bot-home <dir> | --detach-bot-home] [--init-jj]',
-          );
-          return const CliLineAction(failed: true);
-        }
-        rawCwd = arg.trim();
       }
+      if (rawCwd != null) {
+        out.writeln(
+          '[Workspace Error] Usage: /workspace switch <cwd> [--bot-home <dir> | --detach-bot-home] [--init-jj]',
+        );
+        return const CliLineAction(failed: true);
+      }
+      rawCwd = arg.trim();
     }
 
     if (rawCwd == null || rawCwd.isEmpty) {
@@ -795,7 +774,7 @@ class CliBotPersonaWorkspaceCommands {
     state.suppressWorkspaceEventNotice = true;
     try {
       final raw = await peer.sendRequest(
-        '_fm_agent_os/workspace_switch',
+        AcpMethods.workspaceSwitch,
         params,
       );
       res = cliAsStringMap(raw);
@@ -874,7 +853,7 @@ class CliBotPersonaWorkspaceCommands {
     if (state.sessionId != null && state.sessionId!.isNotEmpty) {
       try {
         final statusRaw = await peer.sendRequest(
-          '_fm_agent_os/status',
+          AcpMethods.status,
           <String, dynamic>{'sessionId': state.sessionId},
         );
         state.applyStatusSnapshot(cliAsStringMap(statusRaw));
@@ -890,19 +869,8 @@ class CliBotPersonaWorkspaceCommands {
     return const CliLineAction();
   }
 
-  String _formatRpcErrorCode(JsonRpcException e) {
-    final data = cliAsStringMap(e.data);
-    final code = (data['code'] as String?)?.trim();
-    final reason = (data['reason'] as String?)?.trim();
-    final buf = StringBuffer('${e.code}');
-    if (code != null && code.isNotEmpty) {
-      buf.write(' $code');
-    }
-    if (reason != null && reason.isNotEmpty) {
-      buf.write(':$reason');
-    }
-    return buf.toString();
-  }
+  String _formatRpcErrorCode(JsonRpcException e) =>
+      CliIoHelpers.formatRpcErrorCode(e);
 
   String _formatList(Object? raw) {
     if (raw is List && raw.isNotEmpty) {

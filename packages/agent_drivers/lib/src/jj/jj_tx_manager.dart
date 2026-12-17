@@ -72,6 +72,108 @@ class JjTxManager {
     return null;
   }
 
+  /// Validates arguments for `sys_jj_log` and returns the trimmed revset ([D-1910]).
+  static SyscallResult<String> validateLogArgs({
+    required String revset,
+    required int limit,
+    String? atOp,
+  }) {
+    final trimmedRevset = revset.trim();
+    if (trimmedRevset.isEmpty || trimmedRevset.startsWith('-')) {
+      return const SyscallResult<String>.failure(
+        SyscallError(
+          code: SyscallErrorCode.einval,
+          reason: 'INVALID_REVSET',
+          message: 'Argument "revset" must be a valid non-flag revset string.',
+          recoverable: true,
+        ),
+      );
+    }
+    if (limit < 1 || limit > 500) {
+      return SyscallResult<String>.failure(
+        SyscallError(
+          code: SyscallErrorCode.einval,
+          reason: 'INVALID_LIMIT',
+          message: 'Argument "limit" must be between 1 and 500 (got $limit).',
+          recoverable: true,
+        ),
+      );
+    }
+    final opValidation = validateOptionalAtOp(atOp);
+    if (opValidation != null) {
+      return SyscallResult<String>.failure(opValidation);
+    }
+    return SyscallResult<String>.success(trimmedRevset);
+  }
+
+  /// Validates arguments and resolves VFS paths for `sys_jj_diff` ([D-1910]).
+  static SyscallResult<({String trimmedRev, List<String> resolvedRelPaths})>
+      validateDiffArgs({
+    required String rev,
+    List<String>? paths,
+    String? atOp,
+    required VfsNamespace namespace,
+  }) {
+    final trimmedRev = rev.trim();
+    if (trimmedRev.isEmpty || trimmedRev.startsWith('-')) {
+      return const SyscallResult<
+          ({String trimmedRev, List<String> resolvedRelPaths})>.failure(
+        SyscallError(
+          code: SyscallErrorCode.einval,
+          reason: 'INVALID_REVISION',
+          message: 'Argument "rev" must be a valid non-flag revision string.',
+          recoverable: true,
+        ),
+      );
+    }
+    final opValidation = validateOptionalAtOp(atOp);
+    if (opValidation != null) {
+      return SyscallResult<
+          ({String trimmedRev, List<String> resolvedRelPaths})>.failure(
+        opValidation,
+      );
+    }
+
+    final resolvedRelPaths = <String>[];
+    if (paths != null) {
+      for (final rawPath in paths) {
+        final vfsRes = namespace.resolveVirtualPath(
+          rawPath,
+          allowRoot: true,
+          checkProtected: true,
+          checkSymlinks: true,
+        );
+        if (!vfsRes.ok) {
+          return SyscallResult<
+              ({String trimmedRev, List<String> resolvedRelPaths})>.failure(
+            vfsRes.error!,
+          );
+        }
+        final resolved = vfsRes.value!;
+        resolvedRelPaths.add(
+          resolved.isRoot ? '.' : resolved.relativeSegments.join('/'),
+        );
+      }
+    }
+    return SyscallResult<
+        ({String trimmedRev, List<String> resolvedRelPaths})>.success(
+      (trimmedRev: trimmedRev, resolvedRelPaths: resolvedRelPaths),
+    );
+  }
+
+  /// Validates the message argument for `sys_tx_describe` ([D-1910]).
+  static SyscallError? validateTxDescribeArgs(String message) {
+    if (message.trim().isEmpty) {
+      return const SyscallError(
+        code: SyscallErrorCode.einval,
+        reason: 'INVALID_ARGS',
+        message: 'Argument "message" must be a non-empty string.',
+        recoverable: true,
+      );
+    }
+    return null;
+  }
+
   /// Precondition check ensuring [pcb] currently has an active CoW transaction.
   static SyscallError? requireActiveTx(ProcessControlBlock pcb) {
     if (pcb.jjContext.state != TxState.active) {

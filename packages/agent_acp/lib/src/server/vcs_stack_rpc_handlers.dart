@@ -1,18 +1,31 @@
 import 'package:agent_domain/agent_domain.dart';
 import 'package:agent_kernel/agent_kernel.dart';
+import 'package:agent_wire/agent_wire.dart';
 
-import '../json_rpc_peer.dart';
 import 'acp_rpc_params.dart';
+import 'acp_rpc_router.dart';
 
-/// Handles VCS transaction (`jj`) and Stacked Changes RPC methods ([D-1311], [D-1314]).
+/// Handles VCS transaction (`jj`) and Stacked Changes RPC methods ([D-1311], [D-1314], [D-1921]).
 ///
 /// Covers: `_fm_agent_os/tx_rollback`, `_fm_agent_os/tx_squash`, `_fm_agent_os/jj_diff`,
 /// `_fm_agent_os/stack_list`, `_fm_agent_os/stack_create`, `_fm_agent_os/stack_update`,
 /// `_fm_agent_os/stack_edit`, and `_fm_agent_os/stack_sync`.
-class VcsStackRpcHandlers {
+class VcsStackRpcHandlers implements AcpRpcModule {
   const VcsStackRpcHandlers(this.host);
 
   final AcpServerHost host;
+
+  @override
+  void registerRoutes(AcpRpcRouter router) {
+    router.registerRequest(AcpMethods.txRollback, onTxRollback);
+    router.registerRequest(AcpMethods.txSquash, onTxSquash);
+    router.registerRequest(AcpMethods.jjDiff, onJjDiff);
+    router.registerRequest(AcpMethods.stackList, onStackList);
+    router.registerRequest(AcpMethods.stackCreate, onStackCreate);
+    router.registerRequest(AcpMethods.stackUpdate, onStackUpdate);
+    router.registerRequest(AcpMethods.stackEdit, onStackEdit);
+    router.registerRequest(AcpMethods.stackSync, onStackSync);
+  }
 
   Future<Map<String, dynamic>> onTxRollback(Map<String, dynamic> params) async {
     final session = await host.requireOrReloadSession(params);

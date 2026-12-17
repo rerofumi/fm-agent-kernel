@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:agent_kernel/agent_kernel.dart';
 
 import 'llm_http_transport.dart';
+import 'llm_wire_json_codec.dart';
 
 /// A single decoded Server-Sent Events (`event:` / `data:`) frame ([D-1304]).
 final class LlmSseFrame {
@@ -84,25 +85,12 @@ final class LlmSseDecoder {
       cancelToken: cancelToken,
       stopOnDone: true,
     )) {
-      final Map<String, dynamic> chunk;
-      try {
-        final decoded = jsonDecode(frame.data);
-        if (decoded is! Map<String, dynamic>) {
-          throw const FormatException('Expected JSON object SSE payload.');
-        }
-        chunk = decoded;
-      } on FormatException catch (e) {
-        throw LlmDriverException(
-          SyscallError(
-            code: SyscallErrorCode.eprovider,
-            reason: 'INVALID_RESPONSE_FORMAT',
-            message: transport.redactor.redactString(
-              'Invalid SSE JSON chunk from ${transport.providerDisplayName}: $e',
-            ),
-            recoverable: true,
-          ),
-        );
-      }
+      final chunk = LlmWireJsonCodec.decodeResponseJsonObjectString(
+        frame.data,
+        providerLabel: transport.providerDisplayName,
+        redactor: transport.redactor,
+        formatLabel: 'SSE JSON chunk',
+      );
       yield (event: frame.event, json: chunk);
     }
   }
@@ -266,28 +254,11 @@ class StreamingChatAccumulator {
     final specs = <LlmToolCallSpec>[];
     for (final idx in sortedKeys) {
       final pending = _pendingOpenAiToolCalls[idx]!;
-      final rawArgs = pending.argumentsBuffer.toString().trim();
-      Map<String, dynamic> parsedArgs = const <String, dynamic>{};
-      if (rawArgs.isNotEmpty) {
-        try {
-          final decoded = jsonDecode(rawArgs);
-          if (decoded is! Map) {
-            throw const FormatException('Tool arguments JSON must be an object.');
-          }
-          parsedArgs = Map<String, dynamic>.from(decoded);
-        } on FormatException catch (e) {
-          throw LlmDriverException(
-            SyscallError(
-              code: SyscallErrorCode.eprovider,
-              reason: 'INVALID_TOOL_ARGUMENTS',
-              message: redactor.redactString(
-                'Invalid tool call JSON arguments for "${pending.name}": $e',
-              ),
-              recoverable: true,
-            ),
-          );
-        }
-      }
+      final parsedArgs = LlmWireJsonCodec.decodeToolArgumentsObject(
+        pending.argumentsBuffer.toString(),
+        toolName: pending.name,
+        redactor: redactor,
+      );
       final id = (pending.id != null && pending.id!.isNotEmpty)
           ? pending.id!
           : 'call_${specs.length + 1}';

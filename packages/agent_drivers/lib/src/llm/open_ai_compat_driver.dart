@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'llm_env_loader.dart';
 import 'llm_http_transport.dart';
 import 'llm_sse_decoder.dart';
+import 'llm_wire_json_codec.dart';
 import 'provider_endpoint_registry.dart';
 import 'reasoning_effort_mapper.dart';
 
@@ -416,27 +417,11 @@ abstract class OpenAiCompatDriver implements LlmDriver {
     required Stopwatch stopwatch,
     required String endpointStr,
   }) async* {
-    final rawJson =
-        await byteStream.transform(const Utf8Decoder(allowMalformed: true)).join();
-    final Map<String, dynamic> decoded;
-    try {
-      final parsed = jsonDecode(rawJson);
-      if (parsed is! Map<String, dynamic>) {
-        throw const FormatException('Expected JSON object.');
-      }
-      decoded = parsed;
-    } on FormatException catch (e) {
-      throw LlmDriverException(
-        SyscallError(
-          code: SyscallErrorCode.eprovider,
-          reason: 'INVALID_RESPONSE_FORMAT',
-          message: redactor.redactString(
-            'Invalid JSON response from $providerDisplayName: $e',
-          ),
-          recoverable: true,
-        ),
-      );
-    }
+    final decoded = await LlmWireJsonCodec.decodeResponseJsonObjectStream(
+      byteStream,
+      providerLabel: providerDisplayName,
+      redactor: redactor,
+    );
 
     if (decoded['error'] != null) {
       throw LlmDriverException(

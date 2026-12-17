@@ -9,6 +9,24 @@ import '../board/shared_board_coordinator.dart';
 import '../stacked_task_manager.dart';
 import '../sub_agent_worker.dart';
 
+/// Session derivation kind controlling which runtime settings are inherited
+/// vs isolated when calling [KernelBootstrapConfig.deriveChildSession] ([D-1917]).
+enum DerivedSessionKind {
+  /// `sys_ask_persona`: read-only CSpace, PersonaConsultBudget, Stage 1 single-process,
+  /// `ExecutionPriority.high`, and `startupReasoningEffort` cleared so the consulted
+  /// persona's own `preferredReasoningEffort` takes precedence ([D-1007]).
+  personaConsult,
+
+  /// `RetrospectiveRunner`: isolated `ws-retro-*`, skill-growth CSpace, `ExecutionPriority.low`, Stage 1.
+  retrospective,
+
+  /// Card implementation / review session binding: `ws-card-*`, card `JjTxContext`, remaining `CardBudget`.
+  cardExecution,
+
+  /// Snapshot rehydration / workspace rebind inheriting daemon-shared infrastructure.
+  rehydratedActor,
+}
+
 /// Immutable workspace, persona root, session identity, and Jujutsu binding settings ([D-1303]).
 class WorkspaceRootsConfig {
   const WorkspaceRootsConfig({
@@ -162,6 +180,7 @@ class ModelRuntimeConfig {
     String? startupModel,
     String? startupFallbackModel,
     String? startupReasoningEffort,
+    bool clearStartupReasoningEffort = false,
     String? localOllamaBaseUrl,
     String? ollamaCloudBaseUrl,
     String? openRouterBaseUrl,
@@ -192,8 +211,9 @@ class ModelRuntimeConfig {
     return ModelRuntimeConfig(
       startupModel: startupModel ?? this.startupModel,
       startupFallbackModel: startupFallbackModel ?? this.startupFallbackModel,
-      startupReasoningEffort:
-          startupReasoningEffort ?? this.startupReasoningEffort,
+      startupReasoningEffort: clearStartupReasoningEffort
+          ? null
+          : (startupReasoningEffort ?? this.startupReasoningEffort),
       localOllamaBaseUrl: localOllamaBaseUrl ?? this.localOllamaBaseUrl,
       ollamaCloudBaseUrl: ollamaCloudBaseUrl ?? this.ollamaCloudBaseUrl,
       openRouterBaseUrl: openRouterBaseUrl ?? this.openRouterBaseUrl,
@@ -1028,6 +1048,173 @@ class KernelBootstrapConfig {
         clearOnTeamEvent: clearOnTeamEvent,
         clock: clock,
       ),
+    );
+  }
+
+  static const Object _unset = Object();
+
+  /// Derives a child / specialized [KernelBootstrapConfig] from this parent config
+  /// by inheriting `modelRuntime` (all 7 provider URLs, router, envLoader, redactor,
+  /// modelPolicy, catalog/vision/window resolvers, timeouts) and daemon-shared
+  /// infrastructure (`repoLockRegistry`, `providerExecutionQueue`, `jjExecutable`,
+  /// `clock`, `skillsDirs`, `skillsDirEnv`, `execPolicy`), while resetting
+  /// parent-session-specific mutable state (`sessionId`, `sessionUuid`, `jjWorkspace*`,
+  /// `initialJjTxContext`, `hooks`, `llmHooks`, `txHooks`, stream/paging observers)
+  /// to clean defaults ([D-1917]).
+  ///
+  /// When [kind] is [DerivedSessionKind.personaConsult], automatically enforces:
+  /// - `startupReasoningEffort` cleared to `null` (consulted persona's own preference wins; [D-1007])
+  /// - `enableStage2Multiprocess: false`, `enableStage3Team: false`
+  /// - `enableStructuredStopSyscalls: false`, `isConsultSession: true`, `isGroupChatSession: false`
+  /// - `executionPriority: ExecutionPriority.high`
+  KernelBootstrapConfig deriveChildSession({
+    required DerivedSessionKind kind,
+    String? workspaceHostRoot,
+    String? agentHomeDir,
+    Object? personaId = _unset,
+    ExecutionRoots? executionRoots,
+    SessionRunPhase? runPhaseOverride,
+    String? sessionId,
+    String? sessionUuid,
+    String? jjWorkspaceName,
+    String? jjWorkspaceRoot,
+    JjTxContext? initialJjTxContext,
+    bool clearStartupReasoningEffort = false,
+    ResourceQuota? quota,
+    int? maxStepsPerTurn,
+    int Function()? maxStepsPerTurnProvider,
+    ExecutionPriority? executionPriority,
+    CapabilityTable? leadCspace,
+    String? systemInstruction,
+    List<SyscallDefinition>? extraSyscalls,
+    List<SyscallToolSchema>? extraToolSchemas,
+    List<SyscallHook>? hooks,
+    ApprovalHandler? approvalHandler,
+    String? Function()? sessionContextIdProvider,
+    bool? isGroupChatSession,
+  }) {
+    final isConsult = kind == DerivedSessionKind.personaConsult;
+    final isRetro = kind == DerivedSessionKind.retrospective;
+    final isRehydrated = kind == DerivedSessionKind.rehydratedActor;
+    final isIsolatedStage1 = isConsult || isRetro;
+
+    final String? effectivePersonaId = identical(personaId, _unset)
+        ? workspaceRoots.personaId
+        : personaId as String?;
+
+    final derivedWorkspaceRoots = WorkspaceRootsConfig(
+      workspaceHostRoot: workspaceHostRoot ?? workspaceRoots.workspaceHostRoot,
+      agentHomeDir: agentHomeDir ?? workspaceRoots.agentHomeDir,
+      personaId: effectivePersonaId,
+      executionRoots: executionRoots,
+      runPhaseOverride: runPhaseOverride ??
+          (isRetro ? SessionRunPhase.retrospective : null),
+      sessionId: sessionId,
+      sessionUuid: sessionUuid,
+      jjWorkspaceName: jjWorkspaceName,
+      jjWorkspaceRoot: jjWorkspaceRoot,
+      initialJjTxContext: initialJjTxContext,
+      jjExecutable: workspaceRoots.jjExecutable,
+    );
+
+    final derivedModelRuntime = modelRuntime.copyWith(
+      clearStartupReasoningEffort: clearStartupReasoningEffort || isConsult,
+    );
+
+    final bool effectiveStage2 =
+        isIsolatedStage1 ? false : quotaAndSteps.enableStage2Multiprocess;
+    final bool effectiveStage3 =
+        isIsolatedStage1 ? false : quotaAndSteps.enableStage3Team;
+    final ExecutionPriority effectivePriority = isConsult
+        ? ExecutionPriority.high
+        : (executionPriority ??
+            (isRetro
+                ? ExecutionPriority.low
+                : (kind == DerivedSessionKind.cardExecution
+                    ? ExecutionPriority.normal
+                    : quotaAndSteps.executionPriority)));
+    final int Function()? effectiveMaxStepsProvider =
+        maxStepsPerTurnProvider ??
+            (isIsolatedStage1 || maxStepsPerTurn != null
+                ? null
+                : quotaAndSteps.maxStepsPerTurnProvider);
+
+    final derivedQuotaAndSteps = QuotaAndStepConfig(
+      enableStage2Multiprocess: effectiveStage2,
+      enableStage3Team: effectiveStage3,
+      quota: quota ?? quotaAndSteps.quota,
+      quotaLedger: null,
+      maxStepsPerTurn: maxStepsPerTurn ?? quotaAndSteps.maxStepsPerTurn,
+      maxStepsPerTurnProvider: effectiveMaxStepsProvider,
+      maxActiveProcesses: quotaAndSteps.maxActiveProcesses,
+      ioCapConfig: quotaAndSteps.ioCapConfig,
+      contextReloadIdleThreshold: quotaAndSteps.contextReloadIdleThreshold,
+      executionPriority: effectivePriority,
+      consultBudget: quotaAndSteps.consultBudget,
+    );
+
+    final derivedMcpAndSkills = McpAndSkillsConfig(
+      skillsDirs: mcpAndSkills.skillsDirs,
+      skillsDirEnv: mcpAndSkills.skillsDirEnv,
+      mcpServers:
+          isIsolatedStage1 ? const <McpServerSpec>[] : mcpAndSkills.mcpServers,
+      mcpServerManager:
+          isIsolatedStage1 ? null : mcpAndSkills.mcpServerManager,
+      execPolicy: mcpAndSkills.execPolicy,
+      onExecPolicyWarning: mcpAndSkills.onExecPolicyWarning,
+      systemInstruction:
+          systemInstruction ?? (isRehydrated ? mcpAndSkills.systemInstruction : null),
+      enableAntiGitHabitGuard: mcpAndSkills.enableAntiGitHabitGuard,
+      leadCspace: leadCspace ?? (isRehydrated ? mcpAndSkills.leadCspace : null),
+      extraSyscalls: extraSyscalls ??
+          (isRehydrated
+              ? mcpAndSkills.extraSyscalls
+              : const <SyscallDefinition>[]),
+      extraToolSchemas: extraToolSchemas ??
+          (isRehydrated
+              ? mcpAndSkills.extraToolSchemas
+              : const <SyscallToolSchema>[]),
+    );
+
+    final derivedCollaborators = RuntimeCollaboratorsConfig(
+      repoLockRegistry: collaborators.repoLockRegistry,
+      providerExecutionQueue: collaborators.providerExecutionQueue,
+      boardCoordinator: collaborators.boardCoordinator,
+      sharedBoardCoordinator: collaborators.sharedBoardCoordinator,
+      stackedTaskManager:
+          isIsolatedStage1 ? null : collaborators.stackedTaskManager,
+      childWorkerBackend:
+          isIsolatedStage1 ? null : collaborators.childWorkerBackend,
+      hooks: hooks ?? const <SyscallHook>[],
+      llmHooks: const <LlmHook>[],
+      txHooks: const <TxHook>[],
+      approvalHandler: approvalHandler ??
+          (isIsolatedStage1 ? null : collaborators.approvalHandler),
+      webSearchBackend: collaborators.webSearchBackend,
+      // ignore: invalid_use_of_visible_for_testing_member
+      webFetchTransport: collaborators.webFetchTransport,
+      enableStructuredStopSyscalls:
+          isIsolatedStage1 ? false : collaborators.enableStructuredStopSyscalls,
+      isConsultSession: isConsult,
+      isGroupChatSession: isIsolatedStage1
+          ? false
+          : (isGroupChatSession ??
+              (isRehydrated ? collaborators.isGroupChatSession : false)),
+      sessionContextIdProvider: sessionContextIdProvider,
+      onLlmStreamEvent: null,
+      onProcessLlmStreamEvent: null,
+      onLlmRetry: null,
+      onPagingReport: null,
+      onTeamEvent: collaborators.onTeamEvent,
+      clock: collaborators.clock,
+    );
+
+    return KernelBootstrapConfig.fromSections(
+      workspaceRoots: derivedWorkspaceRoots,
+      modelRuntime: derivedModelRuntime,
+      quotaAndSteps: derivedQuotaAndSteps,
+      mcpAndSkills: derivedMcpAndSkills,
+      collaborators: derivedCollaborators,
     );
   }
 }

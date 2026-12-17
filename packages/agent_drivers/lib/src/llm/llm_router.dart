@@ -3,14 +3,10 @@ import 'dart:async';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:http/http.dart' as http;
 
-import 'gemini_driver.dart';
 import 'llm_env_loader.dart';
-import 'local_openai_compat_driver.dart';
-import 'nous_portal_driver.dart';
+import 'llm_provider_strategy.dart';
 import 'ollama_driver.dart';
 import 'ollama_metadata_client.dart';
-import 'openai_driver.dart';
-import 'openrouter_driver.dart';
 import 'provider_execution_queue.dart';
 import 'reasoning_effort_mapper.dart';
 
@@ -22,7 +18,7 @@ class LlmRouter {
   }) : _drivers = Map<LlmProviderId, LlmDriver>.unmodifiable(drivers);
 
   /// Creates a router pre-configured with all 7 providers (`local-ollama`, `ollama-cloud`,
-  /// `openrouter`, `openai`, `gemini`, `nous-portal`, `openai-compat`) ([D-402], [D-1305]).
+  /// `openrouter`, `openai`, `gemini`, `nous-portal`, `openai-compat`) ([D-402], [D-1305], [D-1907]).
   factory LlmRouter.withDefaults({
     LlmEnvLoader? envLoader,
     SecretRedactor? redactor,
@@ -36,68 +32,36 @@ class LlmRouter {
     String? geminiBaseUrl,
     String? nousPortalBaseUrl,
     String? openAiCompatBaseUrl,
+    ProviderBaseUrlOverrides? baseUrlOverrides,
     String keepAlive = '15m',
     Duration requestTimeout = const Duration(seconds: 120),
   }) {
     final effectiveRedactor = redactor ?? envLoader?.redactor ?? SecretRedactor();
     final effectiveEnv = envLoader ?? LlmEnvLoader(redactor: effectiveRedactor);
+    final overrides = baseUrlOverrides ??
+        ProviderBaseUrlOverrides(
+          localOllamaBaseUrl: localOllamaBaseUrl,
+          ollamaCloudBaseUrl: ollamaCloudBaseUrl,
+          openRouterBaseUrl: openRouterBaseUrl,
+          openAiBaseUrl: openAiBaseUrl,
+          geminiBaseUrl: geminiBaseUrl,
+          nousPortalBaseUrl: nousPortalBaseUrl,
+          openAiCompatBaseUrl: openAiCompatBaseUrl,
+        );
 
     return LlmRouter(
       executionQueue: executionQueue,
       drivers: <LlmProviderId, LlmDriver>{
-        LlmProviderId.localOllama: OllamaDriver.local(
-          baseUrl: localOllamaBaseUrl,
-          envLoader: effectiveEnv,
-          redactor: effectiveRedactor,
-          httpClient: httpClient,
-          metadataClient: ollamaMetadataClient,
-          keepAlive: keepAlive,
-          requestTimeout: requestTimeout,
-        ),
-        LlmProviderId.ollamaCloud: OllamaDriver.cloud(
-          baseUrl: ollamaCloudBaseUrl,
-          envLoader: effectiveEnv,
-          redactor: effectiveRedactor,
-          httpClient: httpClient,
-          metadataClient: ollamaMetadataClient,
-          keepAlive: keepAlive,
-          requestTimeout: requestTimeout,
-        ),
-        LlmProviderId.openRouter: OpenRouterDriver(
-          baseUrl: openRouterBaseUrl,
-          envLoader: effectiveEnv,
-          redactor: effectiveRedactor,
-          httpClient: httpClient,
-          requestTimeout: requestTimeout,
-        ),
-        LlmProviderId.openai: OpenAiDriver(
-          baseUrl: openAiBaseUrl,
-          envLoader: effectiveEnv,
-          redactor: effectiveRedactor,
-          httpClient: httpClient,
-          requestTimeout: requestTimeout,
-        ),
-        LlmProviderId.gemini: GeminiDriver(
-          baseUrl: geminiBaseUrl,
-          envLoader: effectiveEnv,
-          redactor: effectiveRedactor,
-          httpClient: httpClient,
-          requestTimeout: requestTimeout,
-        ),
-        LlmProviderId.nousPortal: NousPortalDriver(
-          baseUrl: nousPortalBaseUrl,
-          envLoader: effectiveEnv,
-          redactor: effectiveRedactor,
-          httpClient: httpClient,
-          requestTimeout: requestTimeout,
-        ),
-        LlmProviderId.openaiCompat: LocalOpenAiCompatDriver(
-          baseUrl: openAiCompatBaseUrl,
-          envLoader: effectiveEnv,
-          redactor: effectiveRedactor,
-          httpClient: httpClient,
-          requestTimeout: requestTimeout,
-        ),
+        for (final strategy in LlmProviderRegistry.allStrategies)
+          strategy.providerId: strategy.createDefaultDriver(
+            baseUrl: overrides.forProvider(strategy.providerId),
+            envLoader: effectiveEnv,
+            redactor: effectiveRedactor,
+            httpClient: httpClient,
+            ollamaMetadataClient: ollamaMetadataClient,
+            keepAlive: keepAlive,
+            requestTimeout: requestTimeout,
+          ),
       },
     );
   }

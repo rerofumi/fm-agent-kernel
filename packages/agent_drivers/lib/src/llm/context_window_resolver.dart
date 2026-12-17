@@ -6,6 +6,8 @@ import 'package:agent_kernel/agent_kernel.dart';
 import 'package:http/http.dart' as http;
 
 import 'llm_env_loader.dart';
+import 'llm_provider_strategy.dart';
+import 'model_family_catalog.dart';
 import 'ollama_metadata_client.dart';
 import 'provider_endpoint_registry.dart';
 
@@ -71,7 +73,7 @@ class _CatalogModelMeta {
 }
 
 /// 7-provider effective context window resolver with session caching and safe fallbacks
-/// ([D-203], [D-204], [D-209], [D-405], [D-1304], [D-1305]).
+/// ([D-203], [D-204], [D-209], [D-405], [D-1304], [D-1305], [D-1907]).
 class ContextWindowResolver implements ContextWindowSource {
   ContextWindowResolver({
     this.config = const ContextWindowConfig(),
@@ -82,19 +84,23 @@ class ContextWindowResolver implements ContextWindowSource {
     String? geminiBaseUrl,
     String? nousPortalBaseUrl,
     String? openAiCompatBaseUrl,
+    ProviderBaseUrlOverrides? baseUrlOverrides,
     LlmEnvLoader? envLoader,
     SecretRedactor? redactor,
     http.Client? httpClient,
     OllamaMetadataClient? ollamaMetadataClient,
     Map<String, String>? processEnvironment,
     DateTime Function()? clock,
-  })  : _explicitLocalBaseUrl = localOllamaBaseUrl,
-        _explicitCloudBaseUrl = ollamaCloudBaseUrl,
-        _explicitOpenRouterBaseUrl = openRouterBaseUrl,
-        _explicitOpenAiBaseUrl = openAiBaseUrl,
-        _explicitGeminiBaseUrl = geminiBaseUrl,
-        _explicitNousPortalBaseUrl = nousPortalBaseUrl,
-        _explicitOpenAiCompatBaseUrl = openAiCompatBaseUrl,
+  })  : _baseUrlOverrides = baseUrlOverrides ??
+            ProviderBaseUrlOverrides(
+              localOllamaBaseUrl: localOllamaBaseUrl,
+              ollamaCloudBaseUrl: ollamaCloudBaseUrl,
+              openRouterBaseUrl: openRouterBaseUrl,
+              openAiBaseUrl: openAiBaseUrl,
+              geminiBaseUrl: geminiBaseUrl,
+              nousPortalBaseUrl: nousPortalBaseUrl,
+              openAiCompatBaseUrl: openAiCompatBaseUrl,
+            ),
         _envLoader = envLoader,
         _redactor = redactor ?? envLoader?.redactor ?? SecretRedactor(),
         _httpClient = httpClient ?? http.Client(),
@@ -109,15 +115,7 @@ class ContextWindowResolver implements ContextWindowSource {
   }
 
   final ContextWindowConfig config;
-  final String? _explicitLocalBaseUrl;
-  final String? _explicitCloudBaseUrl;
-  final String? _explicitOpenRouterBaseUrl;
-  // Kept for symmetry with LlmRouter/KernelBootstrap DI.
-  // ignore: unused_field
-  final String? _explicitOpenAiBaseUrl;
-  final String? _explicitGeminiBaseUrl;
-  final String? _explicitNousPortalBaseUrl;
-  final String? _explicitOpenAiCompatBaseUrl;
+  final ProviderBaseUrlOverrides _baseUrlOverrides;
   final LlmEnvLoader? _envLoader;
   final SecretRedactor _redactor;
   final http.Client _httpClient;
@@ -360,21 +358,10 @@ class ContextWindowResolver implements ContextWindowSource {
   }
 
   ContextWindowSpec _resolveOpenAi(ModelIdentifier model) {
-    final name = model.modelName.trim().toLowerCase();
-    int? knownCtx;
-    if (name.startsWith('gpt-4.1')) {
-      knownCtx = 1047576;
-    } else if (name.startsWith('o1') ||
-        name.startsWith('o3') ||
-        name.startsWith('o4')) {
-      knownCtx = 200000;
-    } else if (name.startsWith('gpt-5')) {
-      knownCtx = 200000;
-    } else if (name.startsWith('gpt-6')) {
-      knownCtx = 272000;
-    } else if (name.startsWith('gpt-4o') || name.startsWith('gpt-4-turbo')) {
-      knownCtx = 128000;
-    }
+    final knownCtx = ModelFamilyCatalog.lookupStaticContextWindow(
+      LlmProviderId.openai,
+      model.modelName,
+    );
 
     if (knownCtx != null) {
       return ContextWindowSpec(
@@ -466,9 +453,9 @@ class ContextWindowResolver implements ContextWindowSource {
       return cached;
     }
 
-    final rawBase = ProviderEndpointRegistry.resolveRawBaseUrl(
-      LlmProviderId.openaiCompat,
-      explicitBaseUrl: _explicitOpenAiCompatBaseUrl,
+    final rawBase = LlmProviderRegistry.strategyFor(LlmProviderId.openaiCompat)
+        .resolveEffectiveBaseUrl(
+      overrides: _baseUrlOverrides,
       envLoader: _envLoader,
       processEnvironment: _processEnvironment,
     );
@@ -742,54 +729,47 @@ class ContextWindowResolver implements ContextWindowSource {
   Uri _resolveOllamaRootUri({required bool isCloud}) {
     final provider =
         isCloud ? LlmProviderId.ollamaCloud : LlmProviderId.localOllama;
-    final raw = ProviderEndpointRegistry.resolveRawBaseUrl(
-          provider,
-          explicitBaseUrl:
-              isCloud ? _explicitCloudBaseUrl : _explicitLocalBaseUrl,
+    final strategy = LlmProviderRegistry.strategyFor(provider);
+    final raw = strategy.resolveEffectiveBaseUrl(
+          overrides: _baseUrlOverrides,
           envLoader: _envLoader,
           processEnvironment: _processEnvironment,
         ) ??
-        ProviderEndpointRegistry.defaultBaseUrl(provider)!;
+        strategy.endpointSpec.defaultBaseUrl!;
     return ProviderEndpointRegistry.normalizeOllamaRootUri(raw);
   }
 
   Uri _resolveOpenRouterModelsUri() {
-    final raw = ProviderEndpointRegistry.resolveRawBaseUrl(
-          LlmProviderId.openRouter,
-          explicitBaseUrl: _explicitOpenRouterBaseUrl,
+    final strategy = LlmProviderRegistry.strategyFor(LlmProviderId.openRouter);
+    final raw = strategy.resolveEffectiveBaseUrl(
+          overrides: _baseUrlOverrides,
           envLoader: _envLoader,
           processEnvironment: _processEnvironment,
         ) ??
         ProviderEndpointRegistry.defaultOpenRouterBaseUrl;
-    return ProviderEndpointRegistry.normalizeModelsCatalogUri(
-      LlmProviderId.openRouter,
-      raw,
-    );
+    return strategy.normalizeModelsCatalogUri(raw);
   }
 
   Uri _resolveNousPortalModelsUri() {
-    final raw = ProviderEndpointRegistry.resolveRawBaseUrl(
-          LlmProviderId.nousPortal,
-          explicitBaseUrl: _explicitNousPortalBaseUrl,
+    final strategy = LlmProviderRegistry.strategyFor(LlmProviderId.nousPortal);
+    final raw = strategy.resolveEffectiveBaseUrl(
+          overrides: _baseUrlOverrides,
           envLoader: _envLoader,
           processEnvironment: _processEnvironment,
         ) ??
         ProviderEndpointRegistry.defaultNousPortalBaseUrl;
-    return ProviderEndpointRegistry.normalizeModelsCatalogUri(
-      LlmProviderId.nousPortal,
-      raw,
-    );
+    return strategy.normalizeModelsCatalogUri(raw);
   }
 
   Uri _resolveGeminiModelsUri() {
-    final raw = ProviderEndpointRegistry.resolveRawBaseUrl(
-          LlmProviderId.gemini,
-          explicitBaseUrl: _explicitGeminiBaseUrl,
+    final strategy = LlmProviderRegistry.strategyFor(LlmProviderId.gemini);
+    final raw = strategy.resolveEffectiveBaseUrl(
+          overrides: _baseUrlOverrides,
           envLoader: _envLoader,
           processEnvironment: _processEnvironment,
         ) ??
         ProviderEndpointRegistry.defaultGeminiBaseUrl;
-    return ProviderEndpointRegistry.normalizeGeminiModelsUri(raw);
+    return strategy.normalizeModelsCatalogUri(raw);
   }
 
   int _resolveLocalUnloadedCap() {

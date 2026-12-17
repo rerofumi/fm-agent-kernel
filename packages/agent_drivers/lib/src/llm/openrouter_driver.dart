@@ -1,18 +1,17 @@
 import 'package:agent_kernel/agent_kernel.dart';
 
-import 'gateway_cache_policy.dart';
-import 'open_ai_compat_driver.dart';
+import 'gateway_open_ai_compat_driver.dart';
 import 'provider_endpoint_registry.dart';
 import 'reasoning_effort_mapper.dart';
 
-/// OpenRouter `/api/v1/chat/completions` SSE streaming driver ([D-009], [D-403], [D-602]).
+/// OpenRouter `/api/v1/chat/completions` SSE streaming driver ([D-009], [D-403], [D-602], [D-1908]).
 ///
-/// Implements:
-/// - `x-session-id` / `session_id` Provider Sticky Routing
-/// - Wire-only top-level `cache_control: {"type": "ephemeral"}` injection via [GatewayExplicitCachePolicy]
-/// - Chunked SSE `delta.tool_calls[index].function.arguments` assembly via [OpenAiCompatDriver]
-/// - `cached_tokens`, `cache_write_tokens`, `costMicroUsd`, and signed `cacheDiscountUsd` extraction
-class OpenRouterDriver extends OpenAiCompatDriver {
+/// Extends [GatewayOpenAiCompatDriver] for shared `x-session-id` / `session_id`
+/// sticky routing and top-level `cache_control` injection, adding:
+/// - App Attribution headers (`HTTP-Referer`, `X-Title`, `X-OpenRouter-Title`)
+/// - OpenRouter `reasoning: {"effort": ...}` subfamily nearest-shift
+/// - `reasoning_details` same-model echo-back
+class OpenRouterDriver extends GatewayOpenAiCompatDriver {
   OpenRouterDriver({
     super.baseUrl,
     super.apiKey,
@@ -58,7 +57,8 @@ class OpenRouterDriver extends OpenAiCompatDriver {
   }
 
   /// Builds the OpenRouter request headers including Sticky Routing `x-session-id`
-  /// and App Attribution (`HTTP-Referer`, `X-Title`, `X-OpenRouter-Title`) ([D-009], [D-602], [D-1104]).
+  /// (via [GatewayOpenAiCompatDriver]) and App Attribution (`HTTP-Referer`, `X-Title`, `X-OpenRouter-Title`)
+  /// ([D-009], [D-602], [D-1104], [D-1908]).
   @override
   Map<String, String> buildHeaders(
     LlmChatRequest request, {
@@ -68,8 +68,6 @@ class OpenRouterDriver extends OpenAiCompatDriver {
     final title = xTitle?.trim();
     return <String, String>{
       ...super.buildHeaders(request, apiKey: apiKey),
-      if (request.sessionUuid.trim().isNotEmpty)
-        'x-session-id': request.sessionUuid,
       if (referer != null && referer.isNotEmpty) 'HTTP-Referer': referer,
       if (title != null && title.isNotEmpty) ...<String, String>{
         'X-Title': title,
@@ -113,23 +111,5 @@ class OpenRouterDriver extends OpenAiCompatDriver {
         'effort': resolution.wireValue,
       };
     }
-  }
-
-  /// Builds the OpenRouter `/chat/completions` JSON payload ([D-009], [D-602]).
-  ///
-  /// Injects `session_id` when `sessionUuid` is non-empty and top-level
-  /// `cache_control: {"type": "ephemeral"}` for models matched by [GatewayExplicitCachePolicy].
-  @override
-  Map<String, dynamic> buildRequestBody(LlmChatRequest request) {
-    final body = super.buildRequestBody(request);
-    if (request.sessionUuid.trim().isNotEmpty) {
-      body['session_id'] = request.sessionUuid;
-    }
-    if (GatewayExplicitCachePolicy.supportsTopLevelCacheControl(
-      request.model.modelName,
-    )) {
-      body['cache_control'] = GatewayExplicitCachePolicy.ephemeralCacheControl;
-    }
-    return body;
   }
 }

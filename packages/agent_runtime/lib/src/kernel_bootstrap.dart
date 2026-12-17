@@ -11,7 +11,7 @@ import 'board/persona_board_syscalls.dart';
 import 'board/shared_board_coordinator.dart';
 import 'board/shared_board_syscalls.dart';
 import 'bootstrap/bootstrap_config.dart';
-import 'bootstrap/llm_runtime_factory.dart';
+import 'bootstrap/bootstrap_driver_wiring.dart';
 import 'bootstrap/session_context_compiler.dart';
 import 'process_runner.dart';
 import 'process_syscalls.dart';
@@ -20,6 +20,7 @@ import 'skill_usage_tracker_hook.dart';
 import 'stacked_task_manager.dart';
 import 'structured_stop_syscalls.dart';
 import 'sub_agent_worker.dart';
+import 'syscalls/syscall_catalog.dart';
 import 'worker/isolate_worker_host.dart';
 
 export 'bootstrap/bootstrap_config.dart';
@@ -37,7 +38,7 @@ class KernelBootstrapException implements Exception {
       'KernelBootstrapException(${error.code.codeName}: ${error.reason}): ${error.message}';
 }
 
-/// Compile-time assembly wiring Stage 1..3 kernel, drivers, hooks, multi-persona context, and [LeadAgent] ([D-001], [D-022], [D-802]..[D-818]).
+/// Compile-time assembly wiring Stage 1..3 kernel, drivers, hooks, multi-persona context, and [LeadAgent] ([D-001], [D-022], [D-802]..[D-818], [D-1919]).
 class KernelBootstrap {
   KernelBootstrap._({
     required this.sessionId,
@@ -281,7 +282,6 @@ class KernelBootstrap {
       }
       roots = rootsRes.value!;
     } else {
-      // Mode A backward compatibility: allow plain non-jj directories used by legacy unit tests.
       roots = ExecutionRoots(
         targetWorkspaceDir: config.workspaceHostRoot,
         isTargetDerivedFromAgentHome: false,
@@ -375,48 +375,7 @@ class KernelBootstrap {
       }
     }
 
-    // 4. Unify stateRootDir (Bot Home in Mode B/C, targetWorkspaceDir in Mode A; [D-803] §2.2).
-    final stateRootDir =
-        roots.isBotMode ? roots.stateRootDir : namespace.workspaceHostRoot!;
-
-    // Ensure `.agent_os/.gitignore` exists before any `jj` command ([D-003], [D-803], [D-1321]).
-    ensureAgentOsGitignoreSync(stateRootDir);
-    final auditLogger = AuditLogger(
-      workspaceHostRoot: stateRootDir,
-      sessionId: effectiveSessionId,
-      redactor: effectiveRedactor,
-      personaId: roots.isBotMode ? roots.personaId : null,
-      targetWorkspaceDir: roots.isBotMode ? roots.targetWorkspaceDir : null,
-      sink: FileAuditLogSink(workspaceHostRoot: stateRootDir),
-    );
-
-    final ioCapper = IoPayloadCapper(
-      config: config.ioCapConfig,
-      workspaceHostRoot: stateRootDir,
-      spillBackend: FilePayloadSpillBackend(workspaceHostRoot: stateRootDir),
-    );
-
-    final approvalGate = ApprovalGate(
-      handler: config.approvalHandler ?? PolicyApprovalHandler.alwaysAllow(),
-    );
-
-    final McpServerManager? effectiveMcpManager = config.mcpServerManager ??
-        ((isStage3Team || config.mcpServers.isNotEmpty)
-            ? McpServerManager(
-                workspaceHostRoot: namespace.workspaceHostRoot!,
-                redactor: effectiveRedactor,
-              )
-            : null);
-
-    final DirtySwapBackend? effectiveDirtySwapBackend =
-        config.dirtySwapBackend ??
-            (isStage3Team
-                ? JsonlDirtySwapStore(
-                    workspaceHostRoot: stateRootDir,
-                    redactor: effectiveRedactor,
-                  )
-                : null);
-
+    // 4. Construct root PCB & ProcessTable.
     const defaultCapHandle = SessionContextCompiler.defaultWorkspaceCapHandle;
 
     final jjContext = config.initialJjTxContext != null
@@ -424,7 +383,7 @@ class KernelBootstrap {
         : JjTxContext();
     final trimmedWsName = _normalizeNonEmpty(config.jjWorkspaceName);
     final trimmedWsRoot = _normalizeNonEmpty(config.jjWorkspaceRoot);
-    final bool hasIsolatedWsConfig = trimmedWsName != null &&
+    final hasIsolatedWsConfig = trimmedWsName != null &&
         trimmedWsName != 'default' &&
         trimmedWsRoot != null;
     final boundWsName = hasIsolatedWsConfig ? trimmedWsName : null;
@@ -461,140 +420,20 @@ class KernelBootstrap {
       );
     }
 
-    // 5. Wire shared JjRepositoryLockRegistry mutex ([D-813]).
-    AsyncMutex? sharedJjMutex;
-    if (config.repoLockRegistry != null) {
-      final wsRoot = namespace.workspaceHostRoot!;
-      if (Directory(p.join(wsRoot, '.jj')).existsSync()) {
-        sharedJjMutex = config.repoLockRegistry!.mutexForWorkspace(wsRoot);
-      }
-    }
-
-    final jjDriver = JjDriver(
+    // 5. Wire drivers, storage, LLM router, media, freshness, and pager ([D-1919]).
+    final drivers = BootstrapDriverWiring.wire(
+      config: config,
+      roots: roots,
       namespace: namespace,
-      txContext: jjContext,
-      jjExecutable: config.jjExecutable,
-      sharedMutex: sharedJjMutex,
-    );
-
-    final StackedTaskManager? effectiveStackedManager =
-        config.stackedTaskManager ??
-            (isStage3Team
-                ? (config.boardCoordinator?.stackedTaskManager ??
-                    StackedTaskManager(jjDriver: jjDriver))
-                : null);
-    final WorkspaceTaskLedger? effectiveLedger =
-        config.boardCoordinator?.ledger ?? effectiveStackedManager?.ledger;
-    final Future<SyscallResult<JjAuditInfo>> Function(ProcessControlBlock pcb)
-        syncSnapshotForPcb = effectiveLedger != null
-            ? (ProcessControlBlock targetPcb) =>
-                effectiveLedger.syncWorkingCopyAndCascadeForPcb(
-                  targetPcb,
-                  jjDriver,
-                )
-            : jjDriver.syncWorkingCopySnapshotForPcb;
-
-    final hostFsDriver = HostFsDriver(
-      namespace: namespace,
-      ensureActiveTransaction: jjDriver.ensureActiveTransaction,
-      syncWorkingCopySnapshot: jjDriver.syncWorkingCopySnapshot,
-      currentCommitIdProvider: jjDriver.getCurrentCommitIdNonDestructive,
-      ensureActiveTransactionForPcb: jjDriver.ensureActiveTransactionForPcb,
-      syncWorkingCopySnapshotForPcb: syncSnapshotForPcb,
-      currentCommitIdForPcbProvider: jjDriver.getCurrentCommitIdForPcb,
-    );
-    final win32JobExecDriver = Win32JobExecDriver(
-      namespace: namespace,
-      ensureActiveTransaction: jjDriver.ensureActiveTransaction,
-      syncWorkingCopySnapshot: jjDriver.syncWorkingCopySnapshot,
-      ensureActiveTransactionForPcb: jjDriver.ensureActiveTransactionForPcb,
-      syncWorkingCopySnapshotForPcb: syncSnapshotForPcb,
-      ioCapper: ioCapper,
-      classifier: SysExecClassifier(
-        namespace: namespace,
-        policy: effectiveExecPolicy,
-      ),
-    );
-
-    // 6. Build unified 7-provider LLM runtime bundle via LlmRuntimeFactory ([D-1301], [D-1305]).
-    final effectiveWindowConfig = config.maxContextTokens != null
-        ? ContextWindowConfig(
-            modelOverrides: config.contextWindowConfig.modelOverrides,
-            maxContextTokens: config.maxContextTokens,
-            defaultLocalUnloadedCap:
-                config.contextWindowConfig.defaultLocalUnloadedCap,
-            defaultLocalFallback:
-                config.contextWindowConfig.defaultLocalFallback,
-            defaultCloudFallback:
-                config.contextWindowConfig.defaultCloudFallback,
-            defaultOpenRouterFallback:
-                config.contextWindowConfig.defaultOpenRouterFallback,
-            defaultOpenAiFallback:
-                config.contextWindowConfig.defaultOpenAiFallback,
-            defaultGeminiFallback:
-                config.contextWindowConfig.defaultGeminiFallback,
-            defaultNousPortalFallback:
-                config.contextWindowConfig.defaultNousPortalFallback,
-            defaultOpenAiCompatFallback:
-                config.contextWindowConfig.defaultOpenAiCompatFallback,
-            localProbeTimeout: config.contextWindowConfig.localProbeTimeout,
-            remoteProbeTimeout: config.contextWindowConfig.remoteProbeTimeout,
-          )
-        : config.contextWindowConfig;
-
-    final ownedClosers = <FutureOr<void> Function()>[];
-    final llmBundle = LlmRuntimeFactory.build(
-      workspaceHostRoot: namespace.workspaceHostRoot!,
-      agentHomeDir: roots.agentHomeDir,
+      jjContext: jjContext,
+      execPolicy: effectiveExecPolicy,
       redactor: effectiveRedactor,
-      envLoader: config.envLoader,
-      modelPolicy: config.modelPolicy,
-      llmRouter: config.llmRouter,
-      llmDrivers: config.llmDrivers,
-      contextWindowSource: config.contextWindowSource,
-      contextWindowConfig: effectiveWindowConfig,
-      ollamaMetadataClient: config.ollamaMetadataClient,
-      executionQueue: config.providerExecutionQueue,
-      localOllamaBaseUrl: config.localOllamaBaseUrl,
-      ollamaCloudBaseUrl: config.ollamaCloudBaseUrl,
-      openRouterBaseUrl: config.openRouterBaseUrl,
-      openAiBaseUrl: config.openAiBaseUrl,
-      geminiBaseUrl: config.geminiBaseUrl,
-      nousPortalBaseUrl: config.nousPortalBaseUrl,
-      openAiCompatBaseUrl: config.openAiCompatBaseUrl,
-      keepAlive: config.keepAlive,
-      requestTimeout: config.requestTimeout,
+      sessionId: effectiveSessionId,
+      isStage3Team: isStage3Team,
       clock: effectiveClock,
     );
-    ownedClosers.add(llmBundle.dispose);
 
-    final effectiveEnvLoader = llmBundle.envLoader;
-    final effectiveModelPolicy = llmBundle.modelPolicy;
-    final modelPolicySourcePath = llmBundle.modelPolicySourcePath;
-    final effectiveRouter = llmBundle.router;
-    final effectiveWindowSource = llmBundle.contextWindowResolver;
-    final effectiveOllamaMetadataClient = llmBundle.ollamaMetadataClient;
-
-    // Context-scoped MediaBlobStore & 2-stage VisionCapabilityResolver ([D-1702], [D-1712]).
-    // Intentionally never passed to child IsolateWorkerHost / WebResearcher ([D-1702] §1.3).
-    final MediaBlobStore effectiveMediaBlobStore =
-        config.mediaBlobStore ?? FileMediaBlobStore(stateRootDir: stateRootDir);
-    String effectiveContextIdProvider() {
-      final provided = config.sessionContextIdProvider?.call()?.trim();
-      return (provided != null && provided.isNotEmpty)
-          ? provided
-          : 'session:$effectiveSessionId';
-    }
-
-    final VisionCapabilityResolver effectiveVisionCapabilityResolver =
-        config.visionCapabilityResolver ??
-            VisionCapabilityResolver(
-              modelCatalogService: config.modelCatalogService,
-              router: effectiveRouter,
-              ollamaMetadataClient: effectiveOllamaMetadataClient,
-            );
-
-    // 7. Register SkillUsageTrackerHook ([D-806] §5.4).
+    // 6. Register SkillUsageTrackerHook & SyscallGate ([D-806] §5.4).
     final existingTracker =
         config.hooks.whereType<SkillUsageTrackerHook>().firstOrNull;
     final skillUsageTracker =
@@ -610,22 +449,23 @@ class KernelBootstrap {
 
     final syscallGate = SyscallGate(
       processTable: processTable,
-      approvalGate: approvalGate,
-      ioCapper: ioCapper,
-      auditLogger: auditLogger,
+      approvalGate: drivers.approvalGate,
+      ioCapper: drivers.ioCapper,
+      auditLogger: drivers.auditLogger,
       redactor: effectiveRedactor,
       hooks: effectiveHooks,
       txHooks: config.txHooks,
-      jjAuditInfoProvider: ({pcb}) => jjDriver.getAuditInfoForProcess(pcb),
+      jjAuditInfoProvider: ({pcb}) =>
+          drivers.jjDriver.getAuditInfoForProcess(pcb),
     );
 
-    // 8. 7-stage ModelResolver ([D-1501], [D-1503]) and ReasoningEffortResolver ([D-1007]).
+    // 7. 7-stage ModelResolver ([D-1501], [D-1503]) and ReasoningEffortResolver ([D-1007]).
     final modelResolver = ModelResolver(
       cliExplicitModel: config.startupModel,
       personaPreferredModel: personaBundle.manifest?.preferredModel,
       personaFallbackModel: personaBundle.manifest?.fallbackModel,
       startupFallbackModel: config.startupFallbackModel,
-      modelValidator: effectiveModelPolicy.validateModel,
+      modelValidator: drivers.modelPolicy.validateModel,
     );
     final reasoningEffortResolver = ReasoningEffortResolver(
       cliExplicitReasoningEffort: config.startupReasoningEffort,
@@ -651,7 +491,7 @@ class KernelBootstrap {
           execPolicy: effectiveExecPolicy,
           skillRegistry: bootstrap.skillRegistry,
           enableStructuredStopSyscalls: config.enableStructuredStopSyscalls,
-          hasMcpManager: effectiveMcpManager != null,
+          hasMcpManager: drivers.mcpServerManager != null,
           hasStackedTaskManager: config.stackedTaskManager != null,
           isConsultSession: config.isConsultSession,
           isGroupChatSession: config.isGroupChatSession,
@@ -664,7 +504,7 @@ class KernelBootstrap {
         parentCurrentReasoningEffortProvider: () =>
             leadAgent.activeTurnReasoningEffort ??
             reasoningEffortResolver.resolveDetailed().value?.effort,
-        jjDriver: jjDriver,
+        jjDriver: drivers.jjDriver,
         backend: config.childWorkerBackend ?? const IsolateChildWorkerBackend(),
         additionalExecRuleSummaries: execRuleSummaries,
         subprocessApprovalProfiles: subprocessApprovalProfiles,
@@ -693,135 +533,81 @@ class KernelBootstrap {
       },
     );
 
-    final effectiveFreshnessChecker = config.pageFreshnessChecker ??
-        WorkspacePageFreshnessChecker(
-          namespace: namespace,
-          jjDriver: jjDriver,
-          jjExecutable: config.jjExecutable,
-        );
-
-    final effectiveContextPager = ContextPager(
-      config: config.pagerWatermarkConfig,
-      dirtySwapBackend: effectiveDirtySwapBackend,
-    );
-
-    final WebSearchBackend effectiveWebSearchBackend;
-    if (config.webSearchBackend != null) {
-      effectiveWebSearchBackend = config.webSearchBackend!;
-    } else {
-      final ollamaSearch = OllamaWebSearchBackend(
-        envLoader: effectiveEnvLoader,
-        redactor: effectiveRedactor,
-      );
-      ownedClosers.add(ollamaSearch.close);
-      effectiveWebSearchBackend = ollamaSearch;
-    }
-
-    final webFetchDriver = WebFetchDriver(
-      // ignore: invalid_use_of_visible_for_testing_member
-      transport: config.webFetchTransport,
-    );
-    const skillSyscallDriver = SkillSyscallDriver();
-
-    // Register Step 1-1..3 + Phase 1..3 + Renewal syscalls, strictly excluding
-    // `groupChatDeniedSyscalls` when `config.isGroupChatSession` is true ([D-1407]).
-    void registerIfAllowed(SyscallDefinition def) {
-      if (config.isGroupChatSession &&
-          groupChatDeniedSyscalls.contains(def.name)) {
-        return;
-      }
-      syscallGate.registerSyscall(def);
-    }
-
-    for (final def in hostFsDriver.buildAllSyscallDefinitions()) {
-      registerIfAllowed(def);
-    }
-    for (final def in jjDriver.buildAllSyscallDefinitions()) {
-      registerIfAllowed(def);
-    }
-    if (!config.isGroupChatSession) {
-      win32JobExecDriver.registerSyscalls(syscallGate);
-    }
-    skillSyscallDriver.registerSyscalls(syscallGate);
-    registerIfAllowed(
-      buildWebSearchSyscallDefinition(backend: effectiveWebSearchBackend),
-    );
-    registerIfAllowed(
-      buildWebFetchSyscallDefinition(driver: webFetchDriver),
-    );
-    registerIfAllowed(
+    // 8. Register all active syscalls via single-source SyscallCatalog ([D-1916], [D-1919]).
+    final activeDefinitions = <SyscallDefinition>[
+      ...drivers.hostFsDriver.buildAllSyscallDefinitions(),
+      ...drivers.jjDriver.buildAllSyscallDefinitions(),
+      drivers.win32JobExecDriver.buildSyscallDefinition(),
+      ...drivers.skillSyscallDriver.buildSyscallDefinitions(),
+      buildWebSearchSyscallDefinition(backend: drivers.webSearchBackend),
+      buildWebFetchSyscallDefinition(driver: drivers.webFetchDriver),
       buildMemPageinSyscallDefinition(
-        hostFsDriver: hostFsDriver,
-        jjDriver: jjDriver,
-        freshnessChecker: effectiveFreshnessChecker,
-        dirtySwapBackend: effectiveDirtySwapBackend,
+        hostFsDriver: drivers.hostFsDriver,
+        jjDriver: drivers.jjDriver,
+        freshnessChecker: drivers.pageFreshnessChecker,
+        dirtySwapBackend: drivers.dirtySwapBackend,
         redactor: effectiveRedactor,
-        skillSyscallDriver: skillSyscallDriver,
-        mediaBlobStore: effectiveMediaBlobStore,
-        contextIdProvider: effectiveContextIdProvider,
+        skillSyscallDriver: drivers.skillSyscallDriver,
+        mediaBlobStore: drivers.mediaBlobStore,
+        contextIdProvider: drivers.contextIdProvider,
       ),
-    );
-    if (enableStructuredStop) {
-      for (final def in buildStructuredStopSyscallDefinitions(
-        clock: effectiveClock,
-      )) {
-        registerIfAllowed(def);
-      }
-    }
+      if (enableStructuredStop)
+        ...buildStructuredStopSyscallDefinitions(clock: effectiveClock),
+    ];
 
     BootstrapCommitDriver? bootstrapCommitDriver;
     if (roots.isBotMode && !config.isGroupChatSession) {
       bootstrapCommitDriver = BootstrapCommitDriver(
         agentHomeDir: roots.agentHomeDir!,
         personaId: roots.personaId ?? 'default',
-        jjDriver: jjDriver,
+        jjDriver: drivers.jjDriver,
         onCommitted: () {
           bootstrap._pendingBootstrapTransition = true;
         },
       );
-      bootstrapCommitDriver.registerSyscall(syscallGate);
+      activeDefinitions.add(bootstrapCommitDriver.buildSyscallDefinition());
     }
 
-    if (effectiveMcpManager != null) {
-      for (final def in buildMcpSyscallDefinitions(
-        manager: effectiveMcpManager,
-        redactor: effectiveRedactor,
-      )) {
-        registerIfAllowed(def);
-      }
+    if (drivers.mcpServerManager != null) {
+      activeDefinitions.addAll(
+        buildMcpSyscallDefinitions(
+          manager: drivers.mcpServerManager!,
+          redactor: effectiveRedactor,
+        ),
+      );
     }
-    if (effectiveStackedManager != null && !config.isGroupChatSession) {
-      registerIfAllowed(
-        effectiveStackedManager.buildSyscallDefinition(
+    if (drivers.stackedTaskManager != null && !config.isGroupChatSession) {
+      activeDefinitions.add(
+        drivers.stackedTaskManager!.buildSyscallDefinition(
           defaultActorPersonaId:
               roots.isBotMode ? (roots.personaId ?? 'default') : null,
         ),
       );
     }
     if (workerHost != null) {
-      for (final def in buildProcessSyscallDefinitions(
-        host: workerHost,
-        processTable: processTable,
-      )) {
-        registerIfAllowed(def);
-      }
+      activeDefinitions.addAll(
+        buildProcessSyscallDefinitions(
+          host: workerHost,
+          processTable: processTable,
+        ),
+      );
     }
 
-    registerIfAllowed(
+    activeDefinitions.add(
       buildLlmChatSyscallDefinition(
-        router: effectiveRouter,
-        auditLogger: auditLogger,
+        router: drivers.llmRouter,
+        auditLogger: drivers.auditLogger,
         projector: config.projector,
-        contextWindowSource: effectiveWindowSource,
-        freshnessChecker: effectiveFreshnessChecker,
-        contextPager: effectiveContextPager,
+        contextWindowSource: drivers.contextWindowSource,
+        freshnessChecker: drivers.pageFreshnessChecker,
+        contextPager: drivers.contextPager,
         llmHooks: config.llmHooks,
         executionQueue: config.providerExecutionQueue,
         retryPolicy: config.llmRetryPolicy,
         onRetry: config.onLlmRetry,
-        mediaBlobStore: effectiveMediaBlobStore,
-        contextIdProvider: effectiveContextIdProvider,
-        visionCapabilityResolver: effectiveVisionCapabilityResolver,
+        mediaBlobStore: drivers.mediaBlobStore,
+        contextIdProvider: drivers.contextIdProvider,
+        visionCapabilityResolver: drivers.visionCapabilityResolver,
         onPagingReport: (report, {Pid pid = 1}) {
           if (pid == 1) {
             bootstrap._lastPagingReport = report;
@@ -855,73 +641,71 @@ class KernelBootstrap {
       ),
     );
 
-    for (final def in buildPersonaBoardSyscallDefinitions(
-      executionRoots: roots,
-      runPhaseProvider: () => bootstrap.runPhase,
-      workspaceHostRootProvider: () => bootstrap.workspaceHostRoot,
-      isConsultSession: config.isConsultSession,
-      sessionContextIdProvider: config.sessionContextIdProvider,
-      consultBudget: config.consultBudget ?? const PersonaConsultBudget(),
-      boardCoordinatorProvider: () => bootstrap.boardCoordinator,
-      onTeamEvent: config.onTeamEvent,
-      modelPolicy: config.modelPolicy,
-      consultConfigCustomizer: (baseConsult) => baseConsult.copyWith(
-        startupModel: config.startupModel,
-        startupFallbackModel: config.startupFallbackModel,
-        // Intentionally omit startupReasoningEffort ([D-1007], 40_specification.md §3.1(C))
-        // so consultation sessions resolve the consulted persona's preferredReasoningEffort.
-        enableStage2Multiprocess: false,
-        enableStage3Team: false,
-        enableStructuredStopSyscalls: false,
-        executionPriority: ExecutionPriority.high,
-        isConsultSession: true,
-        isGroupChatSession: false,
-        llmRouter: effectiveRouter,
-        envLoader: effectiveEnvLoader,
-        redactor: effectiveRedactor,
-        modelPolicy: config.modelPolicy,
-        execPolicy: effectiveExecPolicy,
-        localOllamaBaseUrl: config.localOllamaBaseUrl,
-        ollamaCloudBaseUrl: config.ollamaCloudBaseUrl,
-        openRouterBaseUrl: config.openRouterBaseUrl,
-        openAiBaseUrl: config.openAiBaseUrl,
-        geminiBaseUrl: config.geminiBaseUrl,
-        nousPortalBaseUrl: config.nousPortalBaseUrl,
-        openAiCompatBaseUrl: config.openAiCompatBaseUrl,
-        keepAlive: config.keepAlive,
-        requestTimeout: config.requestTimeout,
-        ollamaMetadataClient: effectiveOllamaMetadataClient,
-        modelCatalogService: config.modelCatalogService,
-        contextWindowSource: effectiveWindowSource,
-        contextWindowConfig: config.contextWindowConfig,
-        repoLockRegistry: config.repoLockRegistry,
-        providerExecutionQueue: config.providerExecutionQueue,
-        jjExecutable: config.jjExecutable,
-        clock: effectiveClock,
-        skillsDirs: config.skillsDirs,
-        skillsDirEnv: config.skillsDirEnv,
+    activeDefinitions.addAll(
+      buildPersonaBoardSyscallDefinitions(
+        executionRoots: roots,
+        runPhaseProvider: () => bootstrap.runPhase,
+        workspaceHostRootProvider: () => bootstrap.workspaceHostRoot,
+        isConsultSession: config.isConsultSession,
+        sessionContextIdProvider: config.sessionContextIdProvider,
+        consultBudget: config.consultBudget ?? const PersonaConsultBudget(),
+        boardCoordinatorProvider: () => bootstrap.boardCoordinator,
         onTeamEvent: config.onTeamEvent,
-        boardCoordinator: config.boardCoordinator,
-        sharedBoardCoordinator: config.sharedBoardCoordinator,
+        modelPolicy: config.modelPolicy,
+        // Derive consultation config from parent via `deriveChildSession` ([D-1917], [D-1919]),
+        // inheriting all 7 provider URLs, resolvers, timeouts, and daemon registries while
+        // automatically clearing `startupReasoningEffort` ([D-1007]) and parent hooks.
+        consultConfigCustomizer: (baseConsult) => config
+            .deriveChildSession(
+              kind: DerivedSessionKind.personaConsult,
+              workspaceHostRoot: baseConsult.workspaceHostRoot,
+              agentHomeDir: baseConsult.agentHomeDir,
+              personaId: baseConsult.personaId,
+              executionRoots: baseConsult.executionRoots,
+              runPhaseOverride: baseConsult.runPhaseOverride,
+              sessionId: baseConsult.sessionId,
+              systemInstruction: baseConsult.systemInstruction,
+              leadCspace: baseConsult.leadCspace,
+              quota: baseConsult.quota,
+              maxStepsPerTurn: baseConsult.maxStepsPerTurn,
+            )
+            .copyWith(
+              llmRouter: drivers.llmRouter,
+              envLoader: drivers.envLoader,
+              redactor: effectiveRedactor,
+              execPolicy: effectiveExecPolicy,
+              ollamaMetadataClient: drivers.ollamaMetadataClient,
+              contextWindowSource: drivers.contextWindowSource,
+              consultBudget: baseConsult.consultBudget,
+              onTeamEvent: config.onTeamEvent,
+              clock: effectiveClock,
+            ),
+        clock: effectiveClock,
       ),
-      clock: effectiveClock,
-    )) {
-      registerIfAllowed(def);
-    }
+    );
 
-    for (final def in buildSharedBoardSyscallDefinitions(
-      executionRoots: roots,
-      runPhaseProvider: () => bootstrap.runPhase,
-      isConsultSession: config.isConsultSession,
-      sharedBoardCoordinatorProvider: () => bootstrap.sharedBoardCoordinator,
-      clock: effectiveClock,
-    )) {
-      registerIfAllowed(def);
-    }
+    activeDefinitions.addAll(
+      buildSharedBoardSyscallDefinitions(
+        executionRoots: roots,
+        runPhaseProvider: () => bootstrap.runPhase,
+        isConsultSession: config.isConsultSession,
+        sharedBoardCoordinatorProvider: () => bootstrap.sharedBoardCoordinator,
+        clock: effectiveClock,
+      ),
+    );
 
-    for (final extra in config.extraSyscalls) {
-      registerIfAllowed(extra);
-    }
+    final definitionsByName = <String, SyscallDefinition>{
+      for (final def in activeDefinitions) def.name: def,
+    };
+    SyscallCatalog.registerDefinitionsToGate(
+      gate: syscallGate,
+      ctx: SyscallRuntimeBindContext(
+        isGroupChatSession: config.isGroupChatSession,
+        definitions: activeDefinitions,
+        definitionsByName: definitionsByName,
+      ),
+      extraSyscalls: config.extraSyscalls,
+    );
 
     final processRunner = GreenTaskProcessRunner(
       leadAgent: leadAgent,
@@ -937,37 +721,37 @@ class KernelBootstrap {
       personaManifest: personaBundle.manifest,
       contextSnapshot: initialSnapshot,
       redactor: effectiveRedactor,
-      envLoader: effectiveEnvLoader,
+      envLoader: drivers.envLoader,
       namespace: namespace,
       processTable: processTable,
       pcb: pcb,
       capHandle: defaultCapHandle,
-      approvalGate: approvalGate,
-      ioCapper: ioCapper,
-      auditLogger: auditLogger,
-      hostFsDriver: hostFsDriver,
-      jjDriver: jjDriver,
-      win32JobExecDriver: win32JobExecDriver,
+      approvalGate: drivers.approvalGate,
+      ioCapper: drivers.ioCapper,
+      auditLogger: drivers.auditLogger,
+      hostFsDriver: drivers.hostFsDriver,
+      jjDriver: drivers.jjDriver,
+      win32JobExecDriver: drivers.win32JobExecDriver,
       skillRegistry: skillRegistry,
       skillUsageTracker: skillUsageTracker,
       bootstrapCommitDriver: bootstrapCommitDriver,
-      webSearchBackend: effectiveWebSearchBackend,
-      webFetchDriver: webFetchDriver,
-      llmRouter: effectiveRouter,
-      ollamaMetadataClient: effectiveOllamaMetadataClient,
-      mediaBlobStore: effectiveMediaBlobStore,
-      visionCapabilityResolver: effectiveVisionCapabilityResolver,
-      contextWindowSource: effectiveWindowSource,
-      pageFreshnessChecker: effectiveFreshnessChecker,
-      contextPager: effectiveContextPager,
+      webSearchBackend: drivers.webSearchBackend,
+      webFetchDriver: drivers.webFetchDriver,
+      llmRouter: drivers.llmRouter,
+      ollamaMetadataClient: drivers.ollamaMetadataClient,
+      mediaBlobStore: drivers.mediaBlobStore,
+      visionCapabilityResolver: drivers.visionCapabilityResolver,
+      contextWindowSource: drivers.contextWindowSource,
+      pageFreshnessChecker: drivers.pageFreshnessChecker,
+      contextPager: drivers.contextPager,
       syscallGate: syscallGate,
       modelResolver: modelResolver,
       reasoningEffortResolver: reasoningEffortResolver,
       leadAgent: leadAgent,
       processRunner: processRunner,
       quotaLedger: effectiveQuotaLedger,
-      modelPolicy: effectiveModelPolicy,
-      modelPolicySourcePath: modelPolicySourcePath,
+      modelPolicy: drivers.modelPolicy,
+      modelPolicySourcePath: drivers.modelPolicySourcePath,
       execPolicy: effectiveExecPolicy,
       clock: effectiveClock,
       contextReloadIdleThreshold: config.contextReloadIdleThreshold,
@@ -979,9 +763,9 @@ class KernelBootstrap {
       effectiveEnableStructuredStop: enableStructuredStop,
       extraToolSchemas: config.extraToolSchemas,
       workerHost: workerHost,
-      dirtySwapBackend: effectiveDirtySwapBackend,
-      mcpServerManager: effectiveMcpManager,
-      stackedTaskManager: effectiveStackedManager,
+      dirtySwapBackend: drivers.dirtySwapBackend,
+      mcpServerManager: drivers.mcpServerManager,
+      stackedTaskManager: drivers.stackedTaskManager,
       boardCoordinator: config.boardCoordinator,
       sharedBoardCoordinator: config.sharedBoardCoordinator,
       isConsultSession: config.isConsultSession,
@@ -989,7 +773,7 @@ class KernelBootstrap {
       ownsStackedTaskManager:
           config.stackedTaskManager == null && config.boardCoordinator == null,
       initialMcpServers: config.mcpServers,
-      ownedClosers: ownedClosers,
+      ownedClosers: drivers.ownedClosers,
     );
     return bootstrap;
   }

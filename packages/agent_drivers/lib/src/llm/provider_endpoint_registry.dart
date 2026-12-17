@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:agent_kernel/agent_kernel.dart';
 
 import 'llm_env_loader.dart';
+import 'llm_provider_strategy.dart';
 
 /// Static endpoint and credential metadata for a supported LLM provider ([D-1304]).
 final class ProviderEndpointSpec {
@@ -441,38 +442,8 @@ final class ProviderEndpointRegistry {
     LlmProviderId provider,
     String rawBaseUrl,
   ) {
-    switch (provider) {
-      case LlmProviderId.localOllama:
-      case LlmProviderId.ollamaCloud:
-        return normalizeOllamaEndpoint(rawBaseUrl, '/api/tags');
-      case LlmProviderId.openRouter:
-        return _normalizeV1ModelsUri(
-          rawBaseUrl,
-          defaultApiPrefix: '/api/v1',
-          defaultScheme: 'https',
-        );
-      case LlmProviderId.openai:
-        return _normalizeV1ModelsUri(
-          rawBaseUrl,
-          defaultApiPrefix: '/v1',
-          defaultScheme: 'https',
-        );
-      case LlmProviderId.gemini:
-        return normalizeGeminiModelsUri(rawBaseUrl);
-      case LlmProviderId.nousPortal:
-        return _normalizeV1ModelsUri(
-          rawBaseUrl,
-          defaultApiPrefix: '/v1',
-          defaultScheme: 'https',
-        );
-      case LlmProviderId.openaiCompat:
-        return _normalizeV1ModelsUri(
-          rawBaseUrl,
-          defaultApiPrefix: '/v1',
-          defaultScheme: 'http',
-          normalizeLoopback: true,
-        );
-    }
+    return LlmProviderRegistry.strategyFor(provider)
+        .normalizeModelsCatalogUri(rawBaseUrl);
   }
 
   /// Appends [suffix] (starting with `/`) onto [root] after trimming trailing slashes.
@@ -491,7 +462,8 @@ final class ProviderEndpointRegistry {
     return Uri.parse(trimmed);
   }
 
-  static Uri _normalizeV1ModelsUri(
+  /// Normalizes a v1/api/v1 OpenAI-style `/models` catalog URI.
+  static Uri normalizeV1ModelsUri(
     String rawBaseUrl, {
     required String defaultApiPrefix,
     required String defaultScheme,

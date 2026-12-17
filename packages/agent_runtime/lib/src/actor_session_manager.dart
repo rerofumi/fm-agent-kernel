@@ -8,11 +8,17 @@ import 'package:path/path.dart' as p;
 
 import 'background_job_scheduler.dart';
 import 'board/board_coordinator.dart';
+import 'board/card_resume_target_resolver.dart' as card_resume;
 import 'board/shared_board_coordinator.dart';
+import 'common/workspace_scoped_registry.dart';
 import 'kernel_bootstrap.dart';
 import 'process_runner.dart';
+import 'session/chat_workspace_rebind_service.dart';
+import 'session/session_snapshot_mapper.dart';
 import 'skill_usage_tracker_hook.dart';
 import 'trajectory_distiller.dart';
+
+export 'board/card_resume_target_resolver.dart' show CardResumeTarget;
 
 /// Factory signature for constructing a [KernelBootstrap] instance inside [ActorSessionManager].
 typedef ActorBootstrapFactory = KernelBootstrap Function(
@@ -70,23 +76,6 @@ class CardTurnTrajectoryRecord {
   final List<TrajectoryFrictionEvent> frictionEvents;
   final List<String> editedFiles;
   final String jjDiffStat;
-}
-
-/// Resolved resume coordinates for `board_answer_input` across both Mode B/C and Mode A ([D-912], `RV-005`).
-class CardResumeTarget {
-  const CardResumeTarget({
-    required this.personaId,
-    required this.contextId,
-    required this.cwd,
-    required this.agentHomeDir,
-    required this.stateRootDir,
-  });
-
-  final String personaId;
-  final String contextId;
-  final String cwd;
-  final String? agentHomeDir;
-  final String stateRootDir;
 }
 
 /// Result of opening or transparently restoring an actor session ([D-815]).
@@ -208,7 +197,7 @@ class ManagedActorSession {
 
 /// Daemon-wide resident actor session manager supporting `SessionKey(personaId, contextId)`,
 /// concurrent multi-session execution, immediate same-session exclusion, Clock DI idle eviction
-/// & transparent reload, and lossless daemon-restart Suspend / Resume ([D-815], [D-816], [D-817], [D-910], [D-911]).
+/// & transparent reload, and lossless daemon-restart Suspend / Resume ([D-815], [D-816], [D-817], [D-910], [D-911], [D-1918]).
 class ActorSessionManager {
   ActorSessionManager({
     required this.providerQueue,
@@ -223,7 +212,18 @@ class ActorSessionManager {
     this.onCardTurnTrajectory,
     this.turnExecutionLimitsProvider,
     this.jjExecutable = 'jj',
-  }) : _clock = clock ?? DateTime.now;
+  })  : _clock = clock ?? DateTime.now {
+    _snapshotMapper = SessionSnapshotMapper(clock: _clock);
+    _rebindService = ChatWorkspaceRebindService(
+      providerQueue: providerQueue,
+      repoLockRegistry: repoLockRegistry,
+      jobScheduler: jobScheduler,
+      clock: _clock,
+      snapshotIdleReloadThreshold: snapshotIdleReloadThreshold,
+      jjExecutable: jjExecutable,
+      bootstrapFactory: bootstrapFactory,
+    );
+  }
 
   final ProviderExecutionQueue providerQueue;
   final JjRepositoryLockRegistry repoLockRegistry;
@@ -232,6 +232,9 @@ class ActorSessionManager {
   final Duration sessionIdleEvictThreshold;
   final Duration snapshotIdleReloadThreshold;
   final ActorBootstrapFactory? bootstrapFactory;
+
+  late final SessionSnapshotMapper _snapshotMapper;
+  late final ChatWorkspaceRebindService _rebindService;
 
   /// Daemon-level default bootstrap config customizer automatically applied to ALL
   /// newly created and restored sessions, including `BoardEventBus` auto-spawned `card:*` sessions (`RV-005`).
@@ -257,8 +260,8 @@ class ActorSessionManager {
       <String, ManagedActorSession>{};
   final Map<String, String> _evictedStateRootBySessionId = <String, String>{};
   final Set<String> _knownStateRoots = <String>{};
-  final Map<String, AsyncMutex> _snapshotLocksByStateRoot =
-      <String, AsyncMutex>{};
+  final WorkspaceScopedRegistry<AsyncMutex> _snapshotLocksByStateRoot =
+      WorkspaceScopedRegistry<AsyncMutex>();
 
   int _sessionSeq = 0;
 
@@ -314,75 +317,14 @@ class ActorSessionManager {
 
   /// Resolves the cross-restart resume target (`personaId`, `contextId`, `cwd`, `agentHomeDir`, `stateRootDir`)
   /// for a `needs_input` [BoardCard] in both Mode B/C and Mode A ([D-912] §4.2(4), `RV-005`).
-  static CardResumeTarget resolveCardResumeTarget({
+  static card_resume.CardResumeTarget resolveCardResumeTarget({
     required BoardCard card,
     String? agentHomeDir,
-  }) {
-    final hasBotHome = agentHomeDir != null && agentHomeDir.trim().isNotEmpty;
-    final normalizedHome =
-        hasBotHome ? p.normalize(p.absolute(agentHomeDir.trim())) : null;
-    final normalizedCwd = p.normalize(
-      p.absolute(
-        card.workspaceRoot.trim().isNotEmpty
-            ? card.workspaceRoot.trim()
-            : card.targetWorkspaceDir,
-      ),
-    );
-
-    var contextId = 'card:${card.cardId}';
-    String? pendingPersona;
-    final rawKey = card.pendingInput?.sessionKey?.trim();
-    if (rawKey != null && rawKey.isNotEmpty) {
-      final sepIdx = rawKey.indexOf('::');
-      if (sepIdx > 0 && sepIdx + 2 < rawKey.length) {
-        pendingPersona = rawKey.substring(0, sepIdx).trim();
-        final parsedCtx = rawKey.substring(sepIdx + 2).trim();
-        if (parsedCtx.isNotEmpty) {
-          contextId = parsedCtx;
-        }
-      } else if (rawKey.startsWith('card:')) {
-        contextId = rawKey;
-      }
-    }
-
-    if (normalizedHome != null) {
-      final String personaId;
-      if (pendingPersona != null && pendingPersona.isNotEmpty) {
-        // Pending input sessionKey owner takes highest priority so paused `:review`
-        // sessions resume under their reviewer persona rather than assignee ([D-1508]).
-        personaId = pendingPersona;
-      } else if (contextId.endsWith(':review')) {
-        personaId = (card.reviewerPersonaId != null &&
-                card.reviewerPersonaId!.trim().isNotEmpty)
-            ? card.reviewerPersonaId!.trim()
-            : ((card.assigneePersonaId != null &&
-                    card.assigneePersonaId!.trim().isNotEmpty)
-                ? card.assigneePersonaId!.trim()
-                : 'default');
-      } else {
-        personaId = (card.assigneePersonaId != null &&
-                card.assigneePersonaId!.trim().isNotEmpty)
-            ? card.assigneePersonaId!.trim()
-            : 'default';
-      }
-      return CardResumeTarget(
-        personaId: personaId,
-        contextId: contextId,
-        cwd: normalizedCwd,
-        agentHomeDir: normalizedHome,
-        stateRootDir: normalizedHome,
+  }) =>
+      card_resume.resolveCardResumeTarget(
+        card: card,
+        agentHomeDir: agentHomeDir,
       );
-    }
-
-    // Mode A (`agentHomeDir == null`): ActorSessionManager persists under `mode_a` in `card.workspaceRoot`.
-    return CardResumeTarget(
-      personaId: 'mode_a',
-      contextId: contextId,
-      cwd: normalizedCwd,
-      agentHomeDir: null,
-      stateRootDir: normalizedCwd,
-    );
-  }
 
   /// Opens a new actor session or transparently restores an existing active/persisted session
   /// matching [contextId] (`SessionKey(personaId, contextId)`) ([D-815] §3.1).
@@ -452,7 +394,7 @@ class ActorSessionManager {
       final store = SessionSnapshotStore(stateRootDir: stateRootDir);
       final snapRes = await store.loadBySessionKey(sessionKey);
       if (snapRes.ok) {
-        final restoreRes = await _materializeFromSnapshot(
+        final restoreRes = await _materializeAndRegister(
           snapRes.value!,
           requireJjWorkspace: roots.isBotMode,
           customizeConfig: customizeConfig,
@@ -547,7 +489,7 @@ class ActorSessionManager {
       final store = SessionSnapshotStore(stateRootDir: root);
       final snapRes = await store.loadBySessionId(sessionId);
       if (snapRes.ok) {
-        return _materializeFromSnapshot(
+        return _materializeAndRegister(
           snapRes.value!,
           requireJjWorkspace: snapRes.value!.header.executionRoots.isBotMode,
           customizeConfig: customizeConfig,
@@ -885,7 +827,7 @@ class ActorSessionManager {
         );
       }
 
-      final materializeRes = await _materializeFromSnapshot(
+      final materializeRes = await _materializeAndRegister(
         snapshot,
         requireJjWorkspace: true,
         customizeConfig: customizeConfig,
@@ -898,7 +840,7 @@ class ActorSessionManager {
       session = materializeRes.value!;
     } else {
       // Already in memory: verify workspace health and suspended state.
-      final wsErr = _validateResumeWorkspace(
+      final wsErr = _snapshotMapper.validateResumeWorkspace(
         session.bootstrap.workspaceHostRoot,
         requireJjWorkspace: true,
       );
@@ -969,56 +911,12 @@ class ActorSessionManager {
   /// Persists the complete state (including all 7 monotonic counters, `PageTable`,
   /// `JjTxContext`, `QuotaConsumption`, and `suspendState`) of [session] to disk ([D-817] §5.3).
   Future<String> saveSessionSnapshot(ManagedActorSession session) async {
-    final b = session.bootstrap;
-    final header = SessionSnapshotHeader(
-      savedAtUtc: _clock().toUtc().toIso8601String(),
-      sessionId: session.sessionId,
-      sessionUuid: session.sessionUuid,
-      sessionKey: session.sessionKey,
-      modeId: session.modeId,
-      executionRoots: b.executionRoots,
-      workspaceBinding: SessionWorkspaceBinding(
-        jjWorkspaceName: b.pcb.jjWorkspaceName ?? 'default',
-        jjWorkspaceRoot: b.pcb.jjWorkspaceRoot ?? b.workspaceHostRoot,
-      ),
-      jjTxContext: b.pcb.jjContext,
-      counters: SessionSnapshotCounters(
-        leadTurnCounter: b.leadAgent.turnCounter,
-        canonicalCallSeq: b.leadAgent.canonicalCallSeq,
-        memoryCurrentTurnNumber: b.pcb.memory.currentTurnNumber,
-        pageNextHistorySeq: b.pcb.memory.pageTable.nextHistorySeq,
-        pageNextSwapSeq: b.pcb.memory.pageTable.nextSwapSeq,
-        swappedDirtyPagesTotal: b.pcb.memory.pageTable.swappedDirtyPagesTotal,
-        syscallGateSeqCounter: b.syscallGate.seqCounter,
-      ),
-      modelState: SessionModelState(
-        sessionSelectedModel: b.modelResolver.sessionSelectedModel,
-        cliExplicitModel: b.modelResolver.cliExplicitModel,
-        sessionSelectedReasoningEffort:
-            b.reasoningEffortResolver.sessionSelectedReasoningEffort?.wireValue,
-        cliExplicitReasoningEffort:
-            b.reasoningEffortResolver.cliExplicitReasoningEffort?.wireValue,
-      ),
-      quotaUsage: b.pcb.quotaUsage,
-      suspendState: session.suspendState,
-      pendingGrowthNotices: b.pendingGrowthNotices,
-    );
-
-    final snapshot = SessionSnapshot(
-      header: header,
-      turns: b.pcb.memory.historySegment.turns,
-      pages: b.pcb.memory.pageTable.pages,
-    );
-
-    final store = SessionSnapshotStore(
+    final snapshot = _snapshotMapper.buildSnapshotFromSession(session);
+    return _persistSnapshot(
       stateRootDir: session.stateRootDir,
-      defaultRedactor: b.redactor,
+      snapshot: snapshot,
+      redactor: session.bootstrap.redactor,
     );
-    final normRoot = p.normalize(p.absolute(session.stateRootDir));
-    final lockKey = Platform.isWindows ? normRoot.toLowerCase() : normRoot;
-    final mutex =
-        _snapshotLocksByStateRoot.putIfAbsent(lockKey, AsyncMutex.new);
-    return mutex.synchronized(() => store.save(snapshot, redactor: b.redactor));
   }
 
   /// Synchronizes [session]'s `leadAgent.maxStepsPerTurn` and `pcb.quota.maxSyscallCountPerTurn`
@@ -1050,10 +948,6 @@ class ActorSessionManager {
   /// Captures a card-bound [SessionSnapshot] from [sourceSession] while explicitly
   /// binding the isolated task workspace ([workspaceName], [workspaceRoot], [workingChangeId])
   /// and [targetSessionKey] under [targetStateRootDir] ([D-1507] §2.3, `RV-004`).
-  ///
-  /// Must be called BEFORE `TaskBoundTurnRunner` restores `sourceSession.bootstrap.pcb`
-  /// to the primary chat workspace, ensuring cross-restart resume preserves the isolated
-  /// `ws-task-*` workspace binding.
   Future<String> saveCardBoundSnapshotFromSession({
     required ManagedActorSession sourceSession,
     required String targetStateRootDir,
@@ -1093,62 +987,24 @@ class ActorSessionManager {
       await existing.bootstrap.dispose();
     }
 
-    final header = SessionSnapshotHeader(
-      savedAtUtc: _clock().toUtc().toIso8601String(),
-      sessionId: sourceSession.sessionId,
-      sessionUuid: sourceSession.sessionUuid,
-      sessionKey: targetSessionKey,
-      modeId: sourceSession.modeId,
-      executionRoots: effectiveRoots,
-      workspaceBinding: SessionWorkspaceBinding(
-        jjWorkspaceName:
-            workspaceName.trim().isNotEmpty ? workspaceName.trim() : 'default',
-        jjWorkspaceRoot: normWsRoot,
-      ),
-      jjTxContext: jjTxCopy,
-      counters: SessionSnapshotCounters(
-        leadTurnCounter: b.leadAgent.turnCounter,
-        canonicalCallSeq: b.leadAgent.canonicalCallSeq,
-        memoryCurrentTurnNumber: b.pcb.memory.currentTurnNumber,
-        pageNextHistorySeq: b.pcb.memory.pageTable.nextHistorySeq,
-        pageNextSwapSeq: b.pcb.memory.pageTable.nextSwapSeq,
-        swappedDirtyPagesTotal: b.pcb.memory.pageTable.swappedDirtyPagesTotal,
-        syscallGateSeqCounter: b.syscallGate.seqCounter,
-      ),
-      modelState: SessionModelState(
-        sessionSelectedModel: b.modelResolver.sessionSelectedModel,
-        cliExplicitModel: b.modelResolver.cliExplicitModel,
-        sessionSelectedReasoningEffort:
-            b.reasoningEffortResolver.sessionSelectedReasoningEffort?.wireValue,
-        cliExplicitReasoningEffort:
-            b.reasoningEffortResolver.cliExplicitReasoningEffort?.wireValue,
-      ),
-      quotaUsage: b.pcb.quotaUsage,
-      suspendState: const SessionSuspendState(suspended: false),
-      pendingGrowthNotices: b.pendingGrowthNotices,
+    final snapshot = _snapshotMapper.buildSnapshotFromSession(
+      sourceSession,
+      overrideKey: targetSessionKey,
+      overrideExecutionRoots: effectiveRoots,
+      overrideWorkspaceName: workspaceName,
+      overrideWorkspaceRoot: normWsRoot,
+      overrideJjTxContext: jjTxCopy,
+      overrideSuspendState: const SessionSuspendState(suspended: false),
     );
-
-    final snapshot = SessionSnapshot(
-      header: header,
-      turns: b.pcb.memory.historySegment.turns,
-      pages: b.pcb.memory.pageTable.pages,
-    );
-
-    final store = SessionSnapshotStore(
+    return _persistSnapshot(
       stateRootDir: normStateRoot,
-      defaultRedactor: b.redactor,
+      snapshot: snapshot,
+      redactor: b.redactor,
     );
-    final lockKey =
-        Platform.isWindows ? normStateRoot.toLowerCase() : normStateRoot;
-    final mutex =
-        _snapshotLocksByStateRoot.putIfAbsent(lockKey, AsyncMutex.new);
-    return mutex.synchronized(() => store.save(snapshot, redactor: b.redactor));
   }
 
   /// Evicts idle sessions whose `lastActiveAt` exceeds [sessionIdleEvictThreshold]
   /// (and have no active prompt or running child processes) to disk ([D-815] §3.2, `TA-03`).
-  ///
-  /// Returns the list of evicted `sessionId`s.
   Future<List<String>> sweepIdleSessions() async {
     final nowUtc = _clock().toUtc();
     final toEvict = <ManagedActorSession>[];
@@ -1183,18 +1039,16 @@ class ActorSessionManager {
     List<SkillManifest> learnedSkills, {
     String? growthNotice,
   }) {
-    final normTarget = p.normalize(p.absolute(agentHomeDir));
     final normTargetCmp =
-        Platform.isWindows ? normTarget.toLowerCase() : normTarget;
+        WorkspaceScopedRegistry.normalizePathKey(agentHomeDir);
 
     for (final session in _activeById.values) {
       final roots = session.bootstrap.executionRoots;
       if (!roots.isBotMode || roots.agentHomeDir == null) {
         continue;
       }
-      final sessionHome = p.normalize(p.absolute(roots.agentHomeDir!));
       final sessionHomeCmp =
-          Platform.isWindows ? sessionHome.toLowerCase() : sessionHome;
+          WorkspaceScopedRegistry.normalizePathKey(roots.agentHomeDir!);
       final sessionPersona = roots.personaId ?? 'default';
 
       if (sessionHomeCmp != normTargetCmp || sessionPersona != personaId) {
@@ -1213,17 +1067,13 @@ class ActorSessionManager {
   /// Reloads context & skill registries on active sessions matching [agentHomeDir]
   /// (and optional [personaId]; `'shared'` or `null` refreshes all personas in that Bot Home)
   /// after `growth_revert` or `skill_promote_shared` ([D-913] §5.2–§5.3, `RV-005`).
-  ///
-  /// Idle sessions reload immediately via `reloadContext()`; sessions with an active prompt
-  /// are flagged via `markPendingContextUpdates(growthNotice: ...)` so they refresh at the next boundary.
   int reloadActiveSessionsForBotHome(
     String agentHomeDir, {
     String? personaId,
     String? growthNotice,
   }) {
-    final normTarget = p.normalize(p.absolute(agentHomeDir));
     final normTargetCmp =
-        Platform.isWindows ? normTarget.toLowerCase() : normTarget;
+        WorkspaceScopedRegistry.normalizePathKey(agentHomeDir);
     final cleanPersona = personaId?.trim();
     final matchAllPersonas = cleanPersona == null ||
         cleanPersona.isEmpty ||
@@ -1235,9 +1085,8 @@ class ActorSessionManager {
       if (!roots.isBotMode || roots.agentHomeDir == null) {
         continue;
       }
-      final sessionHome = p.normalize(p.absolute(roots.agentHomeDir!));
       final sessionHomeCmp =
-          Platform.isWindows ? sessionHome.toLowerCase() : sessionHome;
+          WorkspaceScopedRegistry.normalizePathKey(roots.agentHomeDir!);
       if (sessionHomeCmp != normTargetCmp) {
         continue;
       }
@@ -1265,9 +1114,8 @@ class ActorSessionManager {
   /// Returns `true` when any active in-memory session for ([agentHomeDir], [personaId])
   /// currently has a prompt turn running ([D-1405]).
   bool hasActivePromptForPersona(String agentHomeDir, String personaId) {
-    final normTarget = p.normalize(p.absolute(agentHomeDir));
     final normTargetCmp =
-        Platform.isWindows ? normTarget.toLowerCase() : normTarget;
+        WorkspaceScopedRegistry.normalizePathKey(agentHomeDir);
     final lowerPersona = personaId.trim().toLowerCase();
 
     for (final session in _activeById.values) {
@@ -1275,9 +1123,8 @@ class ActorSessionManager {
       if (!roots.isBotMode || roots.agentHomeDir == null) {
         continue;
       }
-      final sessionHome = p.normalize(p.absolute(roots.agentHomeDir!));
       final sessionHomeCmp =
-          Platform.isWindows ? sessionHome.toLowerCase() : sessionHome;
+          WorkspaceScopedRegistry.normalizePathKey(roots.agentHomeDir!);
       final sessionPersona = (roots.personaId ?? 'default').toLowerCase();
       if (sessionHomeCmp == normTargetCmp &&
           sessionPersona == lowerPersona &&
@@ -1294,9 +1141,8 @@ class ActorSessionManager {
     String agentHomeDir,
     String personaId,
   ) async {
-    final normTarget = p.normalize(p.absolute(agentHomeDir));
     final normTargetCmp =
-        Platform.isWindows ? normTarget.toLowerCase() : normTarget;
+        WorkspaceScopedRegistry.normalizePathKey(agentHomeDir);
     final lowerPersona = personaId.trim().toLowerCase();
 
     final matching = <ManagedActorSession>[];
@@ -1308,9 +1154,8 @@ class ActorSessionManager {
       if (!roots.isBotMode || roots.agentHomeDir == null) {
         continue;
       }
-      final sessionHome = p.normalize(p.absolute(roots.agentHomeDir!));
       final sessionHomeCmp =
-          Platform.isWindows ? sessionHome.toLowerCase() : sessionHome;
+          WorkspaceScopedRegistry.normalizePathKey(roots.agentHomeDir!);
       final sessionPersona = (roots.personaId ?? 'default').toLowerCase();
       if (sessionHomeCmp == normTargetCmp && sessionPersona == lowerPersona) {
         matching.add(session);
@@ -1341,418 +1186,30 @@ class ActorSessionManager {
     bool Function()? hasActiveBotJobsCheck,
     KernelBootstrapConfig? Function(KernelBootstrapConfig baseConfig)?
         customizeConfig,
-  }) async {
-    // 1. Pre-validate detach guard (zero side effects on failure).
-    if (detachBotHome && (hasActiveBotJobsCheck?.call() ?? false)) {
-      return const SyscallResult<RebindChatWorkspaceResult>.failure(
-        SyscallError(
-          code: SyscallErrorCode.econflict,
-          reason: 'BOT_JOBS_ACTIVE',
-          message:
-              'Cannot detach Bot Home while cards, group discussions, or retrospective jobs are active.',
-          recoverable: true,
-        ),
-      );
-    }
-
-    // 2. Validate newCwd directory existence, optional jj init, and .jj repository identity.
-    final rawCwd = newCwd.trim();
-    if (rawCwd.isEmpty) {
-      return const SyscallResult<RebindChatWorkspaceResult>.failure(
-        SyscallError(
-          code: SyscallErrorCode.einval,
-          reason: 'INVALID_WORKSPACE_PATH',
-          message: 'Target workspace path must be non-empty.',
-          recoverable: true,
-        ),
-      );
-    }
-    final normalizedCwd = p.normalize(p.absolute(rawCwd));
-    final cwdType = FileSystemEntity.typeSync(normalizedCwd);
-    if (cwdType == FileSystemEntityType.notFound) {
-      return SyscallResult<RebindChatWorkspaceResult>.failure(
-        SyscallError(
-          code: SyscallErrorCode.enoent,
-          reason: 'WORKSPACE_NOT_FOUND',
-          message: 'Workspace directory "$normalizedCwd" does not exist.',
-          recoverable: true,
-        ),
-      );
-    }
-    if (cwdType != FileSystemEntityType.directory) {
-      return SyscallResult<RebindChatWorkspaceResult>.failure(
-        SyscallError(
-          code: SyscallErrorCode.einval,
-          reason: 'NOT_A_DIRECTORY',
-          message: 'Path "$normalizedCwd" is not a directory.',
-          recoverable: true,
-        ),
-      );
-    }
-
-    final jjDir = Directory(p.join(normalizedCwd, '.jj'));
-    if (!jjDir.existsSync() && initJjIfMissing) {
-      final runner = JjCliRunner(
-        jjExecutable: jjExecutable,
-        defaultWorkingDirectory: normalizedCwd,
-      );
-      final initRes = await runner.gitInitColocated(
-        workingDirectory: normalizedCwd,
-      );
-      if (!initRes.ok) {
-        return SyscallResult<RebindChatWorkspaceResult>.failure(
-          SyscallError(
-            code: SyscallErrorCode.eio,
-            reason: 'JJ_INIT_FAILED',
-            message:
-                'Failed to initialize colocated jj repository at "$normalizedCwd": ${initRes.error?.message}',
-            recoverable: true,
-          ),
-        );
-      }
-    }
-
-    if (!jjDir.existsSync()) {
-      return SyscallResult<RebindChatWorkspaceResult>.failure(
-        SyscallError(
-          code: SyscallErrorCode.einval,
-          reason: 'NOT_A_JJ_REPO',
-          message:
-              'Directory "$normalizedCwd" is not a Jujutsu (.jj) repository.',
-          recoverable: true,
-        ),
-      );
-    }
-    try {
-      const JjRepositoryIdentityResolver().resolve(normalizedCwd);
-    } on Object catch (e) {
-      return SyscallResult<RebindChatWorkspaceResult>.failure(
-        SyscallError(
-          code: SyscallErrorCode.einval,
-          reason: 'NOT_A_JJ_REPO',
-          message:
-              'Directory "$normalizedCwd" is not a valid Jujutsu (.jj) repository: $e',
-          recoverable: true,
-        ),
-      );
-    }
-
-    // 3. Validate optional newAgentHomeDir when not detaching.
-    final String? effectiveBotHome;
-    if (detachBotHome) {
-      effectiveBotHome = null;
-    } else if (newAgentHomeDir != null && newAgentHomeDir.trim().isNotEmpty) {
-      final normHome = p.normalize(p.absolute(newAgentHomeDir.trim()));
-      final homeType = FileSystemEntity.typeSync(normHome);
-      if (homeType == FileSystemEntityType.notFound) {
-        return SyscallResult<RebindChatWorkspaceResult>.failure(
-          SyscallError(
-            code: SyscallErrorCode.enoent,
-            reason: 'BOT_HOME_NOT_FOUND',
-            message: 'Bot Home directory "$normHome" does not exist.',
-            recoverable: true,
-          ),
-        );
-      }
-      if (homeType != FileSystemEntityType.directory) {
-        return SyscallResult<RebindChatWorkspaceResult>.failure(
-          SyscallError(
-            code: SyscallErrorCode.einval,
-            reason: 'NOT_A_DIRECTORY',
-            message: 'Bot Home path "$normHome" is not a directory.',
-            recoverable: true,
-          ),
-        );
-      }
-      if (!Directory(p.join(normHome, '.jj')).existsSync()) {
-        return SyscallResult<RebindChatWorkspaceResult>.failure(
-          SyscallError(
-            code: SyscallErrorCode.einval,
-            reason: 'NOT_A_JJ_REPO',
-            message: 'Bot Home "$normHome" is not a Jujutsu (.jj) repository.',
-            recoverable: true,
-          ),
-        );
-      }
-      effectiveBotHome = normHome;
-    } else {
-      effectiveBotHome = null;
-    }
-
-    // 4. Separate card-bound sessions (untouched) from chat sessions.
-    final cardSessions = <ManagedActorSession>[];
-    final chatSessions = <ManagedActorSession>[];
-    for (final session in _activeById.values) {
-      if (session.isCardBoundSession) {
-        cardSessions.add(session);
-      } else {
-        chatSessions.add(session);
-      }
-    }
-
-    // 5. Inspect active non-card chat sessions; fail with 409/ECONFLICT or cooperatively cancel.
-    final activeChats =
-        chatSessions.where((s) => s.isPromptActive).toList(growable: false);
-    if (activeChats.isNotEmpty) {
-      if (!cancelActiveChat) {
-        return const SyscallResult<RebindChatWorkspaceResult>.failure(
-          SyscallError(
-            code: SyscallErrorCode.econflict,
-            reason: 'CHAT_PROMPT_ACTIVE',
-            message:
-                'A chat prompt is currently running. Cancel it or pass cancelActiveChat: true before switching workspace.',
-            recoverable: true,
-          ),
-        );
-      }
-      final waitFutures = <Future<void>>[];
-      for (final s in activeChats) {
-        final completion = s.activeTurnCompletion;
-        cancelPrompt(s.sessionId, 'workspace_switch');
-        if (completion != null && !completion.isCompleted) {
-          waitFutures.add(completion.future);
-        }
-      }
-      if (waitFutures.isNotEmpty) {
-        await Future.wait<void>(waitFutures);
-      }
-    }
-
-    // 6. Identify primary chat session to carry forward and idle non-primary chat sessions to evict.
-    ManagedActorSession? primarySession;
-    if (primarySessionId != null && primarySessionId.trim().isNotEmpty) {
-      final candidate = _activeById[primarySessionId.trim()];
-      if (candidate != null && !candidate.isCardBoundSession) {
-        primarySession = candidate;
-      }
-    }
-    primarySession ??= chatSessions.isNotEmpty ? chatSessions.first : null;
-
-    final evictedIdleIds = <String>[];
-    for (final s in chatSessions) {
-      if (identical(s, primarySession)) {
-        continue;
-      }
-      if (s.bootstrap.executionRoots.isBotMode || s.isSuspended) {
-        try {
-          await saveSessionSnapshot(s);
-        } catch (_) {
-          // Best-effort persistence for idle chat session eviction.
-        }
-      }
-      await jobScheduler.onSessionEndedOrEvicted(s.sessionId);
-      _unregisterActive(s);
-      _evictedStateRootBySessionId[s.sessionId] = s.stateRootDir;
-      await s.bootstrap.dispose();
-      evictedIdleIds.add(s.sessionId);
-    }
-
-    if (primarySession == null) {
-      return SyscallResult<RebindChatWorkspaceResult>.success(
-        RebindChatWorkspaceResult(
-          cwd: normalizedCwd,
-          agentHomeDir: effectiveBotHome,
-          reboundPrimarySession: null,
-          evictedIdleSessionIds: evictedIdleIds,
-          purgedCleanPageCount: 0,
-          preservedCardSessionIds:
-              cardSessions.map((c) => c.sessionId).toList(growable: false),
-        ),
-      );
-    }
-
-    // 7. Extract portable conversation history (purging old-repo `/workspace/...` Clean Pages),
-    //    monotonic counters, and session-selected model/reasoning effort.
-    final oldBootstrap = primarySession.bootstrap;
-    final portableTurns = List<CanonicalTurn>.from(
-      oldBootstrap.pcb.memory.historySegment.turns,
-    );
-
-    final keptPages = <ContextPage>[];
-    var purgedCleanPages = 0;
-    for (final page in oldBootstrap.pcb.memory.pageTable.pages) {
-      if (page.segmentIndex == 0) {
-        continue;
-      }
-      final source = page.cleanSource;
-      final isOldWorkspaceCleanPage = page.isClean &&
-          source != null &&
-          (source.sourceKind == CleanSourceKind.workspaceFile ||
-              source.sourceKind == CleanSourceKind.vcsSnapshot ||
-              (source.virtualPath?.startsWith('/workspace') ?? false));
-      if (isOldWorkspaceCleanPage) {
-        purgedCleanPages += 1;
-        continue;
-      }
-      keptPages.add(ContextPage.fromJson(page.toJson()));
-    }
-
-    final savedTurnCounter = oldBootstrap.leadAgent.turnCounter;
-    final savedCanonicalCallSeq = oldBootstrap.leadAgent.canonicalCallSeq;
-    final savedMemoryTurnNumber = oldBootstrap.pcb.memory.currentTurnNumber;
-    final savedNextHistorySeq = oldBootstrap.pcb.memory.pageTable.nextHistorySeq;
-    final savedNextSwapSeq = oldBootstrap.pcb.memory.pageTable.nextSwapSeq;
-    final savedSwappedDirtyTotal =
-        oldBootstrap.pcb.memory.pageTable.swappedDirtyPagesTotal;
-    final savedGateSeqCounter = oldBootstrap.syscallGate.seqCounter;
-    final savedSelectedModel = oldBootstrap.modelResolver.sessionSelectedModel;
-    final savedSelectedEffort = oldBootstrap
-        .reasoningEffortResolver.sessionSelectedReasoningEffort?.wireValue;
-    final savedModeId = primarySession.modeId;
-    final savedSessionId = primarySession.sessionId;
-    final savedSessionUuid = primarySession.sessionUuid;
-
-    final String effectivePersonaId;
-    final SessionKey nextSessionKey;
-    if (effectiveBotHome != null) {
-      final candidatePersona =
-          (targetPersonaId != null && targetPersonaId.trim().isNotEmpty)
-              ? targetPersonaId.trim()
-              : (primarySession.sessionKey.personaId == 'mode_a'
-                  ? 'default'
-                  : primarySession.sessionKey.personaId);
-      effectivePersonaId = candidatePersona;
-      final oldCtx = primarySession.sessionKey.contextId;
-      final nextCtx = oldCtx == 'chat:direct:mode_a'
-          ? 'chat:direct:$effectivePersonaId'
-          : oldCtx;
-      nextSessionKey = SessionKey(
-        personaId: effectivePersonaId,
-        contextId: nextCtx,
-      );
-    } else {
-      effectivePersonaId = 'mode_a';
-      nextSessionKey = SessionKey(
-        personaId: 'mode_a',
-        contextId: 'chat:direct:mode_a',
-      );
-    }
-
-    // Resolve new ExecutionRoots before tearing down old session so invalid roots fail safely.
-    final ExecutionRoots nextRoots;
-    if (effectiveBotHome != null) {
-      final rootsRes = ExecutionRootsResolver.resolve(
-        cwd: normalizedCwd,
-        agentHomeDir: effectiveBotHome,
-        personaId: effectivePersonaId,
-      );
-      if (!rootsRes.ok) {
-        return SyscallResult<RebindChatWorkspaceResult>.failure(
-          rootsRes.error!,
-        );
-      }
-      nextRoots = rootsRes.value!;
-    } else {
-      nextRoots = ExecutionRoots(
-        targetWorkspaceDir: normalizedCwd,
-        isTargetDerivedFromAgentHome: false,
-      );
-    }
-
-    // 8. Dispose old KernelBootstrap and unregister old scoped key.
-    oldBootstrap.pcb.jjContext.restoreFromJson(JjTxContext().toJson());
-    _unregisterActive(primarySession);
-    await oldBootstrap.dispose();
-
-    // 9. Cleanly construct new KernelBootstrap bound to new ExecutionRoots & coordinators.
-    final collector = TrajectoryCollectorHook();
-    final isGroupChat = nextSessionKey.contextId == 'chat:group';
-    final baseConfig = KernelBootstrapConfig(
-      workspaceHostRoot: nextRoots.targetWorkspaceDir,
-      agentHomeDir: nextRoots.agentHomeDir,
-      personaId: nextRoots.personaId,
-      executionRoots: nextRoots,
-      sessionId: savedSessionId,
-      sessionUuid: savedSessionUuid,
-      repoLockRegistry: repoLockRegistry,
-      providerExecutionQueue: providerQueue,
-      boardCoordinator: newBoardCoordinator,
-      sharedBoardCoordinator: newSharedBoardCoordinator,
-      clock: _clock,
-      contextReloadIdleThreshold: snapshotIdleReloadThreshold,
-      hooks: <SyscallHook>[collector],
-      jjExecutable: jjExecutable,
-      isGroupChatSession: isGroupChat,
-      sessionContextIdProvider: () => nextSessionKey.contextId,
-    );
-    final effectiveConfig = _applyCustomizeConfig(baseConfig, customizeConfig);
-    final effectiveHooks = effectiveConfig.hooks.contains(collector)
-        ? effectiveConfig.hooks
-        : <SyscallHook>[collector, ...effectiveConfig.hooks];
-    final finalConfig = effectiveConfig.copyWith(
-      workspaceHostRoot: nextRoots.targetWorkspaceDir,
-      agentHomeDir: nextRoots.agentHomeDir,
-      personaId: nextRoots.personaId,
-      executionRoots: nextRoots,
-      boardCoordinator: newBoardCoordinator ?? effectiveConfig.boardCoordinator,
-      sharedBoardCoordinator:
-          newSharedBoardCoordinator ?? effectiveConfig.sharedBoardCoordinator,
-      isGroupChatSession: isGroupChat,
-      sessionContextIdProvider: () => nextSessionKey.contextId,
-      hooks: effectiveHooks,
-    );
-
-    final KernelBootstrap nextBootstrap;
-    try {
-      nextBootstrap = (bootstrapFactory ?? KernelBootstrap.create)(finalConfig);
-    } on KernelBootstrapException catch (e) {
-      return SyscallResult<RebindChatWorkspaceResult>.failure(e.error);
-    }
-
-    // Restore portable turns (with old-repo VfsCleanPages purged) and monotonic counters.
-    nextBootstrap.pcb.memory.restoreFromSnapshot(
-      currentTurnNumber: savedMemoryTurnNumber,
-      turns: portableTurns,
-      historyPages: keptPages,
-      nextHistorySeq: savedNextHistorySeq,
-      nextSwapSeq: savedNextSwapSeq,
-      swappedDirtyPagesTotal: savedSwappedDirtyTotal,
-    );
-    nextBootstrap.leadAgent.restoreCounters(
-      turnCounter: savedTurnCounter,
-      canonicalCallSeq: savedCanonicalCallSeq,
-    );
-    nextBootstrap.syscallGate.restoreSeqCounter(savedGateSeqCounter);
-
-    // Restore session-selected model only when permitted by the new scope's ModelPolicy.
-    if (savedSelectedModel != null && savedSelectedModel.trim().isNotEmpty) {
-      final parsedRes = ModelIdentifier.parse(savedSelectedModel);
-      if (parsedRes.ok &&
-          nextBootstrap.modelPolicy.validateModel(parsedRes.value!) == null) {
-        nextBootstrap.modelResolver.setSessionModel(savedSelectedModel);
-      }
-    }
-    if (savedSelectedEffort != null && savedSelectedEffort.trim().isNotEmpty) {
-      nextBootstrap.reasoningEffortResolver.setSessionReasoningEffort(
-        savedSelectedEffort,
-      );
-    }
-
-    final reboundSession = ManagedActorSession(
-      sessionId: savedSessionId,
-      sessionUuid: savedSessionUuid,
-      sessionKey: nextSessionKey,
-      bootstrap: nextBootstrap,
-      trajectoryCollector: collector,
-      lastActiveAt: _clock().toUtc(),
-      modeId: savedModeId,
-    );
-    _registerActive(reboundSession);
-    if (nextBootstrap.executionRoots.isBotMode) {
-      await saveSessionSnapshot(reboundSession);
-    }
-    onSessionMaterialized?.call(reboundSession, restored: true);
-
-    return SyscallResult<RebindChatWorkspaceResult>.success(
-      RebindChatWorkspaceResult(
-        cwd: normalizedCwd,
-        agentHomeDir: effectiveBotHome,
-        reboundPrimarySession: reboundSession,
-        evictedIdleSessionIds: evictedIdleIds,
-        purgedCleanPageCount: purgedCleanPages,
-        preservedCardSessionIds:
-            cardSessions.map((c) => c.sessionId).toList(growable: false),
-      ),
+  }) {
+    return _rebindService.rebind(
+      newCwd: newCwd,
+      newAgentHomeDir: newAgentHomeDir,
+      detachBotHome: detachBotHome,
+      initJjIfMissing: initJjIfMissing,
+      cancelActiveChat: cancelActiveChat,
+      primarySessionId: primarySessionId,
+      targetPersonaId: targetPersonaId,
+      newBoardCoordinator: newBoardCoordinator,
+      newSharedBoardCoordinator: newSharedBoardCoordinator,
+      hasActiveBotJobsCheck: hasActiveBotJobsCheck,
+      getActiveSessions: () => _activeById.values.toList(growable: false),
+      getActiveById: (id) => _activeById[id],
+      cancelPrompt: cancelPrompt,
+      saveSessionSnapshot: saveSessionSnapshot,
+      registerActive: _registerActive,
+      unregisterActive: _unregisterActive,
+      recordEvictedStateRoot: (sessionId, stateRootDir) {
+        _evictedStateRootBySessionId[sessionId] = stateRootDir;
+      },
+      applyCustomizeConfig: (baseConfig) =>
+          _applyCustomizeConfig(baseConfig, customizeConfig),
+      onSessionMaterialized: onSessionMaterialized,
     );
   }
 
@@ -1773,125 +1230,48 @@ class ActorSessionManager {
     }
   }
 
-  Future<SyscallResult<ManagedActorSession>> _materializeFromSnapshot(
+  Future<String> _persistSnapshot({
+    required String stateRootDir,
+    required SessionSnapshot snapshot,
+    required SecretRedactor redactor,
+  }) {
+    final store = SessionSnapshotStore(
+      stateRootDir: stateRootDir,
+      defaultRedactor: redactor,
+    );
+    final lockKey = WorkspaceScopedRegistry.normalizePathKey(stateRootDir);
+    final mutex = _snapshotLocksByStateRoot.getOrCreate(
+      lockKey,
+      AsyncMutex.new,
+    );
+    return mutex.synchronized(() => store.save(snapshot, redactor: redactor));
+  }
+
+  Future<SyscallResult<ManagedActorSession>> _materializeAndRegister(
     SessionSnapshot snapshot, {
     required bool requireJjWorkspace,
     KernelBootstrapConfig? Function(KernelBootstrapConfig baseConfig)?
         customizeConfig,
   }) async {
-    final header = snapshot.header;
-    final wsErr = _validateResumeWorkspace(
-      header.workspaceBinding.jjWorkspaceRoot,
+    final res = await _snapshotMapper.materializeFromSnapshot(
+      snapshot: snapshot,
       requireJjWorkspace: requireJjWorkspace,
-    );
-    if (wsErr != null) {
-      return SyscallResult<ManagedActorSession>.failure(wsErr);
-    }
-
-    final collector = TrajectoryCollectorHook();
-    final isGroupChat = header.sessionKey.contextId == 'chat:group';
-    final baseConfig = KernelBootstrapConfig(
-      workspaceHostRoot: header.workspaceBinding.jjWorkspaceRoot,
-      agentHomeDir: header.executionRoots.agentHomeDir,
-      personaId: header.executionRoots.personaId,
-      executionRoots: header.executionRoots,
-      sessionId: header.sessionId,
-      sessionUuid: header.sessionUuid,
-      // Do not restore `header.modelState.cliExplicitModel` into `startupModel`:
-      // CLI `--model` is a process-level override for the current launch, not sticky
-      // per-session state. Keeping a stale CLI override across restarts would defeat
-      // `profile.yaml` (`preferredModel`, Priority 4) and propagate to `sys_ask_persona`
-      // even after restarting without `--model` (e.g. with `--default-model`).
       repoLockRegistry: repoLockRegistry,
-      providerExecutionQueue: providerQueue,
-      clock: _clock,
-      contextReloadIdleThreshold: snapshotIdleReloadThreshold,
-      hooks: <SyscallHook>[collector],
+      providerQueue: providerQueue,
+      snapshotIdleReloadThreshold: snapshotIdleReloadThreshold,
       jjExecutable: jjExecutable,
-      isGroupChatSession: isGroupChat,
-      sessionContextIdProvider: () => header.sessionKey.contextId,
+      applyCustomizeConfig: (baseConfig) =>
+          _applyCustomizeConfig(baseConfig, customizeConfig),
+      bootstrapFactory: bootstrapFactory,
     );
-    final effectiveConfig = _applyCustomizeConfig(baseConfig, customizeConfig);
-    final effectiveHooks = effectiveConfig.hooks.contains(collector)
-        ? effectiveConfig.hooks
-        : <SyscallHook>[collector, ...effectiveConfig.hooks];
-    final finalConfig = effectiveConfig.copyWith(hooks: effectiveHooks);
-
-    final KernelBootstrap bootstrap;
-    try {
-      bootstrap = (bootstrapFactory ?? KernelBootstrap.create)(finalConfig);
-    } on KernelBootstrapException catch (e) {
-      return SyscallResult<ManagedActorSession>.failure(e.error);
+    if (!res.ok) {
+      return res;
     }
-
-    // Restore session-selected model and reasoning effort if any ([D-1007]).
-    // Note: `cliExplicitReasoningEffort` is intentionally NOT restored across restarts (§3.3).
-    if (header.modelState.sessionSelectedModel != null) {
-      bootstrap.modelResolver.setSessionModel(
-        header.modelState.sessionSelectedModel!,
-      );
-    }
-    if (header.modelState.sessionSelectedReasoningEffort != null) {
-      bootstrap.reasoningEffortResolver.setSessionReasoningEffort(
-        header.modelState.sessionSelectedReasoningEffort!,
-      );
-    }
-
-    // Restore Segment 1 turns, PageTable entries, and 4 memory/page counters ([D-817] §5.3).
-    bootstrap.pcb.memory.restoreFromSnapshot(
-      currentTurnNumber: header.counters.memoryCurrentTurnNumber,
-      turns: snapshot.turns,
-      historyPages: snapshot.pages,
-      nextHistorySeq: header.counters.pageNextHistorySeq,
-      nextSwapSeq: header.counters.pageNextSwapSeq,
-      swappedDirtyPagesTotal: header.counters.swappedDirtyPagesTotal,
-    );
-
-    // Restore remaining 3 monotonic counters (`leadTurnCounter`, `canonicalCallSeq`, `syscallGateSeqCounter`).
-    bootstrap.leadAgent.restoreCounters(
-      turnCounter: header.counters.leadTurnCounter,
-      canonicalCallSeq: header.counters.canonicalCallSeq,
-    );
-    bootstrap.syscallGate.restoreSeqCounter(
-      header.counters.syscallGateSeqCounter,
-    );
-
-    // Restore workspace binding, JjTxContext, and cumulative QuotaConsumption.
-    final restoredWsName = header.workspaceBinding.jjWorkspaceName.trim();
-    final hasIsolatedSnapWs =
-        restoredWsName.isNotEmpty && restoredWsName != 'default';
-    if (hasIsolatedSnapWs) {
-      bootstrap.pcb.jjWorkspaceName = restoredWsName;
-      bootstrap.pcb.jjWorkspaceRoot =
-          p.normalize(p.absolute(header.workspaceBinding.jjWorkspaceRoot));
-    } else if (!bootstrap.pcb.hasIsolatedJjWorkspace) {
-      bootstrap.pcb.jjWorkspaceName =
-          restoredWsName.isEmpty ? null : restoredWsName;
-      bootstrap.pcb.jjWorkspaceRoot = null;
-    }
-    bootstrap.pcb.jjContext.restoreFromJson(header.jjTxContext.toJson());
-    bootstrap.pcb.quotaUsage.restoreFromJson(header.quotaUsage.toJson());
-
-    // Restore pending growth notices.
-    for (final notice in header.pendingGrowthNotices) {
-      bootstrap.markPendingContextUpdates(growthNotice: notice);
-    }
-
-    final session = ManagedActorSession(
-      sessionId: header.sessionId,
-      sessionUuid: header.sessionUuid,
-      sessionKey: header.sessionKey,
-      bootstrap: bootstrap,
-      trajectoryCollector: collector,
-      lastActiveAt: _clock().toUtc(),
-      modeId: header.modeId,
-      suspendState: header.suspendState,
-    );
+    final session = res.value!;
     _registerActive(session);
     _evictedStateRootBySessionId.remove(session.sessionId);
     onSessionMaterialized?.call(session, restored: true);
-
-    return SyscallResult<ManagedActorSession>.success(session);
+    return res;
   }
 
   KernelBootstrapConfig _applyCustomizeConfig(
@@ -1902,46 +1282,6 @@ class ActorSessionManager {
     final afterDefault =
         defaultCustomizeConfig?.call(baseConfig) ?? baseConfig;
     return perCallCustomize?.call(afterDefault) ?? afterDefault;
-  }
-
-  SyscallError? _validateResumeWorkspace(
-    String workspaceRoot, {
-    required bool requireJjWorkspace,
-  }) {
-    final dir = Directory(workspaceRoot);
-    if (!dir.existsSync()) {
-      return SyscallError(
-        code: SyscallErrorCode.enoent,
-        reason: 'WORKSPACE_MISSING_ON_RESUME',
-        message:
-            'Workspace directory "$workspaceRoot" no longer exists on disk.',
-        recoverable: false,
-      );
-    }
-    if (requireJjWorkspace) {
-      final jjDir = Directory(p.join(workspaceRoot, '.jj'));
-      if (!jjDir.existsSync()) {
-        return SyscallError(
-          code: SyscallErrorCode.enoent,
-          reason: 'WORKSPACE_MISSING_ON_RESUME',
-          message:
-              'Workspace "$workspaceRoot" is missing its .jj metadata directory.',
-          recoverable: false,
-        );
-      }
-      try {
-        const JjRepositoryIdentityResolver().resolve(workspaceRoot);
-      } on Object catch (e) {
-        return SyscallError(
-          code: SyscallErrorCode.enoent,
-          reason: 'WORKSPACE_MISSING_ON_RESUME',
-          message:
-              'Workspace "$workspaceRoot" has a corrupted or missing .jj/repo store: $e',
-          recoverable: false,
-        );
-      }
-    }
-    return null;
   }
 
   Future<String> _readDiffStatSafe(String workspaceRoot) async {
@@ -1991,8 +1331,7 @@ class ActorSessionManager {
   }
 
   static String _scopedCanonicalKey(String stateRootDir, String canonicalKey) {
-    final norm = p.normalize(p.absolute(stateRootDir));
-    final rootKey = Platform.isWindows ? norm.toLowerCase() : norm;
+    final rootKey = WorkspaceScopedRegistry.normalizePathKey(stateRootDir);
     return '$rootKey::$canonicalKey';
   }
 }

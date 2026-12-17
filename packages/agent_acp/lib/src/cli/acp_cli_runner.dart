@@ -3,15 +3,14 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:agent_kernel/agent_kernel.dart';
-import 'package:agent_runtime/agent_runtime.dart';
 import 'package:agent_wire/agent_wire.dart';
 import 'package:args/args.dart';
-import 'package:path/path.dart' as p;
 
+import 'cli_args_cursor.dart';
 import 'cli_permission_and_stdin.dart';
 import 'cli_session_renderer.dart';
 import 'cli_slash_commands.dart';
-import 'context_inspect_formatter.dart';
+import 'context_inspect_subcommand.dart';
 
 export 'cli_permission_and_stdin.dart' show CliPermissionPolicy;
 
@@ -241,7 +240,8 @@ class AcpCliRunner {
   Future<int> run(List<String> args) async {
     if (args.isNotEmpty && args[0] == 'context') {
       if (args.length >= 2 && args[1] == 'inspect') {
-        return _runContextInspectSubcommand(args.sublist(2));
+        return ContextInspectSubcommand(out: _out, err: _err)
+            .run(args.sublist(2));
       }
       _err.writeln(
         'Usage: acp_cli_client context inspect [--mode auto|single|bot] [--cwd <dir>] [--bot-home <dir>] [--persona <id>] [--model <id>] [--reasoning-effort <level>] [--json]',
@@ -408,32 +408,28 @@ class AcpCliRunner {
         _err.writeln('Invalid --batch-file: path must not be empty.');
         return 64;
       }
-      final resolvedPath = p.normalize(p.absolute(trimmedPath));
-      if (!FileSystemEntity.isFileSync(resolvedPath)) {
-        _err.writeln(
-          'Invalid --batch-file: file does not exist or is not a regular file: $resolvedPath',
-        );
+      final fileRes = CliIoHelpers.readStrictUtf8File(trimmedPath);
+      if (fileRes.text == null) {
+        if (fileRes.errorReason == 'FILE_NOT_FOUND') {
+          _err.writeln(
+            'Invalid --batch-file: file does not exist or is not a regular file: ${fileRes.resolvedPath}',
+          );
+        } else if (fileRes.errorReason == 'INVALID_UTF8') {
+          _err.writeln(
+            'Invalid --batch-file: file is not valid UTF-8: ${fileRes.resolvedPath}',
+          );
+        } else {
+          _err.writeln(
+            'Invalid --batch-file: failed to read "${fileRes.resolvedPath}": ${fileRes.errorMessage}',
+          );
+        }
         return 64;
       }
-      try {
-        final bytes = File(resolvedPath).readAsBytesSync();
-        final text = const Utf8Decoder(allowMalformed: false).convert(bytes);
-        for (final line in const LineSplitter().convert(text)) {
-          final clean = line.trim();
-          if (clean.isNotEmpty && !clean.startsWith('#')) {
-            batchInputs.add(clean);
-          }
+      for (final line in const LineSplitter().convert(fileRes.text!)) {
+        final clean = line.trim();
+        if (clean.isNotEmpty && !clean.startsWith('#')) {
+          batchInputs.add(clean);
         }
-      } on FormatException {
-        _err.writeln(
-          'Invalid --batch-file: file is not valid UTF-8: $resolvedPath',
-        );
-        return 64;
-      } on FileSystemException catch (e) {
-        _err.writeln(
-          'Invalid --batch-file: failed to read "$resolvedPath": ${e.message}',
-        );
-        return 64;
       }
     }
     batchInputs.addAll(_loadBatchInputs(rawBatchCommands));
@@ -565,28 +561,28 @@ class AcpCliRunner {
     // Wire all 9 daemon async notifications ([D-1611]).
     peer.onNotification = (method, params) {
       switch (method) {
-        case 'session/update':
+        case AcpNotifications.sessionUpdate:
           renderer.handleSessionUpdate(params, state);
-        case '_fm_agent_os/permission_cancelled':
+        case AcpNotifications.permissionCancelled:
           permissionHandler.handlePermissionCancelled(params);
-        case '_fm_agent_os/growth_event':
+        case AcpNotifications.growthEvent:
           renderer.handleGrowthEvent(params, quiet: state.quiet);
-        case '_fm_agent_os/board_event':
+        case AcpNotifications.boardEvent:
           renderer.handleBoardEvent(params, state);
-        case '_fm_agent_os/shared_board_event':
+        case AcpNotifications.sharedBoardEvent:
           renderer.handleSharedBoardEvent(params, state);
-        case '_fm_agent_os/chat_event':
+        case AcpNotifications.chatEvent:
           renderer.handleChatEvent(params, state);
-        case '_fm_agent_os/persona_event':
+        case AcpNotifications.personaEvent:
           renderer.handlePersonaEvent(params, state);
-        case '_fm_agent_os/workspace_event':
+        case AcpNotifications.workspaceEvent:
           renderer.handleWorkspaceEvent(params, state);
-        case '_fm_agent_os/team_event':
+        case AcpNotifications.teamEvent:
           renderer.handleTeamEvent(params, state);
       }
     };
     peer.onRequest = (method, params) async {
-      if (method == 'session/request_permission') {
+      if (method == AcpMethods.sessionRequestPermission) {
         return permissionHandler.handlePermissionRequest(params);
       }
       throw JsonRpcException(
@@ -606,7 +602,7 @@ class AcpCliRunner {
             unawaited(
               peer
                   .sendRequest(
-                    '_fm_agent_os/group_chat_cancel',
+                    AcpMethods.groupChatCancel,
                     <String, dynamic>{
                       if (state.sessionId != null) 'sessionId': state.sessionId,
                       if (state.agentHomeDir != null)
@@ -619,9 +615,12 @@ class AcpCliRunner {
           } else if (state.turnActive && state.sessionId != null) {
             _out.writeln('');
             _out.writeln('[Ctrl+C] Sending session/cancel...');
-            peer.sendNotification('session/cancel', <String, dynamic>{
-              'sessionId': state.sessionId,
-            });
+            peer.sendNotification(
+              AcpNotifications.sessionCancel,
+              <String, dynamic>{
+                'sessionId': state.sessionId,
+              },
+            );
             permissionHandler.clearPendingPermissionWait();
           } else {
             exitAfterShutdown = true;
@@ -633,7 +632,8 @@ class AcpCliRunner {
       }
 
       // 1. ACP initialize handshake
-      final initRaw = await peer.sendRequest('initialize', <String, dynamic>{
+      final initRaw =
+          await peer.sendRequest(AcpMethods.initialize, <String, dynamic>{
         'protocolVersion': 1,
         'clientInfo': <String, dynamic>{
           'name': 'acp_cli_client',
@@ -648,7 +648,7 @@ class AcpCliRunner {
       Map<String, dynamic>? resumedSuspendedStatus;
       if (resumeSessionId != null) {
         final statusRaw = await peer.sendRequest(
-          '_fm_agent_os/status',
+          AcpMethods.status,
           <String, dynamic>{
             'sessionId': resumeSessionId,
             'cwd': resolved.cwd,
@@ -705,10 +705,11 @@ class AcpCliRunner {
         }
       } else if (!resolved.isBotMode) {
         final newMeta = <String, dynamic>{
-          'fm_agent_os/maxContextTokens': ?maxContextTokens,
-          'fm_agent_os/contextId': ?contextId,
+          AcpMetaKeys.maxContextTokens: ?maxContextTokens,
+          AcpMetaKeys.contextId: ?contextId,
         };
-        final newRaw = await peer.sendRequest('session/new', <String, dynamic>{
+        final newRaw =
+            await peer.sendRequest(AcpMethods.sessionNew, <String, dynamic>{
           'cwd': resolved.cwd,
           'mcpServers': mcpServersWire,
           if (newMeta.isNotEmpty) '_meta': newMeta,
@@ -717,14 +718,14 @@ class AcpCliRunner {
         state.sessionId = newMap['sessionId'] as String?;
         state.updateConfigOptions(newMap['configOptions']);
         final respMeta = cliAsStringMap(newMap['_meta']);
-        state.updateJjMeta(cliAsStringMap(respMeta['fm_agent_os/jj']));
+        state.updateJjMeta(cliAsStringMap(respMeta[AcpMetaKeys.jj]));
 
         if (startupModel != null && startupModel.trim().isNotEmpty) {
           final cfgRaw = await peer.sendRequest(
-            'session/set_config_option',
+            AcpMethods.sessionSetConfigOption,
             <String, dynamic>{
               'sessionId': state.sessionId,
-              'configId': 'model',
+              'configId': AcpConfigOptionIds.model,
               'value': startupModel.trim(),
             },
           );
@@ -739,12 +740,13 @@ class AcpCliRunner {
         final initContext = contextId ?? 'chat:direct:$initPersona';
         final newMeta = <String, dynamic>{
           if (resolved.botHome != null)
-            'fm_agent_os/agentHomeDir': resolved.botHome,
-          'fm_agent_os/personaId': initPersona,
-          'fm_agent_os/contextId': initContext,
-          'fm_agent_os/maxContextTokens': ?maxContextTokens,
+            AcpMetaKeys.agentHomeDir: resolved.botHome,
+          AcpMetaKeys.personaId: initPersona,
+          AcpMetaKeys.contextId: initContext,
+          AcpMetaKeys.maxContextTokens: ?maxContextTokens,
         };
-        final newRaw = await peer.sendRequest('session/new', <String, dynamic>{
+        final newRaw =
+            await peer.sendRequest(AcpMethods.sessionNew, <String, dynamic>{
           'cwd': resolved.cwd,
           'mcpServers': mcpServersWire,
           '_meta': newMeta,
@@ -752,8 +754,8 @@ class AcpCliRunner {
         final newMap = cliAsStringMap(newRaw);
         final newSessionId = (newMap['sessionId'] as String?) ?? '';
         final respMeta = cliAsStringMap(newMap['_meta']);
-        final rootsMeta = cliAsStringMap(respMeta['fm_agent_os/executionRoots']);
-        final sessionKeyMeta = cliAsStringMap(respMeta['fm_agent_os/sessionKey']);
+        final rootsMeta = cliAsStringMap(respMeta[AcpMetaKeys.executionRoots]);
+        final sessionKeyMeta = cliAsStringMap(respMeta[AcpMetaKeys.sessionKey]);
         final canonicalPersona =
             (rootsMeta['personaId'] as String?)?.trim().isNotEmpty == true
                 ? (rootsMeta['personaId'] as String).trim()
@@ -775,7 +777,7 @@ class AcpCliRunner {
           state.activateDirectEntry(entry);
         }
         state.updateConfigOptions(newMap['configOptions']);
-        state.updateJjMeta(cliAsStringMap(respMeta['fm_agent_os/jj']));
+        state.updateJjMeta(cliAsStringMap(respMeta[AcpMetaKeys.jj]));
       }
 
       if (!quiet) {
@@ -800,12 +802,7 @@ class AcpCliRunner {
           }
           final action = await _dispatchLine(
             input,
-            peer: peer,
-            state: state,
-            renderer: renderer,
-            permissionHandler: permissionHandler,
             slashCommands: slashCommands,
-            stdinRouter: stdinRouter,
           );
           if (action.failed) {
             anyFailure = true;
@@ -836,12 +833,7 @@ class AcpCliRunner {
           }
           final action = await _dispatchLine(
             trimmed,
-            peer: peer,
-            state: state,
-            renderer: renderer,
-            permissionHandler: permissionHandler,
             slashCommands: slashCommands,
-            stdinRouter: stdinRouter,
           );
           if (action.failed) {
             anyFailure = true;
@@ -936,12 +928,7 @@ class AcpCliRunner {
 
   Future<CliLineAction> _dispatchLine(
     String line, {
-    required JsonRpcPeer peer,
-    required CliSessionState state,
-    required CliSessionRenderer renderer,
-    required CliPermissionHandler permissionHandler,
     required CliSlashCommandHandler slashCommands,
-    required StdinLineRouter? stdinRouter,
   }) async {
     final trimmed = line.trim();
     final slashAction = await slashCommands.tryHandle(trimmed);
@@ -949,381 +936,9 @@ class AcpCliRunner {
       if (!slashAction.sendAttachmentsOnly) {
         return slashAction;
       }
-      return _dispatchTurn(
-        '',
-        peer: peer,
-        state: state,
-        renderer: renderer,
-        permissionHandler: permissionHandler,
-        slashCommands: slashCommands,
-        stdinRouter: stdinRouter,
-      );
+      return slashCommands.turnExecutor.executePromptTurn('');
     }
 
-    return _dispatchTurn(
-      trimmed,
-      peer: peer,
-      state: state,
-      renderer: renderer,
-      permissionHandler: permissionHandler,
-      slashCommands: slashCommands,
-      stdinRouter: stdinRouter,
-    );
-  }
-
-  Future<CliLineAction> _dispatchTurn(
-    String message, {
-    required JsonRpcPeer peer,
-    required CliSessionState state,
-    required CliSessionRenderer renderer,
-    required CliPermissionHandler permissionHandler,
-    required CliSlashCommandHandler slashCommands,
-    required StdinLineRouter? stdinRouter,
-  }) async {
-    if (state.targetKind == CliTargetKind.group) {
-      return _dispatchGroupChatTurn(
-        message,
-        peer: peer,
-        state: state,
-        renderer: renderer,
-        permissionHandler: permissionHandler,
-        slashCommands: slashCommands,
-        stdinRouter: stdinRouter,
-      );
-    }
-
-    // Send 1:1 or Single Agent prompt turn
-    renderer.resetTurnDisplay();
-    state.turnActive = true;
-    slashCommands.attachMidTurnHandler(stdinRouter);
-
-    try {
-      final imagePayload = await _buildImagePayload(state);
-      final payloadError = imagePayload.error;
-      if (payloadError != null) {
-        renderer.finishTurnDisplay();
-        _out.writeln('[Attach Error] $payloadError');
-        return const CliLineAction(failed: true);
-      }
-      final blocks = <Map<String, dynamic>>[
-        if (message.isNotEmpty)
-          <String, dynamic>{
-            'type': 'text',
-            'text': message,
-          },
-        ...imagePayload.blocks,
-      ];
-      if (blocks.isEmpty) {
-        renderer.finishTurnDisplay();
-        _out.writeln(
-          '[Attach Error] (EINVAL: EMPTY_MESSAGE) Message or image is required.',
-        );
-        return const CliLineAction(failed: true);
-      }
-      final raw = await peer.sendRequest('session/prompt', <String, dynamic>{
-        'sessionId': state.sessionId,
-        'prompt': blocks,
-      });
-      state.attachments.clear();
-      renderer.finishTurnDisplay();
-      final map = cliAsStringMap(raw);
-      final stopReason = (map['stopReason'] as String?) ?? 'end_turn';
-      final meta = cliAsStringMap(map['_meta']);
-      final summary = cliAsStringMap(meta['fm_agent_os/turnSummary']);
-      state.applyTurnSummary(summary);
-      if (summary['suspended'] == true) {
-        renderer.writeSuspendedSummary(summary);
-      }
-      if (stopReason != 'end_turn') {
-        renderer.writeTurnEndedSummary(stopReason, summary);
-      }
-      final ok = (summary['ok'] as bool?) ?? (stopReason == 'end_turn');
-      return CliLineAction(failed: !ok);
-    } on JsonRpcException catch (e) {
-      renderer.finishTurnDisplay();
-      _out.writeln('[Prompt Error ${e.code}] ${e.message}');
-      return const CliLineAction(failed: true);
-    } finally {
-      state.turnActive = false;
-      permissionHandler.clearPendingPermissionWait();
-      stdinRouter?.setMidTurnCommandHandler(null);
-    }
-  }
-
-  /// Re-validates and encodes the pending CLI attachments right before sending
-  /// ([D-006], [D-008]). Returns an empty block list when nothing is attached.
-  Future<({List<Map<String, dynamic>> blocks, String? error})>
-      _buildImagePayload(CliSessionState state) async {
-    if (state.attachments.isEmpty) {
-      return (blocks: const <Map<String, dynamic>>[], error: null);
-    }
-    final blocks = <Map<String, dynamic>>[];
-    for (final attachment in state.attachments) {
-      final path = attachment.path;
-      if (FileSystemEntity.typeSync(path) != FileSystemEntityType.file) {
-        return (
-          blocks: const <Map<String, dynamic>>[],
-          error: '(ENOENT: ATTACHMENT_CHANGED) Attached file is no longer available: $path',
-        );
-      }
-      int actualLength;
-      try {
-        actualLength = File(path).lengthSync();
-      } on FileSystemException {
-        return (
-          blocks: const <Map<String, dynamic>>[],
-          error: '(EIO: FILE_UNREADABLE) Cannot read image file: $path',
-        );
-      }
-      if (actualLength != attachment.byteLength) {
-        return (
-          blocks: const <Map<String, dynamic>>[],
-          error:
-              '(EINVAL: ATTACHMENT_CHANGED) Attached file changed since /attach (${attachment.byteLength} → $actualLength bytes): $path. Re-run /attach.',
-        );
-      }
-      List<int> bytes;
-      try {
-        bytes = await File(path).readAsBytes();
-      } on FileSystemException {
-        return (
-          blocks: const <Map<String, dynamic>>[],
-          error: '(EIO: FILE_UNREADABLE) Cannot read image file: $path',
-        );
-      }
-      blocks.add(<String, dynamic>{
-        'type': 'image',
-        'mimeType': attachment.mimeType,
-        'data': base64Encode(bytes),
-      });
-    }
-    return (blocks: blocks, error: null);
-  }
-
-  Future<CliLineAction> _dispatchGroupChatTurn(
-    String message, {
-    required JsonRpcPeer peer,
-    required CliSessionState state,
-    required CliSessionRenderer renderer,
-    required CliPermissionHandler permissionHandler,
-    required CliSlashCommandHandler slashCommands,
-    required StdinLineRouter? stdinRouter,
-  }) async {
-    renderer.resetTurnDisplay();
-    state.turnActive = true;
-    state.groupTurnActive = true;
-    slashCommands.attachMidTurnHandler(stdinRouter);
-
-    try {
-      final imagePayload = await _buildImagePayload(state);
-      final payloadError = imagePayload.error;
-      if (payloadError != null) {
-        renderer.finishTurnDisplay();
-        _out.writeln('[Attach Error] $payloadError');
-        return const CliLineAction(failed: true);
-      }
-      final raw = await peer.sendRequest(
-        '_fm_agent_os/group_chat_send',
-        <String, dynamic>{
-          if (state.sessionId != null) 'sessionId': state.sessionId,
-          if (state.agentHomeDir != null) 'agentHomeDir': state.agentHomeDir,
-          'cwd': state.cwd,
-          'message': message,
-          if (imagePayload.blocks.isNotEmpty)
-            'images': <Map<String, dynamic>>[
-              for (final b in imagePayload.blocks)
-                <String, dynamic>{
-                  'mimeType': b['mimeType'],
-                  'data': b['data'],
-                },
-            ],
-        },
-      );
-      state.attachments.clear();
-      renderer.finishTurnDisplay();
-      final map = cliAsStringMap(raw);
-
-      if (!renderer.renderedAnyGroupBotOutputInTurn) {
-        final appended = map['appendedEntries'];
-        if (appended is List) {
-          for (final item in appended) {
-            final entry = cliAsStringMap(item);
-            if (entry['kind'] == 'bot_message') {
-              final pId = (entry['personaId'] as String?) ?? 'bot';
-              final text = (entry['text'] as String?) ?? '';
-              _out.writeln('[@$pId] $text');
-            }
-          }
-        }
-      }
-
-      final stopReason = (map['stopReason'] as String?) ?? 'unknown';
-      final speakers = map['speakers'] is List
-          ? (map['speakers'] as List)
-              .map((e) => e.toString())
-              .toList(growable: false)
-          : const <String>[];
-      if (!state.quiet) {
-        _out.writeln(
-          '[Group Round] turns=${map['botTurnsExecuted'] ?? 0}/${map['maxBotTurns'] ?? 6} '
-          'pass=${map['passCount'] ?? 0} '
-          'stopReason=$stopReason '
-          'speakers=[${speakers.join(', ')}]',
-        );
-      }
-      return CliLineAction(failed: stopReason == 'error');
-    } on JsonRpcException catch (e) {
-      renderer.finishTurnDisplay();
-      _out.writeln('[Group Chat Error ${e.code}] ${e.message}');
-      return const CliLineAction(failed: true);
-    } finally {
-      state.groupTurnActive = false;
-      state.turnActive = false;
-      permissionHandler.clearPendingPermissionWait();
-      stdinRouter?.setMidTurnCommandHandler(null);
-    }
-  }
-
-  /// Offline `acp_cli_client context inspect` subcommand with strictly ZERO HTTP calls
-  /// (`TA-05`, `E3-5`, `[D-1602]` §2.2).
-  Future<int> _runContextInspectSubcommand(List<String> subArgs) async {
-    final parser = ArgParser()
-      ..addOption(
-        'mode',
-        defaultsTo: 'auto',
-        help: 'CLI mode: auto | single | bot (defaults to auto).',
-      )
-      ..addOption(
-        'cwd',
-        abbr: 'c',
-        help: 'Target Jujutsu (.jj) repository directory.',
-      )
-      ..addOption(
-        'bot-home',
-        help: 'Bot Home (.jj) directory (Mode B/C).',
-      )
-      ..addOption(
-        'persona',
-        help: 'Sub-persona ID under <bot-home>/profiles/<id> (Mode C).',
-      )
-      ..addOption(
-        'model',
-        abbr: 'm',
-        help: 'Explicit CLI model override in <provider>/<model> format.',
-      )
-      ..addOption(
-        'default-model',
-        help: 'Fallback default model in <provider>/<model> format.',
-      )
-      ..addOption(
-        'reasoning-effort',
-        help:
-            'Explicit CLI reasoning effort (default|off|minimal|low|medium|high|xhigh|max).',
-      )
-      ..addMultiOption(
-        'skills-dir',
-        splitCommas: false,
-        help: 'External skill directory (repeatable; earlier entries win).',
-      )
-      ..addFlag(
-        'json',
-        negatable: false,
-        help: 'Emit structured JSON instead of human-readable text.',
-      )
-      ..addFlag(
-        'help',
-        abbr: 'h',
-        negatable: false,
-        help: 'Show usage for context inspect.',
-      );
-
-    final ArgResults parsed;
-    try {
-      parsed = parser.parse(subArgs);
-    } on FormatException catch (e) {
-      _err.writeln('Argument error: ${e.message}');
-      _err.writeln(parser.usage);
-      return 64;
-    }
-
-    if (parsed.flag('help')) {
-      _out.writeln(
-        'Usage: acp_cli_client context inspect [--mode auto|single|bot] [--cwd <dir>] [--bot-home <dir>] [--persona <id>] [--model <id>] [--reasoning-effort <level>] [--json]',
-      );
-      _out.writeln(parser.usage);
-      return 0;
-    }
-
-    final ResolvedWorkspaceMode resolved;
-    try {
-      resolved = WorkspaceModeResolver.resolve(
-        rawMode: parsed.option('mode'),
-        rawBotHome: parsed.option('bot-home'),
-        rawCwd: parsed.option('cwd'),
-        rawPersona: parsed.option('persona'),
-      );
-    } on FormatException catch (e) {
-      _err.writeln(e.message);
-      return 64;
-    }
-
-    final rawModel = parsed.option('model');
-    final rawDefaultModel = parsed.option('default-model');
-    final rawReasoningEffort = parsed.option('reasoning-effort');
-    String? cliExplicitReasoningEffort;
-    if (rawReasoningEffort != null && rawReasoningEffort.trim().isNotEmpty) {
-      final check = ReasoningEffort.parseOptional(
-        rawReasoningEffort,
-        fieldName: '--reasoning-effort',
-      );
-      if (!check.ok) {
-        _err.writeln(
-          'Invalid --reasoning-effort "$rawReasoningEffort": ${check.error!.message}',
-        );
-        return 64;
-      }
-      cliExplicitReasoningEffort = check.value!.effort?.wireValue;
-    }
-    final skillsDirs = parsed
-        .multiOption('skills-dir')
-        .map((s) => s.trim())
-        .where((s) => s.isNotEmpty)
-        .toList(growable: false);
-
-    final req = ContextInspectionRequest(
-      cwd: resolved.cwd,
-      agentHomeDir: resolved.botHome,
-      personaId: resolved.personaId,
-      cliExplicitModel: (rawModel != null && rawModel.trim().isNotEmpty)
-          ? rawModel.trim()
-          : null,
-      startupFallbackModel:
-          (rawDefaultModel != null && rawDefaultModel.trim().isNotEmpty)
-              ? rawDefaultModel.trim()
-              : null,
-      cliExplicitReasoningEffort: cliExplicitReasoningEffort,
-      skillsDirs: skillsDirs,
-      skillsDirEnv: Platform.environment['AGENT_OS_SKILLS_DIR'],
-    );
-
-    final res = const ContextInspectionService().inspect(req);
-    if (!res.ok) {
-      final err = res.error!;
-      _err.writeln(
-        '[Context Inspect Error] (${err.code.codeName}: ${err.reason}) ${err.message}',
-      );
-      return err.code == SyscallErrorCode.einval ||
-              err.code == SyscallErrorCode.enoent
-          ? 64
-          : 1;
-    }
-
-    final jsonMap = res.value!.toJson();
-    if (parsed.flag('json')) {
-      _out.writeln(ContextInspectFormatter.formatJson(jsonMap));
-    } else {
-      _out.writeln(ContextInspectFormatter.formatText(jsonMap));
-    }
-    return 0;
+    return slashCommands.turnExecutor.executePromptTurn(trimmed);
   }
 }

@@ -1,100 +1,16 @@
 import 'package:agent_kernel/agent_kernel.dart';
-import 'package:path/path.dart' as p;
 
-import '../common/ip_address_guard.dart';
-import '../common/shell_tokenizer.dart';
+import 'builtin_dart_exec_rules.dart';
+import 'exec_command_normalizer.dart';
+import 'exec_path_acl_validator.dart';
 import 'exec_policy_config.dart';
 
-/// Normalized representation of a `sys_exec` command invocation ([D-016], `40_specification.md` §2.3).
-class NormalizedExecCommand {
-  const NormalizedExecCommand({
-    required this.command,
-    required this.args,
-    required this.hadShellMeta,
-    required this.wasSplitFromSingleString,
-  });
+export 'builtin_dart_exec_rules.dart';
+export 'exec_command_normalizer.dart';
+export 'exec_path_acl_validator.dart';
+export 'sys_exec_approval_scope.dart';
 
-  final String command;
-  final List<String> args;
-  final bool hadShellMeta;
-  final bool wasSplitFromSingleString;
-}
-
-/// Normalizes `sys_exec` `{command, args}` inputs prior to Stage 3/4/5 ([D-016]).
-class SysExecCommandNormalizer {
-  const SysExecCommandNormalizer._();
-
-  /// Returns true if [input] contains any shell metacharacter or control character.
-  static bool containsShellMetacharacters(String input) =>
-      ExecPolicyConfig.containsShellMetacharacters(input);
-
-  /// Normalizes `{command, args}` inputs.
-  ///
-  /// When [args] is omitted (`null`) and [command] contains no shell metacharacters,
-  /// splits [command] using quote-aware whitespace tokenization into `exe` and `args`.
-  static NormalizedExecCommand normalize({
-    required String command,
-    List<String>? args,
-  }) {
-    final trimmedCommand = command.trim();
-    if (args != null) {
-      final hasMeta = containsShellMetacharacters(trimmedCommand) ||
-          args.any(containsShellMetacharacters);
-      return NormalizedExecCommand(
-        command: trimmedCommand,
-        args: List<String>.unmodifiable(args),
-        hadShellMeta: hasMeta,
-        wasSplitFromSingleString: false,
-      );
-    }
-
-    if (containsShellMetacharacters(trimmedCommand)) {
-      return NormalizedExecCommand(
-        command: trimmedCommand,
-        args: const <String>[],
-        hadShellMeta: true,
-        wasSplitFromSingleString: false,
-      );
-    }
-
-    final tokens = splitQuotedCommand(trimmedCommand);
-    if (tokens.isEmpty) {
-      return const NormalizedExecCommand(
-        command: '',
-        args: <String>[],
-        hadShellMeta: false,
-        wasSplitFromSingleString: false,
-      );
-    }
-
-    return NormalizedExecCommand(
-      command: tokens.first,
-      args: List<String>.unmodifiable(tokens.sublist(1)),
-      hadShellMeta: false,
-      wasSplitFromSingleString: tokens.length > 1,
-    );
-  }
-
-  /// Splits [input] by whitespace while honoring `'...'` and `"..."` quotes.
-  ///
-  /// Preserves Windows backslashes outside escaped quote sequences (`\"`).
-  /// Throws [FormatException] if a quote remains unterminated.
-  static List<String> splitQuotedCommand(String input) =>
-      ShellTokenizer.splitQuotedCommand(input);
-}
-
-/// Classification outcome produced by [SysExecClassifier] (`40_specification.md` §2.3).
-class SysExecClassification {
-  const SysExecClassification({
-    required this.decision,
-    required this.reason,
-  });
-
-  final RingDecision decision;
-  final String reason;
-}
-
-/// Enforces Ring 2/3 immediate-allow conditions and common hard guards for `sys_exec` ([D-016], [D-507]).
+/// Enforces Ring 2/3 immediate-allow conditions and common hard guards for `sys_exec` ([D-016], [D-507], [D-1911]).
 class SysExecClassifier {
   SysExecClassifier({
     required this.namespace,
@@ -104,265 +20,26 @@ class SysExecClassifier {
   final VfsNamespace namespace;
   final ExecPolicyConfig policy;
 
-  static const int maxAutoAllowTimeoutMs = 120000;
+  static const int maxAutoAllowTimeoutMs =
+      BuiltinDartExecRules.maxAutoAllowTimeoutMs;
 
-  static final RegExp _drivePrefixPattern = RegExp(r'^[a-zA-Z]:');
-  static final RegExp _urlSchemePattern = RegExp(r'^[a-zA-Z][a-zA-Z0-9+.-]*://');
-  static final RegExp _concurrencyEqualsPattern =
-      RegExp(r'^--concurrency=([1-8])$');
   static final RegExp _envAssignPattern =
       RegExp(r'^[A-Za-z_][A-Za-z0-9_]*=.*$');
 
-  static const Set<String> _dartTestFlagOnly = <String>{
-    '--fail-fast',
-  };
-
-  static const Set<String> _dartTestValueOptions = <String>{
-    '-r',
-    '--reporter',
-    '-n',
-    '--name',
-    '-N',
-    '--plain-name',
-    '-t',
-    '--tags',
-    '-x',
-    '--exclude-tags',
-  };
-
-  static const Set<String> _dartTestEqualsPrefixes = <String>{
-    '--reporter=',
-    '--name=',
-    '--plain-name=',
-    '--tags=',
-    '--exclude-tags=',
-  };
-
-  static const Set<String> _dartAnalyzeFlagOnly = <String>{
-    '--fatal-infos',
-    '--fatal-warnings',
-  };
-
-  static const Set<String> _outputValueFlags = <String>{
-    '-o',
-    '--output',
-    '--out',
-    '--out-file',
-  };
-
-  static const List<String> _outputEqualsPrefixes = <String>[
-    '-o=',
-    '--output=',
-    '--out=',
-    '--out-file=',
-  ];
-
-  static const Set<String> _nonFileOutputModes = <String>{
-    'none',
-    'show',
-    'json',
-    'write',
-  };
-
   /// Enforces VFS multi-layer Path ACL (`deniedSubpaths` / `readOnlySubpaths` /
   /// `readOnlyExceptionSubpaths`) on `sys_exec` arguments ([D-804], [D-904]).
-  ///
-  /// Returns:
-  /// - `EACCES: PROTECTED_PERSONA_PATH` if any path argument resolves into `deniedSubpaths`.
-  /// - `EACCES: READ_ONLY_SUBPATH` if an output flag value (`-o`, `--output`, `--out`, `--out-file`)
-  ///   or an in-place mutating command target (`dart format` without `--output=none|show|json`,
-  ///   `dart fix --apply`) resolves into `readOnlySubpaths` without matching
-  ///   `readOnlyExceptionSubpaths` (including via symlinks/NTFS junctions).
   SyscallError? validateCommandAcl({
     required String command,
     required List<String> args,
     required String workingVirtualDir,
     VfsNamespace? namespaceOverride,
-  }) {
-    final ns = namespaceOverride ?? namespace;
-    if (ns.deniedSubpaths.isEmpty && ns.readOnlySubpaths.isEmpty) {
-      return null;
-    }
-
-    final normalizedBase = _normalizeExeBase(command);
-    final isInPlaceWrite = _isInPlaceMutatingCommand(normalizedBase, args);
-    if (isInPlaceWrite) {
-      final wdErr = _checkArgPathAcl(
-        ns,
-        workingVirtualDir,
+  }) =>
+      ExecPathAclValidator.validateCommandAcl(
+        namespace: namespaceOverride ?? namespace,
+        command: command,
+        args: args,
         workingVirtualDir: workingVirtualDir,
-        forWrite: true,
       );
-      if (wdErr != null) {
-        return wdErr;
-      }
-    }
-
-    var expectOutputPath = false;
-    for (var i = 0; i < args.length; i++) {
-      final trimmed = args[i].trim();
-      if (trimmed.isEmpty) {
-        continue;
-      }
-
-      if (expectOutputPath) {
-        expectOutputPath = false;
-        if (!_nonFileOutputModes.contains(trimmed.toLowerCase())) {
-          final err = _checkArgPathAcl(
-            ns,
-            trimmed,
-            workingVirtualDir: workingVirtualDir,
-            forWrite: true,
-          );
-          if (err != null) {
-            return err;
-          }
-        }
-        continue;
-      }
-
-      if (_outputValueFlags.contains(trimmed)) {
-        expectOutputPath = true;
-        continue;
-      }
-
-      String? outputEqualsValue;
-      for (final prefix in _outputEqualsPrefixes) {
-        if (trimmed.startsWith(prefix)) {
-          outputEqualsValue = trimmed.substring(prefix.length).trim();
-          break;
-        }
-      }
-      if (outputEqualsValue != null) {
-        if (outputEqualsValue.isNotEmpty &&
-            !_nonFileOutputModes.contains(outputEqualsValue.toLowerCase())) {
-          final err = _checkArgPathAcl(
-            ns,
-            outputEqualsValue,
-            workingVirtualDir: workingVirtualDir,
-            forWrite: true,
-          );
-          if (err != null) {
-            return err;
-          }
-        }
-        continue;
-      }
-
-      if (trimmed.startsWith('-') && trimmed.contains('=')) {
-        final eqIdx = trimmed.indexOf('=');
-        final valuePart = trimmed.substring(eqIdx + 1).trim();
-        if (valuePart.isNotEmpty) {
-          final err = _checkArgPathAcl(
-            ns,
-            valuePart,
-            workingVirtualDir: workingVirtualDir,
-            forWrite: false,
-          );
-          if (err != null) {
-            return err;
-          }
-        }
-        continue;
-      }
-
-      if (trimmed.startsWith('-')) {
-        continue;
-      }
-
-      final err = _checkArgPathAcl(
-        ns,
-        trimmed,
-        workingVirtualDir: workingVirtualDir,
-        forWrite: isInPlaceWrite,
-      );
-      if (err != null) {
-        return err;
-      }
-    }
-
-    return null;
-  }
-
-  static bool _isInPlaceMutatingCommand(
-    String normalizedBase,
-    List<String> args,
-  ) {
-    if (normalizedBase != 'dart' || args.isEmpty) {
-      return false;
-    }
-    final sub = args.first.trim();
-    if (sub == 'format') {
-      for (var i = 1; i < args.length; i++) {
-        final tok = args[i].trim();
-        if (tok == '--output=none' ||
-            tok == '--output=show' ||
-            tok == '--output=json' ||
-            tok == '-o=none' ||
-            tok == '-o=show' ||
-            tok == '-o=json') {
-          return false;
-        }
-        if ((tok == '--output' || tok == '-o') && i + 1 < args.length) {
-          final next = args[i + 1].trim().toLowerCase();
-          if (next == 'none' || next == 'show' || next == 'json') {
-            return false;
-          }
-        }
-      }
-      return true;
-    }
-    if (sub == 'fix') {
-      return args.any((a) => a.trim() == '--apply');
-    }
-    return false;
-  }
-
-  static SyscallError? _checkArgPathAcl(
-    VfsNamespace ns,
-    String rawToken, {
-    required String workingVirtualDir,
-    required bool forWrite,
-  }) {
-    final trimmed = rawToken.trim();
-    if (trimmed.isEmpty ||
-        trimmed.startsWith(r'\\') ||
-        trimmed.startsWith('//') ||
-        _drivePrefixPattern.hasMatch(trimmed) ||
-        _urlSchemePattern.hasMatch(trimmed)) {
-      return null;
-    }
-
-    final forward = trimmed.replaceAll('\\', '/');
-    final String virtualCandidate;
-    if (forward.startsWith('/')) {
-      if (forward != VfsNamespace.virtualRoot &&
-          !forward.startsWith('${VfsNamespace.virtualRoot}/')) {
-        return null;
-      }
-      virtualCandidate = forward;
-    } else {
-      virtualCandidate = workingVirtualDir == VfsNamespace.virtualRoot
-          ? '${VfsNamespace.virtualRoot}/$forward'
-          : '$workingVirtualDir/$forward';
-    }
-
-    final resolved = ns.resolveVirtualPath(
-      virtualCandidate,
-      allowRoot: true,
-      checkProtected: false,
-      checkSymlinks: true,
-      forWrite: forWrite,
-    );
-    if (!resolved.ok) {
-      final reason = resolved.error!.reason;
-      if (reason == 'PROTECTED_PERSONA_PATH' ||
-          (forWrite && reason == 'READ_ONLY_SUBPATH')) {
-        return resolved.error;
-      }
-    }
-    return null;
-  }
 
   /// Evaluates whether the normalized command satisfies common hard guards and allowlist rules ([D-507], [D-705]).
   SysExecClassification classify({
@@ -472,8 +149,9 @@ class SysExecClassifier {
 
     // Step 2: Built-in `dart` 3 rules (preserve existing timeout & reason codes).
     if (normalizedBase == 'dart') {
-      final builtinResult = _classifyBuiltinDart(
+      final builtinResult = BuiltinDartExecRules.classify(
         args: args,
+        namespace: namespace,
         resolvedWorkingVirtualDir: resolvedWorkingVirtualDir,
         timeoutMs: timeoutMs,
       );
@@ -505,37 +183,6 @@ class SysExecClassifier {
         violationDecision: hardGuardDecision,
       ),
     );
-  }
-
-  SysExecClassification _classifyBuiltinDart({
-    required List<String> args,
-    required String resolvedWorkingVirtualDir,
-    required int timeoutMs,
-  }) {
-    if (timeoutMs > maxAutoAllowTimeoutMs) {
-      return const SysExecClassification(
-        decision: RingDecision.askUser,
-        reason: 'TIMEOUT_EXCEEDS_AUTO_ALLOW_LIMIT',
-      );
-    }
-    if (args.isEmpty) {
-      return const SysExecClassification(
-        decision: RingDecision.askUser,
-        reason: 'MISSING_DART_SUBCOMMAND',
-      );
-    }
-
-    final subcommand = args.first;
-    final rest = args.sublist(1);
-    return switch (subcommand) {
-      'test' => _classifyDartTest(rest, resolvedWorkingVirtualDir),
-      'analyze' => _classifyDartAnalyze(rest, resolvedWorkingVirtualDir),
-      'format' => _classifyDartFormat(rest, resolvedWorkingVirtualDir),
-      _ => const SysExecClassification(
-          decision: RingDecision.askUser,
-          reason: 'NON_ALLOWLISTED_DART_SUBCOMMAND',
-        ),
-    };
   }
 
   SysExecClassification _classifyWithExecPolicy({
@@ -633,7 +280,8 @@ class SysExecClassifier {
           );
         }
         if (valuePart.isEmpty ||
-            !_isSafeWorkspaceToken(
+            !ExecPathAclValidator.isSafeWorkspaceToken(
+              namespace,
               valuePart,
               workingVirtualDir: workingVirtualDir,
             )) {
@@ -643,7 +291,8 @@ class SysExecClassifier {
           );
         }
       } else {
-        if (!_isSafeWorkspaceToken(
+        if (!ExecPathAclValidator.isSafeWorkspaceToken(
+          namespace,
           trimmed,
           workingVirtualDir: workingVirtualDir,
         )) {
@@ -712,520 +361,18 @@ class SysExecClassifier {
         lower.contains('.env');
   }
 
-  SysExecClassification _classifyDartTest(
-    List<String> rest,
-    String workingVirtualDir,
-  ) {
-    var i = 0;
-    while (i < rest.length) {
-      final arg = rest[i];
-      if (_dartTestFlagOnly.contains(arg) ||
-          _concurrencyEqualsPattern.hasMatch(arg)) {
-        i++;
-        continue;
-      }
-      if (_dartTestEqualsPrefixes.any((prefix) => arg.startsWith(prefix))) {
-        final eqIdx = arg.indexOf('=');
-        if (eqIdx < 0 || eqIdx == arg.length - 1) {
-          return const SysExecClassification(
-            decision: RingDecision.askUser,
-            reason: 'EMPTY_DART_TEST_OPTION_VALUE',
-          );
-        }
-        i++;
-        continue;
-      }
-      if (_dartTestValueOptions.contains(arg)) {
-        if (i + 1 >= rest.length) {
-          return const SysExecClassification(
-            decision: RingDecision.askUser,
-            reason: 'MISSING_DART_TEST_OPTION_VALUE',
-          );
-        }
-        final value = rest[i + 1];
-        if (value.isEmpty || value.startsWith('-')) {
-          return const SysExecClassification(
-            decision: RingDecision.askUser,
-            reason: 'INVALID_DART_TEST_OPTION_VALUE',
-          );
-        }
-        i += 2;
-        continue;
-      }
-      if (arg.startsWith('-')) {
-        return const SysExecClassification(
-          decision: RingDecision.askUser,
-          reason: 'UNALLOWED_DART_TEST_OPTION',
-        );
-      }
-      if (!_isSafeWorkspacePathArg(
-        arg,
-        workingVirtualDir: workingVirtualDir,
-      )) {
-        return const SysExecClassification(
-          decision: RingDecision.askUser,
-          reason: 'UNSAFE_PATH_ARGUMENT',
-        );
-      }
-      i++;
-    }
-
-    return const SysExecClassification(
-      decision: RingDecision.allow,
-      reason: 'ALLOWLISTED_DART_TEST',
-    );
-  }
-
-  SysExecClassification _classifyDartAnalyze(
-    List<String> rest,
-    String workingVirtualDir,
-  ) {
-    var i = 0;
-    while (i < rest.length) {
-      final arg = rest[i];
-      if (_dartAnalyzeFlagOnly.contains(arg)) {
-        i++;
-        continue;
-      }
-      if (arg.startsWith('--format=')) {
-        final fmtVal = arg.substring('--format='.length);
-        if (fmtVal.isEmpty) {
-          return const SysExecClassification(
-            decision: RingDecision.askUser,
-            reason: 'EMPTY_DART_ANALYZE_FORMAT',
-          );
-        }
-        i++;
-        continue;
-      }
-      if (arg == '--format') {
-        if (i + 1 >= rest.length ||
-            rest[i + 1].isEmpty ||
-            rest[i + 1].startsWith('-')) {
-          return const SysExecClassification(
-            decision: RingDecision.askUser,
-            reason: 'INVALID_DART_ANALYZE_FORMAT',
-          );
-        }
-        i += 2;
-        continue;
-      }
-      if (arg.startsWith('-')) {
-        return const SysExecClassification(
-          decision: RingDecision.askUser,
-          reason: 'UNALLOWED_DART_ANALYZE_OPTION',
-        );
-      }
-      if (!_isSafeWorkspacePathArg(
-        arg,
-        workingVirtualDir: workingVirtualDir,
-      )) {
-        return const SysExecClassification(
-          decision: RingDecision.askUser,
-          reason: 'UNSAFE_PATH_ARGUMENT',
-        );
-      }
-      i++;
-    }
-
-    return const SysExecClassification(
-      decision: RingDecision.allow,
-      reason: 'ALLOWLISTED_DART_ANALYZE',
-    );
-  }
-
-  SysExecClassification _classifyDartFormat(
-    List<String> rest,
-    String workingVirtualDir,
-  ) {
-    var hasOutputNone = false;
-    for (final arg in rest) {
-      if (arg == '--output=none') {
-        hasOutputNone = true;
-        continue;
-      }
-      if (arg == '--set-exit-if-changed') {
-        continue;
-      }
-      if (arg.startsWith('-')) {
-        return const SysExecClassification(
-          decision: RingDecision.askUser,
-          reason: 'UNALLOWED_DART_FORMAT_OPTION',
-        );
-      }
-      if (!_isSafeWorkspacePathArg(
-        arg,
-        workingVirtualDir: workingVirtualDir,
-      )) {
-        return const SysExecClassification(
-          decision: RingDecision.askUser,
-          reason: 'UNSAFE_PATH_ARGUMENT',
-        );
-      }
-    }
-
-    if (!hasOutputNone) {
-      return const SysExecClassification(
-        decision: RingDecision.askUser,
-        reason: 'DART_FORMAT_WITHOUT_OUTPUT_NONE',
-      );
-    }
-
-    return const SysExecClassification(
-      decision: RingDecision.allow,
-      reason: 'ALLOWLISTED_DART_FORMAT_CHECK',
-    );
-  }
-
-  /// Verifies path/value token safety for built-in and custom commands within `/workspace`.
-  bool _isSafeWorkspaceToken(
-    String rawToken, {
-    required String workingVirtualDir,
-  }) {
-    final trimmed = rawToken.trim();
-    if (trimmed.isEmpty) {
-      return false;
-    }
-    if (trimmed.startsWith(r'\\') ||
-        trimmed.startsWith('//') ||
-        _drivePrefixPattern.hasMatch(trimmed) ||
-        trimmed.contains(':') ||
-        _urlSchemePattern.hasMatch(trimmed)) {
-      return false;
-    }
-
-    final forward = trimmed.replaceAll('\\', '/');
-    for (final seg in forward.split('/')) {
-      if (seg == '..' || VfsNamespace.isProtectedSegment(seg)) {
-        return false;
-      }
-    }
-
-    final String virtualCandidate;
-    if (forward.startsWith('/')) {
-      if (forward != VfsNamespace.virtualRoot &&
-          !forward.startsWith('${VfsNamespace.virtualRoot}/')) {
-        return false;
-      }
-      virtualCandidate = forward;
-    } else {
-      virtualCandidate = workingVirtualDir == VfsNamespace.virtualRoot
-          ? '${VfsNamespace.virtualRoot}/$forward'
-          : '$workingVirtualDir/$forward';
-    }
-
-    final resolved = namespace.resolveVirtualPath(
-      virtualCandidate,
-      allowRoot: true,
-      checkProtected: true,
-      checkSymlinks: true,
-    );
-    return resolved.ok;
-  }
-
-  /// Verifies Condition 3 for a path argument: no `..`, no external absolute/UNC/drive paths,
-  /// and resolves cleanly within `/workspace` (excluding protected internal paths).
-  bool _isSafeWorkspacePathArg(
-    String rawArg, {
-    String workingVirtualDir = VfsNamespace.virtualRoot,
-  }) {
-    return _isSafeWorkspaceToken(
-      rawArg,
-      workingVirtualDir: workingVirtualDir,
-    );
-  }
-
   /// Resolves a safe `/workspace/...` argument (or `--flag=/workspace/...`) to a relative path from [hostWorkingDir].
   static String resolveHostCommandArg(
     VfsNamespace namespace,
     String hostWorkingDir,
     String rawArg,
-  ) {
-    final trimmed = rawArg.trim();
-    if (trimmed.startsWith('-') && trimmed.contains('=')) {
-      final eqIdx = trimmed.indexOf('=');
-      final prefix = trimmed.substring(0, eqIdx);
-      final value = trimmed.substring(eqIdx + 1).trim();
-      final resolvedValue = _resolveStandaloneVirtualArg(
+  ) =>
+      ExecPathAclValidator.resolveHostCommandArg(
         namespace,
         hostWorkingDir,
-        value,
+        rawArg,
       );
-      if (resolvedValue != null) {
-        return '$prefix=$resolvedValue';
-      }
-      return rawArg;
-    }
-    return _resolveStandaloneVirtualArg(
-          namespace,
-          hostWorkingDir,
-          trimmed,
-        ) ??
-        rawArg;
-  }
-
-  static String? _resolveStandaloneVirtualArg(
-    VfsNamespace namespace,
-    String hostWorkingDir,
-    String arg,
-  ) {
-    final forward = arg.trim().replaceAll('\\', '/');
-    if (forward == VfsNamespace.virtualRoot ||
-        forward.startsWith('${VfsNamespace.virtualRoot}/')) {
-      final resolved = namespace.resolveVirtualPath(
-        forward,
-        allowRoot: true,
-        checkProtected: true,
-        checkSymlinks: true,
-      );
-      if (resolved.ok) {
-        final rel = p.relative(resolved.value!.hostPath, from: hostWorkingDir);
-        return rel == '.' ? '.' : rel.replaceAll('\\', '/');
-      }
-    }
-    return null;
-  }
 
   static String _normalizeExeBase(String rawExe) =>
       ExecAllowRule.normalizeCommandName(rawExe);
-}
-
-/// Computes the Ring 2 `allow_always` approval signature and human-readable scope
-/// for a `sys_exec` invocation ([D-001]).
-class SysExecApprovalScope {
-  const SysExecApprovalScope({
-    required this.signature,
-    required this.scopeDescription,
-    required this.isOriginScoped,
-  });
-
-  final String signature;
-  final String scopeDescription;
-  final bool isOriginScoped;
-
-  static final RegExp _otherSchemePattern =
-      RegExp(r'^[a-zA-Z][a-zA-Z0-9+.-]*://');
-
-  /// Builds an origin-scoped signature only when all strict read-only safety
-  /// conditions hold; otherwise falls back to exact-command matching.
-  static SysExecApprovalScope build({
-    required String command,
-    List<String>? args,
-    String? workingDir,
-  }) {
-    final effectiveWorkingDir =
-        (workingDir == null || workingDir.trim().isEmpty)
-            ? VfsNamespace.virtualRoot
-            : workingDir.trim();
-    final rawArgsList = args ?? const <String>[];
-
-    SysExecApprovalScope fallback() {
-      return SysExecApprovalScope(
-        signature:
-            '$command\u0000${rawArgsList.join('\u0000')}\u0000$effectiveWorkingDir',
-        scopeDescription: 'Exact command in $effectiveWorkingDir',
-        isOriginScoped: false,
-      );
-    }
-
-    final NormalizedExecCommand normalized;
-    try {
-      normalized = SysExecCommandNormalizer.normalize(
-        command: command,
-        args: args,
-      );
-    } on FormatException {
-      return fallback();
-    }
-
-    if (normalized.hadShellMeta ||
-        SysExecCommandNormalizer.containsShellMetacharacters(
-          normalized.command,
-        ) ||
-        normalized.args.any(
-          SysExecCommandNormalizer.containsShellMetacharacters,
-        )) {
-      return fallback();
-    }
-
-    final trimmedExe = normalized.command.trim();
-    if (trimmedExe.isEmpty ||
-        trimmedExe.contains('/') ||
-        trimmedExe.contains(r'\')) {
-      return fallback();
-    }
-
-    final lowerExe = trimmedExe.toLowerCase();
-    final exeBase = lowerExe.endsWith('.exe')
-        ? lowerExe.substring(0, lowerExe.length - 4)
-        : lowerExe;
-    if (exeBase != 'curl' && exeBase != 'wget') {
-      return fallback();
-    }
-
-    if (exeBase == 'curl' && _hasDisallowedCurlOptions(normalized.args)) {
-      return fallback();
-    }
-    if (exeBase == 'wget' && _hasDisallowedWgetOptions(normalized.args)) {
-      return fallback();
-    }
-
-    final urls = <Uri>[];
-    for (final arg in normalized.args) {
-      final lowerArg = arg.toLowerCase();
-      if (lowerArg.startsWith('http://') || lowerArg.startsWith('https://')) {
-        final uri = Uri.tryParse(arg);
-        if (uri == null ||
-            (uri.scheme != 'http' && uri.scheme != 'https') ||
-            !uri.hasAuthority ||
-            uri.host.isEmpty ||
-            uri.userInfo.isNotEmpty) {
-          return fallback();
-        }
-        urls.add(uri);
-      } else if (_otherSchemePattern.hasMatch(arg)) {
-        return fallback();
-      }
-    }
-
-    if (urls.length != 1) {
-      return fallback();
-    }
-
-    final targetUri = urls.single;
-    if (_isDisallowedOriginHost(targetUri.host)) {
-      return fallback();
-    }
-
-    final origin = targetUri.origin;
-    return SysExecApprovalScope(
-      signature: 'exec:net_read:$exeBase\u0000$origin\u0000$effectiveWorkingDir',
-      scopeDescription:
-          'Read-only $exeBase requests to $origin (in $effectiveWorkingDir)',
-      isOriginScoped: true,
-    );
-  }
-
-  static bool _hasDisallowedCurlOptions(List<String> args) {
-    var i = 0;
-    while (i < args.length) {
-      final arg = args[i];
-      if (arg == '-:' ||
-          arg == ':' ||
-          arg == '--next' ||
-          arg.startsWith('--next=') ||
-          arg == '--url' ||
-          arg.startsWith('--url=')) {
-        return true;
-      }
-      if (arg.startsWith('-d') ||
-          arg == '--data' ||
-          arg.startsWith('--data-') ||
-          arg.startsWith('--data=') ||
-          arg == '--json' ||
-          arg.startsWith('--json=') ||
-          arg.startsWith('-F') ||
-          arg == '--form' ||
-          arg.startsWith('--form-') ||
-          arg.startsWith('--form=') ||
-          arg.startsWith('-T') ||
-          arg == '--upload-file' ||
-          arg.startsWith('--upload-file=') ||
-          arg.startsWith('-K') ||
-          arg == '--config' ||
-          arg.startsWith('--config=')) {
-        return true;
-      }
-      if (arg == '-X' || arg == '--request') {
-        if (i + 1 >= args.length) {
-          return true;
-        }
-        final method = args[i + 1].toUpperCase();
-        if (method != 'GET' && method != 'HEAD') {
-          return true;
-        }
-        i += 2;
-        continue;
-      }
-      if (arg.startsWith('--request=')) {
-        final method = arg.substring('--request='.length).toUpperCase();
-        if (method != 'GET' && method != 'HEAD') {
-          return true;
-        }
-        i++;
-        continue;
-      }
-      if (arg.startsWith('-X') && arg.length > 2) {
-        final method = arg.substring(2).toUpperCase();
-        if (method != 'GET' && method != 'HEAD') {
-          return true;
-        }
-        i++;
-        continue;
-      }
-      if (arg.startsWith('-') && !arg.startsWith('--') && arg.length > 1) {
-        final flags = arg.substring(1);
-        for (var j = 0; j < flags.length; j++) {
-          final ch = flags[j];
-          if (ch == 'd' || ch == 'F' || ch == 'T' || ch == 'K' || ch == 'X') {
-            return true;
-          }
-        }
-      }
-      i++;
-    }
-    return false;
-  }
-
-  static bool _hasDisallowedWgetOptions(List<String> args) {
-    var i = 0;
-    while (i < args.length) {
-      final arg = args[i];
-      if (arg == '--post-data' ||
-          arg.startsWith('--post-data=') ||
-          arg == '--post-file' ||
-          arg.startsWith('--post-file=') ||
-          arg == '--body-data' ||
-          arg.startsWith('--body-data=') ||
-          arg == '--body-file' ||
-          arg.startsWith('--body-file=') ||
-          arg.startsWith('-i') ||
-          arg == '--input-file' ||
-          arg.startsWith('--input-file=')) {
-        return true;
-      }
-      if (arg == '--method') {
-        if (i + 1 >= args.length) {
-          return true;
-        }
-        final method = args[i + 1].toUpperCase();
-        if (method != 'GET' && method != 'HEAD') {
-          return true;
-        }
-        i += 2;
-        continue;
-      }
-      if (arg.startsWith('--method=')) {
-        final method = arg.substring('--method='.length).toUpperCase();
-        if (method != 'GET' && method != 'HEAD') {
-          return true;
-        }
-        i++;
-        continue;
-      }
-      if (arg.startsWith('--method')) {
-        return true;
-      }
-      if (arg.startsWith('-') && !arg.startsWith('--') && arg.length > 1) {
-        if (arg.substring(1).contains('i')) {
-          return true;
-        }
-      }
-      i++;
-    }
-    return false;
-  }
-
-  static bool _isDisallowedOriginHost(String rawHost) =>
-      IpAddressGuard.isDisallowedOriginHost(rawHost);
 }

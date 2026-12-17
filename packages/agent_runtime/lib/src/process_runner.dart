@@ -7,227 +7,16 @@ import 'package:agent_kernel/agent_kernel.dart';
 import 'memory_turn_recorder.dart';
 import 'model_resolver.dart';
 import 'prompts/agent_prompts.dart';
+import 'runner/agent_loop_events.dart';
+import 'runner/leading_pass_stream_gate.dart';
+import 'runner/turn_usage_aggregator.dart';
 import 'structured_stop_syscalls.dart';
+import 'syscalls/syscall_catalog.dart';
 
 export 'model_resolver.dart';
+export 'runner/agent_loop_events.dart';
 
-/// Real-time events emitted by [LeadAgent] and [ProcessRunner] ([D-005], [D-019]).
-sealed class AgentLoopEvent {
-  const AgentLoopEvent({
-    required this.sessionId,
-    required this.turnIndex,
-  });
-
-  final String sessionId;
-  final int turnIndex;
-}
-
-class AgentTurnStartedEvent extends AgentLoopEvent {
-  const AgentTurnStartedEvent({
-    required super.sessionId,
-    required super.turnIndex,
-    required this.model,
-    required this.userInput,
-  }) : userImages = const <ImageAttachmentRef>[];
-
-  AgentTurnStartedEvent.withImages({
-    required super.sessionId,
-    required super.turnIndex,
-    required this.model,
-    required this.userInput,
-    List<ImageAttachmentRef> userImages = const <ImageAttachmentRef>[],
-  }) : userImages = List<ImageAttachmentRef>.unmodifiable(userImages);
-
-  final ModelIdentifier model;
-  final String userInput;
-  final List<ImageAttachmentRef> userImages;
-}
-
-class AgentThoughtDeltaEvent extends AgentLoopEvent {
-  const AgentThoughtDeltaEvent({
-    required super.sessionId,
-    required super.turnIndex,
-    required this.text,
-  });
-
-  final String text;
-}
-
-class AgentTextDeltaEvent extends AgentLoopEvent {
-  const AgentTextDeltaEvent({
-    required super.sessionId,
-    required super.turnIndex,
-    required this.text,
-  });
-
-  final String text;
-}
-
-class AgentToolCallStartedEvent extends AgentLoopEvent {
-  AgentToolCallStartedEvent({
-    required super.sessionId,
-    required super.turnIndex,
-    required this.callId,
-    required this.toolName,
-    required Map<String, dynamic> arguments,
-  }) : arguments = Map<String, dynamic>.unmodifiable(arguments);
-
-  final String callId;
-  final String toolName;
-  final Map<String, dynamic> arguments;
-}
-
-class AgentToolCallCompletedEvent extends AgentLoopEvent {
-  const AgentToolCallCompletedEvent({
-    required super.sessionId,
-    required super.turnIndex,
-    required this.callId,
-    required this.toolName,
-    required this.ok,
-    this.errorCode,
-  });
-
-  final String callId;
-  final String toolName;
-  final bool ok;
-  final String? errorCode;
-}
-
-class AgentTurnCompletedEvent extends AgentLoopEvent {
-  const AgentTurnCompletedEvent({
-    required super.sessionId,
-    required super.turnIndex,
-    required this.model,
-    required this.finalText,
-    required this.steps,
-    required this.toolCallsExecuted,
-    this.usage,
-    this.pagingSummary,
-    this.stopReason = StopReason.endTurn,
-    this.pendingInput,
-    this.blockReport,
-  });
-
-  final ModelIdentifier model;
-  final String finalText;
-  final int steps;
-  final int toolCallsExecuted;
-  final LlmUsageTelemetry? usage;
-  final Map<String, dynamic>? pagingSummary;
-  final StopReason stopReason;
-  final PendingInputRequest? pendingInput;
-  final BlockReport? blockReport;
-}
-
-class AgentTurnFailedEvent extends AgentLoopEvent {
-  const AgentTurnFailedEvent({
-    required super.sessionId,
-    required super.turnIndex,
-    this.model,
-    required this.error,
-  });
-
-  final ModelIdentifier? model;
-  final SyscallError error;
-}
-
-/// Outcome of a single [LeadAgent] user input turn ([D-005], [D-817], [D-1007]).
-class AgentTurnResult {
-  const AgentTurnResult._({
-    required this.ok,
-    required this.turnIndex,
-    this.model,
-    this.reasoningEffort,
-    this.finalText = '',
-    this.thoughtText,
-    this.steps = 0,
-    this.toolCallsExecuted = 0,
-    this.usage,
-    this.pagingSummary,
-    this.error,
-    this.stopReason = StopReason.endTurn,
-    this.pendingInput,
-    this.blockReport,
-    this.suppressedPass = false,
-  });
-
-  const AgentTurnResult.success({
-    required int turnIndex,
-    required ModelIdentifier model,
-    ReasoningEffort? reasoningEffort,
-    required String finalText,
-    String? thoughtText,
-    required int steps,
-    required int toolCallsExecuted,
-    LlmUsageTelemetry? usage,
-    Map<String, dynamic>? pagingSummary,
-    StopReason stopReason = StopReason.endTurn,
-    PendingInputRequest? pendingInput,
-    BlockReport? blockReport,
-    bool suppressedPass = false,
-  }) : this._(
-          ok: true,
-          turnIndex: turnIndex,
-          model: model,
-          reasoningEffort: reasoningEffort,
-          finalText: finalText,
-          thoughtText: thoughtText,
-          steps: steps,
-          toolCallsExecuted: toolCallsExecuted,
-          usage: usage,
-          pagingSummary: pagingSummary,
-          stopReason: stopReason,
-          pendingInput: pendingInput,
-          blockReport: blockReport,
-          suppressedPass: suppressedPass,
-        );
-
-  const AgentTurnResult.failure({
-    required int turnIndex,
-    ModelIdentifier? model,
-    ReasoningEffort? reasoningEffort,
-    required SyscallError error,
-    int steps = 0,
-    int toolCallsExecuted = 0,
-    Map<String, dynamic>? pagingSummary,
-    StopReason? stopReason,
-  }) : this._(
-          ok: false,
-          turnIndex: turnIndex,
-          model: model,
-          reasoningEffort: reasoningEffort,
-          steps: steps,
-          toolCallsExecuted: toolCallsExecuted,
-          pagingSummary: pagingSummary,
-          error: error,
-          stopReason: stopReason ?? StopReason.endTurn,
-        );
-
-  final bool ok;
-  final int turnIndex;
-  final ModelIdentifier? model;
-  final ReasoningEffort? reasoningEffort;
-  final String finalText;
-  final String? thoughtText;
-  final int steps;
-  final int toolCallsExecuted;
-  final LlmUsageTelemetry? usage;
-  final Map<String, dynamic>? pagingSummary;
-  final SyscallError? error;
-  final StopReason stopReason;
-  final PendingInputRequest? pendingInput;
-  final BlockReport? blockReport;
-
-  /// True when a `suppressLeadingPassStream` round-robin intent check resolved
-  /// to `[PASS]` / `PASS` without mutating board/shared-board tools, suppressing
-  /// all downstream delta chunks and rolling back `pcb.memory` ([D-1407]).
-  final bool suppressedPass;
-
-  /// True when the turn suspended cleanly via `sys_request_input` or `sys_report_blocked` ([D-817]).
-  bool get isSuspended => stopReason.isSuspended;
-}
-
-/// Ring 2 ReAct agent loop communicating strictly through [SyscallGate.invoke] ([D-005]).
+/// Ring 2 ReAct agent loop communicating strictly through [SyscallGate.invoke] ([D-005], [D-1919]).
 ///
 /// Notice this class has zero references to concrete drivers (`agent_drivers`, `http`, or OS I/O).
 class LeadAgent {
@@ -292,52 +81,21 @@ class LeadAgent {
   ModelIdentifier? _activeTurnModel;
   ReasoningEffort? _activeTurnReasoningEffort;
 
-  // Single-layer `[PASS]` leading-stream suppression gate state ([D-1407]).
-  bool _passGateActive = false;
-  bool _passGateReleased = false;
-  bool _passGateMutatingToolCalled = false;
-  final StringBuffer _passGateAccumulatedText = StringBuffer();
-  final List<
-      ({
-        int turnIndex,
-        LlmStreamEvent event,
-        void Function(LlmStreamEvent event)? externalSink,
-      })> _leadingPassStreamBuffer = <({
-        int turnIndex,
-        LlmStreamEvent event,
-        void Function(LlmStreamEvent event)? externalSink,
-      })>[];
+  // Single-layer `[PASS]` leading-stream suppression gate ([D-1407], [D-1919]).
+  final LeadingPassStreamGate _passGate = LeadingPassStreamGate();
 
   /// Mutating board / shared-board syscalls whose invocation immediately opens
-  /// the `[PASS]` suppression gate and prevents a turn from being treated as `[PASS]` ([D-1407]).
-  static const Set<String> passGateMutatingBoardTools = <String>{
-    'sys_shared_board_write',
-    'sys_dispatch_card',
-    'sys_board_transition',
-    'sys_board_update',
-    'sys_board_reorder',
-  };
+  /// the `[PASS]` suppression gate and prevents a turn from being treated as `[PASS]` ([D-1407], [D-1916]).
+  static Set<String> get passGateMutatingBoardTools =>
+      SyscallCatalog.passGateMutatingBoardToolNames;
 
   /// Returns `true` when [text] (after trimming and uppercasing) is strictly
   /// `[PASS]` or `PASS` ([D-1407]).
-  static bool isPassToken(String text) {
-    final normalized = text.trim().toUpperCase();
-    return normalized == '[PASS]' || normalized == 'PASS';
-  }
+  static bool isPassToken(String text) => LeadingPassStreamGate.isPassToken(text);
 
   /// Returns `true` while [accumulatedText] could still end up being `[PASS]` or `PASS` ([D-1407]).
-  static bool couldStillBePassPrefix(String accumulatedText) {
-    final trimmedLeft = accumulatedText.trimLeft();
-    if (trimmedLeft.isEmpty) {
-      return true;
-    }
-    final trimmedRight = trimmedLeft.trimRight();
-    if (trimmedRight.length > 8) {
-      return false;
-    }
-    final upper = trimmedRight.toUpperCase();
-    return '[PASS]'.startsWith(upper) || 'PASS'.startsWith(upper);
-  }
+  static bool couldStillBePassPrefix(String accumulatedText) =>
+      LeadingPassStreamGate.couldStillBePassPrefix(accumulatedText);
 
   /// Current monotonic turn counter ([D-817]).
   int get turnCounter => _turnCounter;
@@ -381,46 +139,12 @@ class LeadAgent {
     LlmStreamEvent event, {
     void Function(LlmStreamEvent event)? onExternalStreamEvent,
   }) {
-    if (_passGateActive && !_passGateReleased) {
-      if (event is LlmToolCallEvent &&
-          passGateMutatingBoardTools.contains(event.toolCall.name)) {
-        _passGateMutatingToolCalled = true;
-        _releaseLeadingPassStreamGate();
-        _dispatchLlmStreamEvent(turnIndex, event, onExternalStreamEvent);
-        return;
-      }
-
-      _leadingPassStreamBuffer.add((
-        turnIndex: turnIndex,
-        event: event,
-        externalSink: onExternalStreamEvent,
-      ));
-
-      if (event is LlmTextDelta) {
-        _passGateAccumulatedText.write(event.text);
-        if (!couldStillBePassPrefix(_passGateAccumulatedText.toString())) {
-          _releaseLeadingPassStreamGate();
-        }
-      }
-      return;
-    }
-
-    _dispatchLlmStreamEvent(turnIndex, event, onExternalStreamEvent);
-  }
-
-  void _releaseLeadingPassStreamGate() {
-    if (_passGateReleased) {
-      return;
-    }
-    _passGateReleased = true;
-    if (_leadingPassStreamBuffer.isEmpty) {
-      return;
-    }
-    final buffered = List.of(_leadingPassStreamBuffer);
-    _leadingPassStreamBuffer.clear();
-    for (final item in buffered) {
-      _dispatchLlmStreamEvent(item.turnIndex, item.event, item.externalSink);
-    }
+    _passGate.handleStreamEvent(
+      turnIndex: turnIndex,
+      event: event,
+      externalSink: onExternalStreamEvent,
+      dispatch: _dispatchLlmStreamEvent,
+    );
   }
 
   void _dispatchLlmStreamEvent(
@@ -610,23 +334,9 @@ class LeadAgent {
     var steps = 0;
     var toolCallsExecuted = 0;
     var userTurnCommitted = false;
-    var promptAgg = 0;
-    var completionAgg = 0;
-    var cachedAgg = 0;
-    var hasAnyCached = false;
-    var cacheWriteAgg = 0;
-    var hasAnyCacheWrite = false;
-    var costAgg = 0;
-    var hasAnyCost = false;
-    int? lastTtftMs;
-    var durationAgg = 0;
-    Map<String, dynamic>? lastPagingSummary;
+    final usageAggregator = TurnUsageAggregator();
 
-    _passGateActive = suppressLeadingPassStream;
-    _passGateReleased = !suppressLeadingPassStream;
-    _passGateMutatingToolCalled = false;
-    _passGateAccumulatedText.clear();
-    _leadingPassStreamBuffer.clear();
+    _passGate.beginTurn(suppressLeadingPassStream: suppressLeadingPassStream);
 
     try {
       while (steps < effectiveMaxSteps) {
@@ -764,36 +474,9 @@ class LeadAgent {
         final content = (payload['content'] as String?) ?? '';
         final thoughtText = payload['thoughtText'] as String?;
 
-        final usageMap = payload['usage'];
-        if (usageMap is Map) {
-          promptAgg += (usageMap['promptTokens'] as num?)?.toInt() ?? 0;
-          completionAgg += (usageMap['completionTokens'] as num?)?.toInt() ?? 0;
-          final cached = usageMap['cachedTokens'];
-          if (cached is num) {
-            cachedAgg += cached.toInt();
-            hasAnyCached = true;
-          }
-          final cacheWrite = usageMap['cacheWriteTokens'];
-          if (cacheWrite is num) {
-            cacheWriteAgg += cacheWrite.toInt();
-            hasAnyCacheWrite = true;
-          }
-          final cost = usageMap['costMicroUsd'];
-          if (cost is num) {
-            costAgg += cost.toInt();
-            hasAnyCost = true;
-          }
-          final ttft = usageMap['ttftMs'];
-          if (ttft is num) {
-            lastTtftMs ??= ttft.toInt();
-          }
-          durationAgg += (usageMap['durationMs'] as num?)?.toInt() ?? 0;
-        }
-
-        final pagingMap = payload['paging'];
-        if (pagingMap is Map) {
-          lastPagingSummary = Map<String, dynamic>.from(pagingMap);
-        }
+        usageAggregator
+          ..absorbUsageMap(payload['usage'])
+          ..absorbPagingMap(payload['paging']);
 
         // Commit user prompt into Segment 1 once Step 1 succeeds and clear Segment 2 ([D-1313]).
         userTurnCommitted = turnRecorder.commitInitialUserPromptIfNeeded(
@@ -811,23 +494,13 @@ class LeadAgent {
         final canonicalCalls = recorded.canonicalCalls;
 
         if (canonicalCalls.isEmpty) {
-          final telemetry = LlmUsageTelemetry(
-            promptTokens: promptAgg,
-            completionTokens: completionAgg,
-            cachedTokens: hasAnyCached ? cachedAgg : null,
-            cacheWriteTokens: hasAnyCacheWrite ? cacheWriteAgg : null,
-            costMicroUsd: hasAnyCost ? costAgg : null,
-            ttftMs: lastTtftMs,
-            durationMs: durationAgg,
-          );
+          final telemetry = usageAggregator.buildTelemetry();
+          final lastPagingSummary = usageAggregator.lastPagingSummary;
 
-          final isSuppressedPass = suppressLeadingPassStream &&
-              !_passGateMutatingToolCalled &&
-              isPassToken(content);
-          if (isSuppressedPass) {
+          if (_passGate.shouldSuppressFinalText(content)) {
             // Discard all buffered stream deltas (0 downstream chunks) and roll back
             // ephemeral intent-check turns from pcb.memory ([D-1407]).
-            _leadingPassStreamBuffer.clear();
+            _passGate.discardBuffered();
             pcb.memory.restoreFromSnapshot(
               currentTurnNumber: prevMemoryTurnNumber,
               turns: prevTurns,
@@ -854,7 +527,7 @@ class LeadAgent {
             return passResult;
           }
 
-          _releaseLeadingPassStreamGate();
+          _passGate.release(_dispatchLlmStreamEvent);
           _emit(
             AgentTurnCompletedEvent(
               sessionId: sessionId,
@@ -882,13 +555,10 @@ class LeadAgent {
           return turnResult;
         }
 
-        if (_passGateActive &&
-            canonicalCalls.any(
-              (tc) => passGateMutatingBoardTools.contains(tc.name),
-            )) {
-          _passGateMutatingToolCalled = true;
-          _releaseLeadingPassStreamGate();
-        }
+        _passGate.noteCanonicalToolCalls(
+          canonicalCalls.map((tc) => tc.name),
+          _dispatchLlmStreamEvent,
+        );
 
         // Execute each requested tool syscall sequentially through SyscallGate.
         for (var i = 0; i < canonicalCalls.length; i++) {
@@ -900,7 +570,12 @@ class LeadAgent {
               message: 'Turn cancelled before executing tool call.',
               recoverable: true,
             );
-            _appendAbortedToolResults(canonicalCalls.sublist(i), err);
+            TurnUsageAggregator.appendAbortedTrailingToolResults(
+              turnRecorder: turnRecorder,
+              memory: pcb.memory,
+              remainingCalls: canonicalCalls.sublist(i),
+              abortError: err,
+            );
             _emit(
               AgentTurnFailedEvent(
                 sessionId: sessionId,
@@ -972,10 +647,11 @@ class LeadAgent {
                     'Skipped because earlier tool call in the same step suspended the turn.',
                 recoverable: true,
               );
-              turnRecorder.appendAbortedToolResults(
-                pcb.memory,
-                canonicalCalls.sublist(i + 1),
-                suspendSkipError,
+              TurnUsageAggregator.appendAbortedTrailingToolResults(
+                turnRecorder: turnRecorder,
+                memory: pcb.memory,
+                remainingCalls: canonicalCalls.sublist(i + 1),
+                abortError: suspendSkipError,
                 wrapInEnvelope: true,
               );
             }
@@ -994,15 +670,8 @@ class LeadAgent {
                   : StopReason.blocked;
             }
 
-            final telemetry = LlmUsageTelemetry(
-              promptTokens: promptAgg,
-              completionTokens: completionAgg,
-              cachedTokens: hasAnyCached ? cachedAgg : null,
-              cacheWriteTokens: hasAnyCacheWrite ? cacheWriteAgg : null,
-              costMicroUsd: hasAnyCost ? costAgg : null,
-              ttftMs: lastTtftMs,
-              durationMs: durationAgg,
-            );
+            final telemetry = usageAggregator.buildTelemetry();
+            final lastPagingSummary = usageAggregator.lastPagingSummary;
             _emit(
               AgentTurnCompletedEvent(
                 sessionId: sessionId,
@@ -1038,12 +707,14 @@ class LeadAgent {
 
           if (!toolRes.ok) {
             final err = toolRes.error!;
-            final isFatalQuota =
-                err.code == SyscallErrorCode.edquot && !err.recoverable;
-            final isCancelled = err.code == SyscallErrorCode.ecancelled;
-            if (isFatalQuota || isCancelled) {
+            if (TurnUsageAggregator.isFatalOrCancelledToolError(err)) {
               if (i + 1 < canonicalCalls.length) {
-                _appendAbortedToolResults(canonicalCalls.sublist(i + 1), err);
+                TurnUsageAggregator.appendAbortedTrailingToolResults(
+                  turnRecorder: turnRecorder,
+                  memory: pcb.memory,
+                  remainingCalls: canonicalCalls.sublist(i + 1),
+                  abortError: err,
+                );
               }
               _emit(
                 AgentTurnFailedEvent(
@@ -1090,11 +761,7 @@ class LeadAgent {
         toolCallsExecuted: toolCallsExecuted,
       );
     } finally {
-      _passGateActive = false;
-      _passGateReleased = false;
-      _passGateMutatingToolCalled = false;
-      _passGateAccumulatedText.clear();
-      _leadingPassStreamBuffer.clear();
+      _passGate.reset();
       _activeTurnModel = null;
       _activeTurnReasoningEffort = null;
       pcb.memory.ephemeralSegment.clearAllEphemeral();
@@ -1105,18 +772,6 @@ class LeadAgent {
         await onTurnExitCleanup!();
       }
     }
-  }
-
-  /// Appends synthetic error tool results for unexecuted trailing calls to preserve 1:1 `tool_call_id` pairing ([D-207], [D-214]).
-  void _appendAbortedToolResults(
-    List<CanonicalToolCall> remainingCalls,
-    SyscallError abortError,
-  ) {
-    turnRecorder.appendAbortedToolResults(
-      pcb.memory,
-      remainingCalls,
-      abortError,
-    );
   }
 
   /// Closes the event stream when the agent is disposed.
@@ -1152,35 +807,6 @@ class LeadAgent {
         .join();
     return '${hex(0, 4)}-${hex(4, 6)}-${hex(6, 8)}-${hex(8, 10)}-${hex(10, 16)}';
   }
-}
-
-/// Abstract process runner boundary allowing Stage 1 green tasks and Stage 2/3 Isolate runners ([D-005], [D-1007]).
-abstract interface class ProcessRunner {
-  Stream<AgentLoopEvent> get events;
-
-  ModelResolver get modelResolver;
-
-  ReasoningEffortResolver get reasoningEffortResolver;
-
-  Future<AgentTurnResult> submitPrompt({
-    required String userInput,
-    List<ImageAttachmentRef> userImages = const <ImageAttachmentRef>[],
-    String? dynamicContextSummary,
-    String? modelOverride,
-    String? reasoningEffortOverride,
-    bool hasReasoningEffortOverride = false,
-    double? temperature,
-    int? maxTokens,
-    ExecutionPriority? executionPriority,
-  });
-
-  SyscallResult<ModelIdentifier> setSessionModel(String rawModel);
-
-  SyscallResult<ReasoningEffort?> setSessionReasoningEffort(String? rawValue);
-
-  void cancelActiveTurn([String? reason]);
-
-  Future<void> dispose();
 }
 
 /// Stage 1 single-process logical task runner executing [LeadAgent] in the host Isolate ([D-005], [D-1007]).

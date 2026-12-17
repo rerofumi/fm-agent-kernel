@@ -1,9 +1,10 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
+
+import '../common/workspace_scoped_registry.dart';
 
 /// Event kinds emitted by [SharedBoardCoordinator] after persistence succeeds
 /// and Level 1 `_boardMutex` is released ([D-1404]).
@@ -64,13 +65,11 @@ class SharedBoardCoordinatorRegistry {
   final SecretRedactor redactor;
   final DateTime Function() _clock;
 
-  final Map<String, SharedBoardCoordinator> _coordinatorsByHome =
-      <String, SharedBoardCoordinator>{};
+  final WorkspaceScopedRegistry<SharedBoardCoordinator> _registry =
+      WorkspaceScopedRegistry<SharedBoardCoordinator>();
 
-  static String homeKey(String agentHomeDir) {
-    final normalized = p.normalize(p.absolute(agentHomeDir.trim()));
-    return Platform.isWindows ? normalized.toLowerCase() : normalized;
-  }
+  static String homeKey(String agentHomeDir) =>
+      WorkspaceScopedRegistry.normalizePathKey(agentHomeDir);
 
   SharedBoardCoordinator getOrCreate({
     required String agentHomeDir,
@@ -78,7 +77,7 @@ class SharedBoardCoordinatorRegistry {
   }) {
     final normalized = p.normalize(p.absolute(agentHomeDir.trim()));
     final key = homeKey(normalized);
-    final coordinator = _coordinatorsByHome.putIfAbsent(
+    return _registry.getOrCreate(
       key,
       () => SharedBoardCoordinator(
         agentHomeDir: normalized,
@@ -86,11 +85,12 @@ class SharedBoardCoordinatorRegistry {
         clock: _clock,
         onEvent: onEvent,
       ),
+      onAccess: (coordinator) {
+        if (onEvent != null) {
+          coordinator.onEvent = onEvent;
+        }
+      },
     );
-    if (onEvent != null) {
-      coordinator.onEvent = onEvent;
-    }
-    return coordinator;
   }
 
   SharedBoardCoordinator? getExisting(String agentHomeDir) {
@@ -98,19 +98,13 @@ class SharedBoardCoordinatorRegistry {
     if (trimmed.isEmpty) {
       return null;
     }
-    return _coordinatorsByHome[homeKey(trimmed)];
+    return _registry.getExisting(homeKey(trimmed));
   }
 
-  List<SharedBoardCoordinator> get allCoordinators =>
-      List<SharedBoardCoordinator>.unmodifiable(_coordinatorsByHome.values);
+  List<SharedBoardCoordinator> get allCoordinators => _registry.values;
 
-  Future<void> disposeAll() async {
-    final list = _coordinatorsByHome.values.toList(growable: false);
-    _coordinatorsByHome.clear();
-    for (final coordinator in list) {
-      await coordinator.dispose();
-    }
-  }
+  Future<void> disposeAll() =>
+      _registry.disposeAll((coordinator) => coordinator.dispose());
 }
 
 /// Level 1 mutex-serialized coordinator for Bot-home collaborative Markdown boards

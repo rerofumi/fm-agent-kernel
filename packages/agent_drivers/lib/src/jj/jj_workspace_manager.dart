@@ -144,7 +144,25 @@ class JjWorkspaceManager {
     return SyscallResult<String>.success(isEmpty ? wcChangeId : 'root()');
   }
 
-  /// Validates and resolves an explicit [baseChangeId] into a short `change_id`.
+  /// Validates [targetChangeId] before `reattachCardWorkspace` ([D-1910]).
+  static SyscallResult<String> validateReattachTargetRev(
+    String targetChangeId,
+  ) {
+    final trimmedRev = targetChangeId.trim();
+    if (trimmedRev.isEmpty || trimmedRev.startsWith('-')) {
+      return const SyscallResult<String>.failure(
+        SyscallError(
+          code: SyscallErrorCode.einval,
+          reason: 'INVALID_REVISION',
+          message: 'targetChangeId must be a non-empty non-flag revision.',
+          recoverable: true,
+        ),
+      );
+    }
+    return SyscallResult<String>.success(trimmedRev);
+  }
+
+  /// Validates and resolves an explicit [baseChangeId] into a short `change_id` ([D-1910]).
   Future<SyscallResult<String>> _resolveExplicitBaseChangeIdLocked(
     String baseChangeId,
   ) async {
@@ -159,38 +177,7 @@ class JjWorkspaceManager {
         ),
       );
     }
-    final verifyRes = await cliRunner.run(<String>[
-      'log',
-      '--no-graph',
-      '-r',
-      trimmed,
-      '--ignore-working-copy',
-      '-T',
-      'change_id.short(12)',
-    ]);
-    if (!verifyRes.ok) {
-      return SyscallResult<String>.failure(
-        SyscallError(
-          code: SyscallErrorCode.enoent,
-          reason: 'JJ_TARGET_NOT_FOUND',
-          message:
-              'Target baseChangeId "$trimmed" was not found: ${verifyRes.error!.message}',
-          recoverable: true,
-        ),
-      );
-    }
-    final resolved = (verifyRes.value!.stdout as String).trim();
-    if (resolved.isEmpty) {
-      return SyscallResult<String>.failure(
-        SyscallError(
-          code: SyscallErrorCode.enoent,
-          reason: 'JJ_TARGET_NOT_FOUND',
-          message: 'Target baseChangeId "$trimmed" resolved to empty.',
-          recoverable: true,
-        ),
-      );
-    }
-    return SyscallResult<String>.success(resolved);
+    return cliRunner.resolveSingleShortChangeId(rev: trimmed);
   }
 
   /// Shared core for preparing directory, running `jj workspace add`, and inspecting `@` & `op_id`.

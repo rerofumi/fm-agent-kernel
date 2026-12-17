@@ -691,7 +691,9 @@ class JjCliRunner {
     );
   }
 
-  /// Evaluates [JjWorkspaceOps.conflictsJsonTemplate] for [rev] and returns structured conflict info ([D-1805], [D-1806]).
+  /// Evaluates [JjWorkspaceOps.conflictsJsonTemplate] for [rev] and returns
+  /// structured conflict info, optionally projecting paths through
+  /// [projectToNamespace] ([D-1805], [D-1806], [D-1910]).
   Future<
       SyscallResult<
           ({
@@ -705,6 +707,7 @@ class JjCliRunner {
     bool autoUpdateStale = false,
     String? workingDirectory,
     String? repositoryPath,
+    VfsNamespace? projectToNamespace,
   }) async {
     final logRes = await logJson(
       revset: rev,
@@ -764,7 +767,10 @@ class JjCliRunner {
     final rawFiles =
         row['files'] is List ? row['files'] as List : const <dynamic>[];
     final files = List<String>.unmodifiable(
-      JjWorkspaceOps.normalizeConflictedVirtualPaths(rawFiles),
+      JjWorkspaceOps.normalizeConflictedVirtualPaths(
+        rawFiles,
+        namespace: projectToNamespace,
+      ),
     );
     return SyscallResult<
         ({
@@ -780,6 +786,173 @@ class JjCliRunner {
         conflictedFiles: files,
       ),
     );
+  }
+
+  /// Captures `children(parentRevset)` (or [childrenRevset] when provided)
+  /// before running [commandArgs], executes [commandArgs], and resolves the
+  /// newly created child short `change_id` via set difference ([D-1910]).
+  Future<SyscallResult<String>> runAndDiscoverNewChildChangeId({
+    required String parentRevset,
+    required List<String> commandArgs,
+    String? childrenRevset,
+    Set<String> excludeChangeIds = const <String>{},
+    String? workingDirectory,
+    String? repositoryPath,
+    String notFoundReason = 'JJ_EMPTY_STATUS',
+    String? commandFailureReason,
+  }) async {
+    final effectiveChildrenRevset =
+        childrenRevset ?? 'children($parentRevset)';
+    final beforeRes = await logLines(
+      revset: effectiveChildrenRevset,
+      template: r'change_id.short(12) ++ "\n"',
+      ignoreWorkingCopy: true,
+      workingDirectory: workingDirectory,
+      repositoryPath: repositoryPath,
+    );
+    final beforeIds = beforeRes.ok ? beforeRes.value!.toSet() : <String>{};
+
+    final cmdRes = await run(
+      commandArgs,
+      workingDirectory: workingDirectory,
+      repositoryPath: repositoryPath,
+    );
+    if (!cmdRes.ok) {
+      if (commandFailureReason != null) {
+        return SyscallResult<String>.failure(
+          SyscallError(
+            code: SyscallErrorCode.eio,
+            reason: commandFailureReason,
+            message:
+                'jj ${commandArgs.join(' ')} failed: ${cmdRes.error!.message}',
+            recoverable: false,
+          ),
+        );
+      }
+      return SyscallResult<String>.failure(cmdRes.error!);
+    }
+
+    final afterRes = await logLines(
+      revset: effectiveChildrenRevset,
+      template: r'change_id.short(12) ++ "\n"',
+      ignoreWorkingCopy: true,
+      workingDirectory: workingDirectory,
+      repositoryPath: repositoryPath,
+    );
+    if (!afterRes.ok) {
+      return SyscallResult<String>.failure(afterRes.error!);
+    }
+
+    final newIds = afterRes.value!
+        .toSet()
+        .difference(beforeIds)
+        .difference(excludeChangeIds);
+    if (newIds.length != 1) {
+      return SyscallResult<String>.failure(
+        SyscallError(
+          code: SyscallErrorCode.eio,
+          reason: notFoundReason,
+          message:
+              'Expected 1 newly created child under "$parentRevset", found ${newIds.length}.',
+          recoverable: true,
+        ),
+      );
+    }
+    return SyscallResult<String>.success(newIds.single);
+  }
+
+  /// Resolves [rev] to exactly one short `change_id` (`ENOENT: [notFoundReason]`
+  /// if 0 or command fails, `EINVAL: AMBIGUOUS_REVISION` if >1) ([D-1910]).
+  Future<SyscallResult<String>> resolveSingleShortChangeId({
+    required String rev,
+    String? workingDirectory,
+    String? repositoryPath,
+    bool ignoreWorkingCopy = true,
+    String notFoundReason = 'JJ_TARGET_NOT_FOUND',
+  }) async {
+    final trimmed = rev.trim();
+    if (trimmed.isEmpty || trimmed.startsWith('-')) {
+      return const SyscallResult<String>.failure(
+        SyscallError(
+          code: SyscallErrorCode.einval,
+          reason: 'INVALID_REVISION',
+          message: 'Revision must be a non-empty non-flag expression.',
+          recoverable: true,
+        ),
+      );
+    }
+    final res = await logLines(
+      revset: trimmed,
+      template: r'change_id.short(12) ++ "\n"',
+      ignoreWorkingCopy: ignoreWorkingCopy,
+      workingDirectory: workingDirectory,
+      repositoryPath: repositoryPath,
+    );
+    if (!res.ok) {
+      return SyscallResult<String>.failure(
+        SyscallError(
+          code: SyscallErrorCode.enoent,
+          reason: notFoundReason,
+          message:
+              'Revision "$trimmed" was not found: ${res.error!.message}',
+          recoverable: true,
+        ),
+      );
+    }
+    final lines = res.value!;
+    if (lines.isEmpty) {
+      return SyscallResult<String>.failure(
+        SyscallError(
+          code: SyscallErrorCode.enoent,
+          reason: notFoundReason,
+          message: 'Revision "$trimmed" resolved to 0 commits.',
+          recoverable: true,
+        ),
+      );
+    }
+    if (lines.length > 1) {
+      return SyscallResult<String>.failure(
+        SyscallError(
+          code: SyscallErrorCode.einval,
+          reason: 'AMBIGUOUS_REVISION',
+          message:
+              'Revision "$trimmed" resolved to ${lines.length} commits.',
+          recoverable: true,
+        ),
+      );
+    }
+    return SyscallResult<String>.success(lines.first);
+  }
+
+  /// Executes [action] and automatically runs `jj op restore <preOpId>` if
+  /// [action] throws or returns a result matching [shouldRollback] (default:
+  /// `(r) => !r.ok`) ([D-1910]).
+  Future<SyscallResult<T>> withOpRestoreRollback<T>({
+    required String preOpId,
+    required Future<SyscallResult<T>> Function() action,
+    bool Function(SyscallResult<T> result)? shouldRollback,
+    String? workingDirectory,
+    String? repositoryPath,
+  }) async {
+    final predicate = shouldRollback ?? ((SyscallResult<T> r) => !r.ok);
+    try {
+      final result = await action();
+      if (predicate(result)) {
+        await opRestore(
+          opId: preOpId,
+          workingDirectory: workingDirectory,
+          repositoryPath: repositoryPath,
+        );
+      }
+      return result;
+    } catch (_) {
+      await opRestore(
+        opId: preOpId,
+        workingDirectory: workingDirectory,
+        repositoryPath: repositoryPath,
+      );
+      rethrow;
+    }
   }
 
   /// Runs `jj new [parents...] [-m <message>]` (lock-free).

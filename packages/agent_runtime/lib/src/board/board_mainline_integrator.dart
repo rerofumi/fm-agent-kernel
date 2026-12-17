@@ -1,10 +1,10 @@
 import 'dart:async';
-import 'dart:io';
 
-import 'package:agent_drivers/agent_drivers.dart';
+import 'package:agent_domain/agent_domain.dart';
 import 'package:agent_kernel/agent_kernel.dart';
-import 'package:path/path.dart' as p;
 
+import '../common/drainable_async_queue.dart';
+import '../common/workspace_scoped_registry.dart';
 import 'plan_status_mainline_finalizer.dart';
 import 'workspace_task_ledger.dart';
 
@@ -46,7 +46,12 @@ class BoardMainlineIntegrator {
     required this.autoArchiveEnabled,
     required this.onEmitEvent,
     required this.onAutoDispatchPromotedCard,
-  });
+  }) {
+    _idleWaiters = IdleWaiterGroup(
+      isIdle: () => isIdle,
+      isClosed: () => _stopping || isDisposed(),
+    );
+  }
 
   final WorkspaceTaskLedger ledger;
   final PlanStatusMainlineFinalizer finalizer;
@@ -59,7 +64,7 @@ class BoardMainlineIntegrator {
       <String, _RepoIntegrationQueue>{};
   final Map<String, Future<SyscallResult<BoardCard>>> _inFlightOrQueued =
       <String, Future<SyscallResult<BoardCard>>>{};
-  final List<Completer<void>> _idleWaiters = <Completer<void>>[];
+  late final IdleWaiterGroup _idleWaiters;
 
   int _seq = 0;
   bool _stopping = false;
@@ -89,24 +94,8 @@ class BoardMainlineIntegrator {
       activeCount == 0 && queuedCount == 0 && _inFlightOrQueued.isEmpty;
 
   /// Deterministically waits until all active and queued integrations settle.
-  Future<void> waitForIdle({Duration? timeout}) {
-    Future<void> drain() async {
-      while (true) {
-        if (!isIdle) {
-          final waiter = Completer<void>();
-          _idleWaiters.add(waiter);
-          await waiter.future;
-        }
-        await Future<void>.delayed(Duration.zero);
-        if (isIdle) {
-          return;
-        }
-      }
-    }
-
-    final future = drain();
-    return timeout != null ? future.timeout(timeout) : future;
-  }
+  Future<void> waitForIdle({Duration? timeout}) =>
+      _idleWaiters.waitForIdle(timeout: timeout);
 
   /// Fire-and-forget enqueue triggered after `transitionCard(toState: done)` unlocks.
   void enqueue(
@@ -212,7 +201,7 @@ class BoardMainlineIntegrator {
     if (activeFutures.isNotEmpty) {
       await Future.wait<void>(activeFutures);
     }
-    _notifyIdleIfNeeded();
+    _idleWaiters.closeAllWaiters();
   }
 
   Future<void> _pumpRepoQueue(String repoKey) async {
@@ -379,27 +368,11 @@ class BoardMainlineIntegrator {
     final effective = rawDir.trim().isNotEmpty
         ? rawDir.trim()
         : ledger.defaultTargetWorkspaceDir;
-    final idRes = JjRepositoryIdentity.tryResolve(effective);
-    if (idRes.ok) {
-      return idRes.value!.canonicalStoreKey;
-    }
-    final norm = p.normalize(p.absolute(effective));
-    return Platform.isWindows ? norm.toLowerCase() : norm;
+    return WorkspaceScopedRegistry.normalizePathKey(
+      effective,
+      resolveJjCanonicalStore: true,
+    );
   }
 
-  void _notifyIdleIfNeeded() {
-    if (!isIdle && !_stopping && !isDisposed()) {
-      return;
-    }
-    if (_idleWaiters.isEmpty) {
-      return;
-    }
-    final waiters = List<Completer<void>>.from(_idleWaiters);
-    _idleWaiters.clear();
-    for (final waiter in waiters) {
-      if (!waiter.isCompleted) {
-        waiter.complete();
-      }
-    }
-  }
+  void _notifyIdleIfNeeded() => _idleWaiters.notifyStateChanged();
 }

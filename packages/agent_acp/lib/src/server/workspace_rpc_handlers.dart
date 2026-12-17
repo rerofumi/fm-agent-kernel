@@ -2,18 +2,25 @@ import 'dart:io';
 
 import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kernel/agent_kernel.dart';
+import 'package:agent_wire/agent_wire.dart';
 import 'package:path/path.dart' as p;
 
-import '../json_rpc_peer.dart';
 import 'acp_rpc_params.dart';
+import 'acp_rpc_router.dart';
 
-/// Handles dynamic workspace browsing and live `cwd`/`botHome` switching RPCs ([D-1411]).
+/// Handles dynamic workspace browsing and live `cwd`/`botHome` switching RPCs ([D-1411], [D-1921]).
 ///
 /// Covers: `_fm_agent_os/workspace_browse` and `_fm_agent_os/workspace_switch`.
-class WorkspaceRpcHandlers {
+class WorkspaceRpcHandlers implements AcpRpcModule {
   const WorkspaceRpcHandlers(this.host);
 
   final AcpServerHost host;
+
+  @override
+  void registerRoutes(AcpRpcRouter router) {
+    router.registerRequest(AcpMethods.workspaceBrowse, onWorkspaceBrowse);
+    router.registerRequest(AcpMethods.workspaceSwitch, onWorkspaceSwitch);
+  }
 
   /// Lists immediate subdirectories of [path] (or `__roots__` for Windows drives)
   /// without following symlinks ([D-1409], [D-1411]).

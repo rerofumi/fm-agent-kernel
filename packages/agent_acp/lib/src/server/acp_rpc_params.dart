@@ -4,10 +4,12 @@ import 'dart:io';
 import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:agent_runtime/agent_runtime.dart';
+import 'package:agent_wire/agent_wire.dart';
 import 'package:path/path.dart' as p;
 
 import '../acp_event_mapper.dart';
-import '../json_rpc_peer.dart';
+
+export 'acp_host_interfaces.dart';
 
 /// Bootstrap factory signature allowing tests to customize [KernelBootstrapConfig]
 /// (e.g., injecting mock LLM drivers) while keeping ACP wiring identical ([D-018]).
@@ -175,10 +177,11 @@ Never throwSyscallRpcError(
   throw JsonRpcException(rpcCode, message, data: data);
 }
 
-/// Type-safe parameter reader for ACP JSON-RPC 2.0 request handlers ([D-1314]).
+/// Type-safe parameter reader for ACP JSON-RPC 2.0 request handlers ([D-1314], [D-1902], [D-1920]).
 ///
-/// Always throws [JsonRpcException] with [JsonRpcErrorCodes.invalidParams] (`-32602`)
-/// when a parameter is missing, has an unexpected type, or violates bounds.
+/// Delegates primitive/collection/enum parsing to [WireJsonParamsReader.jsonRpc] while
+/// providing domain-specific parsers (`optionalReasoningEffort`, `optionalModelId`,
+/// `optionalCardBudget`). Always throws [JsonRpcException] with [JsonRpcErrorCodes.invalidParams] (`-32602`).
 class AcpRpcParams {
   const AcpRpcParams(
     this.raw, {
@@ -190,6 +193,11 @@ class AcpRpcParams {
   /// Optional formatter applied to field names in default error messages
   /// (e.g. `(k) => '_meta["$k"]'` or `(k) => 'budget.$k'`).
   final String Function(String key)? fieldFormatter;
+
+  WireJsonParamsReader get _wire => WireJsonParamsReader.jsonRpc(
+        raw,
+        fieldFormatter: fieldFormatter,
+      );
 
   bool containsKey(String key) => raw.containsKey(key);
 
@@ -211,27 +219,14 @@ class AcpRpcParams {
     bool allowEmpty = false,
     String? message,
     Object? data,
-  }) {
-    final value = raw[key];
-    final label = _label(key);
-    if (value is! String) {
-      _invalid(
-        message ??
-            (allowEmpty
-                ? 'Invalid params: $label must be a string.'
-                : 'Invalid params: $label must be a non-empty string.'),
+  }) =>
+      _wire.requireString(
+        key,
+        trim: trim,
+        allowEmpty: allowEmpty,
+        message: message,
         data: data,
       );
-    }
-    final result = trim ? value.trim() : value;
-    if (!allowEmpty && result.isEmpty) {
-      _invalid(
-        message ?? 'Invalid params: $label must be a non-empty string.',
-        data: data,
-      );
-    }
-    return result;
-  }
 
   /// Reads an optional string parameter [key]; returns `null` when absent or `null`.
   String? optionalString(
@@ -241,48 +236,27 @@ class AcpRpcParams {
     bool rejectEmpty = false,
     String? message,
     Object? data,
-  }) {
-    if (!raw.containsKey(key) || raw[key] == null) {
-      return null;
-    }
-    final value = raw[key];
-    final label = _label(key);
-    if (value is! String) {
-      _invalid(
-        message ??
-            (rejectEmpty
-                ? 'Invalid params: $label must be a non-empty string.'
-                : 'Invalid params: $label must be a string.'),
+  }) =>
+      _wire.optionalString(
+        key,
+        trim: trim,
+        emptyAsNull: emptyAsNull,
+        rejectEmpty: rejectEmpty,
+        message: message,
         data: data,
       );
-    }
-    final result = trim ? value.trim() : value;
-    if (rejectEmpty && result.isEmpty) {
-      _invalid(
-        message ?? 'Invalid params: $label must be a non-empty string.',
-        data: data,
-      );
-    }
-    if (emptyAsNull && result.isEmpty) {
-      return null;
-    }
-    return result;
-  }
 
   /// Reads an optional string parameter [key], trimming whitespace and converting empty strings to `null`.
   String? optionalNonEmptyString(
     String key, {
     String? message,
     Object? data,
-  }) {
-    return optionalString(
-      key,
-      trim: true,
-      emptyAsNull: true,
-      message: message,
-      data: data,
-    );
-  }
+  }) =>
+      _wire.optionalNonEmptyString(
+        key,
+        message: message,
+        data: data,
+      );
 
   /// Reads a required integer parameter [key] with optional inclusive [min] / [max] bounds.
   int requireInt(
@@ -291,32 +265,14 @@ class AcpRpcParams {
     int? max,
     String? message,
     Object? data,
-  }) {
-    final value = raw[key];
-    final label = _label(key);
-    if (value is! int) {
-      _invalid(
-        message ?? 'Invalid params: $label must be an integer.',
+  }) =>
+      _wire.requireInt(
+        key,
+        min: min,
+        max: max,
+        message: message,
         data: data,
       );
-    }
-    if (min != null && value < min) {
-      _invalid(
-        message ??
-            (min == 1
-                ? 'Invalid params: $label must be a positive integer.'
-                : 'Invalid params: $label must be >= $min.'),
-        data: data,
-      );
-    }
-    if (max != null && value > max) {
-      _invalid(
-        message ?? 'Invalid params: $label must be <= $max.',
-        data: data,
-      );
-    }
-    return value;
-  }
 
   /// Reads an optional integer parameter [key] with optional inclusive [min] / [max] bounds.
   int? optionalInt(
@@ -326,55 +282,39 @@ class AcpRpcParams {
     int? defaultValue,
     String? message,
     Object? data,
-  }) {
-    if (!raw.containsKey(key) || raw[key] == null) {
-      return defaultValue;
-    }
-    return requireInt(
-      key,
-      min: min,
-      max: max,
-      message: message,
-      data: data,
-    );
-  }
+  }) =>
+      _wire.optionalInt(
+        key,
+        min: min,
+        max: max,
+        defaultValue: defaultValue,
+        message: message,
+        data: data,
+      );
 
   /// Reads an optional floating-point number parameter [key]; returns `null` when absent or `null`.
   double? optionalDouble(
     String key, {
     String? message,
     Object? data,
-  }) {
-    if (!raw.containsKey(key) || raw[key] == null) {
-      return null;
-    }
-    final value = raw[key];
-    final label = _label(key);
-    if (value is! num) {
-      _invalid(
-        message ?? 'Invalid params: $label must be a number.',
+  }) =>
+      _wire.optionalDouble(
+        key,
+        message: message,
         data: data,
       );
-    }
-    return value.toDouble();
-  }
 
   /// Reads a required boolean parameter [key].
   bool requireBool(
     String key, {
     String? message,
     Object? data,
-  }) {
-    final value = raw[key];
-    final label = _label(key);
-    if (value is! bool) {
-      _invalid(
-        message ?? 'Invalid params: $label must be a boolean.',
+  }) =>
+      _wire.requireBool(
+        key,
+        message: message,
         data: data,
       );
-    }
-    return value;
-  }
 
   /// Reads an optional boolean parameter [key], defaulting to [defaultValue] when absent or `null`.
   bool optionalBool(
@@ -382,57 +322,37 @@ class AcpRpcParams {
     bool defaultValue = false,
     String? message,
     Object? data,
-  }) {
-    if (!raw.containsKey(key) || raw[key] == null) {
-      return defaultValue;
-    }
-    final value = raw[key];
-    final label = _label(key);
-    if (value is! bool) {
-      _invalid(
-        message ?? 'Invalid params: $label must be a boolean.',
+  }) =>
+      _wire.optionalBool(
+        key,
+        defaultValue: defaultValue,
+        message: message,
         data: data,
       );
-    }
-    return value;
-  }
 
   /// Reads an optional list parameter [key]; returns `null` when absent or `null`.
   List<dynamic>? optionalList(
     String key, {
     String? message,
     Object? data,
-  }) {
-    if (!raw.containsKey(key) || raw[key] == null) {
-      return null;
-    }
-    final value = raw[key];
-    final label = _label(key);
-    if (value is! List) {
-      _invalid(
-        message ?? 'Invalid params: $label must be a list.',
+  }) =>
+      _wire.optionalList(
+        key,
+        message: message,
         data: data,
       );
-    }
-    return value;
-  }
 
   /// Reads a required list parameter [key].
   List<dynamic> requireList(
     String key, {
     String? message,
     Object? data,
-  }) {
-    final list = optionalList(key, message: message, data: data);
-    if (list == null) {
-      final label = _label(key);
-      _invalid(
-        message ?? 'Invalid params: $label must be a list.',
+  }) =>
+      _wire.requireList(
+        key,
+        message: message,
         data: data,
       );
-    }
-    return list;
-  }
 
   /// Reads an optional list of strings for [key]; returns `null` when absent or `null`.
   List<String>? optionalStringList(
@@ -441,32 +361,14 @@ class AcpRpcParams {
     bool allowEmptyItems = true,
     String? message,
     Object? data,
-  }) {
-    final list = optionalList(key, message: message, data: data);
-    if (list == null) {
-      return null;
-    }
-    final label = _label(key);
-    final result = <String>[];
-    for (var i = 0; i < list.length; i++) {
-      final item = list[i];
-      if (item is! String) {
-        _invalid(
-          message ?? 'Invalid params: $label[$i] must be a string.',
-          data: data,
-        );
-      }
-      final normalized = trimItems ? item.trim() : item;
-      if (!allowEmptyItems && normalized.isEmpty) {
-        _invalid(
-          message ?? 'Invalid params: $label[$i] must not be empty.',
-          data: data,
-        );
-      }
-      result.add(normalized);
-    }
-    return List<String>.unmodifiable(result);
-  }
+  }) =>
+      _wire.optionalStringList(
+        key,
+        trimItems: trimItems,
+        allowEmptyItems: allowEmptyItems,
+        message: message,
+        data: data,
+      );
 
   /// Reads a required list of strings for [key].
   List<String> requireStringList(
@@ -476,64 +378,37 @@ class AcpRpcParams {
     bool allowEmptyItems = true,
     String? message,
     Object? data,
-  }) {
-    final list = optionalStringList(
-      key,
-      trimItems: trimItems,
-      allowEmptyItems: allowEmptyItems,
-      message: message,
-      data: data,
-    );
-    final label = _label(key);
-    if (list == null) {
-      _invalid(
-        message ?? 'Invalid params: $label must be a list of strings.',
+  }) =>
+      _wire.requireStringList(
+        key,
+        allowEmpty: allowEmpty,
+        trimItems: trimItems,
+        allowEmptyItems: allowEmptyItems,
+        message: message,
         data: data,
       );
-    }
-    if (!allowEmpty && list.isEmpty) {
-      _invalid(
-        message ?? 'Invalid params: $label must not be empty.',
-        data: data,
-      );
-    }
-    return list;
-  }
 
   /// Reads a required non-empty card identifier from [primaryKey] or [fallbackKey].
   String requireCardId({
     String primaryKey = 'cardId',
     String fallbackKey = 'taskId',
-  }) {
-    final cardId = optionalNonEmptyString(primaryKey) ??
-        optionalNonEmptyString(fallbackKey);
-    if (cardId == null) {
-      _invalid('Invalid params: ${_label(primaryKey)} must be a non-empty string.');
-    }
-    return cardId;
-  }
+  }) =>
+      _wire.requireCardId(
+        primaryKey: primaryKey,
+        fallbackKey: fallbackKey,
+      );
 
   /// Reads an optional JSON object map for [key]; returns `null` when absent or `null`.
   Map<String, dynamic>? optionalMap(
     String key, {
     String? message,
     Object? data,
-  }) {
-    if (!raw.containsKey(key) || raw[key] == null) {
-      return null;
-    }
-    final value = raw[key];
-    final label = _label(key);
-    if (value is! Map) {
-      _invalid(
-        message ?? 'Invalid params: $label must be an object.',
+  }) =>
+      _wire.optionalMap(
+        key,
+        message: message,
         data: data,
       );
-    }
-    return value.map<String, dynamic>(
-      (Object? k, Object? v) => MapEntry<String, dynamic>(k.toString(), v),
-    );
-  }
 
   /// Reads an optional nested JSON object wrapped in [AcpRpcParams].
   AcpRpcParams? optionalObject(
@@ -549,7 +424,7 @@ class AcpRpcParams {
     return AcpRpcParams(map, fieldFormatter: fieldFormatter);
   }
 
-  /// Reads a required enum value matched via [wireOf] using [tryParseEnumByWire].
+  /// Reads a required enum value matched via [wireOf].
   T requireEnum<T>(
     String key,
     Iterable<T> values,
@@ -557,31 +432,15 @@ class AcpRpcParams {
     bool caseSensitive = false,
     String? message,
     Object? data,
-  }) {
-    final rawStr = requireString(
-      key,
-      trim: true,
-      allowEmpty: false,
-      message: message,
-      data: data,
-    );
-    final parsed = tryParseEnumByWire<T>(
-      values,
-      rawStr,
-      wireOf,
-      caseSensitive: caseSensitive,
-    );
-    if (parsed == null) {
-      final label = _label(key);
-      final allowed = values.map(wireOf).join(', ');
-      _invalid(
-        message ??
-            'Invalid params: unsupported $label "$rawStr". Expected one of [$allowed].',
+  }) =>
+      _wire.requireEnum<T>(
+        key,
+        values,
+        wireOf,
+        caseSensitive: caseSensitive,
+        message: message,
         data: data,
       );
-    }
-    return parsed;
-  }
 
   /// Reads an optional enum value matched via [wireOf], returning [defaultValue] when absent or `null`.
   T? optionalEnum<T>(
@@ -593,38 +452,17 @@ class AcpRpcParams {
     bool emptyAsNull = false,
     String? message,
     Object? data,
-  }) {
-    if (!raw.containsKey(key) || raw[key] == null) {
-      return defaultValue;
-    }
-    final rawStr = optionalString(
-      key,
-      trim: true,
-      emptyAsNull: emptyAsNull,
-      rejectEmpty: !emptyAsNull,
-      message: message,
-      data: data,
-    );
-    if (rawStr == null) {
-      return defaultValue;
-    }
-    final parsed = tryParseEnumByWire<T>(
-      values,
-      rawStr,
-      wireOf,
-      caseSensitive: caseSensitive,
-    );
-    if (parsed == null) {
-      final label = _label(key);
-      final allowed = values.map(wireOf).join(', ');
-      _invalid(
-        message ??
-            'Invalid params: unsupported $label "$rawStr". Expected one of [$allowed].',
+  }) =>
+      _wire.optionalEnum<T>(
+        key,
+        values,
+        wireOf,
+        defaultValue: defaultValue,
+        caseSensitive: caseSensitive,
+        emptyAsNull: emptyAsNull,
+        message: message,
         data: data,
       );
-    }
-    return parsed;
-  }
 
   /// Parses an optional [ReasoningEffort] wire value using [ReasoningEffort.parseOptional].
   ReasoningEffortParseResult? optionalReasoningEffort(
@@ -793,7 +631,7 @@ class AcpSessionEntry {
     final effortResolver = bootstrap.reasoningEffortResolver;
     return <Map<String, dynamic>>[
       <String, dynamic>{
-        'id': 'model',
+        'id': AcpConfigOptionIds.model,
         'name': 'Model',
         'description': 'Active LLM provider/model for subsequent turns',
         'category': 'model',
@@ -802,7 +640,7 @@ class AcpSessionEntry {
         'options': _modelOptions.map((o) => o.toJson()).toList(growable: false),
       },
       <String, dynamic>{
-        'id': 'reasoning_effort',
+        'id': AcpConfigOptionIds.reasoningEffort,
         'name': 'Reasoning Effort',
         'description':
             'Reasoning intensity for subsequent turns (auto-shifted to nearest supported level per model)',
@@ -831,132 +669,6 @@ class AcpSessionEntry {
       },
     ];
   }
-}
-
-/// Internal host contract exposed by `AcpServer` to the 4 domain RPC handler modules ([D-1311]).
-abstract interface class AcpServerHost {
-  int get acpProtocolVersion;
-  AcpServerConfig get config;
-  ModelCatalogService get modelCatalogService;
-  ProviderExecutionQueue get providerQueue;
-  JjRepositoryLockRegistry get repoLockRegistry;
-  BackgroundJobScheduler get jobScheduler;
-  ActorSessionManager get actorManager;
-  BoardCoordinatorRegistry get boardRegistry;
-  SharedBoardCoordinatorRegistry get sharedBoardRegistry;
-  PersonaInspectionService get personaInspectionService;
-  PersonaManagementService get personaManagementService;
-  GroupChatOrchestrator get groupChatOrchestrator;
-  TaskDecompositionService get taskDecompositionService;
-  TaskBoundTurnRunner get taskBoundTurnRunner;
-  ProcessSignalDispatcher get processSignalDispatcher;
-  Set<String> get knownAgentHomeDirs;
-  bool get isDisposed;
-
-  /// Active dynamically-switched workspace `cwd`, or initial session `cwd` if known ([D-1411]).
-  String? get activeWorkspaceCwd;
-
-  /// Active dynamically-switched or default Bot Home directory (`null` in Mode A; [D-1411]).
-  String? get activeAgentHomeDir;
-
-  /// Records an initial active workspace scope from `session/new` when unset.
-  void recordActiveWorkspaceFromSession({
-    required String cwd,
-    String? agentHomeDir,
-  });
-
-  /// Updates the mutable active workspace `cwd` and `agentHomeDir` scope ([D-1411]).
-  void setActiveWorkspaceScope({
-    required String cwd,
-    String? agentHomeDir,
-    bool detachBotHome = false,
-  });
-
-  /// Cancels and removes a stale/evicted [AcpSessionEntry] from the server registry ([D-1411]).
-  Future<void> removeSessionEntry(String sessionId);
-
-  /// Obtains or creates a [BoardCoordinator] with ACP event & chat notification wiring.
-  BoardCoordinator getOrCreateBoardCoordinatorForScope({
-    String? agentHomeDir,
-    required String targetWorkspaceDir,
-  });
-
-  /// Obtains or creates a [SharedBoardCoordinator] with ACP event wiring ([D-1413]).
-  SharedBoardCoordinator getOrCreateSharedBoardCoordinator(String agentHomeDir);
-
-  void emitTeamEventNotification(TeamEvent event);
-  void emitGrowthEventNotification(GrowthEvent event);
-  void emitWorkspaceEventNotification(Map<String, dynamic> payload);
-  void emitSharedBoardEventNotification(SharedBoardEvent event);
-  void emitPersonaEventNotification(PersonaEvent event);
-  void emitChatEventNotification(Map<String, dynamic> payload);
-
-  AcpSessionEntry requireSession(Map<String, dynamic> params);
-  Future<AcpSessionEntry> requireOrReloadSession(Map<String, dynamic> params);
-
-  AcpSessionEntry ensureAcpSession(
-    ManagedActorSession managed, {
-    required AcpEventBinding binding,
-    List<AcpModelOption> initialCatalog = const <AcpModelOption>[],
-    ModelPolicy? modelPolicy,
-  });
-
-  Future<SyscallResult<OpenActorSessionResult>> openOrRestoreWithAcpWiring({
-    required String cwd,
-    String? agentHomeDir,
-    String? personaId,
-    String? contextId,
-    required bool resume,
-    required ModelPolicy effectivePolicy,
-    required int? effectiveMaxContextTokens,
-    required List<McpServerSpec> mergedMcpServers,
-    required AcpEventBinding binding,
-  });
-
-  KernelBootstrapConfig customizeBootstrapConfig({
-    required KernelBootstrapConfig base,
-    required ModelPolicy effectivePolicy,
-    required int? effectiveMaxContextTokens,
-    required List<McpServerSpec> mergedMcpServers,
-    required AcpEventBinding binding,
-    BoardCoordinator? boardCoordinator,
-    StackedTaskManager? stackedTaskManager,
-  });
-
-  ModelPolicy resolvePolicyForConfig(KernelBootstrapConfig base);
-
-  ModelPolicy resolvePolicyForBoardScope({
-    required String? agentHomeDir,
-    required String cwd,
-  });
-
-  Future<String?> resolveOptionalAgentHomeDir(Map<String, dynamic> params);
-
-  Future<String> resolveRequiredAgentHomeDir(
-    Map<String, dynamic> params, {
-    required String missingReason,
-  });
-
-  Future<({BoardCoordinator coordinator, String? cwd})>
-      resolveAndRestoreBoardCoordinator(Map<String, dynamic> params);
-
-  StackedTaskManager requireStackedTaskManager(AcpSessionEntry session);
-
-  Map<String, dynamic> buildBoardStatusSummary({
-    BoardCoordinator? coordinator,
-  });
-
-  /// Resolves the active workspace `cwd` for diagnostics (`_fm_agent_os/persona_list` etc.; [D-1504], [D-1513]).
-  String? resolveActiveWorkspaceCwd(Map<String, dynamic> params);
-
-  /// Returns current runtime execution limits and startup model configuration ([D-1505], [D-1513]).
-  Map<String, dynamic> getRuntimeSettingsJson();
-
-  /// Atomically updates runtime chat/kanban step limits and resynchronizes all resident sessions ([D-1505], [D-1513]).
-  Map<String, dynamic> updateRuntimeSettings({
-    int? chatMaxStepsPerTurn,
-    int? kanbanMaxStepsPerTurn,
-  });
 }
 
 /// Platform-aware canonical equality check for host file system paths.

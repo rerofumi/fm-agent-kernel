@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 
+import '../common/utf8_text_guard.dart';
 import 'skill_frontmatter_codec.dart';
 
 /// Kernel validator helpers for skill/memory mutation syscalls ([D-810] §3.3, [D-1308]).
@@ -44,11 +45,17 @@ final class SkillMutationValidator {
     if (nulErr != null) {
       return nulErr;
     }
+    if (description.contains('\n') || description.contains('\r')) {
+      return const SyscallError(
+        code: SyscallErrorCode.einval,
+        reason: 'INVALID_SKILL_DESCRIPTION',
+        message:
+            'Skill description must be a single line without newlines.',
+        recoverable: true,
+      );
+    }
     final trimmed = description.trim();
-    if (trimmed.isEmpty ||
-        trimmed.length > maxDescriptionChars ||
-        trimmed.contains('\n') ||
-        trimmed.contains('\r')) {
+    if (trimmed.isEmpty || trimmed.length > maxDescriptionChars) {
       return SyscallError(
         code: SyscallErrorCode.einval,
         reason: 'INVALID_SKILL_DESCRIPTION',
@@ -60,9 +67,16 @@ final class SkillMutationValidator {
     return null;
   }
 
-  static SyscallError? validateSkillBodyLines(String cleanBody) {
+  static SyscallError? validateSkillBodyLines(
+    String cleanBody, {
+    bool allowEmpty = false,
+  }) {
+    final nulErr = checkUtf8AndNoNul(cleanBody, fieldName: 'bodyMarkdown');
+    if (nulErr != null) {
+      return nulErr;
+    }
     final trimmed = cleanBody.trim();
-    if (trimmed.isEmpty) {
+    if (!allowEmpty && trimmed.isEmpty) {
       return const SyscallError(
         code: SyscallErrorCode.einval,
         reason: 'INVALID_SKILL_BODY',
@@ -70,7 +84,9 @@ final class SkillMutationValidator {
         recoverable: true,
       );
     }
-    final lineCount = const LineSplitter().convert(cleanBody).length;
+    final lineCount = cleanBody.isEmpty
+        ? 0
+        : const LineSplitter().convert(cleanBody).length;
     if (lineCount > maxSkillBodyLines) {
       return SyscallError(
         code: SyscallErrorCode.einval,
@@ -173,6 +189,135 @@ final class SkillMutationValidator {
       }
     }
     return null;
+  }
+
+  /// Scans [skillDir] recursively (without following symlinks) and validates
+  /// all resource files under `references/`, `templates/`, or `scripts/`
+  /// ([D-913], [D-1911]).
+  static Future<SyscallResult<Map<String, String>>>
+      collectAndValidateDirectoryResources(
+    Directory skillDir, {
+    String invalidReason = 'INVALID_SKILL_RESOURCE',
+  }) async {
+    final resources = <String, String>{};
+    final entities = skillDir.listSync(recursive: true, followLinks: false);
+
+    for (final entity in entities) {
+      final relNative = p.relative(entity.path, from: skillDir.path);
+      final relPosix = relNative.replaceAll('\\', '/');
+      final segments =
+          relPosix.split('/').where((s) => s.isNotEmpty).toList(growable: false);
+      if (segments.isEmpty) {
+        continue;
+      }
+
+      if (entity is Link) {
+        return SyscallResult<Map<String, String>>.failure(
+          SyscallError(
+            code: SyscallErrorCode.eacces,
+            reason: 'SYMLINK_NOT_ALLOWED',
+            message:
+                'Symlink "$relPosix" is not allowed inside a skill directory.',
+            recoverable: false,
+          ),
+        );
+      }
+
+      for (final seg in segments) {
+        if (seg == '.' || seg == '..' || isProtectedSegment(seg)) {
+          return SyscallResult<Map<String, String>>.failure(
+            SyscallError(
+              code: SyscallErrorCode.einval,
+              reason: invalidReason,
+              message:
+                  'Disallowed path segment "$seg" in skill resource "$relPosix".',
+              recoverable: false,
+            ),
+          );
+        }
+      }
+
+      if (segments.length == 1 && segments.first == 'SKILL.md') {
+        continue;
+      }
+
+      final topDir = segments.first;
+      if (!allowedResourcePrefixes.contains(topDir)) {
+        return SyscallResult<Map<String, String>>.failure(
+          SyscallError(
+            code: SyscallErrorCode.einval,
+            reason: invalidReason,
+            message:
+                'Unexpected file or directory "$relPosix": only SKILL.md and references/, templates/, scripts/ are permitted.',
+            recoverable: false,
+          ),
+        );
+      }
+
+      if (entity is Directory) {
+        continue;
+      }
+
+      if (entity is File) {
+        final List<int> bytes;
+        try {
+          bytes = await entity.readAsBytes();
+        } on FileSystemException catch (e) {
+          return SyscallResult<Map<String, String>>.failure(
+            SyscallError(
+              code: SyscallErrorCode.eio,
+              reason: invalidReason,
+              message: 'Failed to read skill resource "$relPosix": ${e.message}',
+              recoverable: false,
+            ),
+          );
+        }
+
+        if (bytes.length > maxResourceFileBytes) {
+          return SyscallResult<Map<String, String>>.failure(
+            SyscallError(
+              code: SyscallErrorCode.einval,
+              reason: invalidReason,
+              message:
+                  'Skill resource "$relPosix" exceeds $maxResourceFileBytes bytes.',
+              recoverable: false,
+            ),
+          );
+        }
+        if (Utf8TextGuard.containsNulByte(bytes)) {
+          return SyscallResult<Map<String, String>>.failure(
+            SyscallError(
+              code: SyscallErrorCode.einval,
+              reason: invalidReason,
+              message:
+                  'Skill resource "$relPosix" appears to be binary (contains NUL bytes).',
+              recoverable: false,
+            ),
+          );
+        }
+
+        final String decodedText;
+        try {
+          decodedText = Utf8TextGuard.decodeStrictUtf8OrThrow(
+            bytes,
+            rejectNulByte: false,
+          );
+        } on FormatException {
+          return SyscallResult<Map<String, String>>.failure(
+            SyscallError(
+              code: SyscallErrorCode.einval,
+              reason: invalidReason,
+              message: 'Skill resource "$relPosix" is not valid UTF-8 text.',
+              recoverable: false,
+            ),
+          );
+        }
+
+        resources[relPosix] = decodedText;
+      }
+    }
+
+    return SyscallResult<Map<String, String>>.success(resources);
   }
 
   static Set<CapRight> extractExistingCapabilities(

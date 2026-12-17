@@ -9,6 +9,7 @@ import 'memory/media_types.dart';
 import 'memory/page_types.dart';
 import 'memory/token_estimator.dart';
 
+export 'memory/context_page_directory_formatter.dart';
 export 'memory/media_types.dart';
 export 'memory/page_types.dart';
 export 'memory/token_estimator.dart';

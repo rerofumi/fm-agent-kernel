@@ -366,35 +366,25 @@ class CliSessionState {
   }
 
   void updateConfigOptions(Object? rawOptions) {
-    if (rawOptions is! List) {
+    final snapshot = WireConfigOptionsSnapshot.parse(rawOptions);
+    if (!snapshot.isValidList) {
       return;
     }
-    for (final item in rawOptions) {
-      if (item is! Map) {
-        continue;
+    if (snapshot.hasModelEntry) {
+      currentModel = snapshot.modelCurrentValue;
+      if (snapshot.modelOptionMaps.isNotEmpty) {
+        modelOptions = List<Map<String, dynamic>>.from(snapshot.modelOptionMaps);
       }
-      final opt = Map<String, dynamic>.from(item);
-      if (opt['id'] == 'model') {
-        currentModel = opt['currentValue'] as String?;
-        final rawList = opt['options'];
-        if (rawList is List) {
-          modelOptions = rawList
-              .whereType<Map<dynamic, dynamic>>()
-              .map((m) => Map<String, dynamic>.from(m))
-              .toList(growable: false);
-        }
-      } else if (opt['id'] == 'reasoning_effort') {
-        final val = opt['currentValue'] as String?;
-        if (val != null && val.trim().isNotEmpty) {
-          currentReasoningEffort = val.trim();
-        }
-        final rawList = opt['options'];
-        if (rawList is List) {
-          reasoningEffortOptions = rawList
-              .whereType<Map<dynamic, dynamic>>()
-              .map((m) => Map<String, dynamic>.from(m))
-              .toList(growable: false);
-        }
+    }
+    if (snapshot.hasReasoningEffortEntry) {
+      final val = snapshot.reasoningEffortCurrentValue?.trim();
+      if (val != null && val.isNotEmpty) {
+        currentReasoningEffort = val;
+      }
+      if (snapshot.reasoningEffortOptionMaps.isNotEmpty) {
+        reasoningEffortOptions = List<Map<String, dynamic>>.from(
+          snapshot.reasoningEffortOptionMaps,
+        );
       }
     }
     syncProjectedToBoundEntry();
