@@ -7,7 +7,7 @@
 > - `Kind: wp` 進行中は `90_status.md` 本体を編集せず、`progress/<cardId>.md`（9 項目）のみを更新します。
 > - `Kind: acceptance` カード内では独立検証後に `90_status.md` を **`state: accepting`**（統合状態=`待ち`・対象 `changeId` リスト）へ更新して `done` 提出します。
 > - `acceptance` カードの本流マージ直後に `PlanStatusMainlineFinalizer` が決定論的に前提を検証し、本流上で **`state: done`**・`## 本流統合状態` 6 項目・`docs/plan_index.md`（`state: done`, `completed: YYYY-MM-DD`）を専用コミットで自動確定し、完了済み `ws-card-*` を自動回収します。
-> - 任意で人間承認（`ApprovalGate` `askUser`）付き `board_plan_squash`（Workbench `[プラン一括 Squash]` / CLI `/kanban plan-squash`）を実行すると、プラン全体を 1 コミットへ圧縮し、`squashedChangeId` を本流統合状態へ記録できます。
+> - 任意で人間承認（`ApprovalGate`）付きのプラン一括 `squash` 操作を実行すると、プラン全体を 1 コミットへ圧縮し、`squashedChangeId` を本流統合状態へ記録できます。
 
 ---
 
@@ -31,9 +31,9 @@
 - **implementerState**: `implemented`（自己申告: `todo` / `in_progress` / `implemented` / `blocked`）
 - **evidenceStatus**: `E1: 実施済み`, `E3: 実施済み`, `E2: 未実行（理由: ...）`
 - **evidence**:
-  - `E1`: `dart test packages/...` -> `exitCode=0`（N passed, 0 failed）
+  - `E1`: `<テストコマンド>` -> `exitCode=0`（N passed, 0 failed）
   - `E3`: `/workspace/...:"<検索アンカー>"`
-  - 引き渡す再現コマンド: `dart test packages/...`
+  - 引き渡す再現コマンド: `<テストコマンド>`
 - **changedFiles**:
   - `/workspace/...`
   - `/workspace/docs/plan_YYYYMMDD_<suffix>/progress/<cardId>.md`
@@ -48,16 +48,17 @@
 
 ## 2. `90_status.md` コンパイル原則（2 回＋自動本流確定＋例外 1 回）
 
-`state` 語彙は上流互換とし、先頭メタデータは **ハイフン無しの正規行**（`state: ready` → `state: accepting` → `state: done`）を使用します。
+`state` 語彙は上流互換とし、先頭メタデータは **ハイフン無しの正規行**（`state: ready` → `state: accepting` → `state: done`、中止時は `state: abandoned`）を使用します。
 
 | タイミング | 実行 `Kind` / 担当 | 更新内容 | 禁止事項 |
 | --- | --- | --- | --- |
-| **第 1 回コンパイル** | `Kind: plan` | `state: ready` で初期化。**ライブ進捗ポインタ行**（`progress/` 参照）、**`## 本流統合状態` 6 項目**（初期値: `未統合`）、全 REQ 初期表（`ID` 列ヘッダ、`Implementer state: todo`, `Acceptance: unverified`）、累積上限（`REQ=3, RP=2`）を記載し、`plan_index.md` へ登録（`completed: —`） | `Acceptance` を `pass` にしない |
+| **第 1 回コンパイル** | `Kind: plan` | `state: ready` で初期化。**ライブ進捗ポインタ行**（`progress/` 参照）、**`## 本流統合状態` 6 項目**（初期値: `未統合`）、全 REQ 初期表（`ID` 列ヘッダ、`Implementer state: todo`, `Acceptance: unverified`）、累積上限（`REQ=3, RP=2`）、おまかせ合意記録（該当する場合）を記載し、`plan_index.md` へ登録（`completed: —`） | `Acceptance` を `pass` にしない |
 | **WP 進行中** | `Kind: wp` | **本体は触らない**（`progress/<cardId>.md` のみ作成・更新） | `90_status.md` 編集、`Acceptance` 記入 |
-| **第 2 回コンパイル（集約段階）** | `Kind: acceptance` | **カード `done` かつ 本流統合済み receipt のみ回収**、`changeId`⇄`jj log` 確定 `commitId` 照合、実行順・依存元 WP を履歴節へ転記、独立 `Acceptance` 判定記入。全対象 REQ 達成時は **`state: accepting`**（統合状態=`待ち`・対象 `changeId` リスト明記、`plan_index.md` の `completed` は `—` のまま）へ更新して `review -> done` 提出 | 未統合・破棄カードの receipt 回収、自己確認の流用、`progress/` 削除、**カード内での `state: done` / `completed` 手動記入** |
+| **第 2 回コンパイル（集約段階）** | `Kind: acceptance` | **カード `done` かつ 本流統合済み receipt のみ回収**、`changeId`⇄`jj log` 確定 `commitId` 照合、`env_manifest.md`（§2・§3・§5・§6）最終更新、実行順・依存元 WP を履歴節へ転記、独立 `Acceptance` 判定記入（二次再判定での無影響 REQ 保持は旧判定参照＋保持理由明記）。全対象 REQ 達成時は **`state: accepting`**（統合状態=`待ち`・対象 `changeId` リスト明記、`plan_index.md` の `completed` は `—` のまま）へ更新して `review -> done` 提出（`reviewer` は `sys_jj_diff` で製品コード無改変を必須確認） | 未統合・破棄カードの receipt 回収、自己確認の流用、製品コード・テスト改変、`progress/` 削除、**カード内での `state: done` / `completed` 手動記入** |
 | **第 2 回コンパイル（最終クローズ）** | `PlanStatusMainlineFinalizer`（決定論的自動処理） | `Kind: acceptance` の `BoardMainlineIntegrator` 本流マージ直後に自動発火し、全対象 `changeId` 本流到達・全 `今回実装` REQ `pass`・無競合を機械検証後、本流上で **`state: done`**・`## 本流統合状態` 6 項目（`統合済み`・確定 `commitId`・`BoardMainlineIntegrator (jj new + PlanStatusMainlineFinalizer)`・`system:auto_integrator`・検証結果）・`docs/plan_index.md`（`state: done`, `completed: YYYY-MM-DD`）を専用コミットで確定（失敗時は無改変で `done -> needs_input`） | 検証未達状態での途中書き換え、`progress/*.md` 削除 |
-| **任意: プラン一括 Squash** | `board_plan_squash`（人間 `ApprovalGate` 承認付き） | 安全範囲検査＋人間承認（`askUser`）後、プラン所属コミット群を 1 コミットへ圧縮し、`確定 commitId` を `change_id:<squashedChangeId>`、`統合手段` を `Plan Squash (1確定コミット圧縮: squashedChangeId=<squashedChangeId>)` へ更新 | 無関係コミット混在範囲の強制圧縮、`ApprovalGate` バイパス |
-| **例外コンパイル** | `Kind: replan` | `RP-xxx` 記録、採用計画版（`r1 → r2`）更新、影響 REQ の `Acceptance: unverified` 戻し（旧判定は履歴保持）のみ | 旧履歴消去、ID 再利用、未検証 REQ の `pass` 維持 |
+| **任意: プラン一括 Squash** | プラン一括 Squash（人間 `ApprovalGate` 承認付き） | 安全範囲検査＋人間承認後、プラン所属コミット群を 1 コミットへ圧縮し、`確定 commitId` を `change_id:<squashedChangeId>`、`統合手段` を `Plan Squash (1確定コミット圧縮: squashedChangeId=<squashedChangeId>)` へ更新 | 無関係コミット混在範囲の強制圧縮、`ApprovalGate` バイパス |
+| **例外コンパイル** | `Kind: replan` | `RP-xxx`（または検証手段差し替え）記録、採用計画版（`r1 → r2`）更新、WP 実行順テーブル（保持・差分修正・追加・取り下げ）同期、反復累積カウント（`REQ` / `RP`）更新、影響 REQ の `Acceptance: unverified` 戻し（旧判定は履歴保持）、`docs/plan_index.md` の `notes` 同期 | 旧履歴消去、ID 再利用、未検証 REQ の `pass` 維持、累積上限超過の自動再計画 |
+| **中止クローズ** | 利用者合意による中止担当カード | 未着手カードを停止整理したうえで、`90_status.md` と `docs/plan_index.md` を **`state: abandoned`**（`completed: —`、中止理由・残存カード停止結果を明記）へ更新 | `progress/` や既存履歴の消去、`completed` への日付記入 |
 
 ---
 
@@ -81,7 +82,7 @@ mode: normal
 - 工程の結果: ready（`Kind: plan` 本流統合完了後、依存する WP カードが `dependsOnCardIds` により自動 `ready` 昇格）
 - 採用計画版: r1 (change=<planChangeId>, commit=<planCommitId>, op=<opId>) / 改訂案: なし / 再計画要求: なし
 - おまかせ合意: なし（合意時は「選択肢 → 採用 → 理由 → 残る制約」を記載）
-- 反復累積カウント: REQ差し戻し上限=3（全REQ: 0/3）, ゴール全体RP上限=2（0/2）
+- 反復累積カウント: REQ差し戻し上限=3（全REQ: 0/3 ※二次修正 Repeat を累積加算）, ゴール全体RP上限=2（0/2）
 - 現在の作業 / 次の作業: 計画策定完了 / 本流統合完了後、依存する WP カードへ自動引き渡し
 - 保留理由 / 再開条件: なし
 
@@ -101,7 +102,7 @@ mode: normal
 ## REQの実装・受け入れ
 | ID | Requirement summary | 対象設計ID | 状態 | Verification method | Evidence class | WP | Implementer state | Evidence | Acceptance |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| REQ-01 | <要約> | D-001 | 今回実装 | `dart test ...` | E1 | WP-1 | todo | - | unverified |
+| REQ-01 | <要約> | D-001 | 今回実装 | `<テストコマンド>` | E1 | WP-1 | todo | - | unverified |
 
 ## 復元用履歴
 - H-01: 対象=plan(r1) / カード=`<planCardId>` / 対象版=change=`<...>`, commit=`<...>`, op=`<...>` / 結果・証跡=独立レビュー承認済み（`RV-xxx` 解消） / 引き渡し=本流統合完了後に後続 WP が自動 `ready` 昇格
@@ -112,8 +113,9 @@ mode: normal
 1. **カード `done` かつ 本流統合済み receipt のみ回収**: `progress/<cardId>.md` を回収し、各 receipt の `changeId` を `sys_jj_log` で照合して本流確定 `commitId`・実行順・依存元を「WP 実行順・統合記録」と「復元用履歴」へ転記します。
 2. **独立 `Acceptance` 列の記入（`Kind: acceptance` のみ権限あり）**:
    - `pass`: 対象 `commitId` に対し独立検証（`E1` 自前再実行 / `E2` 観測 / `E3` 実内容確認 / `E4` 合意基準判定）で合格を確認。
+   - `pass (前回保持: commit=<oldCommitId>, 理由=...)`: 二次修正後の再受け入れ（`Repeat: 1/3` 以降）において、`sys_jj_diff` と依存関係から前提・対象・依存へ一切影響がないと確認できた REQ のみ、旧判定参照と保持理由を明記して引き継ぐ（今回再実行したかのように偽装しない。影響がある・不明な REQ は必ず独立再検証する）。
    - `pass (EX承認: 理由=... / 代替=... / 承認者=...)`: **理由＋代替確認＋残るリスク＋承認者** が揃った承認済み `EX` のみ受理。承認未了は `human-pending`、代替不足は `unverified`。
-   - `fail` / `unverified` / `human-pending`: 不足や不一致がある場合は完了提出せず、差し戻しまたは二次修正カードを起票する。
+   - `fail` / `unverified` / `human-pending`: 不足や不一致がある場合は完了提出せず、累積上限ゲート（REQ 3 回 / RP 2 回）を確認のうえ差し戻しまたは二次修正カードを起票する（上限到達時は人間判断へ停止）。
 3. **第 1 段階（`Kind: acceptance` カード内で提出する書式）**:
    - 先頭 `state` 行を **`state: accepting`** に更新します（`docs/plan_index.md` は `state: accepting` / `completed: —`）。
    - `## 本流統合状態` を以下のように更新して `review -> done` へ提出します（`progress/` は削除しない）：
@@ -136,7 +138,7 @@ mode: normal
      - **統合者**: `system:auto_integrator`
      - **統合後検証結果**: `全対象changeId本流到達: OK / 全今回実装REQ pass: OK / hasConflicts=false: OK`
      ```
-   - 任意でプラン一括 `squash`（`board_plan_squash`）を実行した場合、システムは SHA-1 自己参照矛盾を防ぐため上記 2 行を以下の書式へ自動更新します（確定 40 文字 `squashedCommitId` はカード `discussionLog` の `plan_squashed` に記録）：
+   - 任意でプラン一括 `squash` を実行した場合、システムは SHA-1 自己参照矛盾を防ぐため上記 2 行を以下の書式へ自動更新します（確定 40 文字 `squashedCommitId` はカード `discussionLog` の `plan_squashed` に記録）：
      ```markdown
      - **確定 `commitId`**: `change_id:<squashedChangeId>`（確定 40 文字 `commitId` はカード討論ログ `plan_squashed` を参照）
      - **統合手段**: `Plan Squash (1確定コミット圧縮: squashedChangeId=<squashedChangeId>)`
@@ -154,5 +156,7 @@ mode: normal
 | `plan_YYYYMMDD_<suffix>` | Light | <要約> | ready | — | 計画版 `r1` `ready`（`Kind: plan` カード `<planCardId>`）。進捗は `docs/plan_YYYYMMDD_<suffix>/progress/` と `90_status.md` を参照 |
 ```
 
+- `Kind: replan` 改訂時は、`state` は `ready` のまま `notes` に新採用計画版（例: `r2` / `RP-001`）を同期します。
 - `Kind: acceptance` カード内で全対象 REQ が `pass`（または承認済み `EX`）に揃った段階では、`90_status.md` と合わせて `state` は **`accepting`**、`completed` は **`—`** のまま未記入とします。
 - **`Kind: acceptance` の `done` 承認・本流マージ直後に、`PlanStatusMainlineFinalizer` が本流上で `90_status.md` を `state: done` へ閉じると同時に、`docs/plan_index.md` の該当行も `state: done`・`completed: YYYY-MM-DD` へ自動更新します**（それ以外の状態では `completed` は常に `—`）。
+- 利用者合意によりプランを中止した場合は、`90_status.md` と合わせて `state: abandoned`・`completed: —` とし、`notes` に中止理由と未着手カード停止結果を記録します。
