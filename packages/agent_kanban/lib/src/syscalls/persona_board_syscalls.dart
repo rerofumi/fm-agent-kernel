@@ -5,6 +5,7 @@ import 'board_syscall_descriptors.dart';
 export 'board_syscall_descriptors.dart'
     show
         buildExtendedBoardToolSchemas,
+        sysBoardGetName,
         sysBoardListName,
         sysBoardReorderName,
         sysBoardTransitionName,
@@ -31,6 +32,7 @@ const Set<String> personaBoardSyscallNames = <String>{
   sysDispatchCardName,
   sysBoardTransitionName,
   sysBoardListName,
+  sysBoardGetName,
   sysBoardUpdateName,
   sysBoardReorderName,
 };

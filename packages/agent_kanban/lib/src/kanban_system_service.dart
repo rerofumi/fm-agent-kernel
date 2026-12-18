@@ -48,7 +48,7 @@ class KanbanSystemService
 
   /// Group-chat action hint contributed in Mode B/C `chat:group` ([D-2014] §3.2(3)).
   static const String kGroupChatHint =
-      'You may also manage Kanban cards via `sys_board_*` / `sys_dispatch_card`.';
+      'You may also manage Kanban cards via `sys_board_*` / `sys_dispatch_card`. Use `sys_board_get(cardId)` to read a card description, acceptanceCriteria, and recent discussionLog.';
 
   /// Extra Bot Home read-only VFS subpath contributed in Bot Mode ([D-2008]).
   static const String kBotHomeReadOnlySubpath = '/workspace/board';
@@ -482,6 +482,11 @@ class KanbanSystemService
         opensPassGate: false,
       ),
       boardEntry(
+        name: sysBoardGetName,
+        right: CapRight.read,
+        opensPassGate: false,
+      ),
+      boardEntry(
         name: sysDispatchCardName,
         right: CapRight.writeCow,
         opensPassGate: true,
@@ -520,11 +525,14 @@ class KanbanSystemService
   }
 
   /// Re-scopes a legacy board/stack definition to `'svc:kanban'` with the
-  /// table rights (`sys_board_list` read, the other five writeCow), copying
-  /// every other field (handler, validators, summaries) unchanged.
+  /// table rights (`sys_board_list` / `sys_board_get` read, the other five
+  /// writeCow), copying every other field (handler, validators, summaries)
+  /// unchanged.
   static SyscallDefinition _withKanbanScope(SyscallDefinition def) {
-    final right =
-        def.name == sysBoardListName ? CapRight.read : CapRight.writeCow;
+    final right = (def.name == sysBoardListName ||
+            def.name == sysBoardGetName)
+        ? CapRight.read
+        : CapRight.writeCow;
     if (def.requiredRight == right && def.requiredScope == kCapabilityScope) {
       return def;
     }
@@ -893,6 +901,12 @@ class KanbanSystemService
           name: sysBoardListName,
           kind: 'read',
           formatTitle: (_) => 'List board cards',
+        ),
+        ServiceSyscallDisplayDescriptor(
+          name: sysBoardGetName,
+          kind: 'read',
+          formatTitle: (args) =>
+              'Get board card ${args['cardId'] ?? ''}'.trim(),
         ),
         ServiceSyscallDisplayDescriptor(
           name: sysBoardUpdateName,

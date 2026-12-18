@@ -288,6 +288,28 @@ class KanbanAcpBridge {
   Future<Map<String, dynamic>> cancelGroupChat() =>
       _chatWorkspaceRpc.cancelGroupChat();
 
+  Future<Map<String, dynamic>> newChatSession({
+    required String mode,
+    String? personaId,
+  }) {
+    if (mode.trim().toLowerCase() == 'single' &&
+        !_state.isBotMode &&
+        (hasActiveRun || queuedRunCount > 0)) {
+      throw const WireJsonRpcException(
+        WireJsonRpcErrorCodes.invalidParams,
+        'ECONFLICT: CHAT_PROMPT_ACTIVE: Wait for active card runs to finish before starting a new session.',
+        data: <String, dynamic>{
+          'code': 'ECONFLICT',
+          'reason': 'CHAT_PROMPT_ACTIVE',
+        },
+      );
+    }
+    return _chatWorkspaceRpc.newChatSession(
+      mode: mode,
+      personaId: personaId,
+    );
+  }
+
   Future<Map<String, dynamic>> browseWorkspace({String? path}) =>
       _chatWorkspaceRpc.browseWorkspace(path: path);
 
@@ -580,6 +602,17 @@ class KanbanAcpBridge {
         originChatContextId: originChatContextId,
         originPersonaId: originPersonaId,
         dispatchNextReady: dispatchNextReady,
+      );
+
+  Future<Map<String, dynamic>> dispatchBoardCard({
+    required String cardId,
+    String? originChatContextId,
+    String? originPersonaId,
+  }) =>
+      _boardRpc.dispatchBoardCard(
+        cardId: cardId,
+        originChatContextId: originChatContextId,
+        originPersonaId: originPersonaId,
       );
 
   Future<Map<String, dynamic>> answerBoardInput({

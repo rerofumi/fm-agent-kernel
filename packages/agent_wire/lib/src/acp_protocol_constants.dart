@@ -50,6 +50,7 @@ abstract final class AcpMethods {
 
   // Chat `_fm_agent_os/*` methods
   static const String chatHistory = '_fm_agent_os/chat_history';
+  static const String chatNewSession = '_fm_agent_os/chat_new_session';
   static const String groupChatSend = '_fm_agent_os/group_chat_send';
   static const String groupChatCancel = '_fm_agent_os/group_chat_cancel';
 }

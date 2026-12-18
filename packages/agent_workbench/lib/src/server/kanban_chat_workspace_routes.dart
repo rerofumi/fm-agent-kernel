@@ -57,6 +57,19 @@ void registerKanbanChatWorkspaceRoutes(KanbanApiRouter router) {
     );
   });
 
+  router.registerPost('/api/chat/new_session', (ctx) {
+    final mode = (ctx.body.optionalString('mode') ?? 'single').trim().toLowerCase();
+    if (mode != 'single' && mode != 'group') {
+      throw FormatException(
+        'Invalid field "mode": "$mode". Expected "single" or "group".',
+      );
+    }
+    return ctx.bridge.newChatSession(
+      mode: mode,
+      personaId: ctx.body.optionalString('personaId'),
+    );
+  });
+
   router.registerPost('/api/chat/send', (ctx) {
     final message = (ctx.body.optionalString('message') ?? '').trim();
     final images = readImagePayloads(ctx.body);

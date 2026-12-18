@@ -155,6 +155,44 @@ class BoardWorkflowRpcHandlers {
     };
   }
 
+  /// Explicitly dispatches a `ready` card via `board_dispatch` ([D-2101], [D-2102]).
+  Future<Map<String, dynamic>> onBoardDispatch(
+    Map<String, dynamic> params,
+  ) async {
+    final resolved = await host.resolveAndRestoreBoardCoordinator(params);
+    final coordinator = resolved.coordinator;
+    final reader = AcpRpcParams(params);
+    final cardId = reader.optionalNonEmptyString('cardId') ??
+        reader.optionalNonEmptyString('taskId');
+    if (cardId == null || cardId.trim().isEmpty) {
+      throw const JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'Invalid params: cardId must be a non-empty string.',
+      );
+    }
+    final originChatContextId =
+        reader.optionalNonEmptyString('originChatContextId');
+    final originPersonaId = reader.optionalNonEmptyString('originPersonaId');
+
+    final res = await coordinator.dispatchCard(
+      cardId: cardId.trim(),
+      originChatContextId: originChatContextId,
+      originPersonaId: originPersonaId,
+    );
+    if (!res.ok) {
+      throwSyscallRpcError(
+        res.error!,
+        mapEnoentToInvalidParams: true,
+      );
+    }
+    final outcome = res.value!;
+    return <String, dynamic>{
+      'card': BoardRpcCommon.cardJson(coordinator, outcome.card),
+      'dispatched': outcome.dispatched,
+      'alreadyActive': outcome.alreadyActive,
+    };
+  }
+
   /// Answers a `needs_input` card prompt and resumes the underlying session across daemon restarts ([D-912] §4.2).
   Future<Map<String, dynamic>> onBoardAnswerInput(
     Map<String, dynamic> params,

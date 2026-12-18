@@ -480,6 +480,42 @@ class BridgeBoardRpcClient {
     return result;
   }
 
+  /// Explicitly dispatches a `ready` card via `_fm_agent_os/board_dispatch` ([D-2101]).
+  Future<Map<String, dynamic>> dispatchBoardCard({
+    required String cardId,
+    String? originChatContextId,
+    String? originPersonaId,
+  }) async {
+    final trimmedCardId = cardId.trim();
+    if (trimmedCardId.isEmpty) {
+      throw const FormatException('Missing required "cardId".');
+    }
+    final sid = _state.requireSessionId();
+    final raw = await _state.peer.sendRequest(
+      WorkbenchKanbanMethods.boardDispatch,
+      <String, dynamic>{
+        'sessionId': sid,
+        if (_state.isBotMode) 'agentHomeDir': _state.botHome,
+        'cwd': _state.cwd,
+        'cardId': trimmedCardId,
+        if (originChatContextId != null &&
+            originChatContextId.trim().isNotEmpty)
+          'originChatContextId': originChatContextId.trim(),
+        if (originPersonaId != null && originPersonaId.trim().isNotEmpty)
+          'originPersonaId': originPersonaId.trim(),
+      },
+    );
+    final result = raw is Map
+        ? Map<String, dynamic>.from(raw)
+        : <String, dynamic>{'ok': true};
+    if (result['card'] is Map) {
+      result['card'] = BridgeTransportState.normalizeCard(
+        Map<String, dynamic>.from(result['card'] as Map),
+      );
+    }
+    return result;
+  }
+
   /// Answers a `needs_input` card prompt and resumes its session via `_fm_agent_os/board_answer_input` ([D-912], [D-1514]).
   Future<Map<String, dynamic>> answerBoardInput({
     required String cardId,

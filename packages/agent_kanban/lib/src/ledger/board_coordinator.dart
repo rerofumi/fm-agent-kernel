@@ -23,6 +23,19 @@ export '../runner/board_event_bus_runner.dart';
 export 'board_transition_pipeline.dart';
 export 'workspace_task_ledger.dart';
 
+/// Result returned by [BoardCoordinator.dispatchCard] ([D-2102]).
+class BoardCardDispatchOutcome {
+  const BoardCardDispatchOutcome({
+    required this.card,
+    required this.dispatched,
+    required this.alreadyActive,
+  });
+
+  final BoardCard card;
+  final bool dispatched;
+  final bool alreadyActive;
+}
+
 /// Result returned by [BoardCoordinator.squashPlanCommits] ([D-1815]).
 class PlanSquashExecutionResult {
   const PlanSquashExecutionResult({
@@ -737,11 +750,37 @@ class BoardCoordinator {
   }
 
   /// Restores persisted cards from disk and non-destructively reconciles them
-  /// with `jj workspace list` and host directories ([D-905] §4.3).
+  /// with `jj workspace list` and host directories ([D-905] §4.3), then
+  /// re-enqueues eligible `ready` cards after a restart ([D-2108]).
   Future<List<BoardCard>> restoreAndReconcile({
     void Function(String filePath, String error)? onCorruptedFile,
-  }) =>
-      ledger.restoreAndReconcile(onCorruptedFile: onCorruptedFile);
+  }) async {
+    final cards = await ledger.restoreAndReconcile(
+      onCorruptedFile: onCorruptedFile,
+    );
+    if (!_disposed && _actorSessionManager != null && isBotMode) {
+      final candidates = ledger.cards
+          .where(
+            (c) =>
+                c.state == BoardCardState.ready &&
+                (c.assigneePersonaId != null &&
+                    c.assigneePersonaId!.trim().isNotEmpty) &&
+                !c.hasConflicts &&
+                !(c.diagnosticReason?.startsWith('CORRUPTED_CARD_FILE') ??
+                    false) &&
+                ledger.unmetDependencyCardIds(c.cardId).isEmpty &&
+                !eventBus.isCardActive(c.cardId) &&
+                !eventBus.isCardReviewActive(c.cardId) &&
+                !eventBus.isCardQueued(c.cardId),
+          )
+          .toList(growable: false)
+        ..sort(BoardCard.comparePriority);
+      for (final card in candidates) {
+        eventBus.enqueueAutoDispatch(card.cardId);
+      }
+    }
+    return cards;
+  }
 
   /// Snapshots [cardId]'s workspace and cascades rebase + `jj workspace update-stale`
   /// in BFS topological order to all stacked descendants ([D-905] §4.2).
@@ -789,6 +828,135 @@ class BoardCoordinator {
       );
     }
     return res;
+  }
+
+  /// Explicitly dispatches a `ready` card through [BoardEventBusRunner] without
+  /// relaxing the state machine's self-transition guard ([D-2101], [D-2102]).
+  Future<SyscallResult<BoardCardDispatchOutcome>> dispatchCard({
+    required String cardId,
+    String? originChatContextId,
+    String? originPersonaId,
+  }) async {
+    final card = ledger.getCard(cardId);
+    if (card == null) {
+      return SyscallResult<BoardCardDispatchOutcome>.failure(
+        SyscallError(
+          code: SyscallErrorCode.enoent,
+          reason: 'CARD_NOT_FOUND',
+          message: 'Board card "$cardId" was not found.',
+          recoverable: true,
+        ),
+      );
+    }
+
+    final alreadyActive = eventBus.isCardActive(cardId) ||
+        eventBus.isCardReviewActive(cardId) ||
+        eventBus.isCardQueued(cardId) ||
+        card.state == BoardCardState.inProgress;
+    if (alreadyActive) {
+      return SyscallResult<BoardCardDispatchOutcome>.success(
+        BoardCardDispatchOutcome(
+          card: card,
+          dispatched: false,
+          alreadyActive: true,
+        ),
+      );
+    }
+
+    if (card.state != BoardCardState.ready) {
+      return SyscallResult<BoardCardDispatchOutcome>.failure(
+        SyscallError(
+          code: SyscallErrorCode.econflict,
+          reason: 'CARD_NOT_READY',
+          message:
+              'Card "$cardId" is in state "${card.state.wireValue}", not "ready".',
+          recoverable: true,
+        ),
+      );
+    }
+
+    final assignee = card.assigneePersonaId?.trim() ?? '';
+    if (isBotMode && assignee.isEmpty) {
+      return const SyscallResult<BoardCardDispatchOutcome>.failure(
+        SyscallError(
+          code: SyscallErrorCode.einval,
+          reason: 'MISSING_ASSIGNEE_PERSONA',
+          message:
+              'A ready card in Bot mode requires an assigneePersonaId before dispatch.',
+          recoverable: true,
+        ),
+      );
+    }
+
+    final unmet = ledger.unmetDependencyCardIds(cardId);
+    if (unmet.isNotEmpty) {
+      return SyscallResult<BoardCardDispatchOutcome>.failure(
+        SyscallError(
+          code: SyscallErrorCode.econflict,
+          reason: 'UNMET_CARD_DEPENDENCIES',
+          message:
+              'Card "$cardId" cannot be dispatched while dependencies remain incomplete/unintegrated: ${unmet.join(', ')}.',
+          recoverable: true,
+          details: <String, dynamic>{
+            'cardId': cardId,
+            'unmetDependencyCardIds': unmet,
+          },
+        ),
+      );
+    }
+
+    if (card.hasConflicts) {
+      return SyscallResult<BoardCardDispatchOutcome>.failure(
+        SyscallError(
+          code: SyscallErrorCode.econflict,
+          reason: 'CARD_HAS_CONFLICTS',
+          message: 'Card "$cardId" has unresolved conflicts.',
+          recoverable: true,
+          details: <String, dynamic>{
+            'cardId': cardId,
+            'conflictedFiles': List<String>.from(card.conflictedFiles),
+          },
+        ),
+      );
+    }
+
+    if (_actorSessionManager == null) {
+      return const SyscallResult<BoardCardDispatchOutcome>.failure(
+        SyscallError(
+          code: SyscallErrorCode.eio,
+          reason: 'BOARD_COORDINATOR_UNAVAILABLE',
+          message: 'No ActorSessionManager is attached to this BoardCoordinator.',
+          recoverable: false,
+        ),
+      );
+    }
+
+    var effectiveCard = card;
+    final cleanOrigin = WorkspaceTaskLedger.normalizeOptional(
+      originChatContextId,
+    );
+    final existingOrigin = effectiveCard.originChatContextId?.trim() ?? '';
+    if (cleanOrigin != null && existingOrigin.isEmpty) {
+      final bindRes = await ledger.updateCard(
+        cardId: cardId,
+        originChatContextId: cleanOrigin,
+        originPersonaId: originPersonaId ?? effectiveCard.originPersonaId,
+        actorType: BoardActorType.system,
+        actorId: 'board_coordinator',
+      );
+      if (bindRes.ok && bindRes.value != null) {
+        effectiveCard = bindRes.value!;
+      }
+    }
+
+    eventBus.enqueueAutoDispatch(cardId);
+    return SyscallResult<BoardCardDispatchOutcome>.success(
+      BoardCardDispatchOutcome(
+        card: effectiveCard,
+        dispatched: true,
+        alreadyActive: false,
+      ),
+    );
   }
 
   /// Enqueues an asynchronous `BoardEventBus` implementation dispatch for [cardId].

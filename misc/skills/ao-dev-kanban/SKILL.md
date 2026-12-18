@@ -135,7 +135,7 @@ Read skills: ao-dev-kanban
    - `41_work_packages.md`（Light は `plan.md` WP 表）における各 WP の **保持 / 差分修正 / 追加 / 取り下げ・置換 / 再確認** の仕分け反映
    - Full の `60_review_packet.md`（範囲・制約・判断事項の最新化）および `env_manifest.md` §6（変更履歴）の更新
 3. **例外コンパイル**: `90_status.md` へ `RP-xxx`・新採用計画版（`r1 → r2`）・WP 実行順テーブル・反復累積カウント（`RP` / `REQ`）・影響 REQ の `Acceptance: unverified` 戻し（旧判定は履歴へ保持）を反映し、`/workspace/docs/plan_index.md` の `notes` を同期します。`progress/` の既存 receipt は削除しません。
-4. **既存 `backlog` / 後続カードの盤面整理**: `sys_board_list` で同一プランの未着手カードを確認します。差分修正・追加 WP カードを `dependsOnCardIds: ["<replanCardId>"]`（および `| Repeat: <n>/3`）付きで `backlog` 起票するとともに、待機中の後続 WP および `Kind: acceptance` カードの `dependsOnCardIds`（と必要に応じた AC/説明）を **`sys_board_update` で最新構成へ張り替え**、取り下げた旧未着手カードは `sys_board_transition(toState: "paused", comment: "...")` 等で停止して誤起動を防ぎます。
+4. **既存 `backlog` / 後続カードの盤面整理**: `sys_board_list` で同一プランの未着手カードを確認します（カード本文・受入条件・最近の議論ログは `sys_board_get(cardId)` で確認できます）。差分修正・追加 WP カードを `dependsOnCardIds: ["<replanCardId>"]`（および `| Repeat: <n>/3`）付きで `backlog` 起票するとともに、待機中の後続 WP および `Kind: acceptance` カードの `dependsOnCardIds`（と必要に応じた AC/説明）を **`sys_board_update` で最新構成へ張り替え**、取り下げた旧未着手カードは `sys_board_transition(toState: "paused", comment: "...")` 等で停止して誤起動を防ぎます。
 5. **プラン中止時（`state: abandoned`）**: 利用者合意によりプラン自体を中止する場合は、未着手カードを同様に停止整理したうえで、`90_status.md` と `docs/plan_index.md` を `state: abandoned`（`completed: —`、中止理由を記録）へ更新して閉じます。
 
 ---

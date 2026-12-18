@@ -53,7 +53,7 @@ void main() {
           '10. Workspace ⊕ Net isolation: You hold `/workspace` access and CANNOT invoke `sys_web_search` or `sys_web_fetch` directly. Whenever external web search or URL documentation lookup is required, delegate to a sterile `web_researcher` child via `sys_spawn(profile: "web_researcher", taskPrompt: "...", model: "<optional provider/model>")` and collect its concise summary and source URLs via `sys_wait`. Do NOT bypass this isolation by invoking curl, wget, or Invoke-WebRequest directly via sys_exec unless the user explicitly asks to download a raw file into /workspace.\n';
 
       const expectedStage3 = '$expectedStage2\n'
-          'Available Stage 3 team, signal, dirty-swap, MCP, and stacked-task syscalls:\n'
+          'Available Stage 3 team, signal, dirty-swap, and MCP syscalls:\n'
           '- `sys_kill`: Send `SIGSTOP`, `SIGCONT` (with optional `constraintMessage`), or `SIGKILL` to a running child process (`pid`).\n'
           '- `sys_mcp_list_tools`: List available tools from connected stdio MCP servers.\n'
           '- `sys_mcp_call`: Invoke a tool on a connected stdio MCP server (requires Ring 2 user approval).\n'

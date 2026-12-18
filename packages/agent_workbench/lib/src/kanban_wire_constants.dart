@@ -23,6 +23,7 @@ abstract final class WorkbenchKanbanMethods {
   static const String boardDelete = '_fm_agent_os/board_delete';
   static const String boardBatchDelete = '_fm_agent_os/board_batch_delete';
   static const String boardPlanSquash = '_fm_agent_os/board_plan_squash';
+  static const String boardDispatch = '_fm_agent_os/board_dispatch';
   static const String stackList = '_fm_agent_os/stack_list';
   static const String stackCreate = '_fm_agent_os/stack_create';
   static const String stackUpdate = '_fm_agent_os/stack_update';

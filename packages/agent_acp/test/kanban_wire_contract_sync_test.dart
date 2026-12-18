@@ -29,6 +29,7 @@ const _expectedMethods = <String, String>{
   'boardDecomposePreview': '_fm_agent_os/board_decompose_preview',
   'boardBatchCreate': '_fm_agent_os/board_batch_create',
   'boardTransition': '_fm_agent_os/board_transition',
+  'boardDispatch': '_fm_agent_os/board_dispatch',
   'boardAnswerInput': '_fm_agent_os/board_answer_input',
   'boardRunReview': '_fm_agent_os/board_run_review',
   'boardRetryIntegrate': '_fm_agent_os/board_retry_integrate',
@@ -57,6 +58,7 @@ const _kanbanMethods = <String, String>{
   'boardDecomposePreview': kanban.KanbanRpcMethods.boardDecomposePreview,
   'boardBatchCreate': kanban.KanbanRpcMethods.boardBatchCreate,
   'boardTransition': kanban.KanbanRpcMethods.boardTransition,
+  'boardDispatch': kanban.KanbanRpcMethods.boardDispatch,
   'boardAnswerInput': kanban.KanbanRpcMethods.boardAnswerInput,
   'boardRunReview': kanban.KanbanRpcMethods.boardRunReview,
   'boardRetryIntegrate': kanban.KanbanRpcMethods.boardRetryIntegrate,
@@ -97,8 +99,8 @@ Map<String, String> _extractStaticConstStrings(String source) {
 
 void main() {
   group('Kanban wire contract sync ([D-2016] §5.2, WP-3A-2g)', () {
-    test('agent_kanban constants are pinned to the 19+1 wire literals', () {
-      expect(_kanbanMethods, hasLength(19));
+    test('agent_kanban constants are pinned to the 20+1 wire literals', () {
+      expect(_kanbanMethods, hasLength(20));
       expect(_kanbanMethods, equals(_expectedMethods));
       expect(_kanbanNotifications, hasLength(1));
       expect(_kanbanNotifications, equals(_expectedNotifications));
@@ -107,7 +109,7 @@ void main() {
         ..._kanbanMethods.values,
         ..._kanbanNotifications.values,
       ];
-      expect(allValues, hasLength(20));
+      expect(allValues, hasLength(21));
       expect(
         allValues.toSet(),
         hasLength(allValues.length),
@@ -119,7 +121,7 @@ void main() {
     });
 
     test(
-      'agent_workbench source constants match agent_kanban 1:1 (19+1)',
+      'agent_workbench source constants match agent_kanban 1:1 (20+1)',
       () {
         final workbenchPath = p.join(
           resolveRepoRoot(),
@@ -154,16 +156,16 @@ void main() {
         );
 
         // Per-class 1:1 match: names, values, and counts.
-        expect(workbenchMethods, hasLength(19));
+        expect(workbenchMethods, hasLength(20));
         expect(workbenchMethods, equals(_kanbanMethods));
         expect(workbenchMethods, equals(_expectedMethods));
         expect(workbenchNotifications, hasLength(1));
         expect(workbenchNotifications, equals(_kanbanNotifications));
         expect(workbenchNotifications, equals(_expectedNotifications));
 
-        // Whole-file view: exactly the 19+1 contract, nothing extra.
+        // Whole-file view: exactly the 20+1 contract, nothing extra.
         final workbenchAll = _extractStaticConstStrings(source);
-        expect(workbenchAll, hasLength(20));
+        expect(workbenchAll, hasLength(21));
         expect(
           workbenchAll,
           equals(<String, String>{

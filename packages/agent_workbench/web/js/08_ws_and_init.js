@@ -448,6 +448,9 @@ function bindWorkbenchEvents() {
     addChatAttachmentFiles(ev.target.files);
     ev.target.value = '';
   });
+  document.getElementById('btn-chat-new-session')?.addEventListener('click', () => {
+    startNewChatSession();
+  });
   document.getElementById('chat-cancel-btn')?.addEventListener('click', async () => {
     try {
       if (activeChatMode === 'group') {
@@ -512,6 +515,9 @@ function bindWorkbenchEvents() {
   document.getElementById('ce-reviewer')?.addEventListener('change', () => {
     validateCardEditorSegregation();
     updateCardEditorEffectiveModelsPreview();
+  });
+  document.getElementById('ce-autostart')?.addEventListener('change', () => {
+    validateCardEditorSegregation();
   });
   document.getElementById('ce-model')?.addEventListener('change', updateCardEditorEffectiveModelsPreview);
   document.getElementById('btn-ce-continue-run')?.addEventListener('click', async () => {

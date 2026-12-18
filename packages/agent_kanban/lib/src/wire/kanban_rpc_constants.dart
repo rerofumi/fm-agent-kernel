@@ -4,7 +4,7 @@
 /// (`AcpMethods.board_*` / `AcpMethods.stack_*` and
 /// `AcpNotifications.boardEvent`) so existing clients keep working.
 abstract final class KanbanRpcMethods {
-  // Kanban Board `_fm_agent_os/*` methods (board_* 14).
+  // Kanban Board `_fm_agent_os/*` methods (board_* 15).
   static const String boardList = '_fm_agent_os/board_list';
   static const String boardCreate = '_fm_agent_os/board_create';
   static const String boardUpdate = '_fm_agent_os/board_update';
@@ -21,6 +21,7 @@ abstract final class KanbanRpcMethods {
   static const String boardDelete = '_fm_agent_os/board_delete';
   static const String boardBatchDelete = '_fm_agent_os/board_batch_delete';
   static const String boardPlanSquash = '_fm_agent_os/board_plan_squash';
+  static const String boardDispatch = '_fm_agent_os/board_dispatch';
 
   // Stacked Changes `_fm_agent_os/*` methods (stack_* 5).
   static const String stackList = '_fm_agent_os/stack_list';

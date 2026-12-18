@@ -32,18 +32,19 @@ import 'package:test/test.dart';
 
 import 'support/acp_test_support.dart';
 
-/// The six Kanban / stacked-task syscalls contributed by the mounted
+/// The seven Kanban / stacked-task syscalls contributed by the mounted
 /// `KanbanSystemService` ([D-2014]); none may leak when unmounted.
 const _kanbanSyscallNames = <String>{
   'sys_dispatch_card',
   'sys_board_list',
+  'sys_board_get',
   'sys_board_update',
   'sys_board_reorder',
   'sys_board_transition',
   'sys_task_stack',
 };
 
-/// All 19 Ring 1 Kanban RPC methods (`board_*` 14 + `stack_*` 5).
+/// All 20 Ring 1 Kanban RPC methods (`board_*` 15 + `stack_*` 5).
 const _kanbanRpcMethodNames = <String>[
   kanban.KanbanRpcMethods.boardList,
   kanban.KanbanRpcMethods.boardCreate,
@@ -52,6 +53,7 @@ const _kanbanRpcMethodNames = <String>[
   kanban.KanbanRpcMethods.boardDecomposePreview,
   kanban.KanbanRpcMethods.boardBatchCreate,
   kanban.KanbanRpcMethods.boardTransition,
+  kanban.KanbanRpcMethods.boardDispatch,
   kanban.KanbanRpcMethods.boardAnswerInput,
   kanban.KanbanRpcMethods.boardRunReview,
   kanban.KanbanRpcMethods.boardRetryIntegrate,
@@ -533,6 +535,7 @@ void main() {
         const kanbanSyscalls = <String>[
           'sys_dispatch_card',
           'sys_board_list',
+          'sys_board_get',
           'sys_board_update',
           'sys_board_reorder',
           'sys_board_transition',

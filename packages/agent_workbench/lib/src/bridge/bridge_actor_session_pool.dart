@@ -207,6 +207,102 @@ class BridgeActorSessionPool {
     }
   }
 
+  /// Removes a cached actor session mapping so the next send opens a fresh session.
+  String? evictActorSession(String personaId, String contextId) {
+    final key = actorKey(personaId.trim(), contextId.trim());
+    final sid = _sessionsByActorKey.remove(key);
+    _openingActorSessions.remove(key);
+    if (sid != null) {
+      _actorBySessionId.remove(sid);
+    }
+    return sid;
+  }
+
+  /// Removes all cached actor sessions whose key ends with `::<contextId>`.
+  List<String> evictActorSessionsByContext(String contextId) {
+    final suffix = '::${contextId.trim()}';
+    final keys = _sessionsByActorKey.keys
+        .where((key) => key.endsWith(suffix))
+        .toList(growable: false);
+    final evicted = <String>[];
+    for (final key in keys) {
+      final sid = _sessionsByActorKey.remove(key);
+      _openingActorSessions.remove(key);
+      if (sid != null) {
+        _actorBySessionId.remove(sid);
+        evicted.add(sid);
+      }
+    }
+    return evicted;
+  }
+
+  /// Opens a fresh primary session for Mode A after a chat session reset.
+  Future<String?> reopenPrimarySessionForNewSession() async {
+    final meta = <String, dynamic>{
+      if (_state.maxContextTokens != null)
+        AcpMetaKeys.maxContextTokens: _state.maxContextTokens,
+      if (_state.isBotMode) ...<String, dynamic>{
+        AcpMetaKeys.agentHomeDir: _state.botHome,
+        AcpMetaKeys.personaId: 'default',
+        AcpMetaKeys.contextId: 'chat:direct:default',
+        AcpMetaKeys.resume: false,
+      },
+    };
+    final rawSession = await _state.peer.sendRequest(
+      AcpMethods.sessionNew,
+      <String, dynamic>{
+        'cwd': _state.cwd,
+        'mcpServers': _state.mcpServers
+            .map((s) => s.toWireJson())
+            .toList(growable: false),
+        if (meta.isNotEmpty) '_meta': meta,
+      },
+    );
+    String? newSid;
+    Map<String, dynamic>? sessionMap;
+    if (rawSession is Map) {
+      sessionMap = Map<String, dynamic>.from(rawSession);
+      newSid = sessionMap['sessionId'] as String?;
+      _state.applyConfigOptions(sessionMap['configOptions']);
+      final rawMeta = sessionMap['_meta'];
+      if (rawMeta is Map) {
+        final phase = rawMeta[AcpMetaKeys.runPhase];
+        if (phase is String && phase.isNotEmpty) {
+          _state.primaryRunPhase = phase;
+          _state.needsBootstrap = phase == 'bootstrap';
+        }
+      }
+    }
+    if (newSid == null || newSid.isEmpty) {
+      return null;
+    }
+    final oldSid = _state.sessionId;
+    if (oldSid != null && oldSid.isNotEmpty) {
+      _actorBySessionId.remove(oldSid);
+    }
+    _state.sessionId = newSid;
+    _state.primaryContextId = _state.isBotMode
+        ? 'chat:direct:default'
+        : 'chat:direct:mode_a';
+    if (_state.isBotMode) {
+      _sessionsByActorKey[actorKey('default', _state.primaryContextId)] = newSid;
+      _actorBySessionId[newSid] = <String, String>{
+        'personaId': 'default',
+        'contextId': _state.primaryContextId,
+        'runPhase': _state.primaryRunPhase ?? 'task',
+      };
+    } else {
+      _state.primaryRunPhase = 'task';
+      _state.needsBootstrap = false;
+      _actorBySessionId[newSid] = <String, String>{
+        'personaId': 'mode_a',
+        'contextId': 'chat:direct:mode_a',
+        'runPhase': 'task',
+      };
+    }
+    return newSid;
+  }
+
   Future<void> reopenPrimarySessionAfterModeSwitch() async {
     final nextPrimaryContext =
         _state.isBotMode ? 'chat:direct:default' : 'chat:direct:mode_a';

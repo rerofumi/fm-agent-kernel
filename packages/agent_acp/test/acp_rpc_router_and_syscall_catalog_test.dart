@@ -85,7 +85,7 @@ void main() {
       AcpMethods.personaCreate,
       AcpMethods.personaUpdate,
       AcpMethods.personaDelete,
-      // Board (14)
+      // Board (15)
       kanban.KanbanRpcMethods.boardList,
       kanban.KanbanRpcMethods.boardCreate,
       kanban.KanbanRpcMethods.boardUpdate,
@@ -93,6 +93,7 @@ void main() {
       kanban.KanbanRpcMethods.boardDecomposePreview,
       kanban.KanbanRpcMethods.boardBatchCreate,
       kanban.KanbanRpcMethods.boardTransition,
+      kanban.KanbanRpcMethods.boardDispatch,
       kanban.KanbanRpcMethods.boardAnswerInput,
       kanban.KanbanRpcMethods.boardRunReview,
       kanban.KanbanRpcMethods.boardRetryIntegrate,
@@ -109,13 +110,14 @@ void main() {
       AcpMethods.sharedBoardSave,
       AcpMethods.sharedBoardSetActive,
       AcpMethods.sharedBoardDelete,
-      // Chat (3)
+      // Chat (4)
       AcpMethods.chatHistory,
+      AcpMethods.chatNewSession,
       AcpMethods.groupChatSend,
       AcpMethods.groupChatCancel,
     };
 
-    test('AcpServer registers all 56 client->daemon RPC routes and session/cancel notification',
+    test('AcpServer registers all 58 client->daemon RPC routes and session/cancel notification',
         () async {
       final inbound = StreamController<List<int>>.broadcast();
       final outbound = StreamController<List<int>>.broadcast();
@@ -213,6 +215,7 @@ void main() {
       const kanbanNames = <String>{
         'sys_dispatch_card',
         'sys_board_list',
+        'sys_board_get',
         'sys_board_update',
         'sys_board_reorder',
         'sys_board_transition',
@@ -273,11 +276,11 @@ void main() {
         );
       }
 
-      // Mounted-service display descriptors: exactly the Kanban six, none
+      // Mounted-service display descriptors: exactly the Kanban seven, none
       // of them core, and resolvable once synthesized the AcpServer way.
       final kanbanDescriptors =
           kanban.KanbanSystemService().syscallDisplayDescriptors;
-      expect(kanbanDescriptors, hasLength(6));
+      expect(kanbanDescriptors, hasLength(7));
       expect(
         kanbanDescriptors.map((descriptor) => descriptor.name).toSet(),
         equals(kanbanNames),
@@ -312,6 +315,14 @@ void main() {
           const <String, dynamic>{},
         ),
         equals('List board cards'),
+      );
+      expect(mountedMapper.mapToolKind('sys_board_get'), equals('read'));
+      expect(
+        mountedMapper.formatToolTitle(
+          'sys_board_get',
+          const <String, dynamic>{'cardId': 'card_01'},
+        ),
+        equals('Get board card card_01'),
       );
     });
 

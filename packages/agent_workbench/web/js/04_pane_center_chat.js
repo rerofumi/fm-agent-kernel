@@ -544,18 +544,24 @@ function buildTaskNotificationCardEl(entry) {
       nextBtn.className = 'primary small';
       nextBtn.textContent = '次の Ready タスクを開始 (' + nextReady.title + ')';
       nextBtn.addEventListener('click', async () => {
-        try {
-          await api('/api/board/transition', 'POST', {
-            cardId: cardIdOf(nextReady),
-            toState: 'ready',
-            actorType: 'human',
-            originChatContextId: currentChatStreamKey(),
-            originPersonaId: selectedPersonaId
-          });
-          showToast('次の Ready タスクを開始しました', 'ok');
-          scheduleStateOnlyRefresh();
-        } catch (err) {
-          showToast('タスク開始エラー: ' + err.message, 'error');
+        if (state.botMode) {
+          await startOrResumeCard(nextReady);
+        } else {
+          try {
+            await api('/api/board/transition', 'POST', {
+              cardId: cardIdOf(nextReady),
+              toState: 'ready',
+              actorType: 'human',
+              originChatContextId: currentChatStreamKey(),
+              originPersonaId: selectedPersonaId
+            });
+            showToast('次の Ready タスクを開始しました', 'ok');
+            scheduleStateOnlyRefresh();
+          } catch (err) {
+            const mapped = resolveBoardActionErrorMessage(err, { cardId: cardIdOf(nextReady) });
+            showKanbanErrorBanner(mapped);
+            showToast('タスク開始エラー: ' + mapped, 'error');
+          }
         }
       });
       actions.appendChild(nextBtn);
@@ -593,6 +599,14 @@ function renderCenterChat() {
   if (groupBar) groupBar.classList.toggle('hidden', activeChatMode !== 'group');
   if (groupControls) groupControls.classList.toggle('hidden', activeChatMode !== 'group' || !state.botMode);
   if (modeANotice) modeANotice.classList.toggle('hidden', !(activeChatMode === 'group' && !state.botMode));
+  const newSessionBtn = document.getElementById('btn-chat-new-session');
+  if (newSessionBtn) {
+    const blocked = activeChatMode === 'group' && !state.botMode;
+    newSessionBtn.disabled = blocked;
+    newSessionBtn.title = blocked
+      ? 'グループチャットには Bot フォルダの接続が必要です'
+      : '現在の会話履歴とセッション文脈をリセットして新しいセッションを開始';
+  }
 
   if (activeChatMode === 'single' && selectedPersona) {
     renderAvatarInto(document.getElementById('single-chat-target-avatar'), selectedPersona);
@@ -921,6 +935,53 @@ function addChatAttachmentFiles(fileList) {
       showToast('画像の読み込みに失敗しました: ' + name, 'error');
     });
     reader.readAsDataURL(file);
+  }
+}
+
+async function startNewChatSession() {
+  if (activeChatMode === 'group' && !state.botMode) {
+    showToast('グループチャットには Bot フォルダの接続が必要です', 'error');
+    return;
+  }
+  const ok = window.confirm(
+    '現在の会話履歴とセッション文脈をリセットして新しいセッションを開始します。よろしいですか？'
+  );
+  if (!ok) return;
+
+  const btn = document.getElementById('btn-chat-new-session');
+  if (btn) btn.disabled = true;
+  const mode = activeChatMode === 'group' ? 'group' : 'single';
+  const targetPid = state.botMode ? (selectedPersonaId || 'default') : 'mode_a';
+  const payload = { mode };
+  if (mode === 'single' && state.botMode) payload.personaId = targetPid;
+  try {
+    await api('/api/chat/new_session', 'POST', payload);
+    if (mode === 'group') {
+      timelinesByStreamKey.delete('chat:group');
+      clearBubblesForStreamPrefix('chat:group::');
+      clearAllGroupChatActivity();
+      groupChatRunning = false;
+      groupTurnCurrent = 0;
+      state.activeGroupChat = false;
+    } else {
+      const streamKey = currentChatStreamKey();
+      timelinesByStreamKey.delete(streamKey);
+      clearBubblesForStreamPrefix(streamKey + '::');
+      clearPersonaChatActivity(targetPid);
+    }
+    renderLeftBotList();
+    renderCenterChat();
+    await refreshActiveChatHistory();
+    scheduleStateOnlyRefresh();
+    showToast('新しいセッションを開始しました', 'ok');
+  } catch (err) {
+    if (err && (err.reason === 'CHAT_PROMPT_ACTIVE' || err.reason === 'GROUP_CHAT_ALREADY_ACTIVE')) {
+      showToast('実行中のため新しいセッションを開始できません。先にキャンセルしてください', 'error');
+    } else {
+      showToast('新しいセッション開始エラー: ' + ((err && err.message) || String(err)), 'error');
+    }
+  } finally {
+    renderCenterChat();
   }
 }
 

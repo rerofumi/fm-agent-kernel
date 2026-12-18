@@ -46,6 +46,10 @@ class BoardRpcHandlers {
       onBoardTransition,
     );
     registrar.registerRequest(
+      KanbanRpcMethods.boardDispatch,
+      onBoardDispatch,
+    );
+    registrar.registerRequest(
       KanbanRpcMethods.boardAnswerInput,
       onBoardAnswerInput,
     );
@@ -94,6 +98,9 @@ class BoardRpcHandlers {
 
   Future<Map<String, dynamic>> onBoardTransition(Map<String, dynamic> params) =>
       _workflow.onBoardTransition(params);
+
+  Future<Map<String, dynamic>> onBoardDispatch(Map<String, dynamic> params) =>
+      _workflow.onBoardDispatch(params);
 
   Future<Map<String, dynamic>> onBoardAnswerInput(
     Map<String, dynamic> params,

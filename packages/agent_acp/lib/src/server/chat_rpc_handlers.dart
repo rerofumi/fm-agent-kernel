@@ -20,6 +20,7 @@ class ChatRpcHandlers implements AcpRpcModule {
   @override
   void registerRoutes(AcpRpcRouter router) {
     router.registerRequest(AcpMethods.chatHistory, onChatHistory);
+    router.registerRequest(AcpMethods.chatNewSession, onChatNewSession);
     router.registerRequest(AcpMethods.groupChatSend, onGroupChatSend);
     router.registerRequest(AcpMethods.groupChatCancel, onGroupChatCancel);
   }
@@ -231,6 +232,167 @@ class ChatRpcHandlers implements AcpRpcModule {
       'appendedEntries': result.appendedEntries
           .map((e) => e.toJson())
           .toList(growable: false),
+    };
+  }
+
+  /// Starts a new chat session for 1on1, group chat, or Mode A by clearing the
+  /// target timeline and session context ([D-2112]〜[D-2115], [D-2120]).
+  Future<Map<String, dynamic>> onChatNewSession(
+    Map<String, dynamic> params,
+  ) async {
+    final reader = AcpRpcParams(params);
+    final mode = (reader.optionalNonEmptyString('mode') ?? 'single')
+        .toLowerCase();
+    if (mode != 'single' && mode != 'group') {
+      throw JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'Invalid params: unsupported mode "$mode". Expected "single" or "group".',
+      );
+    }
+    final homeDir = await host.resolveOptionalAgentHomeDir(params);
+
+    if (mode == 'group') {
+      if (homeDir == null || homeDir.trim().isEmpty) {
+        throw const JsonRpcException(
+          JsonRpcErrorCodes.invalidParams,
+          'EINVAL: GROUP_CHAT_REQUIRES_BOT_HOME: Group chat requires Bot Mode (--bot-home).',
+          data: <String, dynamic>{
+            'code': 'EINVAL',
+            'reason': 'GROUP_CHAT_REQUIRES_BOT_HOME',
+          },
+        );
+      }
+      if (host.groupChatOrchestrator.isDiscussionActive(homeDir)) {
+        throw const JsonRpcException(
+          JsonRpcErrorCodes.serverError,
+          'ECONFLICT: GROUP_CHAT_ALREADY_ACTIVE: A group discussion is already active.',
+          data: <String, dynamic>{
+            'code': 'ECONFLICT',
+            'reason': 'GROUP_CHAT_ALREADY_ACTIVE',
+          },
+        );
+      }
+      final streamId = GroupChatOrchestrator.groupStreamContextId;
+      final resetRes = await host.actorManager.resetChatSessions(
+        stateRootDir: homeDir,
+        contextId: streamId,
+        allPersonas: true,
+      );
+      if (!resetRes.ok) {
+        throwSyscallRpcError(
+          resetRes.error!,
+          mapEnoentToInvalidParams: true,
+        );
+      }
+      final reset = resetRes.value!;
+      await ChatTimelineStore(stateRootDir: homeDir).clearStream(streamId);
+      for (final sid in reset.evictedSessionIds) {
+        await host.removeSessionEntry(sid);
+      }
+      return <String, dynamic>{
+        'ok': true,
+        'mode': 'group',
+        'personaId': null,
+        'streamContextId': streamId,
+        'evictedSessionIds': reset.evictedSessionIds,
+        'deletedSnapshotCount': reset.deletedSnapshotCount,
+        'clearedTimeline': true,
+        'requiresPrimaryReopen': false,
+      };
+    }
+
+    if (homeDir != null && homeDir.trim().isNotEmpty) {
+      final rawPersona =
+          reader.optionalNonEmptyString('personaId') ?? 'default';
+      final persona =
+          resolveExistingPersonaIdInBotHome(homeDir, rawPersona) ?? rawPersona;
+      final streamId = ChatTimelineStore.resolveStreamContextId(
+        isBotMode: true,
+        personaId: persona,
+        contextId: 'chat:direct:$persona',
+      )!;
+      final resetRes = await host.actorManager.resetChatSessions(
+        stateRootDir: homeDir,
+        contextId: streamId,
+        personaId: persona,
+      );
+      if (!resetRes.ok) {
+        throwSyscallRpcError(
+          resetRes.error!,
+          mapEnoentToInvalidParams: true,
+        );
+      }
+      final reset = resetRes.value!;
+      await ChatTimelineStore(stateRootDir: homeDir).clearStream(streamId);
+      for (final sid in reset.evictedSessionIds) {
+        await host.removeSessionEntry(sid);
+      }
+      return <String, dynamic>{
+        'ok': true,
+        'mode': 'single',
+        'personaId': persona,
+        'streamContextId': streamId,
+        'evictedSessionIds': reset.evictedSessionIds,
+        'deletedSnapshotCount': reset.deletedSnapshotCount,
+        'clearedTimeline': true,
+        'requiresPrimaryReopen': false,
+      };
+    }
+
+    // Mode A single chat.
+    final effectiveCwd =
+        reader.optionalNonEmptyString('cwd') ?? host.activeWorkspaceCwd;
+    if (effectiveCwd == null || effectiveCwd.trim().isEmpty) {
+      throw const JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'EINVAL: CHAT_HOME_OR_CWD_REQUIRED: cwd or active workspace is required.',
+        data: <String, dynamic>{
+          'code': 'EINVAL',
+          'reason': 'CHAT_HOME_OR_CWD_REQUIRED',
+        },
+      );
+    }
+    final sessionId = reader.optionalNonEmptyString('sessionId');
+    if (sessionId == null || sessionId.trim().isEmpty) {
+      throw const JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'EINVAL: CHAT_SESSION_ID_REQUIRED: sessionId is required in Mode A.',
+        data: <String, dynamic>{
+          'code': 'EINVAL',
+          'reason': 'CHAT_SESSION_ID_REQUIRED',
+        },
+      );
+    }
+    final resetRes = await host.actorManager.resetChatSessionBySessionId(
+      sessionId: sessionId.trim(),
+      stateRootDir: effectiveCwd,
+    );
+    if (!resetRes.ok) {
+      throwSyscallRpcError(
+        resetRes.error!,
+        mapEnoentToInvalidParams: true,
+      );
+    }
+    final reset = resetRes.value!;
+    const streamId = 'chat:direct:mode_a';
+    await ChatTimelineStore(stateRootDir: effectiveCwd).clearStream(streamId);
+    await host.removeSessionEntry(sessionId.trim());
+    for (final sid in reset.evictedSessionIds) {
+      if (sid != sessionId.trim()) {
+        await host.removeSessionEntry(sid);
+      }
+    }
+    return <String, dynamic>{
+      'ok': true,
+      'mode': 'single',
+      'personaId': null,
+      'streamContextId': streamId,
+      'evictedSessionIds': reset.evictedSessionIds.isEmpty
+          ? <String>[sessionId.trim()]
+          : reset.evictedSessionIds,
+      'deletedSnapshotCount': reset.deletedSnapshotCount,
+      'clearedTimeline': true,
+      'requiresPrimaryReopen': true,
     };
   }
 

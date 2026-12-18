@@ -157,6 +157,92 @@ class BridgeChatWorkspaceRpcClient {
     };
   }
 
+  /// Starts a new chat session via `_fm_agent_os/chat_new_session` ([D-2116]).
+  Future<Map<String, dynamic>> newChatSession({
+    required String mode,
+    String? personaId,
+  }) async {
+    final sid = _state.requireSessionId();
+    final normalizedMode = mode.trim().toLowerCase();
+    if (normalizedMode != 'single' && normalizedMode != 'group') {
+      throw const WireJsonRpcException(
+        WireJsonRpcErrorCodes.invalidParams,
+        'Unsupported chat session mode.',
+      );
+    }
+
+    if (normalizedMode == 'group') {
+      if (!_state.isBotMode) {
+        throw const WireJsonRpcException(
+          WireJsonRpcErrorCodes.invalidParams,
+          'EINVAL: GROUP_CHAT_REQUIRES_BOT_HOME: Group chat requires Bot Mode.',
+          data: <String, dynamic>{
+            'code': 'EINVAL',
+            'reason': 'GROUP_CHAT_REQUIRES_BOT_HOME',
+          },
+        );
+      }
+      final raw = await _state.peer.sendRequest(
+        AcpMethods.chatNewSession,
+        <String, dynamic>{
+          'sessionId': sid,
+          'agentHomeDir': _state.botHome,
+          'cwd': _state.cwd,
+          'mode': 'group',
+        },
+      );
+      _sessionPool.evictActorSessionsByContext('chat:group');
+      _state.isGroupChatActive = false;
+      return raw is Map
+          ? Map<String, dynamic>.from(raw)
+          : <String, dynamic>{'ok': true};
+    }
+
+    if (_state.isBotMode) {
+      final normalizedPersona =
+          (personaId != null && personaId.trim().isNotEmpty)
+              ? personaId.trim()
+              : 'default';
+      final raw = await _state.peer.sendRequest(
+        AcpMethods.chatNewSession,
+        <String, dynamic>{
+          'sessionId': sid,
+          'agentHomeDir': _state.botHome,
+          'cwd': _state.cwd,
+          'mode': 'single',
+          'personaId': normalizedPersona,
+        },
+      );
+      _sessionPool.evictActorSession(
+        normalizedPersona,
+        'chat:direct:$normalizedPersona',
+      );
+      return raw is Map
+          ? Map<String, dynamic>.from(raw)
+          : <String, dynamic>{'ok': true};
+    }
+
+    // Mode A single chat.
+    final raw = await _state.peer.sendRequest(
+      AcpMethods.chatNewSession,
+      <String, dynamic>{
+        'sessionId': sid,
+        'cwd': _state.cwd,
+        'mode': 'single',
+      },
+    );
+    final result = raw is Map
+        ? Map<String, dynamic>.from(raw)
+        : <String, dynamic>{'ok': true};
+    if (result['requiresPrimaryReopen'] == true) {
+      final newSid = await _sessionPool.reopenPrimarySessionForNewSession();
+      if (newSid != null && newSid.isNotEmpty) {
+        result['sessionId'] = newSid;
+      }
+    }
+    return result;
+  }
+
   /// Cancels an active chat prompt on the target actor session.
   Future<Map<String, dynamic>> cancelChatPrompt({
     String? personaId,

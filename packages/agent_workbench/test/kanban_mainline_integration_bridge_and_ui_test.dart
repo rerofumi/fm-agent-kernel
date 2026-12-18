@@ -1074,6 +1074,7 @@ void main() {
         '⚪ 変更なし統合完',
         '⚠️ 本流競合 (',
         '❌ 統合失敗',
+        'UNMET_CARD_DEPENDENCIES',
       ]) {
         expect(stateJs, contains(token), reason: '01_state_and_api.js missing $token');
       }
@@ -1083,7 +1084,6 @@ void main() {
         '⏳ 依存待機 (',
         'formatIntegrationBadgeInfo(card)',
         '🗄 WS回収済',
-        'UNMET_CARD_DEPENDENCIES',
         '本流へ再統合',
         'WSアーカイブ',
         'プラン一括 Squash',

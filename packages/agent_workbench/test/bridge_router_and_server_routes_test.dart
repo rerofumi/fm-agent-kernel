@@ -39,7 +39,7 @@ class _InMemoryPeerPair {
 
 void main() {
   group('KanbanApiRouter & KanbanRpcErrorStatusMapper [D-1924]', () {
-    test('registers all 50 routes (10 GET + 40 POST) with zero duplicates', () {
+    test('registers all 52 routes (10 GET + 42 POST) with zero duplicates', () {
       final router = KanbanServer.buildDefaultApiRouter();
       final routes = router.registeredRoutes.toList(growable: false);
       final getRoutes =
@@ -47,9 +47,9 @@ void main() {
       final postRoutes =
           routes.where((r) => r.$1 == 'POST').map((r) => r.$2).toSet();
 
-      expect(routes.length, equals(50));
+      expect(routes.length, equals(52));
       expect(getRoutes.length, equals(10));
-      expect(postRoutes.length, equals(40));
+      expect(postRoutes.length, equals(42));
 
       expect(
         getRoutes,
@@ -81,6 +81,7 @@ void main() {
           '/api/board/decompose',
           '/api/board/batch_create',
           '/api/board/transition',
+          '/api/board/dispatch',
           '/api/board/answer',
           '/api/board/review',
           '/api/board/retry_integrate',
@@ -91,6 +92,7 @@ void main() {
           '/api/workspace/switch',
           '/api/chat/send',
           '/api/chat/cancel',
+          '/api/chat/new_session',
           '/api/chat/group/send',
           '/api/chat/group/cancel',
           '/api/shared_boards/save',

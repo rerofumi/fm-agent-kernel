@@ -1545,6 +1545,54 @@ function clearKanbanErrorBanner() {
   el.classList.add('hidden');
 }
 
+const BOARD_ACTION_REASON_MESSAGES = {
+  UNMET_CARD_DEPENDENCIES: '依存未充足により開始できません',
+  INVALID_BOARD_TRANSITION: '現在の状態からは遷移できません',
+  CARD_NOT_READY: 'カードが Ready 状態ではないため開始できません',
+  CARD_HAS_CONFLICTS: '未解消のコンフリクトがあるため操作できません',
+  CARD_ACTIVE: 'このカードは現在実行中です',
+  CARD_IS_ACTIVE: 'このカードは現在実行中です',
+  MISSING_ASSIGNEE_PERSONA: '担当ペルソナが未設定のため開始できません',
+  MISSING_REVIEWER_PERSONA: '独立レビュアーが未設定のため実行できません',
+  SEGREGATION_OF_DUTIES_VIOLATION: '職務分掌違反のため操作できません',
+  CARD_NOT_FOUND: 'カードが見つかりません',
+  CARD_NOT_IN_REVIEW: 'カードが Review 状態ではありません',
+  CARD_REVIEW_ALREADY_ACTIVE: 'このカードは自動レビュー実行中です',
+  CARD_NOT_AWAITING_INPUT: 'このカードは回答待ちではありません',
+  EMPTY_REWORK_COMMENT: '差し戻し理由を入力してください',
+  EMPTY_ANSWER: '回答を入力してください',
+  CARD_ALREADY_EXISTS: '同じ ID のカードが既に存在します',
+  INVALID_CARD_TITLE: 'カードタイトルが不正です',
+  INVALID_CARD_ID: 'カード ID が不正です',
+  INVALID_CARD_STATE: 'カード状態が不正です',
+  INVALID_CARD_LIMITS: 'カード上限値が不正です',
+  INVALID_CARD_BUDGET: 'カード予算が不正です',
+  INVALID_ARGS: '入力内容が不正です'
+};
+
+function resolveBoardActionErrorMessage(err, opts) {
+  const options = opts || {};
+  const reason = (err && err.reason) ? String(err.reason) : '';
+  const rawMessage = (err && err.message) ? String(err.message) : String(err || 'Unknown error');
+  const cid = options.cardId ? (' (' + String(options.cardId) + ')') : '';
+  if (reason && Object.prototype.hasOwnProperty.call(BOARD_ACTION_REASON_MESSAGES, reason)) {
+    return BOARD_ACTION_REASON_MESSAGES[reason] + cid + ': ' + rawMessage;
+  }
+  if (reason) {
+    return 'カード操作に失敗しました' + cid + ' (' + reason + '): ' + rawMessage;
+  }
+  return 'カード操作に失敗しました' + cid + ': ' + rawMessage;
+}
+
+function clearBubblesForStreamPrefix(prefix) {
+  if (!prefix) return;
+  for (const key of Array.from(streamingBubbleByKey.keys())) {
+    if (String(key).startsWith(prefix)) {
+      streamingBubbleByKey.delete(key);
+    }
+  }
+}
+
 function cardIdOf(card) {
   return (card && (card.cardId || card.taskId)) || '';
 }
@@ -3692,18 +3740,24 @@ function buildTaskNotificationCardEl(entry) {
       nextBtn.className = 'primary small';
       nextBtn.textContent = '次の Ready タスクを開始 (' + nextReady.title + ')';
       nextBtn.addEventListener('click', async () => {
-        try {
-          await api('/api/board/transition', 'POST', {
-            cardId: cardIdOf(nextReady),
-            toState: 'ready',
-            actorType: 'human',
-            originChatContextId: currentChatStreamKey(),
-            originPersonaId: selectedPersonaId
-          });
-          showToast('次の Ready タスクを開始しました', 'ok');
-          scheduleStateOnlyRefresh();
-        } catch (err) {
-          showToast('タスク開始エラー: ' + err.message, 'error');
+        if (state.botMode) {
+          await startOrResumeCard(nextReady);
+        } else {
+          try {
+            await api('/api/board/transition', 'POST', {
+              cardId: cardIdOf(nextReady),
+              toState: 'ready',
+              actorType: 'human',
+              originChatContextId: currentChatStreamKey(),
+              originPersonaId: selectedPersonaId
+            });
+            showToast('次の Ready タスクを開始しました', 'ok');
+            scheduleStateOnlyRefresh();
+          } catch (err) {
+            const mapped = resolveBoardActionErrorMessage(err, { cardId: cardIdOf(nextReady) });
+            showKanbanErrorBanner(mapped);
+            showToast('タスク開始エラー: ' + mapped, 'error');
+          }
         }
       });
       actions.appendChild(nextBtn);
@@ -3741,6 +3795,14 @@ function renderCenterChat() {
   if (groupBar) groupBar.classList.toggle('hidden', activeChatMode !== 'group');
   if (groupControls) groupControls.classList.toggle('hidden', activeChatMode !== 'group' || !state.botMode);
   if (modeANotice) modeANotice.classList.toggle('hidden', !(activeChatMode === 'group' && !state.botMode));
+  const newSessionBtn = document.getElementById('btn-chat-new-session');
+  if (newSessionBtn) {
+    const blocked = activeChatMode === 'group' && !state.botMode;
+    newSessionBtn.disabled = blocked;
+    newSessionBtn.title = blocked
+      ? 'グループチャットには Bot フォルダの接続が必要です'
+      : '現在の会話履歴とセッション文脈をリセットして新しいセッションを開始';
+  }
 
   if (activeChatMode === 'single' && selectedPersona) {
     renderAvatarInto(document.getElementById('single-chat-target-avatar'), selectedPersona);
@@ -4069,6 +4131,53 @@ function addChatAttachmentFiles(fileList) {
       showToast('画像の読み込みに失敗しました: ' + name, 'error');
     });
     reader.readAsDataURL(file);
+  }
+}
+
+async function startNewChatSession() {
+  if (activeChatMode === 'group' && !state.botMode) {
+    showToast('グループチャットには Bot フォルダの接続が必要です', 'error');
+    return;
+  }
+  const ok = window.confirm(
+    '現在の会話履歴とセッション文脈をリセットして新しいセッションを開始します。よろしいですか？'
+  );
+  if (!ok) return;
+
+  const btn = document.getElementById('btn-chat-new-session');
+  if (btn) btn.disabled = true;
+  const mode = activeChatMode === 'group' ? 'group' : 'single';
+  const targetPid = state.botMode ? (selectedPersonaId || 'default') : 'mode_a';
+  const payload = { mode };
+  if (mode === 'single' && state.botMode) payload.personaId = targetPid;
+  try {
+    await api('/api/chat/new_session', 'POST', payload);
+    if (mode === 'group') {
+      timelinesByStreamKey.delete('chat:group');
+      clearBubblesForStreamPrefix('chat:group::');
+      clearAllGroupChatActivity();
+      groupChatRunning = false;
+      groupTurnCurrent = 0;
+      state.activeGroupChat = false;
+    } else {
+      const streamKey = currentChatStreamKey();
+      timelinesByStreamKey.delete(streamKey);
+      clearBubblesForStreamPrefix(streamKey + '::');
+      clearPersonaChatActivity(targetPid);
+    }
+    renderLeftBotList();
+    renderCenterChat();
+    await refreshActiveChatHistory();
+    scheduleStateOnlyRefresh();
+    showToast('新しいセッションを開始しました', 'ok');
+  } catch (err) {
+    if (err && (err.reason === 'CHAT_PROMPT_ACTIVE' || err.reason === 'GROUP_CHAT_ALREADY_ACTIVE')) {
+      showToast('実行中のため新しいセッションを開始できません。先にキャンセルしてください', 'error');
+    } else {
+      showToast('新しいセッション開始エラー: ' + ((err && err.message) || String(err)), 'error');
+    }
+  } finally {
+    renderCenterChat();
   }
 }
 
@@ -4506,16 +4615,35 @@ async function startOrResumeCard(card) {
   const cid = cardIdOf(card);
   if (!cid) return;
   clearKanbanErrorBanner();
+  const st = String(card.rawState || card.state || '').toLowerCase();
   try {
     if (state.botMode) {
-      await api('/api/board/transition', 'POST', {
-        cardId: cid,
-        toState: 'ready',
-        actorType: 'human',
+      const origin = {
         originChatContextId: currentChatStreamKey(),
-        originPersonaId: selectedPersonaId,
-        reasoningEffort: card.assignedReasoningEffort || undefined
-      });
+        originPersonaId: selectedPersonaId
+      };
+      if (st === 'ready') {
+        await api('/api/board/dispatch', 'POST', {
+          cardId: cid,
+          ...origin
+        });
+      } else if (st === 'paused') {
+        await api('/api/board/transition', 'POST', {
+          cardId: cid,
+          toState: 'in_progress',
+          actorType: 'human',
+          ...origin,
+          reasoningEffort: card.assignedReasoningEffort || undefined
+        });
+      } else {
+        await api('/api/board/transition', 'POST', {
+          cardId: cid,
+          toState: 'ready',
+          actorType: 'human',
+          ...origin,
+          reasoningEffort: card.assignedReasoningEffort || undefined
+        });
+      }
     } else {
       await api('/api/cards/run', 'POST', {
         taskId: cid,
@@ -4527,10 +4655,9 @@ async function startOrResumeCard(card) {
     showToast('カードを開始しました: ' + cid, 'ok');
     scheduleStateOnlyRefresh();
   } catch (err) {
-    if (err && (err.reason === 'UNMET_CARD_DEPENDENCIES' || err.status === 409)) {
-      showKanbanErrorBanner('依存未充足により開始できません (' + cid + '): ' + err.message);
-    }
-    showToast('カード開始エラー: ' + err.message, 'error');
+    const mapped = resolveBoardActionErrorMessage(err, { cardId: cid });
+    showKanbanErrorBanner(mapped);
+    showToast('カード開始エラー: ' + mapped, 'error');
   }
 }
 
@@ -4912,6 +5039,14 @@ function validateCardEditorSegregation() {
     warnEl.textContent = '職務分掌エラー: 担当プロファイル (Assignee) と独立レビュアー (Reviewer) に同一プロファイルは指定できません。';
     warnEl.classList.remove('hidden');
     return false;
+  }
+  if (cardEditorMode !== 'edit' && state.botMode) {
+    const autoStart = Boolean(document.getElementById('ce-autostart')?.checked);
+    if (autoStart && !assignee) {
+      warnEl.textContent = 'Bot モードで「作成と同時に実行開始」を使うには担当プロファイル (Assignee) を選択してください。';
+      warnEl.classList.remove('hidden');
+      return false;
+    }
   }
   warnEl.textContent = '';
   warnEl.classList.add('hidden');
@@ -7342,6 +7477,9 @@ function bindWorkbenchEvents() {
     addChatAttachmentFiles(ev.target.files);
     ev.target.value = '';
   });
+  document.getElementById('btn-chat-new-session')?.addEventListener('click', () => {
+    startNewChatSession();
+  });
   document.getElementById('chat-cancel-btn')?.addEventListener('click', async () => {
     try {
       if (activeChatMode === 'group') {
@@ -7406,6 +7544,9 @@ function bindWorkbenchEvents() {
   document.getElementById('ce-reviewer')?.addEventListener('change', () => {
     validateCardEditorSegregation();
     updateCardEditorEffectiveModelsPreview();
+  });
+  document.getElementById('ce-autostart')?.addEventListener('change', () => {
+    validateCardEditorSegregation();
   });
   document.getElementById('ce-model')?.addEventListener('change', updateCardEditorEffectiveModelsPreview);
   document.getElementById('btn-ce-continue-run')?.addEventListener('click', async () => {
@@ -9098,6 +9239,9 @@ dialog.wb-dialog h3 { margin: 0 0 10px 0; font-size: 15px; }
           <button id="tab-chat-group" type="button" class="mode-tab" role="tab" aria-selected="false">グループチャット (全員参加)</button>
         </div>
         <span id="chat-stream-badge" class="meta-pill">1対1</span>
+        <button id="btn-chat-new-session" type="button" class="subtle small" title="現在の会話履歴とセッション文脈をリセットして新しいセッションを開始">
+          新しいセッション
+        </button>
       </div>
 
       <div id="single-chat-header" class="chat-subbar single-subbar">
@@ -9912,6 +10056,54 @@ function clearKanbanErrorBanner() {
   if (!el) return;
   el.textContent = '';
   el.classList.add('hidden');
+}
+
+const BOARD_ACTION_REASON_MESSAGES = {
+  UNMET_CARD_DEPENDENCIES: '依存未充足により開始できません',
+  INVALID_BOARD_TRANSITION: '現在の状態からは遷移できません',
+  CARD_NOT_READY: 'カードが Ready 状態ではないため開始できません',
+  CARD_HAS_CONFLICTS: '未解消のコンフリクトがあるため操作できません',
+  CARD_ACTIVE: 'このカードは現在実行中です',
+  CARD_IS_ACTIVE: 'このカードは現在実行中です',
+  MISSING_ASSIGNEE_PERSONA: '担当ペルソナが未設定のため開始できません',
+  MISSING_REVIEWER_PERSONA: '独立レビュアーが未設定のため実行できません',
+  SEGREGATION_OF_DUTIES_VIOLATION: '職務分掌違反のため操作できません',
+  CARD_NOT_FOUND: 'カードが見つかりません',
+  CARD_NOT_IN_REVIEW: 'カードが Review 状態ではありません',
+  CARD_REVIEW_ALREADY_ACTIVE: 'このカードは自動レビュー実行中です',
+  CARD_NOT_AWAITING_INPUT: 'このカードは回答待ちではありません',
+  EMPTY_REWORK_COMMENT: '差し戻し理由を入力してください',
+  EMPTY_ANSWER: '回答を入力してください',
+  CARD_ALREADY_EXISTS: '同じ ID のカードが既に存在します',
+  INVALID_CARD_TITLE: 'カードタイトルが不正です',
+  INVALID_CARD_ID: 'カード ID が不正です',
+  INVALID_CARD_STATE: 'カード状態が不正です',
+  INVALID_CARD_LIMITS: 'カード上限値が不正です',
+  INVALID_CARD_BUDGET: 'カード予算が不正です',
+  INVALID_ARGS: '入力内容が不正です'
+};
+
+function resolveBoardActionErrorMessage(err, opts) {
+  const options = opts || {};
+  const reason = (err && err.reason) ? String(err.reason) : '';
+  const rawMessage = (err && err.message) ? String(err.message) : String(err || 'Unknown error');
+  const cid = options.cardId ? (' (' + String(options.cardId) + ')') : '';
+  if (reason && Object.prototype.hasOwnProperty.call(BOARD_ACTION_REASON_MESSAGES, reason)) {
+    return BOARD_ACTION_REASON_MESSAGES[reason] + cid + ': ' + rawMessage;
+  }
+  if (reason) {
+    return 'カード操作に失敗しました' + cid + ' (' + reason + '): ' + rawMessage;
+  }
+  return 'カード操作に失敗しました' + cid + ': ' + rawMessage;
+}
+
+function clearBubblesForStreamPrefix(prefix) {
+  if (!prefix) return;
+  for (const key of Array.from(streamingBubbleByKey.keys())) {
+    if (String(key).startsWith(prefix)) {
+      streamingBubbleByKey.delete(key);
+    }
+  }
 }
 
 function cardIdOf(card) {
@@ -12061,18 +12253,24 @@ function buildTaskNotificationCardEl(entry) {
       nextBtn.className = 'primary small';
       nextBtn.textContent = '次の Ready タスクを開始 (' + nextReady.title + ')';
       nextBtn.addEventListener('click', async () => {
-        try {
-          await api('/api/board/transition', 'POST', {
-            cardId: cardIdOf(nextReady),
-            toState: 'ready',
-            actorType: 'human',
-            originChatContextId: currentChatStreamKey(),
-            originPersonaId: selectedPersonaId
-          });
-          showToast('次の Ready タスクを開始しました', 'ok');
-          scheduleStateOnlyRefresh();
-        } catch (err) {
-          showToast('タスク開始エラー: ' + err.message, 'error');
+        if (state.botMode) {
+          await startOrResumeCard(nextReady);
+        } else {
+          try {
+            await api('/api/board/transition', 'POST', {
+              cardId: cardIdOf(nextReady),
+              toState: 'ready',
+              actorType: 'human',
+              originChatContextId: currentChatStreamKey(),
+              originPersonaId: selectedPersonaId
+            });
+            showToast('次の Ready タスクを開始しました', 'ok');
+            scheduleStateOnlyRefresh();
+          } catch (err) {
+            const mapped = resolveBoardActionErrorMessage(err, { cardId: cardIdOf(nextReady) });
+            showKanbanErrorBanner(mapped);
+            showToast('タスク開始エラー: ' + mapped, 'error');
+          }
         }
       });
       actions.appendChild(nextBtn);
@@ -12110,6 +12308,14 @@ function renderCenterChat() {
   if (groupBar) groupBar.classList.toggle('hidden', activeChatMode !== 'group');
   if (groupControls) groupControls.classList.toggle('hidden', activeChatMode !== 'group' || !state.botMode);
   if (modeANotice) modeANotice.classList.toggle('hidden', !(activeChatMode === 'group' && !state.botMode));
+  const newSessionBtn = document.getElementById('btn-chat-new-session');
+  if (newSessionBtn) {
+    const blocked = activeChatMode === 'group' && !state.botMode;
+    newSessionBtn.disabled = blocked;
+    newSessionBtn.title = blocked
+      ? 'グループチャットには Bot フォルダの接続が必要です'
+      : '現在の会話履歴とセッション文脈をリセットして新しいセッションを開始';
+  }
 
   if (activeChatMode === 'single' && selectedPersona) {
     renderAvatarInto(document.getElementById('single-chat-target-avatar'), selectedPersona);
@@ -12438,6 +12644,53 @@ function addChatAttachmentFiles(fileList) {
       showToast('画像の読み込みに失敗しました: ' + name, 'error');
     });
     reader.readAsDataURL(file);
+  }
+}
+
+async function startNewChatSession() {
+  if (activeChatMode === 'group' && !state.botMode) {
+    showToast('グループチャットには Bot フォルダの接続が必要です', 'error');
+    return;
+  }
+  const ok = window.confirm(
+    '現在の会話履歴とセッション文脈をリセットして新しいセッションを開始します。よろしいですか？'
+  );
+  if (!ok) return;
+
+  const btn = document.getElementById('btn-chat-new-session');
+  if (btn) btn.disabled = true;
+  const mode = activeChatMode === 'group' ? 'group' : 'single';
+  const targetPid = state.botMode ? (selectedPersonaId || 'default') : 'mode_a';
+  const payload = { mode };
+  if (mode === 'single' && state.botMode) payload.personaId = targetPid;
+  try {
+    await api('/api/chat/new_session', 'POST', payload);
+    if (mode === 'group') {
+      timelinesByStreamKey.delete('chat:group');
+      clearBubblesForStreamPrefix('chat:group::');
+      clearAllGroupChatActivity();
+      groupChatRunning = false;
+      groupTurnCurrent = 0;
+      state.activeGroupChat = false;
+    } else {
+      const streamKey = currentChatStreamKey();
+      timelinesByStreamKey.delete(streamKey);
+      clearBubblesForStreamPrefix(streamKey + '::');
+      clearPersonaChatActivity(targetPid);
+    }
+    renderLeftBotList();
+    renderCenterChat();
+    await refreshActiveChatHistory();
+    scheduleStateOnlyRefresh();
+    showToast('新しいセッションを開始しました', 'ok');
+  } catch (err) {
+    if (err && (err.reason === 'CHAT_PROMPT_ACTIVE' || err.reason === 'GROUP_CHAT_ALREADY_ACTIVE')) {
+      showToast('実行中のため新しいセッションを開始できません。先にキャンセルしてください', 'error');
+    } else {
+      showToast('新しいセッション開始エラー: ' + ((err && err.message) || String(err)), 'error');
+    }
+  } finally {
+    renderCenterChat();
   }
 }
 
@@ -12875,16 +13128,35 @@ async function startOrResumeCard(card) {
   const cid = cardIdOf(card);
   if (!cid) return;
   clearKanbanErrorBanner();
+  const st = String(card.rawState || card.state || '').toLowerCase();
   try {
     if (state.botMode) {
-      await api('/api/board/transition', 'POST', {
-        cardId: cid,
-        toState: 'ready',
-        actorType: 'human',
+      const origin = {
         originChatContextId: currentChatStreamKey(),
-        originPersonaId: selectedPersonaId,
-        reasoningEffort: card.assignedReasoningEffort || undefined
-      });
+        originPersonaId: selectedPersonaId
+      };
+      if (st === 'ready') {
+        await api('/api/board/dispatch', 'POST', {
+          cardId: cid,
+          ...origin
+        });
+      } else if (st === 'paused') {
+        await api('/api/board/transition', 'POST', {
+          cardId: cid,
+          toState: 'in_progress',
+          actorType: 'human',
+          ...origin,
+          reasoningEffort: card.assignedReasoningEffort || undefined
+        });
+      } else {
+        await api('/api/board/transition', 'POST', {
+          cardId: cid,
+          toState: 'ready',
+          actorType: 'human',
+          ...origin,
+          reasoningEffort: card.assignedReasoningEffort || undefined
+        });
+      }
     } else {
       await api('/api/cards/run', 'POST', {
         taskId: cid,
@@ -12896,10 +13168,9 @@ async function startOrResumeCard(card) {
     showToast('カードを開始しました: ' + cid, 'ok');
     scheduleStateOnlyRefresh();
   } catch (err) {
-    if (err && (err.reason === 'UNMET_CARD_DEPENDENCIES' || err.status === 409)) {
-      showKanbanErrorBanner('依存未充足により開始できません (' + cid + '): ' + err.message);
-    }
-    showToast('カード開始エラー: ' + err.message, 'error');
+    const mapped = resolveBoardActionErrorMessage(err, { cardId: cid });
+    showKanbanErrorBanner(mapped);
+    showToast('カード開始エラー: ' + mapped, 'error');
   }
 }
 
@@ -13281,6 +13552,14 @@ function validateCardEditorSegregation() {
     warnEl.textContent = '職務分掌エラー: 担当プロファイル (Assignee) と独立レビュアー (Reviewer) に同一プロファイルは指定できません。';
     warnEl.classList.remove('hidden');
     return false;
+  }
+  if (cardEditorMode !== 'edit' && state.botMode) {
+    const autoStart = Boolean(document.getElementById('ce-autostart')?.checked);
+    if (autoStart && !assignee) {
+      warnEl.textContent = 'Bot モードで「作成と同時に実行開始」を使うには担当プロファイル (Assignee) を選択してください。';
+      warnEl.classList.remove('hidden');
+      return false;
+    }
   }
   warnEl.textContent = '';
   warnEl.classList.add('hidden');
@@ -15711,6 +15990,9 @@ function bindWorkbenchEvents() {
     addChatAttachmentFiles(ev.target.files);
     ev.target.value = '';
   });
+  document.getElementById('btn-chat-new-session')?.addEventListener('click', () => {
+    startNewChatSession();
+  });
   document.getElementById('chat-cancel-btn')?.addEventListener('click', async () => {
     try {
       if (activeChatMode === 'group') {
@@ -15775,6 +16057,9 @@ function bindWorkbenchEvents() {
   document.getElementById('ce-reviewer')?.addEventListener('change', () => {
     validateCardEditorSegregation();
     updateCardEditorEffectiveModelsPreview();
+  });
+  document.getElementById('ce-autostart')?.addEventListener('change', () => {
+    validateCardEditorSegregation();
   });
   document.getElementById('ce-model')?.addEventListener('change', updateCardEditorEffectiveModelsPreview);
   document.getElementById('btn-ce-continue-run')?.addEventListener('click', async () => {

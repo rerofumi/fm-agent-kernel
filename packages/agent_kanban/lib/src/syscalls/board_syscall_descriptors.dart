@@ -11,6 +11,10 @@ const String sysBoardTransitionName = 'sys_board_transition';
 /// Syscall name for listing Kanban board cards in priority order ([D-1403]).
 const String sysBoardListName = 'sys_board_list';
 
+/// Syscall name for reading one Kanban board card including description,
+/// acceptance criteria, and recent discussion log ([D-2109]).
+const String sysBoardGetName = 'sys_board_get';
+
 /// Syscall name for updating Kanban board card metadata ([D-1403]).
 const String sysBoardUpdateName = 'sys_board_update';
 
@@ -284,11 +288,32 @@ List<SyscallToolSchema> buildExtendedBoardToolSchemas() {
         },
       },
     ),
+    SyscallToolSchema(
+      name: sysBoardGetName,
+      description:
+          'Read one Kanban board card including description, acceptance criteria, and recent discussionLog entries (Read-Only).',
+      parametersJsonSchema: const <String, dynamic>{
+        'type': 'object',
+        'properties': <String, dynamic>{
+          'cardId': <String, dynamic>{
+            'type': 'string',
+            'description': 'Target card identifier.',
+          },
+          'discussionLimit': <String, dynamic>{
+            'type': 'integer',
+            'description':
+                'Maximum number of recent discussionLog entries to return (default 20, range 1..100).',
+          },
+        },
+        'required': <String>['cardId'],
+      },
+    ),
   ];
 }
 
-/// Builds the 5 Kanban board [SyscallDefinition]s (`sys_dispatch_card`,
-/// `sys_board_transition`, `sys_board_list`, `sys_board_update`, `sys_board_reorder`)
+/// Builds the 6 Kanban board [SyscallDefinition]s (`sys_dispatch_card`,
+/// `sys_board_transition`, `sys_board_list`, `sys_board_get`, `sys_board_update`,
+/// `sys_board_reorder`)
 /// using [CardMutationValidator] for shared persona/SoD/model/budget validation ([D-1914], [D-1915]).
 List<SyscallDefinition> buildBoardSyscallDefinitions({
   required ExecutionRoots executionRoots,
@@ -1021,7 +1046,153 @@ List<SyscallDefinition> buildBoardSyscallDefinitions({
     ),
 
     // -------------------------------------------------------------------------
-    // 4. sys_board_update (CapRight.vcsTx, edit) ([D-1403])
+    // 4. sys_board_get (CapRight.llmInfer, read) ([D-2109]〜[D-2111])
+    // -------------------------------------------------------------------------
+    extendedBoardGuard.wrap(
+      SyscallDefinition(
+        name: sysBoardGetName,
+        requiredRight: CapRight.llmInfer,
+        requiredScope: 'svc:kanban',
+        kind: 'read',
+        applyIoCap: true,
+        cappedTextFields: const <String>[
+          'description',
+          'acceptanceCriteria',
+          'discussionLog',
+        ],
+        validateArgs: (args) {
+          return SyscallArgsReader.validate(args, (reader) {
+            reader.requireString(
+              'cardId',
+              reason: 'INVALID_CARD_ID',
+              message: 'Argument "cardId" must be a non-empty string.',
+            );
+            final rawLimit = args['discussionLimit'];
+            if (rawLimit != null) {
+              if (rawLimit is! int || rawLimit < 1 || rawLimit > 100) {
+                throw const SyscallArgValidationException(
+                  SyscallError(
+                    code: SyscallErrorCode.einval,
+                    reason: 'INVALID_DISCUSSION_LIMIT',
+                    message:
+                        'Argument "discussionLimit" must be an integer between 1 and 100.',
+                    recoverable: true,
+                  ),
+                );
+              }
+            }
+          });
+        },
+        evaluatePolicy: (_, _) async => RingDecision.allow,
+        resultSummaryBuilder: (_, result) {
+          if (!result.ok || result.value == null) {
+            return null;
+          }
+          final v = result.value!;
+          final log = v['discussionLog'];
+          return <String, dynamic>{
+            'cardId': v['cardId'],
+            'discussionCount': log is List ? log.length : 0,
+            'discussionTruncated': v['discussionTruncated'],
+          };
+        },
+        handler: (exec) => SyscallArgsReader.runHandler<Map<String, dynamic>>(
+          exec.args,
+          (reader) async {
+            final coordinator = boardCoordinatorProvider?.call();
+            if (coordinator == null) {
+              return const SyscallResult<Map<String, dynamic>>.failure(
+                missingCoordinatorError,
+              );
+            }
+            final cardId = reader.requireString(
+              'cardId',
+              reason: 'INVALID_CARD_ID',
+            );
+            final card = coordinator.getCard(cardId);
+            if (card == null) {
+              return SyscallResult<Map<String, dynamic>>.failure(
+                SyscallError(
+                  code: SyscallErrorCode.enoent,
+                  reason: 'CARD_NOT_FOUND',
+                  message: 'Board card "$cardId" was not found.',
+                  recoverable: true,
+                ),
+              );
+            }
+            final limit = reader.optionalInt(
+                  'discussionLimit',
+                  min: 1,
+                  max: 100,
+                  reason: 'INVALID_DISCUSSION_LIMIT',
+                ) ??
+                20;
+            final totalCount = card.discussionLog.length;
+            final start = totalCount > limit ? totalCount - limit : 0;
+            final sliced = card.discussionLog.sublist(start);
+            final redactor = coordinator.store.redactor;
+            String safe(String raw) => redactor.redactString(raw);
+            final discussionJson = sliced.map((entry) {
+              final json = entry.toJson();
+              final message = json['message'];
+              if (message is String) {
+                json['message'] = redactor.redactString(message);
+              }
+              final actorId = json['actorId'];
+              if (actorId is String) {
+                json['actorId'] = redactor.redactString(actorId);
+              }
+              return json;
+            }).toList(growable: false);
+
+            return SyscallResult<Map<String, dynamic>>.success(
+              <String, dynamic>{
+                'cardId': card.cardId,
+                'title': safe(card.title),
+                'state': card.state.wireValue,
+                'column': card.resolveColumn().wireValue,
+                'sortOrder': card.sortOrder,
+                'assigneePersonaId': card.assigneePersonaId,
+                'reviewerPersonaId': card.reviewerPersonaId,
+                'targetWorkspaceDir': card.targetWorkspaceDir,
+                'parentTaskId': card.parentTaskId,
+                'hasConflicts': card.hasConflicts,
+                'conflictedFiles': List<String>.from(card.conflictedFiles),
+                'diagnosticReason': card.diagnosticReason == null
+                    ? null
+                    : safe(card.diagnosticReason!),
+                'dependsOnCardIds': List<String>.from(card.dependsOnCardIds),
+                'unmetDependencyCardIds':
+                    coordinator.ledger.unmetDependencyCardIds(card.cardId),
+                'integrationStatus': card.integrationStatus.wireValue,
+                'integratedCommitId': card.integratedCommitId,
+                'integrationMergeChangeId': card.integrationMergeChangeId,
+                'finalizerCommitId': card.finalizerCommitId,
+                'squashedChangeId': card.squashedChangeId,
+                'squashedCommitId': card.squashedCommitId,
+                'workspaceArchived': card.workspaceArchived,
+                'description': safe(card.description),
+                'acceptanceCriteria': safe(card.acceptanceCriteria),
+                'discussionLog': discussionJson,
+                'discussionTotalCount': totalCount,
+                'discussionTruncated': totalCount > limit,
+                'pendingInput': card.pendingInput?.toJson(),
+                'originChatContextId': card.originChatContextId == null
+                    ? null
+                    : safe(card.originChatContextId!),
+                'originPersonaId': card.originPersonaId == null
+                    ? null
+                    : safe(card.originPersonaId!),
+              },
+            );
+          },
+        ),
+      ),
+      buildAccessContext,
+    ),
+
+    // -------------------------------------------------------------------------
+    // 5. sys_board_update (CapRight.vcsTx, edit) ([D-1403])
     // -------------------------------------------------------------------------
     extendedBoardGuard.wrap(
       SyscallDefinition(

@@ -339,16 +339,35 @@ async function startOrResumeCard(card) {
   const cid = cardIdOf(card);
   if (!cid) return;
   clearKanbanErrorBanner();
+  const st = String(card.rawState || card.state || '').toLowerCase();
   try {
     if (state.botMode) {
-      await api('/api/board/transition', 'POST', {
-        cardId: cid,
-        toState: 'ready',
-        actorType: 'human',
+      const origin = {
         originChatContextId: currentChatStreamKey(),
-        originPersonaId: selectedPersonaId,
-        reasoningEffort: card.assignedReasoningEffort || undefined
-      });
+        originPersonaId: selectedPersonaId
+      };
+      if (st === 'ready') {
+        await api('/api/board/dispatch', 'POST', {
+          cardId: cid,
+          ...origin
+        });
+      } else if (st === 'paused') {
+        await api('/api/board/transition', 'POST', {
+          cardId: cid,
+          toState: 'in_progress',
+          actorType: 'human',
+          ...origin,
+          reasoningEffort: card.assignedReasoningEffort || undefined
+        });
+      } else {
+        await api('/api/board/transition', 'POST', {
+          cardId: cid,
+          toState: 'ready',
+          actorType: 'human',
+          ...origin,
+          reasoningEffort: card.assignedReasoningEffort || undefined
+        });
+      }
     } else {
       await api('/api/cards/run', 'POST', {
         taskId: cid,
@@ -360,10 +379,9 @@ async function startOrResumeCard(card) {
     showToast('カードを開始しました: ' + cid, 'ok');
     scheduleStateOnlyRefresh();
   } catch (err) {
-    if (err && (err.reason === 'UNMET_CARD_DEPENDENCIES' || err.status === 409)) {
-      showKanbanErrorBanner('依存未充足により開始できません (' + cid + '): ' + err.message);
-    }
-    showToast('カード開始エラー: ' + err.message, 'error');
+    const mapped = resolveBoardActionErrorMessage(err, { cardId: cid });
+    showKanbanErrorBanner(mapped);
+    showToast('カード開始エラー: ' + mapped, 'error');
   }
 }
 
@@ -745,6 +763,14 @@ function validateCardEditorSegregation() {
     warnEl.textContent = '職務分掌エラー: 担当プロファイル (Assignee) と独立レビュアー (Reviewer) に同一プロファイルは指定できません。';
     warnEl.classList.remove('hidden');
     return false;
+  }
+  if (cardEditorMode !== 'edit' && state.botMode) {
+    const autoStart = Boolean(document.getElementById('ce-autostart')?.checked);
+    if (autoStart && !assignee) {
+      warnEl.textContent = 'Bot モードで「作成と同時に実行開始」を使うには担当プロファイル (Assignee) を選択してください。';
+      warnEl.classList.remove('hidden');
+      return false;
+    }
   }
   warnEl.textContent = '';
   warnEl.classList.add('hidden');

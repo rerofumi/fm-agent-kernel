@@ -123,7 +123,7 @@ LLM エージェントに「自由な開発力」を与えつつ、OS カーネ�
   - 差し戻し回数上限（`maxReworks`）や再計画上限到達時は `needs_input` へ自動エスカレーション。
 - **二階層実行予算・ハイブリッドグループチャット・共有テキストボード**:
   - 代表 Bot の調整予算とカード予算（`CardBudget`）／相談ミニバケットを分離管理。
-  - 同期 Read-Only 相談（`sys_ask_persona`）、非同期カード投入（`sys_dispatch_card`）、職務分掌付き状態遷移（`sys_board_transition`）、カード一覧／編集／順列変更（`sys_board_list` / `sys_board_update` / `sys_board_reorder`）、共有テキストボード共同読み書き（`sys_shared_board_list` / `sys_shared_board_read` / `sys_shared_board_write`）によるチーム協調。
+  - 同期 Read-Only 相談（`sys_ask_persona`）、非同期カード投入（`sys_dispatch_card`）、職務分掌付き状態遷移（`sys_board_transition`）、カード一覧／詳細取得／編集／順列変更（`sys_board_list` / `sys_board_get` / `sys_board_update` / `sys_board_reorder`）、共有テキストボード共同読み書き（`sys_shared_board_list` / `sys_shared_board_read` / `sys_shared_board_write`）によるチーム協調。
   - プロファイル別シングルチャット分離と、全プロファイル参加のハイブリッド進行グループチャット（`@mention` 連鎖＋会話停止時ラウンドロビン口挟み／無言 `PASS` 収束＋回数上限強制）に対応。グループチャットへの画像添付は `chat:group` スコープの Blob を複数ペルソナ間でゼロコピー共有し、未読画像を各ペルソナのターン Step 1 へ投影（Vision 非対応ペルソナ混在時もラウンドを破壊せず安全スキップ・継続）。
 
 ---

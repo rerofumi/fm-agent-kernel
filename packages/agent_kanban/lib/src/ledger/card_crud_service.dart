@@ -352,6 +352,27 @@ class CardCrudService {
         }
       }
 
+      // Bot-mode creation guard: never leave a newly created `ready` card
+      // without an assignee (silent stagnation). Placed AFTER the existing
+      // unmet-dependency check so UNMET_CARD_DEPENDENCIES keeps priority, and
+      // BEFORE target resolution / workspace allocation so rejection is
+      // zero-side-effect ([D-2106]).
+      if (!isLegacyTask &&
+          _stateStore.store.isBotMode &&
+          autoStart &&
+          effectiveState == BoardCardState.ready &&
+          (cleanAssignee == null || cleanAssignee.isEmpty)) {
+        return SyscallResult<({BoardCard card, String jjOpId})>.failure(
+          SyscallError(
+            code: SyscallErrorCode.einval,
+            reason: 'MISSING_ASSIGNEE_PERSONA',
+            message:
+                'Bot mode cards cannot be created in "ready" without assigneePersonaId. Specify an assignee or create in "backlog".',
+            recoverable: true,
+          ),
+        );
+      }
+
       final rawTarget =
           CardMutationValidator.normalizeOptional(targetWorkspaceDir) ??
               parentCard?.targetWorkspaceDir ??

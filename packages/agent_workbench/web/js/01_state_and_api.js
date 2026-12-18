@@ -196,6 +196,54 @@ function clearKanbanErrorBanner() {
   el.classList.add('hidden');
 }
 
+const BOARD_ACTION_REASON_MESSAGES = {
+  UNMET_CARD_DEPENDENCIES: '依存未充足により開始できません',
+  INVALID_BOARD_TRANSITION: '現在の状態からは遷移できません',
+  CARD_NOT_READY: 'カードが Ready 状態ではないため開始できません',
+  CARD_HAS_CONFLICTS: '未解消のコンフリクトがあるため操作できません',
+  CARD_ACTIVE: 'このカードは現在実行中です',
+  CARD_IS_ACTIVE: 'このカードは現在実行中です',
+  MISSING_ASSIGNEE_PERSONA: '担当ペルソナが未設定のため開始できません',
+  MISSING_REVIEWER_PERSONA: '独立レビュアーが未設定のため実行できません',
+  SEGREGATION_OF_DUTIES_VIOLATION: '職務分掌違反のため操作できません',
+  CARD_NOT_FOUND: 'カードが見つかりません',
+  CARD_NOT_IN_REVIEW: 'カードが Review 状態ではありません',
+  CARD_REVIEW_ALREADY_ACTIVE: 'このカードは自動レビュー実行中です',
+  CARD_NOT_AWAITING_INPUT: 'このカードは回答待ちではありません',
+  EMPTY_REWORK_COMMENT: '差し戻し理由を入力してください',
+  EMPTY_ANSWER: '回答を入力してください',
+  CARD_ALREADY_EXISTS: '同じ ID のカードが既に存在します',
+  INVALID_CARD_TITLE: 'カードタイトルが不正です',
+  INVALID_CARD_ID: 'カード ID が不正です',
+  INVALID_CARD_STATE: 'カード状態が不正です',
+  INVALID_CARD_LIMITS: 'カード上限値が不正です',
+  INVALID_CARD_BUDGET: 'カード予算が不正です',
+  INVALID_ARGS: '入力内容が不正です'
+};
+
+function resolveBoardActionErrorMessage(err, opts) {
+  const options = opts || {};
+  const reason = (err && err.reason) ? String(err.reason) : '';
+  const rawMessage = (err && err.message) ? String(err.message) : String(err || 'Unknown error');
+  const cid = options.cardId ? (' (' + String(options.cardId) + ')') : '';
+  if (reason && Object.prototype.hasOwnProperty.call(BOARD_ACTION_REASON_MESSAGES, reason)) {
+    return BOARD_ACTION_REASON_MESSAGES[reason] + cid + ': ' + rawMessage;
+  }
+  if (reason) {
+    return 'カード操作に失敗しました' + cid + ' (' + reason + '): ' + rawMessage;
+  }
+  return 'カード操作に失敗しました' + cid + ': ' + rawMessage;
+}
+
+function clearBubblesForStreamPrefix(prefix) {
+  if (!prefix) return;
+  for (const key of Array.from(streamingBubbleByKey.keys())) {
+    if (String(key).startsWith(prefix)) {
+      streamingBubbleByKey.delete(key);
+    }
+  }
+}
+
 function cardIdOf(card) {
   return (card && (card.cardId || card.taskId)) || '';
 }

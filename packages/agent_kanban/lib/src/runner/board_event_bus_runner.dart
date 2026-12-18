@@ -137,6 +137,10 @@ class BoardEventBusRunner {
   bool isCardReviewActive(String cardId) =>
       _activeReviewCardIds.contains(cardId);
 
+  /// Returns `true` when [cardId] is already queued for dispatch on this event bus.
+  bool isCardQueued(String cardId) =>
+      _queuedCardEvents.any((task) => task.cardId == cardId);
+
   /// Returns `true` when [cardId] currently has an active implementation run ([D-1511]).
   bool isCardImplementationActive(String cardId) =>
       _activeImplementationCardIds.contains(cardId);

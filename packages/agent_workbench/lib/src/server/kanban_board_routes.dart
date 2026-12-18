@@ -190,6 +190,17 @@ void registerKanbanBoardRoutes(KanbanApiRouter router) {
     );
   });
 
+  router.registerPost('/api/board/dispatch', (ctx) {
+    final cardId = WorkbenchCardIdReader(ctx.body).requireCardId(
+      message: 'Missing required "cardId".',
+    );
+    return ctx.bridge.dispatchBoardCard(
+      cardId: cardId,
+      originChatContextId: ctx.body.optionalString('originChatContextId'),
+      originPersonaId: ctx.body.optionalString('originPersonaId'),
+    );
+  });
+
   router.registerPost('/api/board/answer', (ctx) {
     final cardId = (ctx.body.optionalNonEmptyString('cardId') ??
             ctx.body.optionalNonEmptyString('taskId')) ??

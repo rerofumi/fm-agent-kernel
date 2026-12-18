@@ -224,7 +224,7 @@ void main() {
       final service = KanbanSystemService();
       final modeARoots = _roots(target: tempDir.path);
 
-      // Stage 3 single-agent Mode A: granted, six scoped catalog entries.
+      // Stage 3 single-agent Mode A: granted, seven scoped catalog entries.
       final stage3 = service.contributeToSession(
         _ctx(roots: modeARoots, stage: 3),
       );
@@ -236,20 +236,24 @@ void main() {
         stage3.extraServiceCapabilities.single.rights,
         equals(<CapRight>{CapRight.read, CapRight.writeCow}),
       );
-      expect(stage3.catalogEntries, hasLength(6));
+      expect(stage3.catalogEntries, hasLength(7));
       expect(
         stage3.catalogEntries.every((e) => e.requiredScope == 'svc:kanban'),
         isTrue,
       );
+      const readEntries = <String>{sysBoardListName, sysBoardGetName};
+      for (final name in readEntries) {
+        expect(
+          stage3.catalogEntries
+              .singleWhere((e) => e.name == name)
+              .requiredRight,
+          CapRight.read,
+          reason: '$name must be read-only',
+        );
+      }
       expect(
         stage3.catalogEntries
-            .singleWhere((e) => e.name == sysBoardListName)
-            .requiredRight,
-        CapRight.read,
-      );
-      expect(
-        stage3.catalogEntries
-            .where((e) => e.name != sysBoardListName)
+            .where((e) => !readEntries.contains(e.name))
             .every((e) => e.requiredRight == CapRight.writeCow),
         isTrue,
       );

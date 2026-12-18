@@ -208,6 +208,68 @@ class SessionSnapshotStore {
     return deleted;
   }
 
+  /// Deletes a persisted session snapshot by [sessionId] using `index.json`.
+  Future<bool> deleteBySessionId(String sessionId) async {
+    final trimmed = sessionId.trim();
+    if (trimmed.isEmpty) {
+      return false;
+    }
+    final index = await _readIndexMap();
+    final stem = index.bySessionId[trimmed];
+    if (stem == null) {
+      return false;
+    }
+    final file = File(snapshotFilePathForStem(stem));
+    var deleted = false;
+    if (file.existsSync()) {
+      await file.delete();
+      deleted = true;
+    }
+    index.entriesByStem.remove(stem);
+    index.bySessionId.remove(trimmed);
+    index.byCanonicalKey.removeWhere((_, v) => v == stem);
+    await _writeIndexMap(index);
+    return deleted;
+  }
+
+  /// Deletes all persisted session snapshots whose canonical key ends with
+  /// `::<contextId>` (for example all personas' `chat:group` snapshots).
+  Future<int> deleteByContextId(String contextId) async {
+    final trimmed = contextId.trim();
+    if (trimmed.isEmpty) {
+      return 0;
+    }
+    final suffix = '::$trimmed';
+    final index = await _readIndexMap();
+    final stems = <String>{};
+    for (final entry in index.entriesByStem.entries) {
+      if (entry.value.canonicalKey.endsWith(suffix)) {
+        stems.add(entry.key);
+      }
+    }
+    for (final entry in index.byCanonicalKey.entries) {
+      if (entry.key.endsWith(suffix)) {
+        stems.add(entry.value);
+      }
+    }
+    if (stems.isEmpty) {
+      return 0;
+    }
+    var deletedCount = 0;
+    for (final stem in stems) {
+      final file = File(snapshotFilePathForStem(stem));
+      if (file.existsSync()) {
+        await file.delete();
+        deletedCount += 1;
+      }
+      index.entriesByStem.remove(stem);
+      index.bySessionId.removeWhere((_, v) => v == stem);
+      index.byCanonicalKey.removeWhere((_, v) => v == stem);
+    }
+    await _writeIndexMap(index);
+    return deletedCount;
+  }
+
   Future<SyscallResult<SessionSnapshot>> _loadFile(File file) async {
     final String raw;
     try {

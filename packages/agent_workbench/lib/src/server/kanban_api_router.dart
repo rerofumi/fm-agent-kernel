@@ -98,6 +98,8 @@ final class KanbanRpcErrorStatusMapper {
     'MAINLINE_ALREADY_HAS_CONFLICTS',
     'DIVERGENT_CARD_CHANGE',
     'CARD_IS_ACTIVE',
+    'CARD_NOT_READY',
+    'CHAT_PROMPT_ACTIVE',
   };
 
   static const Set<String> notFoundReasons = <String>{

@@ -88,6 +88,19 @@ class RebindChatWorkspaceResult {
 
 }
 
+/// Result of resetting chat session context ([D-2113]).
+class ChatSessionResetResult {
+  const ChatSessionResetResult({
+    required this.evictedSessionIds,
+    required this.deletedSnapshotCount,
+    required this.matchedActiveSession,
+  });
+
+  final List<String> evictedSessionIds;
+  final int deletedSnapshotCount;
+  final bool matchedActiveSession;
+}
+
 /// Live in-memory actor session managed by [ActorSessionManager] ([D-815], [D-817]).
 class ManagedActorSession {
   ManagedActorSession({
@@ -1119,6 +1132,166 @@ class ActorSessionManager {
       await session.bootstrap.dispose();
     }
     return matching.length;
+  }
+
+  /// Resets chat session context and persisted snapshots for one persona or all
+  /// personas sharing [contextId] under [stateRootDir] ([D-2113]).
+  Future<SyscallResult<ChatSessionResetResult>> resetChatSessions({
+    required String stateRootDir,
+    required String contextId,
+    String? personaId,
+    bool allPersonas = false,
+  }) async {
+    final trimmedContext = contextId.trim();
+    if (trimmedContext.isEmpty) {
+      return const SyscallResult<ChatSessionResetResult>.failure(
+        SyscallError(
+          code: SyscallErrorCode.einval,
+          reason: 'INVALID_ARGS',
+          message: 'contextId must not be empty.',
+          recoverable: true,
+        ),
+      );
+    }
+    final trimmedPersona = personaId?.trim();
+    if (!allPersonas && (trimmedPersona == null || trimmedPersona.isEmpty)) {
+      return const SyscallResult<ChatSessionResetResult>.failure(
+        SyscallError(
+          code: SyscallErrorCode.einval,
+          reason: 'INVALID_ARGS',
+          message: 'personaId is required when allPersonas is false.',
+          recoverable: true,
+        ),
+      );
+    }
+
+    final targetRootKey =
+        WorkspaceScopedRegistry.normalizePathKey(stateRootDir);
+    final lowerPersona = trimmedPersona?.toLowerCase();
+    final matching = <ManagedActorSession>[];
+    for (final session in _activeById.values) {
+      if (WorkspaceScopedRegistry.normalizePathKey(session.stateRootDir) !=
+          targetRootKey) {
+        continue;
+      }
+      if (session.sessionKey.contextId != trimmedContext) {
+        continue;
+      }
+      if (!allPersonas &&
+          session.sessionKey.personaId.toLowerCase() != lowerPersona) {
+        continue;
+      }
+      matching.add(session);
+    }
+
+    final busy = matching
+        .where((s) => s.isPromptActive || s.activeChildCount > 0)
+        .toList(growable: false);
+    if (busy.isNotEmpty) {
+      return SyscallResult<ChatSessionResetResult>.failure(
+        SyscallError(
+          code: SyscallErrorCode.econflict,
+          reason: 'CHAT_PROMPT_ACTIVE',
+          message:
+              'Active chat session(s) must be cancelled before starting a new session.',
+          recoverable: true,
+          details: <String, dynamic>{
+            'sessionIds': busy.map((s) => s.sessionId).toList(growable: false),
+            'personas': busy
+                .map((s) => s.sessionKey.personaId)
+                .toSet()
+                .toList(growable: false),
+          },
+        ),
+      );
+    }
+
+    final evicted = <String>[];
+    for (final session in matching) {
+      await jobScheduler.onSessionEndedOrEvicted(session.sessionId);
+      _unregisterActive(session);
+      _evictedStateRootBySessionId.remove(session.sessionId);
+      await session.bootstrap.dispose();
+      evicted.add(session.sessionId);
+    }
+
+    var deletedSnapshots = 0;
+    final store = SessionSnapshotStore(stateRootDir: stateRootDir);
+    if (allPersonas) {
+      deletedSnapshots = await store.deleteByContextId(trimmedContext);
+    } else {
+      final deleted = await store.deleteBySessionKey(
+        SessionKey(personaId: trimmedPersona!, contextId: trimmedContext),
+      );
+      if (deleted) {
+        deletedSnapshots = 1;
+      }
+    }
+
+    return SyscallResult<ChatSessionResetResult>.success(
+      ChatSessionResetResult(
+        evictedSessionIds: List<String>.unmodifiable(evicted),
+        deletedSnapshotCount: deletedSnapshots,
+        matchedActiveSession: matching.isNotEmpty,
+      ),
+    );
+  }
+
+  /// Resets a single chat session identified by [sessionId] ([D-2115]).
+  Future<SyscallResult<ChatSessionResetResult>> resetChatSessionBySessionId({
+    required String sessionId,
+    required String stateRootDir,
+  }) async {
+    final trimmedId = sessionId.trim();
+    if (trimmedId.isEmpty) {
+      return const SyscallResult<ChatSessionResetResult>.failure(
+        SyscallError(
+          code: SyscallErrorCode.einval,
+          reason: 'INVALID_ARGS',
+          message: 'sessionId must not be empty.',
+          recoverable: true,
+        ),
+      );
+    }
+    final active = _activeById[trimmedId];
+    final store = SessionSnapshotStore(stateRootDir: stateRootDir);
+    if (active == null) {
+      final deleted = await store.deleteBySessionId(trimmedId);
+      return SyscallResult<ChatSessionResetResult>.success(
+        ChatSessionResetResult(
+          evictedSessionIds: const <String>[],
+          deletedSnapshotCount: deleted ? 1 : 0,
+          matchedActiveSession: false,
+        ),
+      );
+    }
+    if (active.isPromptActive || active.activeChildCount > 0) {
+      return SyscallResult<ChatSessionResetResult>.failure(
+        SyscallError(
+          code: SyscallErrorCode.econflict,
+          reason: 'CHAT_PROMPT_ACTIVE',
+          message:
+              'Active chat session "$trimmedId" must be cancelled before starting a new session.',
+          recoverable: true,
+          details: <String, dynamic>{
+            'sessionIds': <String>[trimmedId],
+            'personas': <String>[active.sessionKey.personaId],
+          },
+        ),
+      );
+    }
+    await jobScheduler.onSessionEndedOrEvicted(active.sessionId);
+    _unregisterActive(active);
+    _evictedStateRootBySessionId.remove(active.sessionId);
+    await active.bootstrap.dispose();
+    final deleted = await store.deleteBySessionKey(active.sessionKey);
+    return SyscallResult<ChatSessionResetResult>.success(
+      ChatSessionResetResult(
+        evictedSessionIds: <String>[active.sessionId],
+        deletedSnapshotCount: deleted ? 1 : 0,
+        matchedActiveSession: true,
+      ),
+    );
   }
 
   /// Cleanly re-bootstraps chat sessions for a dynamic `cwd` / `botHome` switch while
