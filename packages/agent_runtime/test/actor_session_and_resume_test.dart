@@ -227,6 +227,14 @@ void main() {
             providerQueue: providerQueue,
             repoLockRegistry: repoLocks,
             jobScheduler: scheduler,
+            sessionPolicyResolver: (sessionKey, roots) =>
+                sessionKey.contextId.startsWith('task:')
+                    ? const SessionLifecyclePolicy(
+                        executionCategory:
+                            SessionExecutionCategory.autonomousTask,
+                        defaultPriority: ExecutionPriority.normal,
+                      )
+                    : SessionLifecyclePolicy.interactiveDefault,
           );
 
           final executionOrder = <String>[];

@@ -5,8 +5,6 @@ import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 
-import '../board/workspace_task_ledger.dart';
-import '../stacked_task_manager.dart';
 import 'bootstrap_config.dart';
 import 'llm_runtime_factory.dart';
 
@@ -21,7 +19,6 @@ class BootstrapDriverBundle {
     required this.mcpServerManager,
     required this.dirtySwapBackend,
     required this.jjDriver,
-    required this.stackedTaskManager,
     required this.hostFsDriver,
     required this.win32JobExecDriver,
     required this.envLoader,
@@ -48,7 +45,6 @@ class BootstrapDriverBundle {
   final McpServerManager? mcpServerManager;
   final DirtySwapBackend? dirtySwapBackend;
   final JjDriver jjDriver;
-  final StackedTaskManager? stackedTaskManager;
   final HostFsDriver hostFsDriver;
   final Win32JobExecDriver win32JobExecDriver;
   final LlmEnvLoader envLoader;
@@ -142,25 +138,11 @@ final class BootstrapDriverWiring {
       sharedMutex: sharedJjMutex,
     );
 
-    final StackedTaskManager? effectiveStackedManager =
-        config.stackedTaskManager ??
-            (isStage3Team
-                ? (config.boardCoordinator?.stackedTaskManager ??
-                    StackedTaskManager(jjDriver: jjDriver))
-                : null);
-    final WorkspaceTaskLedger? effectiveLedger =
-        config.boardCoordinator?.ledger ?? effectiveStackedManager?.ledger;
     final Future<SyscallResult<JjAuditInfo>> Function(ProcessControlBlock pcb)
         syncSnapshotForPcb = config.customWorkingCopySyncForPcb != null
             ? (ProcessControlBlock targetPcb) =>
                 config.customWorkingCopySyncForPcb!(targetPcb, jjDriver)
-            : effectiveLedger != null
-                ? (ProcessControlBlock targetPcb) =>
-                    effectiveLedger.syncWorkingCopyAndCascadeForPcb(
-                      targetPcb,
-                      jjDriver,
-                    )
-                : jjDriver.syncWorkingCopySnapshotForPcb;
+            : jjDriver.syncWorkingCopySnapshotForPcb;
 
     final hostFsDriver = HostFsDriver(
       namespace: namespace,
@@ -293,7 +275,6 @@ final class BootstrapDriverWiring {
       mcpServerManager: effectiveMcpManager,
       dirtySwapBackend: effectiveDirtySwapBackend,
       jjDriver: jjDriver,
-      stackedTaskManager: effectiveStackedManager,
       hostFsDriver: hostFsDriver,
       win32JobExecDriver: win32JobExecDriver,
       envLoader: llmBundle.envLoader,

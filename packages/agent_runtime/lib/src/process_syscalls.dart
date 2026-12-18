@@ -30,11 +30,13 @@ List<SyscallToolSchema> filterToolSchemasForPcb({
   bool alwaysExposeSkillReadTools = false,
   bool isConsultSession = false,
   bool isGroupChatSession = false,
+  List<SyscallCatalogEntry> extensionEntries = const <SyscallCatalogEntry>[],
 }) {
   return SyscallCatalog.filterSchemasForPcb(
     pcb: pcb,
     allSchemas: allSchemas,
     requiredRightsBySyscall: requiredRightsBySyscall,
+    extensionEntries: extensionEntries,
     alwaysExposeSkillReadTools: alwaysExposeSkillReadTools,
     isConsultSession: isConsultSession,
     isGroupChatSession: isGroupChatSession,

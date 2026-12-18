@@ -154,10 +154,6 @@ void main() {
         JjWorkspaceOps.retroWorkspaceName('job/01:test'),
         equals('ws-retro-job_01_test'),
       );
-      expect(
-        JjWorkspaceOps.cardWorkspaceName('card-42'),
-        equals('ws-card-card-42'),
-      );
     });
 
     test('two concurrent sessions allocate pid=2 workspaces without collision', () async {

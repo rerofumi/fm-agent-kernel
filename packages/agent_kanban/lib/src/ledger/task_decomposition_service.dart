@@ -273,7 +273,7 @@ class TaskDecompositionService {
       personaId: roots.personaId,
       executionRoots: roots,
       runPhaseOverride: SessionRunPhase.task,
-      systemInstruction: AgentPrompts.taskDecompositionSystemInstruction,
+      systemInstruction: KanbanPrompts.taskDecompositionSystemInstruction,
       leadCspace: readOnlyCspace,
       enableStage2Multiprocess: false,
       enableStage3Team: false,

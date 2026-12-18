@@ -162,7 +162,9 @@ class TaskBoundTurnRunner {
     if (executionMode == 'parallel_team') {
       dynamicContextParts.add(
         AgentPrompts.buildParallelTeamInstruction(
-          boundTaskId: boundTask?.taskId,
+          customPostWorkerHint: boundTask == null
+              ? null
+              : 'integrate their changes with sys_task_stack(action: "integrate_worker", taskId: "${boundTask.taskId}", workerChangeIds: [...])',
         ),
       );
     }
@@ -244,7 +246,7 @@ class TaskBoundTurnRunner {
           final snapshotStateRootDir = bootstrap.executionRoots.isBotMode
               ? bootstrap.executionRoots.stateRootDir
               : boundTask.workspaceRoot;
-          await actorManager.saveCardBoundSnapshotFromSession(
+          await actorManager.saveWorkspaceBoundSnapshotFromSession(
             sourceSession: session,
             targetStateRootDir: snapshotStateRootDir,
             targetSessionKey: cardSessionKey,

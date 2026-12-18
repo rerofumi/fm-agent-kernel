@@ -55,7 +55,6 @@ void main() {
       const expectedStage3 = '$expectedStage2\n'
           'Available Stage 3 team, signal, dirty-swap, MCP, and stacked-task syscalls:\n'
           '- `sys_kill`: Send `SIGSTOP`, `SIGCONT` (with optional `constraintMessage`), or `SIGKILL` to a running child process (`pid`).\n'
-          '- `sys_task_stack`: Manage Stacked Changes task trees (`create`, `list`, `focus`, `edit`, `integrate_worker`, `sync`, `remove`; optional `reasoningEffort` overrides task reasoning intensity, `"default"` clears).\n'
           '- `sys_mcp_list_tools`: List available tools from connected stdio MCP servers.\n'
           '- `sys_mcp_call`: Invoke a tool on a connected stdio MCP server (requires Ring 2 user approval).\n'
           '- `sys_mem_pagein`: Also restores evicted Dirty Page Turn Groups (`source: "dirty_swap"`) by `pageId` or `summaryPageId`.\n';
@@ -261,7 +260,7 @@ void main() {
       );
     });
 
-    test('buildParallelTeamInstruction formats unbound and task-bound modes', () {
+    test('buildParallelTeamInstruction formats unbound and custom hint modes', () {
       expect(
         AgentPrompts.buildParallelTeamInstruction(),
         equals(
@@ -273,13 +272,22 @@ void main() {
       );
 
       expect(
-        AgentPrompts.buildParallelTeamInstruction(boundTaskId: 'task-42'),
+        AgentPrompts.buildParallelTeamInstruction(
+          customPostWorkerHint: 'integrate their changes with sys_jj_merge + sys_jj_integrate then report',
+        ),
         equals(
           '[Execution Mode: parallel_team] Decompose the request into independent subtasks, '
           'spawn multiple WorkspaceWorker children via sys_spawn, await them with sys_wait, '
-          'integrate their changes with sys_task_stack(action: "integrate_worker", taskId: "task-42", workerChangeIds: [...]), '
+          'integrate their changes with sys_jj_merge + sys_jj_integrate then report, '
           'and verify tests pass.',
         ),
+      );
+      expect(
+        AgentPrompts.buildLeadInstruction(
+          stage: 3,
+          extraStage3ToolBullets: const <String>['sys_custom_bullet: demo'],
+        ),
+        contains('- sys_custom_bullet: demo'),
       );
     });
 

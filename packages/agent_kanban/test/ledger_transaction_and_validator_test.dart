@@ -1,6 +1,6 @@
 import 'dart:io';
 
-import 'package:agent_drivers/agent_drivers.dart' hide BoardActorType, BoardCard, BoardCardState, CardBudget;
+import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kanban/agent_kanban.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
@@ -553,7 +553,7 @@ void main() {
 
   group('WP-3A architectural invariants (E3)', () {
     final directBoardDir = Directory(
-      p.join(Directory.current.path, 'lib', 'src', 'board'),
+      p.join(Directory.current.path, 'lib', 'src', 'ledger'),
     );
     final boardDir = directBoardDir.existsSync()
         ? directBoardDir
@@ -561,14 +561,14 @@ void main() {
             p.join(
               Directory.current.path,
               'packages',
-              'agent_runtime',
+              'agent_kanban',
               'lib',
               'src',
-              'board',
+              'ledger',
             ),
           );
 
-    test('_cardMutex is declared exclusively in ledger_state_store.dart within lib/src/board/', () {
+    test('_cardMutex is declared exclusively in ledger_state_store.dart within lib/src/ledger/', () {
       expect(boardDir.existsSync(), isTrue);
       final declPattern = RegExp(r'AsyncMutex\s+_cardMutex\b');
       final matches = <String>[];
@@ -598,9 +598,6 @@ void main() {
         'stacked_cascade_service.dart',
         'card_governance_service.dart',
         'card_deletion_archive_service.dart',
-        'card_mainline_integration_service.dart',
-        'plan_squash_service.dart',
-        'persona_directory_router.dart',
         'card_resume_target_resolver.dart',
       ];
       final forbiddenImport = RegExp(
@@ -620,7 +617,22 @@ void main() {
     });
 
     test('persona_directory_router.dart has zero dependencies on KernelBootstrap or BoardCoordinator', () {
-      final file = File(p.join(boardDir.path, 'persona_directory_router.dart'));
+      final directPersonaDir = Directory(
+        p.join(Directory.current.path, 'lib', 'src', 'persona'),
+      );
+      final personaDir = directPersonaDir.existsSync()
+          ? directPersonaDir
+          : Directory(
+              p.join(
+                Directory.current.path,
+                'packages',
+                'agent_runtime',
+                'lib',
+                'src',
+                'persona',
+              ),
+            );
+      final file = File(p.join(personaDir.path, 'persona_directory_router.dart'));
       final content = file.readAsStringSync();
       expect(content.contains('kernel_bootstrap.dart'), isFalse);
       expect(content.contains('board_coordinator.dart'), isFalse);

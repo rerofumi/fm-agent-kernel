@@ -511,6 +511,117 @@ class StackedCascadeService {
     });
   }
 
+  /// Squashes [taskId]'s working change into its parent and cascades
+  /// `update-stale` across descendants, marking [taskId] as [BoardCardState.done].
+  Future<SyscallResult<TaskCascadeOutcome>> squashTaskAndCascade({
+    required String taskId,
+    String? message,
+  }) {
+    return _stateStore.runTransaction((tx) async {
+      final card = _stateStore.getCard(taskId);
+      if (card == null) {
+        return SyscallResult<TaskCascadeOutcome>.failure(
+          CardMutationValidator.taskNotFound(taskId),
+        );
+      }
+      final jjDriver = _stateStore.jjDriverForCardOrPrimary(card);
+      final descendants = _dagInspector.descendantsInTopologicalOrder(taskId);
+      final targets =
+          descendants.map(_cardToWorkspaceTarget).toList(growable: false);
+      final res = await jjDriver.squashWorkspaceAndCascade(
+        target: _cardToWorkspaceTarget(card),
+        descendants: targets,
+        message: message,
+      );
+      if (!res.ok) {
+        return SyscallResult<TaskCascadeOutcome>.failure(res.error!);
+      }
+      final payload = res.value!;
+      final nowUtc = _stateStore.clock().toUtc().toIso8601String();
+      final parentMeta = _statusToCascadeResult(card, payload.primary);
+      var updatedParent = _applyCascadeMetaToCard(
+            card: card,
+            meta: parentMeta,
+            opId: payload.opId,
+            nowUtc: nowUtc,
+            forceUpdate: true,
+            clearCascadeDiagnostic: true,
+          ) ??
+          card.copyWith(updatedAtUtc: nowUtc);
+      updatedParent = updatedParent.copyWith(
+        workingChangeId: payload.primary.workingChangeId.isNotEmpty
+            ? payload.primary.workingChangeId
+            : updatedParent.workingChangeId,
+        state: BoardCardState.done,
+      );
+      final parentSave = await tx.saveCard(
+        updatedParent,
+        buildEventOnCommit: (saved) => BoardEvent(
+          kind: BoardEventKind.cardUpdated,
+          cardId: taskId,
+          card: saved,
+          toState: saved.state,
+          personaId: saved.assigneePersonaId,
+          contextId: 'card:$taskId',
+          runPhase: 'task',
+          timestampUtc: nowUtc,
+        ),
+      );
+      if (!parentSave.ok) {
+        return SyscallResult<TaskCascadeOutcome>.failure(parentSave.error!);
+      }
+      final savedParent = parentSave.value!;
+
+      final cascadedCards = <BoardCard>[];
+      for (var i = 0;
+          i < payload.cascaded.length && i < descendants.length;
+          i++) {
+        final descendant = descendants[i];
+        final descCard = _stateStore.getCard(descendant.cardId);
+        if (descCard == null) {
+          continue;
+        }
+        final meta = _statusToCascadeResult(descCard, payload.cascaded[i]);
+        final updatedDesc = _applyCascadeMetaToCard(
+              card: descCard,
+              meta: meta,
+              opId: payload.opId,
+              nowUtc: nowUtc,
+              forceUpdate: true,
+              clearCascadeDiagnostic: true,
+            ) ??
+            descCard.copyWith(updatedAtUtc: nowUtc);
+        final savedDesc = await tx.saveCard(
+          updatedDesc,
+          buildEventOnCommit: (saved) => BoardEvent(
+            kind: BoardEventKind.cardUpdated,
+            cardId: saved.cardId,
+            card: saved,
+            toState: saved.state,
+            personaId: saved.assigneePersonaId,
+            contextId: 'card:${saved.cardId}',
+            runPhase: 'task',
+            timestampUtc: nowUtc,
+          ),
+        );
+        if (!savedDesc.ok) {
+          return SyscallResult<TaskCascadeOutcome>.failure(savedDesc.error!);
+        }
+        cascadedCards.add(savedDesc.value!);
+      }
+
+      return SyscallResult<TaskCascadeOutcome>.success(
+        TaskCascadeOutcome(
+          task: toTaskNode(savedParent),
+          cascaded: cascadedCards
+              .map(_cardToCascadeResult)
+              .toList(growable: false),
+          opId: payload.opId,
+        ),
+      );
+    });
+  }
+
   /// Integrates completed worker Change IDs into [taskId]'s change, cascades `update-stale`,
   /// and atomically updates all affected immutable [BoardCard] records ([D-311], [D-1323]).
   Future<SyscallResult<TaskCascadeOutcome>> integrateWorkers({

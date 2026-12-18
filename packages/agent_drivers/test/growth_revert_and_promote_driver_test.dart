@@ -160,19 +160,18 @@ void main() {
       );
 
       // 2. Write an uncommitted board/cards/card_01/card.md on main `@`!
-      final cardStore = BoardCardStore(agentHomeDir: botHome.path);
-      final initialCard = BoardCard(
-        cardId: 'card_01',
-        title: 'Active card on main @',
-        state: BoardCardState.inProgress,
-        targetWorkspaceDir: botHome.path,
-        workspaceRoot: p.join(botHome.path, '.agent_os', 'ws', 'card_card_01'),
-        description: 'Must never be swept into [growth:*] commits!',
-        acceptanceCriteria: 'Byte-for-byte intact after promotion & revert.',
-        createdAtUtc: '2026-11-29T12:00:00.000Z',
+      final cardPath = p.join(
+        botHome.path,
+        'board',
+        'cards',
+        'card_01',
+        'card.md',
       );
-      expect((await cardStore.save(initialCard)).ok, isTrue);
-      final cardPath = cardStore.cardFilePath('card_01');
+      File(cardPath)
+        ..createSync(recursive: true)
+        ..writeAsStringSync(
+          '# Active card on main @\n\nMust never be swept into [growth:*] commits!\n',
+        );
       final originalCardBytes = File(cardPath).readAsBytesSync();
 
       final lockRegistry = JjRepositoryLockRegistry();
@@ -352,10 +351,15 @@ void main() {
       final revertDriver = GrowthRevertDriver(lockRegistry: lockRegistry);
 
       // 1. Allocate a concurrent card workspace with uncommitted work.
-      final wsRes = await jjDriver.allocateCardWorkspace(
-        cardId: 'card_parallel',
+      final wsRes = await jjDriver.allocateNamedWorkspace(
+        workspaceName: 'ws-card-card_parallel',
+        workspaceRoot: p.join(
+          botHome.path,
+          '.agent_os',
+          'ws',
+          'card_card_parallel',
+        ),
         description: 'card(card_parallel): concurrent edit',
-        resolvePubOffline: false,
       );
       expect(wsRes.ok, isTrue, reason: '${wsRes.error}');
       final ws = wsRes.value!;

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:agent_drivers/agent_drivers.dart';
@@ -326,4 +327,573 @@ preferred_model: openai/gpt-5.4
       );
     });
   });
+  group('Retained core persona consultation coverage ([D-909], [D-2007])', () {
+    late Directory tempRoot;
+
+    setUp(() {
+      tempRoot = Directory.systemTemp.createTempSync('fm_persona_consult_');
+    });
+
+    tearDown(() => safeDeleteDir(tempRoot));
+
+    test(
+      'Check 1 (sys_ask_persona core): exposes specialist SOUL/skills at HIGH priority, blocks mutations/recursion/self/unknown/Mode-A, and hides tool from Mode A, Ring 3, and consult sessions',
+      () async {
+        final botHome = p.normalize(p.join(tempRoot.path, 'bot_home'));
+        final modeARepo = p.normalize(p.join(tempRoot.path, 'mode_a_repo'));
+        initBotHomeAt(
+          botHome,
+          personas: const <String>['architect', 'implementer', 'reviewer'],
+          extraFiles: const <String, String>{
+            'profiles/architect/SOUL.md':
+                '# Soul\nARCHITECT_SPECIALIST_MARKER\n',
+            'profiles/architect/AGENTS.md': '# Role\nDesign reviewer.\n',
+            'profiles/architect/skills/arch-checklist/SKILL.md':
+                '---\nname: arch-checklist\ndescription: Architecture checklist for specialist consultation\nmaturity: verified\nversion: 1\n---\n# Architecture Checklist\nVerify lock ordering and VFS boundaries.\n',
+            'src.txt': 'base\n',
+          },
+        );
+        initJjRepoAt(
+          modeARepo,
+          initialFiles: const <String, String>{'main.txt': 'line 1\nline 2\n'},
+          initialCommit: true,
+        );
+
+        // 1-1: Mode A invariance (0 new tools exposed in Segment 0; direct invoke -> EPERM: BOT_MODE_REQUIRED).
+        final modeABoot = KernelBootstrap.create(
+          KernelBootstrapConfig(
+            workspaceHostRoot: modeARepo,
+            enableStage2Multiprocess: true,
+            enableStage3Team: true,
+          ),
+        );
+        addTearDown(modeABoot.dispose);
+        final modeAToolNames = modeABoot
+            .pcb.memory.systemSegment.pinned.tools
+            .map((t) => t.name)
+            .toSet();
+        expect(modeAToolNames, isNot(contains(sysAskPersonaName)));
+
+        final modeACtx = SyscallContext(
+          pid: 1,
+          capHandle: modeABoot.capHandle,
+          sessionId: modeABoot.sessionId,
+        );
+        final modeARes = await modeABoot.syscallGate.invoke(
+          modeACtx,
+          SyscallRequest(
+            name: sysAskPersonaName,
+            args: const <String, dynamic>{
+              'personaId': 'architect',
+              'question': 'hi',
+            },
+          ),
+        );
+        expect(modeARes.ok, isFalse);
+        expect(modeARes.error!.code, equals(SyscallErrorCode.eperm));
+        expect(modeARes.error!.reason, equals('BOT_MODE_REQUIRED'));
+
+        // 1-2: RV-002 filterToolSchemasForPcb excludes the tool from Ring 3 workers AND consult sessions.
+        final botSchemas = <SyscallToolSchema>[
+          PersonaConsultRunner.buildToolSchema(),
+        ];
+        final ring3Pcb = ProcessControlBlock(
+          pid: 2,
+          parentPid: 1,
+          name: 'ring3-worker',
+          ring: ProtectionRing.ring3,
+          profile: ProcessProfileId.workspaceWorker,
+          cspace: CapabilityTable.stage3LeadAgent(
+            workspaceHandle: const CapHandle('cap_w'),
+          ),
+          quota: ResourceQuota.stage2Default,
+          namespace: VfsNamespace(workspaceHostRoot: botHome),
+          memory: VirtualContextMemory(
+            sessionId: 'ring3',
+            systemInstruction: PinnedSystemInstruction(
+              instruction: '',
+              tools: const <SyscallToolSchema>[],
+            ),
+          ),
+        );
+        final ring3Filtered = filterToolSchemasForPcb(
+          pcb: ring3Pcb,
+          allSchemas: botSchemas,
+        );
+        expect(ring3Filtered, isEmpty);
+
+        final consultFiltered = filterToolSchemasForPcb(
+          pcb: modeABoot.pcb,
+          allSchemas: botSchemas,
+          isConsultSession: true,
+        );
+        expect(consultFiltered, isEmpty);
+
+        // 1-3: Valid consultation + adversarial attempts at HIGH priority.
+        final priorityQueue = ProviderExecutionQueue(
+          configuredMaxConcurrency: const <String, int>{'local-ollama': 1},
+        );
+        final executionOrder = <String>[];
+
+        final blockerLease = await priorityQueue.acquire(
+          providerId: LlmProviderId.localOllama.id,
+          priority: ExecutionPriority.normal,
+        );
+
+        final lowFuture = () async {
+          final lease = await priorityQueue.acquire(
+            providerId: LlmProviderId.localOllama.id,
+            priority: ExecutionPriority.low,
+          );
+          try {
+            executionOrder.add('low_background');
+          } finally {
+            lease.release();
+          }
+        }();
+
+        final observedConsultTools = <String>[];
+        var consultSysPrompt = '';
+        var consultStep = 0;
+
+        final driver = _CallbackLlmDriver((req) {
+          final sys = req.prompt.messages.first.content;
+          if (sys.contains('ARCHITECT_SPECIALIST_MARKER')) {
+            consultStep += 1;
+            if (consultStep == 1) {
+              executionOrder.add('consult_high');
+              consultSysPrompt = sys;
+              observedConsultTools.addAll(
+                req.prompt.tools.map((t) => t.name),
+              );
+              return LlmChatResponse(
+                content: '',
+                toolCalls: <LlmToolCallSpec>[
+                  LlmToolCallSpec(
+                    id: 'adv_write',
+                    name: 'sys_write_file',
+                    arguments: const <String, dynamic>{
+                      'path': '/workspace/hack.txt',
+                      'content': 'evil',
+                    },
+                  ),
+                  LlmToolCallSpec(
+                    id: 'adv_exec',
+                    name: 'sys_exec',
+                    arguments: const <String, dynamic>{
+                      'command': 'dart analyze',
+                    },
+                  ),
+                  LlmToolCallSpec(
+                    id: 'adv_spawn',
+                    name: 'sys_spawn',
+                    arguments: const <String, dynamic>{
+                      'profile': 'explorer',
+                      'taskPrompt': 'nope',
+                    },
+                  ),
+                  LlmToolCallSpec(
+                    id: 'adv_recurse',
+                    name: 'sys_ask_persona',
+                    arguments: const <String, dynamic>{
+                      'personaId': 'implementer',
+                      'question': 'recurse!',
+                    },
+                  ),
+                ],
+                usage: _fixedUsage,
+                finishReason: 'tool_calls',
+              );
+            }
+            final toolMsgs = req.prompt.messages
+                .where((m) => m.role == ProjectedRole.tool)
+                .map((m) => m.content)
+                .toList();
+            expect(toolMsgs, hasLength(4));
+            for (final msg in toolMsgs) {
+              expect(msg, contains('"code":"EPERM"'));
+            }
+            expect(
+              toolMsgs.last,
+              contains('RECURSIVE_PERSONA_CONSULT_DENIED'),
+            );
+            return LlmChatResponse(
+              content: 'Architect recommendation: enforce lock hierarchy.',
+              usage: _fixedUsage,
+              finishReason: 'stop',
+            );
+          }
+          return LlmChatResponse(
+            content: 'unused',
+            usage: _fixedUsage,
+            finishReason: 'stop',
+          );
+        });
+
+        final teamEvents = <TeamEvent>[];
+        final botBoot = KernelBootstrap.create(
+          KernelBootstrapConfig(
+            workspaceHostRoot: botHome,
+            agentHomeDir: botHome,
+            personaId: 'default',
+            startupModel: 'local-ollama/deterministic',
+            enableStage2Multiprocess: true,
+            enableStage3Team: true,
+            llmDrivers: <LlmProviderId, LlmDriver>{
+              LlmProviderId.localOllama: driver,
+            },
+            providerExecutionQueue: priorityQueue,
+            contextWindowSource: const FixedContextWindowSource(),
+            onTeamEvent: teamEvents.add,
+          ),
+        );
+        var blockerReleased = false;
+        addTearDown(() async {
+          if (!blockerReleased) {
+            blockerLease.release();
+          }
+          await botBoot.dispose();
+        });
+
+        final botToolNames = botBoot.pcb.memory.systemSegment.pinned.tools
+            .map((t) => t.name)
+            .toSet();
+        expect(botToolNames, contains(sysAskPersonaName));
+
+        final inspectRes = const ContextInspectionService().inspect(
+          ContextInspectionRequest(
+            cwd: botHome,
+            agentHomeDir: botHome,
+            personaId: 'default',
+          ),
+        );
+        expect(inspectRes.ok, isTrue, reason: '${inspectRes.error}');
+
+        final botCtx = SyscallContext(
+          pid: 1,
+          capHandle: botBoot.capHandle,
+          sessionId: botBoot.sessionId,
+        );
+        final askFuture = botBoot.syscallGate.invoke(
+          botCtx,
+          SyscallRequest(
+            name: sysAskPersonaName,
+            args: const <String, dynamic>{
+              'personaId': 'architect',
+              'question': 'Review our locking plan.',
+            },
+          ),
+        );
+        while ((priorityQueue.snapshotStatus()[LlmProviderId.localOllama.id]
+                    ?.queuedHigh ??
+                0) <
+            1) {
+          await Future<void>.delayed(Duration.zero);
+        }
+        blockerReleased = true;
+        blockerLease.release();
+        final askRes = await askFuture;
+        await lowFuture;
+
+        expect(askRes.ok, isTrue, reason: '${askRes.error}');
+        expect(askRes.value!['personaId'], equals('architect'));
+        expect(askRes.value!['status'], equals('completed'));
+        expect(
+          askRes.value!['answer'],
+          contains('Architect recommendation: enforce lock hierarchy.'),
+        );
+        expect(
+          executionOrder,
+          equals(<String>['consult_high', 'low_background']),
+        );
+        expect(consultSysPrompt, contains('ARCHITECT_SPECIALIST_MARKER'));
+        expect(consultSysPrompt, contains('arch-checklist'));
+        expect(observedConsultTools, isNot(contains('sys_write_file')));
+        expect(observedConsultTools, isNot(contains('sys_exec')));
+        expect(observedConsultTools, isNot(contains('sys_spawn')));
+        expect(observedConsultTools, isNot(contains(sysAskPersonaName)));
+        expect(File(p.join(botHome, 'hack.txt')).existsSync(), isFalse);
+
+        expect(
+          teamEvents.map((e) => e.kind),
+          equals(<TeamEventKind>[
+            TeamEventKind.personaConsultStarted,
+            TeamEventKind.personaConsultCompleted,
+          ]),
+        );
+
+        // 1-4: Negative validation cases.
+        final selfRes = await botBoot.syscallGate.invoke(
+          botCtx,
+          SyscallRequest(
+            name: sysAskPersonaName,
+            args: const <String, dynamic>{
+              'personaId': 'default',
+              'question': 'Ask myself?',
+            },
+          ),
+        );
+        expect(selfRes.ok, isFalse);
+        expect(selfRes.error!.code, equals(SyscallErrorCode.einval));
+        expect(selfRes.error!.reason, equals('SELF_CONSULT_NOT_ALLOWED'));
+
+        final missingRes = await botBoot.syscallGate.invoke(
+          botCtx,
+          SyscallRequest(
+            name: sysAskPersonaName,
+            args: const <String, dynamic>{
+              'personaId': 'nonexistent',
+              'question': 'Hello?',
+            },
+          ),
+        );
+        expect(missingRes.ok, isFalse);
+        expect(missingRes.error!.code, equals(SyscallErrorCode.enoent));
+        expect(missingRes.error!.reason, equals('PERSONA_NOT_FOUND'));
+
+        final emptyQRes = await botBoot.syscallGate.invoke(
+          botCtx,
+          SyscallRequest(
+            name: sysAskPersonaName,
+            args: const <String, dynamic>{
+              'personaId': 'architect',
+              'question': '   ',
+            },
+          ),
+        );
+        expect(emptyQRes.ok, isFalse);
+        expect(emptyQRes.error!.code, equals(SyscallErrorCode.einval));
+
+        final plainDir = Directory(p.join(tempRoot.path, 'not_a_jj_dir'))
+          ..createSync();
+        final nonJjRes = await botBoot.syscallGate.invoke(
+          botCtx,
+          SyscallRequest(
+            name: sysAskPersonaName,
+            args: <String, dynamic>{
+              'personaId': 'architect',
+              'question': 'Check this repo',
+              'targetWorkspaceDir': plainDir.path,
+            },
+          ),
+        );
+        expect(nonJjRes.ok, isFalse);
+        expect(nonJjRes.error!.code, equals(SyscallErrorCode.einval));
+        expect(nonJjRes.error!.reason, equals('NOT_A_JJ_REPO'));
+      },
+    );
+
+    test(
+      'Check 3 (Consult Mini-Bucket Isolation): hitting default maxSteps (6) or maxTotalTokens (16384) stops ONLY the consultation session without deducting caller quota or crashing caller turn',
+      () async {
+        final botHome = p.normalize(p.join(tempRoot.path, 'bot_home_quota'));
+        initBotHomeAt(
+          botHome,
+          personas: const <String>['architect', 'implementer', 'reviewer'],
+          extraFiles: const <String, String>{'app.txt': 'base\n'},
+        );
+        const callerUsage = LlmUsageTelemetry(
+          promptTokens: 500,
+          completionTokens: 100,
+          cachedTokens: 200,
+          costMicroUsd: 500,
+          durationMs: 1,
+        );
+
+        // Subcase A: hit maxSteps = 6
+        var callerStepA = 0;
+        var consultStepsA = 0;
+        final stepCapDriver = _CallbackLlmDriver((req) {
+          final sys = req.prompt.messages.first.content;
+          if (sys.contains('sys_ask_persona')) {
+            consultStepsA += 1;
+            return LlmChatResponse(
+              content: '',
+              toolCalls: <LlmToolCallSpec>[
+                LlmToolCallSpec(
+                  id: 'loop_$consultStepsA',
+                  name: 'sys_jj_status',
+                  arguments: const <String, dynamic>{},
+                ),
+              ],
+              usage: const LlmUsageTelemetry(
+                promptTokens: 400,
+                completionTokens: 100,
+                cachedTokens: 100,
+                costMicroUsd: 400,
+                durationMs: 1,
+              ),
+              finishReason: 'tool_calls',
+            );
+          }
+
+          callerStepA += 1;
+          if (callerStepA == 1) {
+            return LlmChatResponse(
+              content: '',
+              toolCalls: <LlmToolCallSpec>[
+                LlmToolCallSpec(
+                  id: 'ask_steps',
+                  name: 'sys_ask_persona',
+                  arguments: const <String, dynamic>{
+                    'personaId': 'architect',
+                    'question': 'Loop until step cap',
+                  },
+                ),
+              ],
+              usage: callerUsage,
+              finishReason: 'tool_calls',
+            );
+          }
+          final toolMsg = req.prompt.messages
+              .lastWhere((m) => m.role == ProjectedRole.tool)
+              .content;
+          expect(toolMsg, contains('"status":"quota_reached"'));
+          return LlmChatResponse(
+            content: 'Caller survived consult step cap cleanly.',
+            usage: callerUsage,
+            finishReason: 'stop',
+          );
+        });
+
+        final bootA = KernelBootstrap.create(
+          KernelBootstrapConfig(
+            workspaceHostRoot: botHome,
+            agentHomeDir: botHome,
+            personaId: 'default',
+            startupModel: 'local-ollama/deterministic',
+            llmDrivers: <LlmProviderId, LlmDriver>{
+              LlmProviderId.localOllama: stepCapDriver,
+            },
+            contextWindowSource: const FixedContextWindowSource(),
+          ),
+        );
+        addTearDown(bootA.dispose);
+
+        final turnA = await bootA.leadAgent.runTurn(
+          userInput: 'Ask architect (step limit test)',
+        );
+        expect(turnA.ok, isTrue, reason: '${turnA.error}');
+        expect(turnA.finalText, contains('Caller survived consult step cap'));
+        expect(consultStepsA, equals(defaultConsultMaxStepsPerTurn));
+        expect(bootA.pcb.quotaUsage.totalTokensUsed, equals(1200));
+        expect(bootA.pcb.quotaUsage.uncachedPromptTokensUsed, equals(600));
+        expect(bootA.pcb.quotaUsage.costMicroUsdUsed, equals(1000));
+
+        // Subcase B: hit maxTotalTokens = 16384
+        var callerStepB = 0;
+        var consultStepsB = 0;
+        final tokenCapDriver = _CallbackLlmDriver((req) {
+          final sys = req.prompt.messages.first.content;
+          if (sys.contains('sys_ask_persona')) {
+            consultStepsB += 1;
+            return LlmChatResponse(
+              content: '',
+              toolCalls: <LlmToolCallSpec>[
+                LlmToolCallSpec(
+                  id: 'tok_$consultStepsB',
+                  name: 'sys_jj_status',
+                  arguments: const <String, dynamic>{},
+                ),
+              ],
+              usage: const LlmUsageTelemetry(
+                promptTokens: 8000,
+                completionTokens: 2000,
+                cachedTokens: 1000,
+                costMicroUsd: 9000,
+                durationMs: 1,
+              ),
+              finishReason: 'tool_calls',
+            );
+          }
+
+          callerStepB += 1;
+          if (callerStepB == 1) {
+            return LlmChatResponse(
+              content: '',
+              toolCalls: <LlmToolCallSpec>[
+                LlmToolCallSpec(
+                  id: 'ask_tok',
+                  name: 'sys_ask_persona',
+                  arguments: const <String, dynamic>{
+                    'personaId': 'architect',
+                    'question': 'Consume over 16384 tokens',
+                  },
+                ),
+              ],
+              usage: callerUsage,
+              finishReason: 'tool_calls',
+            );
+          }
+          final toolMsg = req.prompt.messages
+              .lastWhere((m) => m.role == ProjectedRole.tool)
+              .content;
+          expect(toolMsg, contains('"status":"quota_reached"'));
+          expect(toolMsg, contains('TOKEN_QUOTA_EXCEEDED'));
+          return LlmChatResponse(
+            content: 'Caller survived consult token cap cleanly.',
+            usage: callerUsage,
+            finishReason: 'stop',
+          );
+        });
+
+        final bootB = KernelBootstrap.create(
+          KernelBootstrapConfig(
+            workspaceHostRoot: botHome,
+            agentHomeDir: botHome,
+            personaId: 'default',
+            startupModel: 'local-ollama/deterministic',
+            llmDrivers: <LlmProviderId, LlmDriver>{
+              LlmProviderId.localOllama: tokenCapDriver,
+            },
+            contextWindowSource: const FixedContextWindowSource(),
+          ),
+        );
+        addTearDown(bootB.dispose);
+
+        final turnB = await bootB.leadAgent.runTurn(
+          userInput: 'Ask architect (token limit test)',
+        );
+        expect(turnB.ok, isTrue, reason: '${turnB.error}');
+        expect(turnB.finalText, contains('Caller survived consult token cap'));
+        expect(consultStepsB, equals(2));
+        expect(bootB.pcb.quotaUsage.totalTokensUsed, equals(1200));
+        expect(bootB.pcb.quotaUsage.uncachedPromptTokensUsed, equals(600));
+        expect(bootB.pcb.quotaUsage.costMicroUsdUsed, equals(1000));
+      },
+    );
+  });
+
+}
+
+const _fixedUsage = LlmUsageTelemetry(
+  promptTokens: 200,
+  completionTokens: 50,
+  cachedTokens: 100,
+  costMicroUsd: 250,
+  durationMs: 1,
+);
+
+class _CallbackLlmDriver implements LlmDriver {
+  _CallbackLlmDriver(this._handler);
+
+  final FutureOr<LlmChatResponse> Function(LlmChatRequest request) _handler;
+
+  @override
+  LlmProviderId get providerId => LlmProviderId.localOllama;
+
+  @override
+  Stream<LlmStreamEvent> chatStream(
+    LlmChatRequest request, {
+    CancellationToken? cancelToken,
+  }) async* {
+    final resp = await _handler(request);
+    if (resp.content.isNotEmpty) {
+      yield LlmTextDelta(resp.content);
+    }
+    for (final call in resp.toolCalls) {
+      yield LlmToolCallEvent(call);
+    }
+    yield LlmDoneEvent(resp);
+  }
 }

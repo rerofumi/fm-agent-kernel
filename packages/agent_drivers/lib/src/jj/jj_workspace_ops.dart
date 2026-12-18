@@ -51,35 +51,6 @@ class WorkspaceCleanupResult {
   final bool cleanedUp;
 }
 
-/// Immutable result of inspecting or cascading `workspace update-stale` and conflict
-/// detection on a stacked task node ([D-311], [D-1323]).
-class StackedCascadeTaskResult {
-  StackedCascadeTaskResult({
-    required this.taskId,
-    required this.workingChangeId,
-    required this.commitId,
-    required this.hasConflicts,
-    List<String> conflictedFiles = const <String>[],
-    required this.state,
-  }) : conflictedFiles = List<String>.unmodifiable(conflictedFiles);
-
-  final String taskId;
-  final String workingChangeId;
-  final String commitId;
-  final bool hasConflicts;
-  final List<String> conflictedFiles;
-  final String state;
-
-  Map<String, dynamic> toJson() => <String, dynamic>{
-        'taskId': taskId,
-        'workingChangeId': workingChangeId,
-        'commitId': commitId,
-        'hasConflicts': hasConflicts,
-        'conflictedFiles': List<String>.from(conflictedFiles),
-        'state': state,
-      };
-}
-
 /// Pure VCS descriptor of a tracked named workspace and its working revision ([D-2005]).
 @immutable
 final class JjWorkspaceTarget {
@@ -239,13 +210,6 @@ final class JjWorkspaceOps {
     );
   }
 
-  static String taskWorkspaceName(String taskId) => 'ws-task-$taskId';
-
-  static String taskWorkspaceRoot(String mainWorkspaceRoot, String taskId) =>
-      p.normalize(
-        p.absolute(p.join(mainWorkspaceRoot, '.agent_os', 'ws', 'task_$taskId')),
-      );
-
   /// Retrospective runner workspace name (`[D-811]`, `[D-813]`): `'ws-retro-<sanitizedJobId>'`.
   static String retroWorkspaceName(String jobId) =>
       'ws-retro-${sanitizeIdToken(jobId)}';
@@ -259,23 +223,6 @@ final class JjWorkspaceOps {
             '.agent_os',
             'ws',
             'retro_${sanitizeIdToken(jobId)}',
-          ),
-        ),
-      );
-
-  /// Phase 4 forward-compatible card workspace name (`[D-813]`): `'ws-card-<sanitizedCardId>'`.
-  static String cardWorkspaceName(String cardId) =>
-      'ws-card-${sanitizeIdToken(cardId)}';
-
-  /// Phase 4 forward-compatible card workspace host directory (`[D-813]`).
-  static String cardWorkspaceRoot(String mainWorkspaceRoot, String cardId) =>
-      p.normalize(
-        p.absolute(
-          p.join(
-            mainWorkspaceRoot,
-            '.agent_os',
-            'ws',
-            'card_${sanitizeIdToken(cardId)}',
           ),
         ),
       );

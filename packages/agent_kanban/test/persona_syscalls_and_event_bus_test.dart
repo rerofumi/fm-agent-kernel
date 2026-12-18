@@ -2,10 +2,10 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:agent_drivers/agent_drivers.dart' hide BoardActorType, BoardCardState, PendingInputPrompt;
+import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kanban/agent_kanban.dart';
 import 'package:agent_kernel/agent_kernel.dart';
-import 'package:agent_runtime/agent_runtime.dart' hide BoardActorType, BoardCardState, BoardCoordinator, PendingInputPrompt, StackedTaskManager, sysBoardTransitionName, sysDispatchCardName;
+import 'package:agent_runtime/agent_runtime.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -1210,7 +1210,7 @@ void main() {
             contextId: 'chat:main',
           );
           final chatSession = openChat.value!.session;
-          expect(chatSession.isCardBoundSession, isFalse);
+          expect(chatSession.lifecyclePolicy.preserveOnWorkspaceSwitch, isFalse);
           await actorManager.runPrompt(
             sessionId: chatSession.sessionId,
             userInput: 'Write chat note',

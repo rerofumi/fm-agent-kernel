@@ -507,9 +507,6 @@ void main() {
           redactor: redactor,
         );
         addTearDown(mcpManager.dispose);
-        final dummyNs = VfsNamespace(workspaceHostRoot: tempRoot.path);
-        final jjDriver = JjDriver(namespace: dummyNs);
-        final stackedMgr = StackedTaskManager(jjDriver: jjDriver);
         const workerBackend = IsolateChildWorkerBackend();
         final quotaLedger = QuotaLedger();
         final leadCspace = CapabilityTable.stage3LeadAgent();
@@ -573,7 +570,6 @@ void main() {
           ollamaMetadataClient: metadataClient,
           mcpServers: mcpSpecs,
           mcpServerManager: mcpManager,
-          stackedTaskManager: stackedMgr,
           childWorkerBackend: workerBackend,
           quotaLedger: quotaLedger,
           leadCspace: leadCspace,
@@ -590,6 +586,25 @@ void main() {
           enableStructuredStopSyscalls: true,
           executionPriority: ExecutionPriority.high,
           isConsultSession: true,
+          extraServiceCapabilities: <CapabilityEntry>[
+            CapabilityEntry(
+              handle: const CapHandle('cap_svc_test'),
+              resourceScope: 'svc:test',
+              rights: const <CapRight>{CapRight.read},
+            ),
+          ],
+          extensionCatalogEntries: <SyscallCatalogEntry>[
+            SyscallCatalogEntry(
+              name: 'sys_test_ext',
+              requiredRight: CapRight.read,
+              requiredScope: 'svc:test',
+              exposure: const SyscallExposurePolicy(),
+            ),
+          ],
+          runtimeSyscallBuilders:
+              <List<SyscallDefinition> Function(KernelBootstrap)>[
+            (_) => const <SyscallDefinition>[],
+          ],
           consultBudget: consultBudget,
           onTeamEvent: onTeamEvent,
           jjWorkspaceName: 'ws-card-42',
@@ -661,7 +676,18 @@ void main() {
         expect(cloned.ollamaMetadataClient, same(original.ollamaMetadataClient));
         expect(cloned.mcpServers, equals(original.mcpServers));
         expect(cloned.mcpServerManager, same(original.mcpServerManager));
-        expect(cloned.stackedTaskManager, same(original.stackedTaskManager));
+        expect(
+          cloned.extraServiceCapabilities,
+          equals(original.extraServiceCapabilities),
+        );
+        expect(
+          cloned.extensionCatalogEntries,
+          equals(original.extensionCatalogEntries),
+        );
+        expect(
+          cloned.runtimeSyscallBuilders,
+          equals(original.runtimeSyscallBuilders),
+        );
         expect(cloned.childWorkerBackend, same(original.childWorkerBackend));
         expect(cloned.quotaLedger, same(original.quotaLedger));
         expect(cloned.leadCspace, same(original.leadCspace));
@@ -701,7 +727,9 @@ void main() {
           hooks: <SyscallHook>[hook1, hook2],
           keepAlive: '5m',
           clearOnTeamEvent: true,
+          extensionCatalogEntries: const <SyscallCatalogEntry>[],
         );
+        expect(updated.extensionCatalogEntries, isEmpty);
         expect(updated.hooks, hasLength(2));
         expect(updated.keepAlive, equals('5m'));
         expect(updated.onTeamEvent, isNull);

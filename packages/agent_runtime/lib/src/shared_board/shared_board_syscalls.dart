@@ -159,7 +159,8 @@ List<SyscallDefinition> buildSharedBoardSyscallDefinitions({
     accessGuard.wrap(
       SyscallDefinition(
         name: sysSharedBoardListName,
-        requiredRight: CapRight.llmInfer,
+        requiredRight: CapRight.read,
+        requiredScope: 'svc:shared_board',
         kind: 'read',
         applyIoCap: false,
         evaluatePolicy: (_, _) async => RingDecision.allow,
@@ -193,7 +194,8 @@ List<SyscallDefinition> buildSharedBoardSyscallDefinitions({
     accessGuard.wrap(
       SyscallDefinition(
         name: sysSharedBoardReadName,
-        requiredRight: CapRight.llmInfer,
+        requiredRight: CapRight.read,
+        requiredScope: 'svc:shared_board',
         kind: 'read',
         applyIoCap: false,
         validateArgs: (args) {
@@ -252,7 +254,8 @@ List<SyscallDefinition> buildSharedBoardSyscallDefinitions({
     accessGuard.wrap(
       SyscallDefinition(
         name: sysSharedBoardWriteName,
-        requiredRight: CapRight.vcsTx,
+        requiredRight: CapRight.writeCow,
+        requiredScope: 'svc:shared_board',
         kind: 'edit',
         applyIoCap: false,
         validateArgs: (args) {

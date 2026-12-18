@@ -1,5 +1,5 @@
 name: agent_domain
-description: Pure domain models for FM Agent OS (BoardCard, StackedTask, PersonaManifest, ContextAssembler, StopReason, ExecutionRoots, SessionKey, SkillMaturityEvaluator).
+description: Pure domain models for FM Agent OS (PersonaManifest, ContextAssembler, StopReason, ExecutionRoots, SessionKey, SkillMaturityEvaluator).
 version: 0.1.0
 publish_to: none
 

@@ -539,6 +539,15 @@ class WorkspaceTaskLedger {
         actorPersonaId: actorPersonaId,
       );
 
+  Future<SyscallResult<TaskCascadeOutcome>> squashTaskAndCascade({
+    required String taskId,
+    String? message,
+  }) =>
+      _stackedCascadeService.squashTaskAndCascade(
+        taskId: taskId,
+        message: message,
+      );
+
   Future<SyscallResult<TaskCascadeOutcome>> editTaskFileAndCascade({
     required String taskId,
     required String relativePath,

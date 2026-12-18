@@ -1,4 +1,3 @@
-import 'package:agent_domain/agent_domain.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 
 /// Centralized immutable system prompts and runtime intervention templates
@@ -64,7 +63,6 @@ Multi-process and isolation rules:
 $leadStage2Instruction
 Available Stage 3 team, signal, dirty-swap, MCP, and stacked-task syscalls:
 - `sys_kill`: Send `SIGSTOP`, `SIGCONT` (with optional `constraintMessage`), or `SIGKILL` to a running child process (`pid`).
-- `sys_task_stack`: Manage Stacked Changes task trees (`create`, `list`, `focus`, `edit`, `integrate_worker`, `sync`, `remove`; optional `reasoningEffort` overrides task reasoning intensity, `"default"` clears).
 - `sys_mcp_list_tools`: List available tools from connected stdio MCP servers.
 - `sys_mcp_call`: Invoke a tool on a connected stdio MCP server (requires Ring 2 user approval).
 - `sys_mem_pagein`: Also restores evicted Dirty Page Turn Groups (`source: "dirty_swap"`) by `pageId` or `summaryPageId`.
@@ -225,15 +223,12 @@ $execStep
   /// ([D-2008]); when null/blank the legacy wording is used. A non-null
   /// [boundTaskId] (legacy stacked-task path) still takes precedence.
   static String buildParallelTeamInstruction({
-    String? boundTaskId,
     String? customPostWorkerHint,
   }) {
     final cleanHint = customPostWorkerHint?.trim();
-    final integrationStep = boundTaskId != null
-        ? 'integrate their changes with sys_task_stack(action: "integrate_worker", taskId: "$boundTaskId", workerChangeIds: [...])'
-        : (cleanHint != null && cleanHint.isNotEmpty
-            ? cleanHint
-            : 'merge and integrate their changes with sys_jj_merge + sys_jj_integrate');
+    final integrationStep = cleanHint != null && cleanHint.isNotEmpty
+        ? cleanHint
+        : 'merge and integrate their changes with sys_jj_merge + sys_jj_integrate';
     return '[Execution Mode: parallel_team] Decompose the request into independent subtasks, '
         'spawn multiple WorkspaceWorker children via sys_spawn, await them with sys_wait, '
         '$integrationStep, '
@@ -298,117 +293,9 @@ Rules:
   static const String personaConsultInstruction = '''
 You are answering a short-lived, strictly read-only specialist consultation (`sys_ask_persona`) inside FM Agent OS.
 You have read-only access to `/workspace` and `/skills` only (`sys_read_lines`, `sys_glob`, `sys_grep`, `sys_jj_status`, `sys_jj_log`, `sys_jj_diff`, `sys_skill_list`, `sys_skill_read`, `sys_mem_pagein`).
-You CANNOT modify files, run shell commands, spawn sub-agents, dispatch/transition board cards, or recursively consult another persona.
+You CANNOT modify files, run shell commands, spawn sub-agents, or recursively consult another persona.
 Inspect only the relevant files or skills needed to give a concise, structured, evidence-backed specialist recommendation, then reply directly.
 ''';
-
-  /// Builds the structured initial/rework prompt injected into an automated `card:<cardId>` implementation turn ([D-910]).
-  static String buildCardImplementationPrompt({
-    required BoardCard card,
-    String? latestReworkComment,
-    bool isExternalRepo = false,
-  }) {
-    final buf = StringBuffer()
-      ..writeln('# Assigned Board Card: ${card.cardId}')
-      ..writeln('Title: ${card.title}')
-      ..writeln();
-    if (card.description.trim().isNotEmpty) {
-      buf
-        ..writeln('## Description')
-        ..writeln(card.description.trim())
-        ..writeln();
-    }
-    if (card.acceptanceCriteria.trim().isNotEmpty) {
-      buf
-        ..writeln('## Acceptance Criteria')
-        ..writeln(card.acceptanceCriteria.trim())
-        ..writeln();
-    }
-    if (isExternalRepo) {
-      buf
-        ..writeln('## Workspace Instructions')
-        ..writeln(
-          'You are operating inside an isolated Jujutsu workspace for target repository `${card.targetWorkspaceDir}` mounted at `/workspace`. '
-          'Implement the required changes and verify them with tests.',
-        )
-        ..writeln();
-    } else {
-      buf
-        ..writeln('## Workspace & Artifacts Instructions')
-        ..writeln(
-          'You are operating inside an isolated Jujutsu workspace mounted at `/workspace`. '
-          'You may store optional non-code artifacts under `/workspace/board/cards/${card.cardId}/artifacts/`. '
-          'Do NOT attempt to edit `card.md` directly (protected by kernel VFS ACL).',
-        )
-        ..writeln();
-    }
-    if (latestReworkComment != null && latestReworkComment.trim().isNotEmpty) {
-      buf
-        ..writeln('## Rework Feedback (Attempt ${card.reworkCount}/${card.maxReworks})')
-        ..writeln(latestReworkComment.trim())
-        ..writeln()
-        ..writeln('Address all rework feedback thoroughly before finishing.');
-    } else {
-      buf.writeln(
-        'Complete the implementation cleanly. If you require a user decision, call `sys_request_input`. '
-        'If blocked, call `sys_report_blocked`. Otherwise finish with a concise summary of verified changes.',
-      );
-    }
-    return buf.toString().trimRight();
-  }
-
-  /// Builds the structured prompt injected into an automated independent `card:<cardId>:review` turn ([D-910]).
-  static String buildCardReviewPrompt({
-    required BoardCard card,
-    String diffSummary = '',
-  }) {
-    final implementers = card.implementedByPersonaIds.isEmpty
-        ? 'none recorded'
-        : card.implementedByPersonaIds.join(', ');
-    final buf = StringBuffer()
-      ..writeln('# Independent Review Request: ${card.cardId}')
-      ..writeln('Title: ${card.title}')
-      ..writeln('Implemented by: $implementers')
-      ..writeln();
-    if (card.description.trim().isNotEmpty) {
-      buf
-        ..writeln('## Description')
-        ..writeln(card.description.trim())
-        ..writeln();
-    }
-    if (card.acceptanceCriteria.trim().isNotEmpty) {
-      buf
-        ..writeln('## Acceptance Criteria')
-        ..writeln(card.acceptanceCriteria.trim())
-        ..writeln();
-    }
-    if (diffSummary.trim().isNotEmpty) {
-      buf
-        ..writeln('## Workspace Diff Summary')
-        ..writeln('```')
-        ..writeln(diffSummary.trim())
-        ..writeln('```')
-        ..writeln();
-    }
-    buf.writeln(
-      'Review the workspace changes carefully against the acceptance criteria without directly modifying source files. '
-      'Do NOT finish with text-only findings: before ending your turn, you MUST call `sys_board_transition` once — '
-      'either `sys_board_transition(cardId: "${card.cardId}", toState: "done", comment: "<approval summary and verified evidence>")` if all acceptance criteria are satisfied, '
-      'or `sys_board_transition(cardId: "${card.cardId}", toState: "in_progress", comment: "<concrete rework instructions>")` if changes are required.',
-    );
-    return buf.toString().trimRight();
-  }
-
-  /// Builds the single structured follow-up reminder injected when an automated
-  /// reviewer ended its turn with text findings without calling `sys_board_transition` ([D-1510]).
-  static String buildCardReviewDecisionReminderPrompt({
-    required String cardId,
-  }) {
-    return '直前のターンでレビュー所見が出力されましたが、`sys_board_transition` が呼ばれていないため '
-        'カード "$cardId" が `review` に留まっています。'
-        '今すぐ `sys_board_transition`（`cardId: "$cardId"`, `toState: "done"` または `"in_progress"`, '
-        '`comment: "<判定要約と根拠>"`）を 1 回呼び出して判定を確定してください。';
-  }
 
   /// Builds the user-turn prompt delivered to a directly addressed or initial speaker
   /// in a `chat:group` multi-persona discussion room ([D-1407]).
@@ -447,11 +334,11 @@ Inspect only the relevant files or skills needed to give a concise, structured, 
       ..writeln(
         addressedByMention
             ? 'You were explicitly addressed in the group discussion. Respond concisely from your specialist perspective. '
-                'You may inspect `/workspace` read-only, update shared notes via `sys_shared_board_*`, or manage Kanban cards via `sys_board_*` / `sys_dispatch_card`. '
+                'You may inspect `/workspace` read-only or update shared notes via `sys_shared_board_*`. '
                 '$extraSentence'
                 'To hand off directly to another teammate, mention them with `@<personaId>`.'
             : 'Respond concisely from your specialist perspective to move the group discussion forward. '
-                'You may inspect `/workspace` read-only, update shared notes via `sys_shared_board_*`, or manage Kanban cards via `sys_board_*` / `sys_dispatch_card`. '
+                'You may inspect `/workspace` read-only or update shared notes via `sys_shared_board_*`. '
                 '$extraSentence'
                 'To ask a specific teammate to weigh in next, mention them with `@<personaId>`.',
       );
@@ -493,98 +380,6 @@ Inspect only the relevant files or skills needed to give a concise, structured, 
         '直前の議論に対し、あなたの専門役割から補足・異論・リスク指摘・共有ボード更新・タスク整理など口を挟むべき実質的貢献があればそのまま発言してください。'
         '追加すべき点がない場合は、他の語を一切付けず `[PASS]` とだけ返してください。',
       );
-    return buf.toString().trimRight();
-  }
-
-  /// Immutable Segment 0 instruction for short-lived read-only task decomposition sessions ([D-1408]).
-  static const String taskDecompositionSystemInstruction = '''
-You are performing a short-lived, strictly read-only requirement analysis and task decomposition inside FM Agent OS.
-You have read-only access to `/workspace` (`sys_glob`, `sys_grep`, `sys_read_lines`, `sys_jj_status`, `sys_jj_log`, `sys_jj_diff`).
-You CANNOT modify files, run shell commands, spawn sub-agents, or create/mutate Kanban cards directly.
-Inspect only the relevant files needed to understand the codebase architecture, then output ONLY a valid JSON object matching the requested schema (no prose outside the JSON block).
-''';
-
-  /// Builds the structured user prompt for [TaskDecompositionService.generateDecompositionPreview] ([D-1408]).
-  static String buildTaskDecompositionPrompt({
-    String? requirementText,
-    BoardCard? sourceCard,
-    required List<Map<String, dynamic>> availablePersonas,
-    required bool isBotMode,
-  }) {
-    final buf = StringBuffer()
-      ..writeln('# Task Decomposition Analysis Request')
-      ..writeln();
-
-    if (sourceCard != null) {
-      buf
-        ..writeln('## Source Card (${sourceCard.cardId})')
-        ..writeln('Title: ${sourceCard.title}');
-      if (sourceCard.description.trim().isNotEmpty) {
-        buf
-          ..writeln('Description:')
-          ..writeln(sourceCard.description.trim());
-      }
-      if (sourceCard.acceptanceCriteria.trim().isNotEmpty) {
-        buf
-          ..writeln('Acceptance Criteria:')
-          ..writeln(sourceCard.acceptanceCriteria.trim());
-      }
-      buf.writeln();
-    }
-
-    if (requirementText != null && requirementText.trim().isNotEmpty) {
-      buf
-        ..writeln('## Requirement / Goal')
-        ..writeln(requirementText.trim())
-        ..writeln();
-    }
-
-    if (isBotMode && availablePersonas.isNotEmpty) {
-      buf.writeln('## Available Team Personas');
-      for (final persona in availablePersonas) {
-        final id = persona['personaId'] ?? 'default';
-        final name = persona['displayName'] ?? id;
-        final role = (persona['roleDescription'] as String?)?.trim() ?? '';
-        buf.writeln('- `$id` ($name)${role.isEmpty ? '' : ': $role'}');
-      }
-      buf
-        ..writeln(
-          'Assign `assigneePersonaId` and an independent `reviewerPersonaId` (MUST differ from `assigneePersonaId`, or `null` for human review).',
-        )
-        ..writeln();
-    } else {
-      buf
-        ..writeln(
-          'Mode A (single-agent mode): set `assigneePersonaId` and `reviewerPersonaId` to `null`.',
-        )
-        ..writeln();
-    }
-
-    buf.writeln('''
-## Required Output Format
-Inspect the relevant `/workspace` files first using read-only syscalls, then respond with a single JSON object matching this exact schema:
-```json
-{
-  "analysisSummary": "Concise summary of codebase findings and decomposition rationale.",
-  "subtasks": [
-    {
-      "tempId": "sub_1",
-      "title": "Concise actionable subtask title",
-      "description": "Concrete implementation details grounded in observed files",
-      "acceptanceCriteria": "Verifiable completion criteria",
-      "assigneePersonaId": "implementer",
-      "reviewerPersonaId": "reviewer",
-      "stackOnTempId": null
-    }
-  ]
-}
-```
-Rules:
-1. `subtasks` must be a non-empty ordered list (execution order from first to last).
-2. `tempId` must be unique within `subtasks`; `stackOnTempId` must either be `null` or reference an earlier `tempId` (no cycles).
-3. `reviewerPersonaId` MUST NOT equal `assigneePersonaId`.
-4. Return valid JSON only.
-''');
     return buf.toString().trimRight();
   }
 }

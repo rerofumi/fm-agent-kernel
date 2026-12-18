@@ -1,10 +1,10 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:agent_drivers/agent_drivers.dart' hide BoardActorType, BoardCard, BoardCardState, BoardDiscussionEntry, CardBudget, PendingInputPrompt;
+import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kanban/agent_kanban.dart';
 import 'package:agent_kernel/agent_kernel.dart';
-import 'package:agent_runtime/agent_runtime.dart' hide BoardActorType, BoardCard, BoardCardState, BoardCoordinator, BoardDiscussionEntry, BoardEvent, BoardEventKind, CardBudget, ChatNotificationBridge, PendingInputPrompt, resolveCardResumeTarget, StackedTaskManager, TaskBoundTurnRunner;
+import 'package:agent_runtime/agent_runtime.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -497,7 +497,8 @@ void main() {
             repoLockRegistry: repoLock,
             jobScheduler: jobScheduler,
             turnExecutionLimitsProvider: (session, {bool hasBoundTask = false}) {
-              final steps = (hasBoundTask || session.isCardBoundSession)
+              final steps = (hasBoundTask || session.lifecyclePolicy.executionCategory ==
+            SessionExecutionCategory.autonomousTask)
                   ? kanbanMaxSteps
                   : 64;
               return (effectiveMaxSteps: steps, minSyscallsPerTurn: null);
@@ -706,7 +707,8 @@ void main() {
             turnExecutionLimitsProvider: (session, {bool hasBoundTask = false}) {
               return (
                 effectiveMaxSteps:
-                    (hasBoundTask || session.isCardBoundSession) ? 2 : 64,
+                    (hasBoundTask || session.lifecyclePolicy.executionCategory ==
+            SessionExecutionCategory.autonomousTask) ? 2 : 64,
                 minSyscallsPerTurn: null,
               );
             },
@@ -939,7 +941,8 @@ void main() {
             turnExecutionLimitsProvider: (session, {bool hasBoundTask = false}) {
               return (
                 effectiveMaxSteps:
-                    (hasBoundTask || session.isCardBoundSession)
+                    (hasBoundTask || session.lifecyclePolicy.executionCategory ==
+            SessionExecutionCategory.autonomousTask)
                         ? kanbanMaxSteps
                         : 64,
                 minSyscallsPerTurn: null,

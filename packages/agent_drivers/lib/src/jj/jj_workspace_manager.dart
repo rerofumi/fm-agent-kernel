@@ -245,6 +245,11 @@ class JjWorkspaceManager {
       return SyscallResult<AllocatedWorkspace>.failure(addRes.error!);
     }
 
+    // Ensure `<workspaceRoot>/.agent_os/.gitignore` (`*`) exists in every
+    // named workspace so Mode A session snapshots stored under the task
+    // workspace's `.agent_os/` are never tracked/committed into task changes.
+    JjWorkspaceOps.ensureAgentOsGitignoreSync(workspaceRoot);
+
     final wcRes = await cliRunner.logJson(
       revset: '@',
       ignoreWorkingCopy: true,
@@ -333,144 +338,6 @@ class JjWorkspaceManager {
         description: description,
       ),
       emptyStatusLabel: 'Allocated workspace',
-    );
-  }
-
-  /// Allocates an isolated `--no-colocate` Stacked Changes task workspace ([D-311]).
-  Future<SyscallResult<AllocatedWorkspace>> allocateTaskWorkspaceLocked({
-    required String taskId,
-    String? baseChangeId,
-    String? description,
-    required Future<SyscallResult<({JjTxContext context, bool alreadyActive})>>
-            Function({String? description})
-        ensureActiveTransactionLocked,
-  }) async {
-    ensureAgentOsGitignoreSync(workspaceHostRoot);
-
-    final String effectiveBase;
-    if (baseChangeId != null && baseChangeId.trim().isNotEmpty) {
-      final baseRes = await _resolveExplicitBaseChangeIdLocked(baseChangeId);
-      if (!baseRes.ok) {
-        return SyscallResult<AllocatedWorkspace>.failure(baseRes.error!);
-      }
-      effectiveBase = baseRes.value!;
-    } else {
-      if (txContext.state == TxState.readOnly) {
-        final txRes = await ensureActiveTransactionLocked(
-          description: description,
-        );
-        if (!txRes.ok) {
-          return SyscallResult<AllocatedWorkspace>.failure(txRes.error!);
-        }
-      }
-      effectiveBase = txContext.workingChangeId!;
-    }
-
-    final wsName = JjWorkspaceOps.taskWorkspaceName(taskId);
-    final wsRoot = JjWorkspaceOps.taskWorkspaceRoot(workspaceHostRoot, taskId);
-    return _createAndInspectWorkspaceLocked(
-      workspaceName: wsName,
-      workspaceRoot: wsRoot,
-      baseChangeId: effectiveBase,
-      addArgs: JjWorkspaceOps.buildWorkspaceAddArgs(
-        workspaceRoot: wsRoot,
-        workspaceName: wsName,
-        baseChangeId: effectiveBase,
-        description: description ?? 'task($taskId)',
-      ),
-      emptyStatusLabel: 'Allocated task workspace',
-    );
-  }
-
-  /// Allocates an isolated `--no-colocate` Kanban card workspace without advancing main `@` ([D-905] §4.2).
-  Future<SyscallResult<AllocatedWorkspace>> allocateCardWorkspaceLocked({
-    required String cardId,
-    String? baseChangeId,
-    String? description,
-  }) async {
-    ensureAgentOsGitignoreSync(workspaceHostRoot);
-
-    final String effectiveBase;
-    if (baseChangeId != null && baseChangeId.trim().isNotEmpty) {
-      final baseRes = await _resolveExplicitBaseChangeIdLocked(baseChangeId);
-      if (!baseRes.ok) {
-        return SyscallResult<AllocatedWorkspace>.failure(baseRes.error!);
-      }
-      effectiveBase = baseRes.value!;
-    } else {
-      final baseRes = await resolveLatestCommittedMainlineBaseLocked(
-        ignoreWorkingCopy: false,
-      );
-      if (!baseRes.ok) {
-        return SyscallResult<AllocatedWorkspace>.failure(baseRes.error!);
-      }
-      effectiveBase = baseRes.value!;
-    }
-
-    final wsName = JjWorkspaceOps.cardWorkspaceName(cardId);
-    final wsRoot = JjWorkspaceOps.cardWorkspaceRoot(workspaceHostRoot, cardId);
-    return _createAndInspectWorkspaceLocked(
-      workspaceName: wsName,
-      workspaceRoot: wsRoot,
-      baseChangeId: effectiveBase,
-      addArgs: JjWorkspaceOps.buildWorkspaceAddArgs(
-        workspaceRoot: wsRoot,
-        workspaceName: wsName,
-        baseChangeId: effectiveBase,
-        description: description ?? 'card($cardId)',
-      ),
-      emptyStatusLabel: 'Allocated card workspace',
-    );
-  }
-
-  /// Re-attaches a card workspace directory whose host folder was deleted externally ([D-905] §4.3 Case B).
-  Future<SyscallResult<AllocatedWorkspace>> reattachCardWorkspaceLocked({
-    required String workspaceName,
-    required String workspaceRoot,
-    required String trimmedRev,
-  }) async {
-    ensureAgentOsGitignoreSync(workspaceHostRoot);
-
-    final verifyRes = await cliRunner.run(<String>[
-      'log',
-      '--no-graph',
-      '-r',
-      trimmedRev,
-      '--ignore-working-copy',
-      '-T',
-      JjCliRunner.commitJsonTemplate,
-    ]);
-    if (!verifyRes.ok) {
-      return SyscallResult<AllocatedWorkspace>.failure(
-        SyscallError(
-          code: SyscallErrorCode.enoent,
-          reason: 'JJ_TARGET_NOT_FOUND',
-          message:
-              'Change "$trimmedRev" not found while reattaching workspace "$workspaceName".',
-          recoverable: false,
-        ),
-      );
-    }
-
-    // Forget stale registration if present (ignore errors if already absent).
-    await cliRunner.workspaceForget(workspaceName);
-
-    final normalizedRoot = p.normalize(p.absolute(workspaceRoot));
-    return _createAndInspectWorkspaceLocked(
-      workspaceName: workspaceName,
-      workspaceRoot: normalizedRoot,
-      baseChangeId: trimmedRev,
-      addArgs: <String>[
-        'workspace',
-        'add',
-        '--no-colocate',
-        '--name',
-        workspaceName,
-        '-r',
-        trimmedRev,
-        normalizedRoot,
-      ],
-      emptyStatusLabel: 'Reattached card workspace',
     );
   }
 
@@ -653,22 +520,6 @@ class JjWorkspaceManager {
       finalChangeId: finalChangeId,
       finalCommitId: abandonChange ? null : finalCommitId,
     );
-  }
-
-  /// Forgets a task/card workspace and optionally abandons [workingChangeId].
-  Future<String> removeTaskWorkspaceLocked({
-    required String workspaceName,
-    String? workingChangeId,
-    bool abandonChange = false,
-  }) async {
-    await cliRunner.workspaceForget(workspaceName);
-    if (abandonChange &&
-        workingChangeId != null &&
-        workingChangeId.trim().isNotEmpty) {
-      await cliRunner.abandon(<String>[workingChangeId.trim()]);
-    }
-    final opRes = await cliRunner.readCurrentOpId();
-    return opRes.ok ? opRes.value! : '';
   }
 
   /// Lists registered Jujutsu workspaces non-destructively ([D-307]).

@@ -6,10 +6,10 @@ import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 
-import 'board/board_coordinator.dart';
-import 'board/persona_board_syscalls.dart';
-import 'board/shared_board_coordinator.dart';
-import 'board/shared_board_syscalls.dart';
+import 'persona/persona_consult_runner.dart';
+import 'persona/persona_directory_router.dart';
+import 'shared_board/shared_board_coordinator.dart';
+import 'shared_board/shared_board_syscalls.dart';
 import 'bootstrap/bootstrap_config.dart';
 import 'bootstrap/bootstrap_driver_wiring.dart';
 import 'bootstrap/session_context_compiler.dart';
@@ -17,7 +17,6 @@ import 'process_runner.dart';
 import 'process_syscalls.dart';
 import 'prompts/agent_prompts.dart';
 import 'skill_usage_tracker_hook.dart';
-import 'stacked_task_manager.dart';
 import 'structured_stop_syscalls.dart';
 import 'sub_agent_worker.dart';
 import 'syscalls/syscall_catalog.dart';
@@ -91,8 +90,6 @@ class KernelBootstrap {
     this.workerHost,
     this.dirtySwapBackend,
     this.mcpServerManager,
-    this.stackedTaskManager,
-    this.boardCoordinator,
     this.sharedBoardCoordinator,
     bool isConsultSession = false,
     bool isGroupChatSession = false,
@@ -107,7 +104,6 @@ class KernelBootstrap {
     List<String> extraStage3ToolBullets = const <String>[],
     String? customPostWorkerHint,
     List<String> extraGroupChatActionHints = const <String>[],
-    bool ownsStackedTaskManager = true,
     List<McpServerSpec> initialMcpServers = const <McpServerSpec>[],
     required List<FutureOr<void> Function()> ownedClosers,
   })  : _runPhase = runPhase,
@@ -140,7 +136,6 @@ class KernelBootstrap {
             List<String>.unmodifiable(extraGroupChatActionHints),
         _extraToolSchemas =
             List<SyscallToolSchema>.unmodifiable(extraToolSchemas),
-        _ownsStackedTaskManager = ownsStackedTaskManager,
         _initialMcpServers = initialMcpServers,
         _ownedClosers = ownedClosers;
 
@@ -194,8 +189,6 @@ class KernelBootstrap {
   final IsolateWorkerHost? workerHost;
   final DirtySwapBackend? dirtySwapBackend;
   final McpServerManager? mcpServerManager;
-  final StackedTaskManager? stackedTaskManager;
-  final BoardCoordinator? boardCoordinator;
   final SharedBoardCoordinator? sharedBoardCoordinator;
 
   final int _stage;
@@ -230,7 +223,6 @@ class KernelBootstrap {
   List<String> get extraStage3ToolBullets => _extraStage3ToolBullets;
   String? get customPostWorkerHint => _customPostWorkerHint;
   List<String> get extraGroupChatActionHints => _extraGroupChatActionHints;
-  final bool _ownsStackedTaskManager;
   final List<McpServerSpec> _initialMcpServers;
   final List<FutureOr<void> Function()> _ownedClosers;
 
@@ -388,14 +380,12 @@ class KernelBootstrap {
       skillsDirEnv: config.skillsDirEnv,
       leadCspace: config.leadCspace,
       hasMcpManager: willHaveMcpManager,
-      hasStackedTaskManager: config.stackedTaskManager != null,
       enableStructuredStopSyscalls: config.enableStructuredStopSyscalls,
       isConsultSession: config.isConsultSession,
       isGroupChatSession: config.isGroupChatSession,
       extraToolSchemas: config.extraToolSchemas,
       extraServiceCapabilities: config.extraServiceCapabilities,
       extensionCatalogEntries: config.extensionCatalogEntries,
-      useLegacyEntries: !config.serviceMountConfigured,
       extraBotHomeReadOnlySubpaths: config.extraBotHomeReadOnlySubpaths,
       extraBotHomeWritableExceptionSubpaths:
           config.extraBotHomeWritableExceptionSubpaths,
@@ -550,12 +540,10 @@ class KernelBootstrap {
           skillRegistry: bootstrap.skillRegistry,
           enableStructuredStopSyscalls: config.enableStructuredStopSyscalls,
           hasMcpManager: drivers.mcpServerManager != null,
-          hasStackedTaskManager: config.stackedTaskManager != null,
           isConsultSession: config.isConsultSession,
           isGroupChatSession: config.isGroupChatSession,
           extraToolSchemas: config.extraToolSchemas,
           extensionCatalogEntries: config.extensionCatalogEntries,
-          useLegacyEntries: !config.serviceMountConfigured,
           pcb: childPcb,
         ),
         parentCurrentModelProvider: () =>
@@ -591,10 +579,8 @@ class KernelBootstrap {
       onTurnCompleted: (_) {
         bootstrap._lastTurnEndedAt = effectiveClock();
       },
-      passGateOpeningTools: SyscallCatalog.passGateOpeningToolNames(
-        config.extensionCatalogEntries,
-        !config.serviceMountConfigured,
-      ),
+      passGateOpeningTools:
+          SyscallCatalog.passGateOpeningToolNames(config.extensionCatalogEntries),
     );
 
     // 8. Register all active syscalls via single-source SyscallCatalog ([D-1916], [D-1919]).
@@ -637,14 +623,6 @@ class KernelBootstrap {
         buildMcpSyscallDefinitions(
           manager: drivers.mcpServerManager!,
           redactor: effectiveRedactor,
-        ),
-      );
-    }
-    if (drivers.stackedTaskManager != null && !config.isGroupChatSession) {
-      activeDefinitions.add(
-        drivers.stackedTaskManager!.buildSyscallDefinition(
-          defaultActorPersonaId:
-              roots.isBotMode ? (roots.personaId ?? 'default') : null,
         ),
       );
     }
@@ -705,48 +683,41 @@ class KernelBootstrap {
       ),
     );
 
-    activeDefinitions.addAll(
-      buildPersonaBoardSyscallDefinitions(
-        executionRoots: roots,
-        runPhaseProvider: () => bootstrap.runPhase,
-        workspaceHostRootProvider: () => bootstrap.workspaceHostRoot,
-        isConsultSession: config.isConsultSession,
-        sessionContextIdProvider: config.sessionContextIdProvider,
-        consultBudget: config.consultBudget ?? const PersonaConsultBudget(),
-        boardCoordinatorProvider: () => bootstrap.boardCoordinator,
-        onTeamEvent: config.onTeamEvent,
-        modelPolicy: config.modelPolicy,
-        // Derive consultation config from parent via `deriveChildSession` ([D-1917], [D-1919]),
-        // inheriting all 7 provider URLs, resolvers, timeouts, and daemon registries while
-        // automatically clearing `startupReasoningEffort` ([D-1007]) and parent hooks.
-        consultConfigCustomizer: (baseConsult) => config
-            .deriveChildSession(
-              kind: DerivedSessionKind.personaConsult,
-              workspaceHostRoot: baseConsult.workspaceHostRoot,
-              agentHomeDir: baseConsult.agentHomeDir,
-              personaId: baseConsult.personaId,
-              executionRoots: baseConsult.executionRoots,
-              runPhaseOverride: baseConsult.runPhaseOverride,
-              sessionId: baseConsult.sessionId,
-              systemInstruction: baseConsult.systemInstruction,
-              leadCspace: baseConsult.leadCspace,
-              quota: baseConsult.quota,
-              maxStepsPerTurn: baseConsult.maxStepsPerTurn,
-            )
-            .copyWith(
-              llmRouter: drivers.llmRouter,
-              envLoader: drivers.envLoader,
-              redactor: effectiveRedactor,
-              execPolicy: effectiveExecPolicy,
-              ollamaMetadataClient: drivers.ollamaMetadataClient,
-              contextWindowSource: drivers.contextWindowSource,
-              consultBudget: baseConsult.consultBudget,
-              onTeamEvent: config.onTeamEvent,
-              clock: effectiveClock,
-            ),
-        clock: effectiveClock,
-      ),
+    final consultRunner = PersonaConsultRunner(
+      executionRoots: roots,
+      runPhaseProvider: () => bootstrap.runPhase,
+      workspaceHostRootProvider: () => bootstrap.workspaceHostRoot,
+      isConsultSession: config.isConsultSession,
+      consultBudget: config.consultBudget ?? const PersonaConsultBudget(),
+      onTeamEvent: config.onTeamEvent,
+      consultConfigCustomizer: (baseConsult) => config
+          .deriveChildSession(
+            kind: DerivedSessionKind.personaConsult,
+            workspaceHostRoot: baseConsult.workspaceHostRoot,
+            agentHomeDir: baseConsult.agentHomeDir,
+            personaId: baseConsult.personaId,
+            executionRoots: baseConsult.executionRoots,
+            runPhaseOverride: baseConsult.runPhaseOverride,
+            sessionId: baseConsult.sessionId,
+            systemInstruction: baseConsult.systemInstruction,
+            leadCspace: baseConsult.leadCspace,
+            quota: baseConsult.quota,
+            maxStepsPerTurn: baseConsult.maxStepsPerTurn,
+          )
+          .copyWith(
+            llmRouter: drivers.llmRouter,
+            envLoader: drivers.envLoader,
+            redactor: effectiveRedactor,
+            execPolicy: effectiveExecPolicy,
+            ollamaMetadataClient: drivers.ollamaMetadataClient,
+            contextWindowSource: drivers.contextWindowSource,
+            consultBudget: baseConsult.consultBudget,
+            onTeamEvent: config.onTeamEvent,
+            clock: effectiveClock,
+          ),
+      clock: effectiveClock,
     );
+    activeDefinitions.add(consultRunner.buildSyscallDefinition());
 
     activeDefinitions.addAll(
       buildSharedBoardSyscallDefinitions(
@@ -758,43 +729,6 @@ class KernelBootstrap {
       ),
     );
 
-    // Transitional bridge (Gate G2, WP-2A follow-up): when a service mount
-    // contributes extension catalog entries, their definitions are supplied
-    // by `runtimeSyscallBuilders`, so drop legacy `activeDefinitions` with
-    // the same names to prevent duplicate registration. This bridge can be
-    // removed in WP-3B once the legacy board definitions are gone.
-    // Definitions not contributed as extension entries (e.g.
-    // `sys_ask_persona`) are intentionally retained.
-    //
-    // WP-3A-2h extension: when the session was configured through the
-    // service-mount path (`serviceMountConfigured == true`) but no service
-    // is mounted (empty `extensionCatalogEntries`, e.g. `--no-kanban`),
-    // also drop the legacy Kanban definitions. They are derived as the
-    // names present in the legacy `entries` but absent from `coreEntries`
-    // (the 6 Kanban syscalls); `sys_ask_persona` survives because it
-    // remains in `coreEntries`. Without this, `registerDefinitionsToGate`
-    // would leave the legacy gate definitions registered and dispatch
-    // would fail with `EPERM` instead of `UNKNOWN_SYSCALL`.
-    final extensionNames = config.extensionCatalogEntries
-        .map((entry) => entry.name)
-        .toSet();
-    final excludedDefinitionNames = <String>{...extensionNames};
-    if (config.serviceMountConfigured &&
-        config.extensionCatalogEntries.isEmpty) {
-      final coreNames = SyscallCatalog.coreEntries
-          .map((entry) => entry.name)
-          .toSet();
-      for (final entry in SyscallCatalog.entries) {
-        if (!coreNames.contains(entry.name)) {
-          excludedDefinitionNames.add(entry.name);
-        }
-      }
-    }
-    if (excludedDefinitionNames.isNotEmpty) {
-      activeDefinitions
-          .removeWhere((def) => excludedDefinitionNames.contains(def.name));
-    }
-
     final definitionsByName = <String, SyscallDefinition>{
       for (final def in activeDefinitions) def.name: def,
     };
@@ -805,7 +739,6 @@ class KernelBootstrap {
         definitions: activeDefinitions,
         definitionsByName: definitionsByName,
         extensionEntries: config.extensionCatalogEntries,
-        useLegacyEntries: !config.serviceMountConfigured,
       ),
       extraSyscalls: config.extraSyscalls,
     );
@@ -868,8 +801,6 @@ class KernelBootstrap {
       workerHost: workerHost,
       dirtySwapBackend: drivers.dirtySwapBackend,
       mcpServerManager: drivers.mcpServerManager,
-      stackedTaskManager: drivers.stackedTaskManager,
-      boardCoordinator: config.boardCoordinator,
       sharedBoardCoordinator: config.sharedBoardCoordinator,
       isConsultSession: config.isConsultSession,
       isGroupChatSession: config.isGroupChatSession,
@@ -883,8 +814,6 @@ class KernelBootstrap {
       extraStage3ToolBullets: config.extraStage3ToolBullets,
       customPostWorkerHint: config.customPostWorkerHint,
       extraGroupChatActionHints: config.extraGroupChatActionHints,
-      ownsStackedTaskManager:
-          config.stackedTaskManager == null && config.boardCoordinator == null,
       initialMcpServers: config.mcpServers,
       ownedClosers: drivers.ownedClosers,
     );
@@ -952,14 +881,12 @@ class KernelBootstrap {
       skillsDirEnv: _skillsDirEnv,
       leadCspace: pcb.cspace,
       hasMcpManager: mcpServerManager != null,
-      hasStackedTaskManager: stackedTaskManager != null,
       enableStructuredStopSyscalls: _rawEnableStructuredStopSyscalls,
       isConsultSession: _isConsultSession,
       isGroupChatSession: _isGroupChatSession,
       extraToolSchemas: _extraToolSchemas,
       extraServiceCapabilities: _extraServiceCapabilities,
       extensionCatalogEntries: _extensionCatalogEntries,
-      useLegacyEntries: !_serviceMountConfigured,
       extraBotHomeReadOnlySubpaths: _extraBotHomeReadOnlySubpaths,
       extraBotHomeWritableExceptionSubpaths:
           _extraBotHomeWritableExceptionSubpaths,
@@ -1104,9 +1031,6 @@ class KernelBootstrap {
     _disposed = true;
     await processRunner.dispose();
     await workerHost?.dispose();
-    if (_ownsStackedTaskManager) {
-      await stackedTaskManager?.dispose();
-    }
     await mcpServerManager?.dispose();
     await auditLogger.flush();
     for (final closer in _ownedClosers) {

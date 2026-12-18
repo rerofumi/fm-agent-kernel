@@ -23,21 +23,15 @@ typedef PassStreamDispatcher = void Function(
 /// while accumulated text could still resolve to `[PASS]` or `PASS`, and
 /// immediately releases + flushes the buffer whenever:
 /// - accumulated text diverges from a `[PASS]` / `PASS` prefix, or
-/// - any mutating board / shared-board tool (derived from
-///   [SyscallCatalog.passGateMutatingBoardToolNames]) is called.
+/// - any mutating tool (derived from [SyscallCatalog.passGateOpeningToolNames])
+///   is called.
 class LeadingPassStreamGate {
-  LeadingPassStreamGate({
-    Set<String>? passGateOpeningTools,
-    @Deprecated('Use passGateOpeningTools instead') Set<String>?
-        mutatingBoardTools,
-  }) : _passGateOpeningTools = passGateOpeningTools ??
-            mutatingBoardTools ??
-            SyscallCatalog.passGateOpeningToolNames();
+  LeadingPassStreamGate({Set<String>? passGateOpeningTools})
+      : _passGateOpeningTools =
+            passGateOpeningTools ?? SyscallCatalog.passGateOpeningToolNames();
 
   final Set<String> _passGateOpeningTools;
 
-  /// Compat alias for pre-generalisation callers/tests.
-  Set<String> get mutatingBoardTools => _passGateOpeningTools;
   Set<String> get passGateOpeningTools => _passGateOpeningTools;
 
   bool _active = false;

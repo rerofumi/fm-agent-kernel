@@ -6,7 +6,6 @@ import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 
 import 'actor_session_manager.dart';
-import 'board/board_coordinator.dart';
 
 /// Lifecycle event kinds emitted by [PersonaManagementService] ([D-1405], [D-1414]).
 enum PersonaEventKind {
@@ -93,7 +92,6 @@ class PersonaManagementService {
   PersonaManagementService({
     JjRepositoryLockRegistry? repoLockRegistry,
     this.actorSessionManager,
-    this.boardCoordinatorProvider,
     List<PersonaUsageGuard> usageGuards = const <PersonaUsageGuard>[],
     PersonaProfileWriter? writer,
     SecretRedactor? redactor,
@@ -107,11 +105,6 @@ class PersonaManagementService {
   final JjRepositoryLockRegistry _repoLockRegistry;
   final ActorSessionManager? actorSessionManager;
 
-  /// Legacy board-based in-use provider kept for migration compatibility ([D-2008]).
-  ///
-  /// Deprecated in favour of [usageGuards] / [addUsageGuard]; removal is WP-3B.
-  final BoardCoordinator? Function(String agentHomeDir)?
-      boardCoordinatorProvider;
   final List<PersonaUsageGuard> _usageGuards;
   final PersonaProfileWriter _writer;
   final DateTime Function() _clock;
@@ -457,33 +450,6 @@ class PersonaManagementService {
           recoverable: true,
         ),
       );
-    }
-
-    // Active / unfinished Kanban card guard.
-    final coordinator = boardCoordinatorProvider?.call(homeDir);
-    if (coordinator != null) {
-      final lowerCanonical = canonicalId.toLowerCase();
-      for (final card in coordinator.cards) {
-        if (card.state == BoardCardState.done ||
-            card.state == BoardCardState.failed) {
-          continue;
-        }
-        final isAssignee =
-            card.assigneePersonaId?.trim().toLowerCase() == lowerCanonical;
-        final isReviewer =
-            card.reviewerPersonaId?.trim().toLowerCase() == lowerCanonical;
-        if (isAssignee || isReviewer) {
-          return SyscallResult<PersonaMutationResult>.failure(
-            SyscallError(
-              code: SyscallErrorCode.econflict,
-              reason: 'PERSONA_IN_USE',
-              message:
-                  'Persona "$canonicalId" is assigned to unfinished card "${card.cardId}" (${card.state.wireValue}).',
-              recoverable: true,
-            ),
-          );
-        }
-      }
     }
 
     final mutex = _lockForHome(homeDir);

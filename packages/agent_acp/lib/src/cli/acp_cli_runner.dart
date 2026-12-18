@@ -87,12 +87,15 @@ class AcpCliRunner {
       reasoningEffort: reasoningEffort,
       ollamaUrl: ollamaUrl,
       maxSteps: maxSteps,
-      kanbanMaxSteps: kanbanMaxSteps,
       maxSyscalls: maxSyscalls,
       skillsDirs: skillsDirs,
       maxContextTokens: maxContextTokens,
       mcpServerArgs: mcpServerArgs,
-      extraDaemonArgs: <String>[if (noKanban) '--no-kanban'],
+      extraDaemonArgs: <String>[
+        if (kanbanMaxSteps != null)
+          ...<String>['--kanban-max-steps', '$kanbanMaxSteps'],
+        if (noKanban) '--no-kanban',
+      ],
       resolvedExecutableOverride: resolvedExecutableOverride,
       currentDirectoryOverride: currentDirectoryOverride,
       scriptUriOverride: scriptUriOverride,

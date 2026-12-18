@@ -11,7 +11,6 @@ import 'runner/agent_loop_events.dart';
 import 'runner/leading_pass_stream_gate.dart';
 import 'runner/turn_usage_aggregator.dart';
 import 'structured_stop_syscalls.dart';
-import 'syscalls/syscall_catalog.dart';
 
 export 'model_resolver.dart';
 export 'runner/agent_loop_events.dart';
@@ -54,10 +53,6 @@ class LeadAgent {
   /// Default per-turn ReAct step limit for autonomous task / review sessions ([D-2007]).
   static const int defaultAutonomousMaxStepsPerTurn = 200;
 
-  /// Legacy alias retained during the WP-1C non-breaking stage (WP-3B removes it).
-  static const int defaultKanbanMaxStepsPerTurn =
-      defaultAutonomousMaxStepsPerTurn;
-
   final ProcessControlBlock pcb;
   final SyscallGate syscallGate;
   final CapHandle capHandle;
@@ -91,11 +86,6 @@ class LeadAgent {
 
   // Single-layer `[PASS]` leading-stream suppression gate ([D-1407], [D-1919]).
   final LeadingPassStreamGate _passGate;
-
-  /// Mutating board / shared-board syscalls whose invocation immediately opens
-  /// the `[PASS]` suppression gate and prevents a turn from being treated as `[PASS]` ([D-1407], [D-1916]).
-  static Set<String> get passGateMutatingBoardTools =>
-      SyscallCatalog.passGateMutatingBoardToolNames;
 
   /// Returns `true` when [text] (after trimming and uppercasing) is strictly
   /// `[PASS]` or `PASS` ([D-1407]).

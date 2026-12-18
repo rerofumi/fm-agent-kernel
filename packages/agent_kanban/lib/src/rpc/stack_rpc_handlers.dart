@@ -56,7 +56,11 @@ class StackRpcHandlers {
 
   Future<Map<String, dynamic>> onStackList(Map<String, dynamic> params) async {
     final session = host.requireActiveSession(params);
-    final boardCoord = session.bootstrap.boardCoordinator;
+    final roots = session.bootstrap.executionRoots;
+    final boardCoord = service.getExistingBoardCoordinator(
+      agentHomeDir: roots.agentHomeDir,
+      targetWorkspaceDir: roots.targetWorkspaceDir,
+    );
     if (boardCoord != null && !boardCoord.isRestored) {
       await boardCoord.restoreAndReconcile();
     }

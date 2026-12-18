@@ -40,7 +40,7 @@ ProcessControlBlock _buildTestPcb({
 
 void main() {
   group('SyscallCatalog single source of truth ([D-1916])', () {
-    test('defaultSyscallRequiredRights matches baseline 49 syscalls 1:1', () {
+    test('defaultSyscallRequiredRights matches core 43 syscalls 1:1', () {
       const expected = <String, CapRight>{
         'sys_read_lines': CapRight.read,
         'sys_glob': CapRight.read,
@@ -63,7 +63,6 @@ void main() {
         'sys_spawn': CapRight.procSpawn,
         'sys_wait': CapRight.procSpawn,
         'sys_kill': CapRight.procSpawn,
-        'sys_task_stack': CapRight.vcsTx,
         'sys_exit': CapRight.procSelf,
         'sys_send': CapRight.ipc,
         'sys_recv': CapRight.ipc,
@@ -83,14 +82,9 @@ void main() {
         'sys_request_input': CapRight.llmInfer,
         'sys_report_blocked': CapRight.llmInfer,
         'sys_ask_persona': CapRight.llmInfer,
-        'sys_dispatch_card': CapRight.vcsTx,
-        'sys_board_transition': CapRight.vcsTx,
-        'sys_board_list': CapRight.llmInfer,
-        'sys_board_update': CapRight.vcsTx,
-        'sys_board_reorder': CapRight.vcsTx,
-        'sys_shared_board_list': CapRight.llmInfer,
-        'sys_shared_board_read': CapRight.llmInfer,
-        'sys_shared_board_write': CapRight.vcsTx,
+        'sys_shared_board_list': CapRight.read,
+        'sys_shared_board_read': CapRight.read,
+        'sys_shared_board_write': CapRight.writeCow,
       };
 
       expect(defaultSyscallRequiredRights, equals(expected));
@@ -111,7 +105,6 @@ void main() {
           'sys_tx_rollback',
           'sys_jj_merge',
           'sys_jj_integrate',
-          'sys_task_stack',
           'sys_spawn',
           'sys_wait',
           'sys_kill',
@@ -133,29 +126,14 @@ void main() {
       );
 
       expect(
-        SyscallCatalog.passGateMutatingBoardToolNames,
-        equals(LeadAgent.passGateMutatingBoardTools),
-      );
-      expect(
-        SyscallCatalog.passGateMutatingBoardToolNames,
-        equals(const <String>{
-          'sys_shared_board_write',
-          'sys_dispatch_card',
-          'sys_board_transition',
-          'sys_board_update',
-          'sys_board_reorder',
-        }),
+        SyscallCatalog.passGateOpeningToolNames(),
+        equals(const <String>{'sys_shared_board_write'}),
       );
 
       expect(
         SyscallCatalog.consultExcludedNames,
         equals(const <String>{
           'sys_ask_persona',
-          'sys_dispatch_card',
-          'sys_board_transition',
-          'sys_board_list',
-          'sys_board_update',
-          'sys_board_reorder',
           'sys_shared_board_list',
           'sys_shared_board_read',
           'sys_shared_board_write',
@@ -191,7 +169,6 @@ void main() {
         isStage2Multiprocess: true,
         isStage3Team: true,
         hasMcpManager: true,
-        hasStackedTaskManager: true,
         execPolicy: ExecPolicyConfig(),
         skillRegistry: emptySkills,
         enableStructuredStop: true,
@@ -219,7 +196,6 @@ void main() {
         isStage2Multiprocess: false,
         isStage3Team: false,
         hasMcpManager: false,
-        hasStackedTaskManager: false,
         execPolicy: ExecPolicyConfig(),
         skillRegistry: emptySkills,
         enableStructuredStop: false,
@@ -268,7 +244,6 @@ void main() {
         isStage2Multiprocess: true,
         isStage3Team: true,
         hasMcpManager: true,
-        hasStackedTaskManager: true,
         execPolicy: ExecPolicyConfig(),
         skillRegistry: emptySkills,
         enableStructuredStop: true,
@@ -299,7 +274,7 @@ void main() {
       expect(ring2Names, isNot(contains('sys_web_search')));
       expect(ring2Names, isNot(contains('sys_web_fetch')));
       expect(ring2Names, contains('sys_spawn'));
-      expect(ring2Names, contains('sys_dispatch_card'));
+      expect(ring2Names, isNot(contains('sys_shared_board_write')));
       expect(ring2Names, contains('sys_custom_demo'));
 
       // Ring 3 WebResearcher (sterile, no workspace): exact 5 tools.
@@ -342,7 +317,6 @@ void main() {
         'sys_tx_squash',
         'sys_jj_merge',
         'sys_jj_integrate',
-        'sys_task_stack',
         'sys_mcp_list_tools',
         'sys_mcp_call',
         'sys_request_input',
@@ -368,6 +342,84 @@ void main() {
         },
       );
       expect(customFiltered, isEmpty);
+    });
+
+    test('filterSchemasForPcb enforces svc:shared_board and svc:test_ext scopes', () {
+      final cspace = CapabilityTable();
+      cspace.grant(
+        CapabilityEntry(
+          handle: const CapHandle('cap_workspace'),
+          resourceScope: '/workspace',
+          rights: Set<CapRight>.from(CapRight.values),
+        ),
+      );
+      cspace.grant(
+        CapabilityEntry(
+          handle: const CapHandle('cap_svc_shared_board'),
+          resourceScope: 'svc:shared_board',
+          rights: const <CapRight>{CapRight.read, CapRight.writeCow},
+        ),
+      );
+      final pcb = ProcessControlBlock(
+        pid: 1,
+        name: 'scoped-proc',
+        ring: ProtectionRing.ring2,
+        cspace: cspace,
+        quota: ResourceQuota.stage2Default,
+        namespace: VfsNamespace(
+          workspaceHostRoot: Directory.systemTemp.path,
+        ),
+        memory: VirtualContextMemory(
+          sessionId: 'scoped-session',
+          systemInstruction: PinnedSystemInstruction(
+            instruction: '',
+            tools: const <SyscallToolSchema>[],
+          ),
+        ),
+      );
+      final extEntry = SyscallCatalogEntry(
+        name: 'sys_custom_ext',
+        requiredRight: CapRight.read,
+        requiredScope: 'svc:test_ext',
+        exposure: const SyscallExposurePolicy(),
+      );
+      final schemas = <SyscallToolSchema>[
+        SyscallToolSchema(
+          name: 'sys_shared_board_write',
+          description: 'shared board write',
+          parametersJsonSchema: const <String, dynamic>{'type': 'object'},
+        ),
+        SyscallToolSchema(
+          name: 'sys_custom_ext',
+          description: 'custom ext',
+          parametersJsonSchema: const <String, dynamic>{'type': 'object'},
+        ),
+      ];
+      final filtered = SyscallCatalog.filterSchemasForPcb(
+        pcb: pcb,
+        allSchemas: schemas,
+        extensionEntries: <SyscallCatalogEntry>[extEntry],
+      );
+      expect(
+        filtered.map((s) => s.name).toList(),
+        equals(const <String>['sys_shared_board_write']),
+      );
+      cspace.grant(
+        CapabilityEntry(
+          handle: const CapHandle('cap_svc_test_ext'),
+          resourceScope: 'svc:test_ext',
+          rights: const <CapRight>{CapRight.read},
+        ),
+      );
+      final filteredBoth = SyscallCatalog.filterSchemasForPcb(
+        pcb: pcb,
+        allSchemas: schemas,
+        extensionEntries: <SyscallCatalogEntry>[extEntry],
+      );
+      expect(
+        filteredBoth.map((s) => s.name).toList(),
+        equals(const <String>['sys_custom_ext', 'sys_shared_board_write']),
+      );
     });
 
     test('registerDefinitionsToGate respects groupChatDeniedNames', () async {
@@ -407,7 +459,7 @@ void main() {
         dummyDef('sys_read_lines', CapRight.read),
         dummyDef('sys_write_file', CapRight.writeCow),
         dummyDef('sys_exec', CapRight.exec),
-        dummyDef('sys_board_list', CapRight.llmInfer),
+        dummyDef('sys_shared_board_write', CapRight.writeCow),
       ];
 
       SyscallCatalog.registerDefinitionsToGate(
@@ -431,7 +483,7 @@ void main() {
         isTrue,
       );
       expect(
-        (await gate.invoke(ctx, SyscallRequest(name: 'sys_board_list'))).ok,
+        (await gate.invoke(ctx, SyscallRequest(name: 'sys_shared_board_write'))).ok,
         isTrue,
       );
       expect(

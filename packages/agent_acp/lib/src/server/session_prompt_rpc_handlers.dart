@@ -140,7 +140,7 @@ class SessionPromptRpcHandlers {
       }
       if (metaOpts.executionMode == 'parallel_team') {
         dynamicContextParts.add(
-          AgentPrompts.buildParallelTeamInstruction(boundTaskId: null),
+          AgentPrompts.buildParallelTeamInstruction(),
         );
       }
       final coreRes = await host.actorManager.runPrompt(
@@ -327,7 +327,8 @@ class SessionPromptRpcHandlers {
         explicitTargetPersonaId != null;
 
     if (metaOpts.taskId != null ||
-        session.managed.isCardBoundSession ||
+        session.managed.lifecyclePolicy.executionCategory ==
+            SessionExecutionCategory.autonomousTask ||
         !session.bootstrap.executionRoots.isBotMode ||
         session.bootstrap.executionRoots.agentHomeDir == null ||
         (explicitTargetPersonaId == null &&

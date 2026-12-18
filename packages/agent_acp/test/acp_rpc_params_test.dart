@@ -228,27 +228,27 @@ void main() {
       });
 
       expect(
-        p.requireEnum<BoardActorType>(
+        p.requireEnum<kanban.BoardActorType>(
           'actor',
-          BoardActorType.values,
+          kanban.BoardActorType.values,
           (v) => v.name,
         ),
-        equals(BoardActorType.bot),
+        equals(kanban.BoardActorType.bot),
       );
       expect(
-        p.optionalEnum<BoardActorType>(
+        p.optionalEnum<kanban.BoardActorType>(
           'blank',
-          BoardActorType.values,
+          kanban.BoardActorType.values,
           (v) => v.name,
-          defaultValue: BoardActorType.human,
+          defaultValue: kanban.BoardActorType.human,
           emptyAsNull: true,
         ),
-        equals(BoardActorType.human),
+        equals(kanban.BoardActorType.human),
       );
       expect(
-        () => p.optionalEnum<BoardActorType>(
+        () => p.optionalEnum<kanban.BoardActorType>(
           'unknown',
-          BoardActorType.values,
+          kanban.BoardActorType.values,
           (v) => v.name,
         ),
         throwsA(

@@ -7,8 +7,6 @@ import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 
 import 'background_job_scheduler.dart';
-import 'board/board_coordinator.dart';
-import 'board/card_resume_target_resolver.dart' as card_resume;
 import 'shared_board/shared_board_coordinator.dart';
 import 'common/workspace_scoped_registry.dart';
 import 'kernel_bootstrap.dart';
@@ -16,10 +14,8 @@ import 'process_runner.dart';
 import 'session/chat_workspace_rebind_service.dart';
 import 'session/session_lifecycle_policy.dart';
 import 'session/session_snapshot_mapper.dart';
-import 'skill_usage_tracker_hook.dart';
 import 'trajectory_distiller.dart';
 
-export 'board/card_resume_target_resolver.dart' show CardResumeTarget;
 
 /// Factory signature for constructing a [KernelBootstrap] instance inside [ActorSessionManager].
 typedef ActorBootstrapFactory = KernelBootstrap Function(
@@ -41,43 +37,6 @@ typedef TurnExecutionLimitsProvider = ({
   ManagedActorSession session, {
   bool hasBoundTask,
 });
-
-/// Trajectory snapshot captured at the end of a `card:*` session turn while deferring
-/// skill telemetry updates and retrospective jobs until board transition confirmation ([D-911] §3.1).
-class CardTurnTrajectoryRecord {
-  CardTurnTrajectoryRecord({
-    required this.cardId,
-    required this.personaId,
-    required this.isReviewSession,
-    required this.sessionId,
-    required this.turnIndex,
-    required this.userInput,
-    required this.finalResponse,
-    required this.succeeded,
-    required this.suspended,
-    List<ActivatedSkillRecord> activatedSkills = const <ActivatedSkillRecord>[],
-    List<TrajectoryFrictionEvent> frictionEvents =
-        const <TrajectoryFrictionEvent>[],
-    List<String> editedFiles = const <String>[],
-    this.jjDiffStat = '',
-  })  : activatedSkills = List<ActivatedSkillRecord>.unmodifiable(activatedSkills),
-        frictionEvents = List<TrajectoryFrictionEvent>.unmodifiable(frictionEvents),
-        editedFiles = List<String>.unmodifiable(editedFiles);
-
-  final String cardId;
-  final String personaId;
-  final bool isReviewSession;
-  final String sessionId;
-  final int turnIndex;
-  final String userInput;
-  final String finalResponse;
-  final bool succeeded;
-  final bool suspended;
-  final List<ActivatedSkillRecord> activatedSkills;
-  final List<TrajectoryFrictionEvent> frictionEvents;
-  final List<String> editedFiles;
-  final String jjDiffStat;
-}
 
 /// Result of opening or transparently restoring an actor session ([D-815]).
 class OpenActorSessionResult {
@@ -112,10 +71,9 @@ class RebindChatWorkspaceResult {
     required List<String> evictedIdleSessionIds,
     required this.purgedCleanPageCount,
     List<String>? preservedSessionIds,
-    List<String>? preservedCardSessionIds,
   })  : evictedIdleSessionIds = List<String>.unmodifiable(evictedIdleSessionIds),
         preservedSessionIds = List<String>.unmodifiable(
-          preservedSessionIds ?? preservedCardSessionIds ?? const <String>[],
+          preservedSessionIds ?? const <String>[],
         );
 
   final String cwd;
@@ -128,8 +86,6 @@ class RebindChatWorkspaceResult {
   /// `SessionLifecyclePolicy.preserveOnWorkspaceSwitch` is `true` ([D-2007]).
   final List<String> preservedSessionIds;
 
-  /// Legacy alias kept for migration compatibility; removal is WP-3A/WP-3B.
-  List<String> get preservedCardSessionIds => preservedSessionIds;
 }
 
 /// Live in-memory actor session managed by [ActorSessionManager] ([D-815], [D-817]).
@@ -190,27 +146,9 @@ class ManagedActorSession {
   /// Block report if suspended with `StopReason.blocked` / `replanRequired`.
   BlockReport? get blockReport => suspendState.blockReport;
 
-  /// Whether this session is bound to a Kanban board card (`'card:<cardId>'` or `'card:<cardId>:review'`; [D-911]).
-  bool get isCardBoundSession => sessionKey.contextId.startsWith('card:');
-
-  /// Whether this session is an automated independent review session (`'card:<cardId>:review'`).
-  bool get isCardReviewSession =>
-      sessionKey.contextId.startsWith('card:') &&
-      sessionKey.contextId.endsWith(':review');
-
-  /// Extracts `<cardId>` when [isCardBoundSession] is `true`, otherwise `null`.
-  String? get boundCardId {
-    if (!isCardBoundSession) {
-      return null;
-    }
-    var rest = sessionKey.contextId.substring('card:'.length);
-    if (rest.endsWith(':review')) {
-      rest = rest.substring(0, rest.length - ':review'.length);
-    }
-    final trimmed = rest.trim();
-    return trimmed.isEmpty ? null : trimmed;
-  }
 }
+
+/// Daemon-wide resident actor session manager}
 
 /// Daemon-wide resident actor session manager supporting `SessionKey(personaId, contextId)`,
 /// concurrent multi-session execution, immediate same-session exclusion, Clock DI idle eviction
@@ -226,7 +164,6 @@ class ActorSessionManager {
     this.bootstrapFactory,
     this.defaultCustomizeConfig,
     this.onSessionMaterialized,
-    this.onCardTurnTrajectory,
     this.sessionPolicyResolver,
     this.turnExecutionLimitsProvider,
     this.jjExecutable = 'jj',
@@ -262,12 +199,6 @@ class ActorSessionManager {
   /// Hook fired whenever a session is materialized (fresh or restored from snapshot) so
   /// higher layers (e.g., `AcpServer`) can attach event mappers and approval handlers (`RV-005`).
   ActorSessionMaterializedCallback? onSessionMaterialized;
-
-  /// Optional observer receiving per-turn trajectories of `card:*` sessions (`[D-911]` §3.1).
-  ///
-  /// Legacy hook kept for migration compatibility; superseded by
-  /// `SessionLifecyclePolicy.onTurnTrajectoryCaptured` ([D-2007]). Removal is WP-3A.
-  void Function(CardTurnTrajectoryRecord record)? onCardTurnTrajectory;
 
   /// Resolver applied to every newly created and restored session ([D-2007]).
   ///
@@ -346,27 +277,8 @@ class ActorSessionManager {
       return ExecutionPriority.normal;
     }
     final policy = lifecyclePolicy ?? session?.lifecyclePolicy;
-    if (policy != null &&
-        !identical(policy, SessionLifecyclePolicy.interactiveDefault)) {
-      return policy.defaultPriority;
-    }
-    if (sessionKey.contextId.startsWith('task:') ||
-        sessionKey.contextId.startsWith('card:')) {
-      return ExecutionPriority.normal;
-    }
     return policy?.defaultPriority ?? ExecutionPriority.high;
   }
-
-  /// Resolves the cross-restart resume target (`personaId`, `contextId`, `cwd`, `agentHomeDir`, `stateRootDir`)
-  /// for a `needs_input` [BoardCard] in both Mode B/C and Mode A ([D-912] §4.2(4), `RV-005`).
-  static card_resume.CardResumeTarget resolveCardResumeTarget({
-    required BoardCard card,
-    String? agentHomeDir,
-  }) =>
-      card_resume.resolveCardResumeTarget(
-        card: card,
-        agentHomeDir: agentHomeDir,
-      );
 
   /// Opens a new actor session or transparently restores an existing active/persisted session
   /// matching [contextId] (`SessionKey(personaId, contextId)`) ([D-815] §3.1).
@@ -671,7 +583,6 @@ class ActorSessionManager {
       // Persist snapshot at turn boundary for Bot mode, card-bound (including Mode A),
       // or suspended sessions ([D-815], [D-817], [D-1507]).
       if (session.bootstrap.executionRoots.isBotMode ||
-          session.isCardBoundSession ||
           session.lifecyclePolicy.forcePersistSnapshotOnTurnEnd ||
           session.isSuspended) {
         await saveSessionSnapshot(session);
@@ -725,30 +636,6 @@ class ActorSessionManager {
           jjDiffStat: turnTrajectory.jjDiffStat,
         );
         session.lifecyclePolicy.onTurnTrajectoryCaptured?.call(captured);
-      } else if (session.isCardBoundSession) {
-        // Defer skill telemetry & 3-minute idle retrospective until confirmed board transition ([D-911] §3.1).
-        final cardId = session.boundCardId;
-        if (cardId != null) {
-          final record = CardTurnTrajectoryRecord(
-            cardId: cardId,
-            personaId: session.bootstrap.executionRoots.isBotMode
-                ? (session.bootstrap.executionRoots.personaId ?? 'default')
-                : 'mode_a',
-            isReviewSession: session.isCardReviewSession,
-            sessionId: session.sessionId,
-            turnIndex: turnResult.turnIndex,
-            userInput: userInput,
-            finalResponse: turnTrajectory.finalResponseSummary,
-            succeeded: turnResult.ok,
-            suspended: turnResult.isSuspended,
-            activatedSkills: turnTrajectory.activatedSkills,
-            frictionEvents: turnTrajectory.frictionEvents,
-            editedFiles: turnTrajectory.editedFiles,
-            jjDiffStat: turnTrajectory.jjDiffStat,
-          );
-          session.bootstrap.boardCoordinator?.recordCardTurnTrajectory(record);
-          onCardTurnTrajectory?.call(record);
-        }
       } else {
         await jobScheduler.onTurnCompleted(
           agentHomeDir: session.bootstrap.executionRoots.agentHomeDir,
@@ -1012,26 +899,6 @@ class ActorSessionManager {
     }
   }
 
-  /// Legacy alias delegating to [saveWorkspaceBoundSnapshotFromSession] ([D-2007]).
-  ///
-  /// Kept for migration compatibility; removal is WP-3A.
-  Future<String> saveCardBoundSnapshotFromSession({
-    required ManagedActorSession sourceSession,
-    required String targetStateRootDir,
-    required SessionKey targetSessionKey,
-    required String workspaceName,
-    required String workspaceRoot,
-    String? workingChangeId,
-  }) =>
-      saveWorkspaceBoundSnapshotFromSession(
-        sourceSession: sourceSession,
-        targetStateRootDir: targetStateRootDir,
-        targetSessionKey: targetSessionKey,
-        workspaceName: workspaceName,
-        workspaceRoot: workspaceRoot,
-        workingChangeId: workingChangeId,
-      );
-
   /// Captures a workspace-bound [SessionSnapshot] from [sourceSession] while explicitly
   /// binding the isolated task workspace ([workspaceName], [workspaceRoot], [workingChangeId])
   /// and [targetSessionKey] under [targetStateRootDir] ([D-1507] §2.3, `RV-004`; generic name [D-2007]).
@@ -1268,7 +1135,6 @@ class ActorSessionManager {
     bool cancelActiveChat = false,
     String? primarySessionId,
     String? targetPersonaId,
-    BoardCoordinator? newBoardCoordinator,
     SharedBoardCoordinator? newSharedBoardCoordinator,
     bool Function()? hasActiveBotJobsCheck,
     KernelBootstrapConfig? Function(KernelBootstrapConfig baseConfig)?
@@ -1282,7 +1148,6 @@ class ActorSessionManager {
       cancelActiveChat: cancelActiveChat,
       primarySessionId: primarySessionId,
       targetPersonaId: targetPersonaId,
-      newBoardCoordinator: newBoardCoordinator,
       newSharedBoardCoordinator: newSharedBoardCoordinator,
       hasActiveBotJobsCheck: hasActiveBotJobsCheck,
       getActiveSessions: () => _activeById.values.toList(growable: false),

@@ -94,6 +94,8 @@ build\acp_kanban_app.exe `
 
 ## 4. ローカル HTTP API・WebSocket・セキュリティ境界
 
+- **Pure-Wire パッケージ境界**: `packages/agent_workbench`（`build/acp_kanban_app.exe`）は `agent_wire` のみに依存し、`agent_kanban` を含むエンジン 5 パッケージ（`agent_kernel` / `agent_domain` / `agent_drivers` / `agent_runtime`）および `agent_acp` へ一切依存しない Pure-Wire クライアントです。この境界は `E3-4` と `kanban_wire_constants.dart` の 1:1 契約同期テスト（`WorkbenchKanbanMethods` / `WorkbenchKanbanNotifications` と `agent_acp` / `KanbanRpcMethods` の同期）で保証されます。
+
 - **バインド制限**: `127.0.0.1`（ループバック）のみ待受。外部ネットワークへの公開は行いません。
 - **CSRF / 同一オリジン保護**: `GET /` 配信時にトークンを HTML へ埋め込み、すべての `/api/*`（GET 含む）および `/ws` アップグレードで Origin と CSRF トークンを検証します。外部 CDN や外部 URL へのアクセスはゼロです。
 - **変更系リクエスト本文サイズ上限**: `/api/*` の変更系（`POST`）リクエスト本文には **18,874,368 バイト（18 MiB）** の上限（daemon 側 1 ターン上限 12 MiB / base64 16,777,216 文字に JSON エンベロープ余裕 2 MiB を加えた値）を設け、超過した場合は daemon へ送らず **HTTP `413`（Payload Too Large）** で拒否します。

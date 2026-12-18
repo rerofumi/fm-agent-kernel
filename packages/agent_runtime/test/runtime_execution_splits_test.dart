@@ -3,7 +3,6 @@ import 'dart:io';
 import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:agent_runtime/agent_runtime.dart';
-import 'package:agent_runtime/src/process_runner.dart' as direct_runner;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -91,14 +90,14 @@ void main() {
     });
 
     test(
-      'immediately opens gate and disables suppression when mutating board tool is called',
+      'immediately opens gate and disables suppression when a configured mutating tool is called',
       () {
-        expect(
-          direct_runner.LeadAgent.passGateMutatingBoardTools,
-          equals(SyscallCatalog.passGateMutatingBoardToolNames),
+        final gate = LeadingPassStreamGate(
+          passGateOpeningTools: const <String>{
+            'sys_shared_board_write',
+            'sys_custom_mutate',
+          },
         );
-
-        final gate = LeadingPassStreamGate();
         final dispatched = <LlmStreamEvent>[];
         void dispatch(
           int turnIndex,
@@ -121,8 +120,8 @@ void main() {
           event: LlmToolCallEvent(
             LlmToolCallSpec(
               id: 'call_1',
-              name: 'sys_board_update',
-              arguments: const <String, dynamic>{'cardId': 'C-1'},
+              name: 'sys_custom_mutate',
+              arguments: const <String, dynamic>{},
             ),
           ),
           dispatch: dispatch,

@@ -160,10 +160,10 @@ void main() {
       expect(retro.jjWorkspaceName, 'ws-retro-1');
     });
 
-    test('cardExecution inherits stage/MCP/runtime URLs while applying card overrides and resetting hooks', () {
+    test('autonomousTaskExecution inherits stage/MCP/runtime URLs while applying task overrides and resetting hooks', () {
       final parent = buildRichParentConfig();
       final cardCfg = parent.deriveChildSession(
-        kind: DerivedSessionKind.cardExecution,
+        kind: DerivedSessionKind.autonomousTaskExecution,
         personaId: 'coder',
         jjWorkspaceName: 'ws-card-01',
         jjWorkspaceRoot: '/tmp/ws-card-01',
@@ -203,20 +203,6 @@ void main() {
         expect(upperKey, equals(lowerKey));
       }
 
-      // Scoped keys match BoardCoordinatorRegistry.scopeKey and SharedBoardCoordinatorRegistry.homeKey.
-      expect(
-        BoardCoordinatorRegistry.scopeKey(
-          agentHomeDir: subA,
-          targetWorkspaceDir: tempDir.path,
-        ),
-        equals(WorkspaceScopedRegistry.scopedKey(subA, prefix: 'bot')),
-      );
-      expect(
-        BoardCoordinatorRegistry.scopeKey(
-          targetWorkspaceDir: subA,
-        ),
-        equals(WorkspaceScopedRegistry.scopedKey(subA, prefix: 'mode_a')),
-      );
       expect(
         SharedBoardCoordinatorRegistry.homeKey(subA),
         equals(WorkspaceScopedRegistry.normalizePathKey(subA)),

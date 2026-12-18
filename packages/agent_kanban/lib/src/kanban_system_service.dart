@@ -270,6 +270,7 @@ class KanbanSystemService
       );
 
   /// Returns an existing coordinator for the scope, or `null`.
+  @override
   BoardCoordinator? getExistingBoardCoordinator({
     String? agentHomeDir,
     required String targetWorkspaceDir,
@@ -339,16 +340,6 @@ class KanbanSystemService
 
   @override
   StackedTaskManager requireStackedTaskManager(ManagedActorSession session) {
-    // The session bootstrap field still has the core (agent_runtime) type
-    // until the WP-3B purge unifies it with the kanban type, so it is only
-    // used as the enabled gate here; the returned kanban manager is the
-    // scope coordinator's instance (identical once unified).
-    if (session.bootstrap.stackedTaskManager == null) {
-      throw const JsonRpcException(
-        JsonRpcErrorCodes.serverError,
-        'StackedTaskManager is not enabled on this session.',
-      );
-    }
     final mgr = _coordinatorForRoots(
       session.bootstrap.executionRoots,
       createIfMissing: false,
@@ -519,7 +510,6 @@ class KanbanSystemService
           allowedInRing3: false,
           allowedInGroupChat: false,
           requiresBotModeTaskPhase: false,
-          requiresStackedTaskManagerOrStage3: true,
           opensPassGateOnMutation: false,
           customSchemaPredicate: (ctx) =>
               ctx.isStage3Team || ctx.roots.isBotMode,
@@ -589,10 +579,6 @@ class KanbanSystemService
       final coordinator = boardCoordinatorProvider();
       if (coordinator != null) {
         stackDefinition = coordinator.stackedTaskManager.buildSyscallDefinition(
-          defaultActorPersonaId: defaultActorPersonaId,
-        );
-      } else {
-        stackDefinition = bootstrap.stackedTaskManager?.buildSyscallDefinition(
           defaultActorPersonaId: defaultActorPersonaId,
         );
       }
@@ -1059,45 +1045,76 @@ class KanbanSystemService
       );
     }
 
-    final bootstrap = session.bootstrap;
-    final cleanMessage = message?.trim();
-    final squashRes = await bootstrap.syscallGate.invoke(
-      SyscallContext(
-        pid: bootstrap.pcb.pid,
-        capHandle: bootstrap.capHandle,
+    if (coordinator == null || node == null) {
+      return SyscallResult<Map<String, dynamic>>.failure(
+        SyscallError(
+          code: SyscallErrorCode.enoent,
+          reason: 'TASK_NOT_FOUND',
+          message: 'ENOENT: TASK_NOT_FOUND: Task "$taskId" was not found.',
+        ),
+      );
+    }
+    final approvalDecision =
+        await session.bootstrap.approvalGate.evaluate(
+      ApprovalRequest(
+        requestId:
+            'apr_${session.sessionId}_task_squash_${DateTime.now().microsecondsSinceEpoch}',
         sessionId: session.sessionId,
-      ),
-      SyscallRequest(
-        name: 'sys_tx_squash',
-        args: <String, dynamic>{
-          'message': ?((cleanMessage != null && cleanMessage.isNotEmpty)
-              ? cleanMessage
-              : null),
+        pid: session.bootstrap.pcb.pid,
+        syscallName: 'sys_tx_squash',
+        title: 'Squash task "$taskId" into its parent',
+        kind: 'edit',
+        argsSummary: <String, dynamic>{
+          'taskId': taskId,
+          if (message != null && message.trim().isNotEmpty) 'message': message,
         },
+        requestedVia: 'task_rpc_delegate',
+        processName: session.bootstrap.pcb.name,
+        ring: session.bootstrap.pcb.ring,
       ),
+    );
+    if (approvalDecision.cancelled) {
+      return SyscallResult<Map<String, dynamic>>.failure(
+        SyscallError(
+          code: SyscallErrorCode.ecancelled,
+          reason: 'CANCELLED',
+          message: 'Approval request was cancelled.',
+          recoverable: true,
+        ),
+      );
+    }
+    if (!approvalDecision.isAllowed) {
+      return SyscallResult<Map<String, dynamic>>.failure(
+        SyscallError(
+          code: SyscallErrorCode.eacces,
+          reason: 'DENIED_BY_USER',
+          message: 'User denied the task squash operation.',
+          recoverable: true,
+        ),
+      );
+    }
+    final squashRes = await coordinator.ledger.squashTaskAndCascade(
+      taskId: taskId,
+      message: message,
     );
     if (!squashRes.ok) {
       return SyscallResult<Map<String, dynamic>>.failure(squashRes.error!);
     }
-
-    Map<String, dynamic>? taskJson;
-    if (coordinator != null && node != null) {
-      final doneRes = await coordinator.ledger.updateTaskMetadata(
-        taskId: node.taskId,
-        explicitBoardState: BoardCardState.done,
-      );
-      if (doneRes.ok && doneRes.value != null) {
-        taskJson = coordinator.ledger.toTaskNode(doneRes.value!).toJson();
-      }
-      emitSessionTeamEvent(<String, dynamic>{
-        'kind': 'stack_squashed',
-        'task': taskJson ?? node.toJson(),
-      });
-    }
+    final squashOutcome = squashRes.value!;
+    final taskJson = squashOutcome.task.toJson();
+    emitSessionTeamEvent(<String, dynamic>{
+      'kind': 'stack_squashed',
+      'task': taskJson,
+      'cascadedTasks':
+          squashOutcome.cascaded.map((c) => c.toJson()).toList(growable: false),
+    });
     return SyscallResult<Map<String, dynamic>>.success(
       <String, dynamic>{
-        ...squashRes.value!,
-        'task': ?taskJson,
+        'squashed': true,
+        'jjOpId': squashOutcome.opId,
+        'task': taskJson,
+        'cascadedTasks':
+            squashOutcome.cascaded.map((c) => c.toJson()).toList(growable: false),
       },
     );
   }

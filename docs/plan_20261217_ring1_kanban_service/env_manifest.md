@@ -22,6 +22,10 @@
        - `build/agent_os_daemon.exe`: `13,303,296` bytes / `SHA256 = 797BA3D09BF53721FA5B7DD07D5F252BF109D33D569425BC8B965F51E675C2D4`
        - `build/acp_cli_client.exe`: `8,175,104` bytes / `SHA256 = 9306D179231BDBBD2D7F91CAFB286920EEFF45A5557B49C31FB102FC326FD9BA`
        - `build/acp_kanban_app.exe`: `8,087,552` bytes / `SHA256 = B1BE595E8B30968C611BB7BEE9C8B268E4ADA0C1E322DF03724D9653BE8F2394`
+   - 実装完了時（2026-12-18）の AOT 3 バイナリ再生成結果（`mise run build`）:
+     - `build/agent_os_daemon.exe`: `13,414,912` bytes / `SHA256 = 22C781E3560A0B79EA46BE4B593D2F22A6F5331BFBDEBCF423D7C57298119404`
+     - `build/acp_cli_client.exe`: `8,210,432` bytes / `SHA256 = 50084B84465D146790540778BE34E6DCA40FB8DCCAFD2DA75F3B22CF58C497B5`
+     - `build/acp_kanban_app.exe`: `8,088,064` bytes / `SHA256 = 19A50004F7ADC3FEF8DC96B13C394495106EABD612FCDA75D42F8A7600AE79BD`
    - 対象範囲:
      - リポジトリルート `e:\programming\AI_generative\fm-agent-kernel` 配下の既存 7 パッケージ（`packages/{agent_wire,agent_kernel,agent_domain,agent_drivers,agent_runtime,agent_acp,agent_workbench}`）および実装で新設する `packages/agent_kanban` の `lib/`・`bin/`・`tool/`・`test/`、スキル定義 `misc/skills/ao-dev-kanban/SKILL.md`、現行文書 `docs/{architect.md,ref_kernel.md,ref_cli.md,ref_app.md,plan_index.md}`、設定 `pubspec.yaml`・`mise.toml`、および単体 AOT ビルド成果物 `build/{agent_os_daemon.exe,acp_cli_client.exe,acp_kanban_app.exe}`。
    - 特定・照合方法:
@@ -39,7 +43,12 @@
 4. **採取・突合手段と結果**:
    - 使用手段: 標準 Git コマンド（`git rev-parse HEAD`, `git status --short`, `git diff`）および PowerShell ファイル列挙・`Get-FileHash -Algorithm SHA256`（任意の Python スクリプトは不使用）。
    - 機械IDを使わない場合: Git コミットハッシュ `d9b534c6aa0eb0df483c311c190b2af088e18f8e`、作業ツリー差分、パッケージ別テストファイル件数（計 `175` 件）、計画文書全 9 本の SHA-256、および実装・受け入れ完了時の AOT 3 `.exe` SHA-256 ハッシュ比較によって read-only で独立照合する。スクリプト不使用理由は VCS コミット・作業ツリー差分・SHA-256 で完全な同一性確認が可能なため。
-   - 照合結果（計画完了 `ready` 時点）:
+   - 照合結果（実装・受け入れ完了時 2026-12-18）:
+     - 8 パッケージ構成（`agent_wire` / `agent_kernel` / `agent_domain` / `agent_drivers` / `agent_runtime` / `agent_kanban` / `agent_acp` / `agent_workbench`）: `dart analyze` 0 issues / `mise run check` 190 テストファイル 1184/1184 pass
+     - 純粋性検査 `E3-1`〜`E3-6` および SDK 除外クリーン `PATH` AOT 3 バイナリ・NDJSON 検証（`stage3_architecture_and_purity_test.dart`）: 9/9 pass
+     - AOT 3 `.exe` SHA-256: 上記 §2 実装完了値へ更新済み
+     - `.planworks/` 一時領域: `清掃済み（残留 0 件）`
+   - 照合結果（計画完了 `ready` 時点・履歴）:
      - 基準コミット `d9b534c6aa0eb0df483c311c190b2af088e18f8e` と `packages/**`・`misc/skills/**` 作業ツリー: `照合済み（一致：製品・テスト変更 0 件）`
      - 既存テスト資産 `packages/**/*_test.dart` 件数（`175` 件）: `照合済み（一致）`
      - 計画正本一式（`10`〜`60` 計 9 ファイル）SHA-256: `照合済み（一致）`
@@ -47,3 +56,4 @@
 
 5. **変更履歴（ready以降）**:
    - `2026-12-17` / `plan (r1 ready)` / 初回計画版 `r1` 確定時の環境宣言および全計画成果物 SHA-256 を記録（`implement` / `acceptance` 工程でソース版更新・`packages/agent_kanban` 追加・テスト再配置・`mise run build` AOT 3 `.exe` 再生成時に §2〜§5 を更新する）。
+   - `2026-12-18` / `implement + acceptance` / WP-1A〜WP-4B 完了・8 パッケージ化・`mise run build` による AOT 3 `.exe` 再生成（SHA-256 更新）・`mise run check` 1184/1184 pass・`E3-1`〜`E3-6`＆AOT 9/9 pass・REQ-01〜REQ-10 全件 verified・`.planworks/` 清掃を記録。

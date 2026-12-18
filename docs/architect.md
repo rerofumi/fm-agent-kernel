@@ -6,7 +6,7 @@
 
 ## 1. 全体構成とパッケージ依存グラフ
 
-Pub Workspaces（ルート [pubspec.yaml](../pubspec.yaml)）により、厳密な有向非巡回依存グラフ（DAG）を持つ **7 パッケージ** に分離されています。
+Pub Workspaces（ルート [pubspec.yaml](../pubspec.yaml)）により、厳密な有向非巡回依存グラフ（DAG）を持つ **8 パッケージ** に分離されています。コア 5 パッケージ（`agent_wire` / `agent_kernel` / `agent_domain` / `agent_drivers` / `agent_runtime`）は Ring 1 `packages/agent_kanban` に一切依存せず（`E3-6` で自動検査）、`agent_kanban` は `SystemService` プラグイン境界として `agent_acp` Composition Root からマウントされます。
 
 ```mermaid
 graph TD
@@ -15,6 +15,7 @@ graph TD
     domain["agent_domain<br/>(純粋上位ドメインモデル)"]
     drivers["agent_drivers<br/>(OS / VCS / LLM / Web / MCP ドライバ)"]
     runtime["agent_runtime<br/>(ユーザー空間ランタイム・DAG 台帳)"]
+    kanban["agent_kanban<br/>(Ring 1 カンバンサービス)"]
     acp["agent_acp<br/>(ACP v1 サーバー & CLI)"]
     workbench["agent_workbench<br/>(Pure-Wire Web ワークベンチ)"]
 
@@ -26,7 +27,13 @@ graph TD
     runtime --> drivers
     runtime --> domain
     runtime --> kernel
+    kanban --> runtime
+    kanban --> drivers
+    kanban --> domain
+    kanban --> kernel
+    kanban --> wire
     acp --> runtime
+    acp --> kanban
     acp --> drivers
     acp --> kernel
     acp --> wire
@@ -39,35 +46,39 @@ graph TD
 | :--- | :--- | :--- |
 | [`packages/agent_wire`](../packages/agent_wire/pubspec.yaml) | エンジン非依存の通信・共通 Wire 基盤（`path` 依存のみ、外部通信・FFI ゼロ） | `JsonRpcPeer`（NDJSON フレーミング・`stdout` 単一境界）、`AcpMethods` / `AcpNotifications` / `AcpMetaKeys`（ACP／拡張 RPC 定数）、`WireJsonParamsReader`、`WireConfigOptionsSnapshot`、`WireAsyncMutex`、`SecretRedactor`（暗号署名非破壊マスク）、`CommandSplitter`、`McpServerSpec`、`ReasoningEffort` 定数、`SharedDaemonLauncher` |
 | [`packages/agent_kernel`](../packages/agent_kernel/pubspec.yaml) | **Ring 0 TCB カーネルコア**（ホスト書込・外部通信・FFI・`agent_domain` 依存ゼロ、`dart:io` は `vfs_namespace.dart` 単一境界） | `SyscallGate`（`SyscallPolicyPipeline`・`syscall_contracts.dart`）、`ApprovalGate`、`ProcessControlBlock` / `ProtectionRing`（Ring 0/2/3）、`Capability` / `QuotaLedger`（3 軸共通クォータ演算）、`VfsNamespace`（純粋パス正規化・多層 Path ACL 分離）、`ExecutionPriority`、`ReasoningEffort`、`ContextPager` / `DirtyPageSwapper`（`page_table.dart`・`memory_segments.dart`・`canonical_turns.dart` 分割）、`ImageAttachmentRef` / `MediaBlobStore` IF / `VisionCapability`、`BoundedMailbox`、`SkillRegistry`、`SyscallHook` / `LlmHook` / `TxHook`、`IoPayloadCapper`、`AuditLogger` |
-| [`packages/agent_domain`](../packages/agent_domain/pubspec.yaml) | 純粋上位ドメインモデル層（`dart:io`・ドライバ・ランタイム依存ゼロ） | `board/` 責務分割モデル（イミュータブル `BoardCard`・`BoardColumnKind` 6 カラム分類・`BoardStateMachine` 職務分掌／差し戻し上限・`CardBudget`・議論／入力待ちモデル・`AoDevCardHeader`）、`StackedTaskNode`、`SharedBoardDocument`、`ChatTimelineEntry`、`PersonaManifest`、`ContextAssembler`（6 スロット合成）、`StopReason`、`ExecutionRoots`、`SessionKey`、`SkillMaturityEvaluator` |
-| [`packages/agent_drivers`](../packages/agent_drivers/pubspec.yaml) | OS・VCS・LLM・Web・MCP・Skill・Board・永続ストアの具体ドライバ | `HostFsDriver`（`CasFileEditor` 共有）、`WorkspaceDirectoryBrowser`、`JjDriver`（`JjCliRunner` 唯一 `jj` 実行層・単一 `_mutex`・`JjRepositoryLockRegistry`・本流統合／Plan Squash 分割）、`LlmProviderStrategy` & `ModelFamilySpec` 宣言カタログ、7 LLM プロバイダドライバ（Gateway 共通基盤・Wire Codec / Stream Parser 分離）・`LlmChatSyscallExecutor`・`LlmRouter`・`VisionCapabilityResolver`・`ReasoningEffortMapper`・`ProviderExecutionQueue`・`ModelCatalogService`・`ModelsConfigLoader`、`FileMediaBlobStore`・`InlineImageIngestor`・`PureDartImageSanitizer`、`ExecPolicyConfigLoader`・`SysExecClassifier`・`Win32JobExecDriver`、`WorkspacePageFreshnessChecker`（Clean Page Replay Strategy）、`OllamaWebSearchBackend`・`WebFetchDriver`（`SsrfGuard`）、`McpStdioClient`、`SkillDirectoryLoader`・`SkillMutationDriver`・`GrowthRevertDriver`、`BoardCardStore`・`BoardCardMarkdownCodec`、`SharedBoardStore`、`ChatTimelineStore`、`BackgroundJobStore`・`SessionSnapshotStore`、`FileAuditLogSink`、`AntiGitHabitGuardHook` |
-| [`packages/agent_runtime`](../packages/agent_runtime/pubspec.yaml) | ユーザー空間ランタイム・単一 DAG 台帳・コンパイル時配線 | `SyscallCatalog` & `SyscallAccessGuard`、`KernelBootstrap`（`KernelBootstrapConfig.deriveChildSession`）、`WorkspaceScopedRegistry` / `DrainableAsyncQueue`、`LeadAgent`、`ModelResolver`、`ReasoningEffortResolver`、`ActorSessionManager`、`persona_directory_router.dart`、`PersonaInspectionService`、`PersonaManagementService`、`TaskBoundTurnRunner`、`ProcessSignalDispatcher`、`WorkspaceTaskLedger`（`LedgerTransaction` Unit of Work・9 台帳サービス・`CardMutationValidator`）、`BoardCoordinator`、`BoardEventBus`、`SharedBoardCoordinator`、`TaskDecompositionService`、`GroupChatOrchestrator`、`ChatNotificationBridge`、`StackedTaskManager`、`TrajectoryDistiller`、`RetrospectiveRunner`、`BackgroundJobScheduler`、`IsolateWorkerHost`、`SubAgentWorker`、`ProcessSupervisor`、`AgentPrompts` |
-| [`packages/agent_acp`](../packages/agent_acp/pubspec.yaml) | ACP v1（JSON-RPC 2.0 over `stdio`）サーバー・対話 CLI クライアント | `AcpServer`（`AcpRpcRouter` 自己登録ルータ・機能別 RPC サブハンドラ）、`AcpApprovalHandler`、`AcpEventMapper`（`AcpSyscallDescriptor` カタログ）、`bin/agent_os_daemon.dart`、`bin/acp_cli_client.dart`（`AcpCliRunner`・`CliSlashRegistry`・`CliArgsCursor`・`CliTurnExecutor`） |
+| [`packages/agent_domain`](../packages/agent_domain/pubspec.yaml) | 純粋上位ドメインモデル層（`dart:io`・ドライバ・ランタイム・カンバン依存ゼロ、コア 8 モデル＋バレル） | `SharedBoardDocument`、`ChatTimelineEntry`、`PersonaManifest`、`ContextAssembler`（6 スロット合成）、`StopReason`、`ExecutionRoots`、`SessionKey`、`SkillMaturityEvaluator` |
+| [`packages/agent_drivers`](../packages/agent_drivers/pubspec.yaml) | OS・VCS・LLM・Web・MCP・Skill・永続ストアの汎用ドライバ（カンバン／積層タスク非依存） | `HostFsDriver`（`CasFileEditor` 共有）、`WorkspaceDirectoryBrowser`、`JjDriver`（`JjCliRunner` 唯一 `jj` 実行層・単一 `_mutex`・`JjRepositoryLockRegistry`・汎用名前付きワークスペース・`runAtomicOps` `op restore`）、`LlmProviderStrategy` & `ModelFamilySpec` 宣言カタログ、7 LLM プロバイダドライバ・`LlmChatSyscallExecutor`・`LlmRouter`・`VisionCapabilityResolver`・`ReasoningEffortMapper`・`ProviderExecutionQueue`・`ModelCatalogService`・`ModelsConfigLoader`、`FileMediaBlobStore`・`InlineImageIngestor`・`PureDartImageSanitizer`、`ExecPolicyConfigLoader`・`SysExecClassifier`・`Win32JobExecDriver`、`WorkspacePageFreshnessChecker`、`OllamaWebSearchBackend`・`WebFetchDriver`（`SsrfGuard`）、`McpStdioClient`、`SkillDirectoryLoader`・`SkillMutationDriver`・`GrowthRevertDriver`、`SharedBoardStore`、`ChatTimelineStore`、`BackgroundJobStore`・`SessionSnapshotStore`、`FileAuditLogSink`、`AntiGitHabitGuardHook` |
+| [`packages/agent_runtime`](../packages/agent_runtime/pubspec.yaml) | ユーザー空間ランタイム・単一 DAG 台帳・コンパイル時配線（カンバン非依存コア） | `SyscallCatalog` & `SyscallAccessGuard`、`KernelBootstrap`（`KernelBootstrapConfig.deriveChildSession`）、`WorkspaceScopedRegistry` / `DrainableAsyncQueue`、`LeadAgent`、`ModelResolver`、`ReasoningEffortResolver`、`ActorSessionManager`、`persona/persona_directory_router.dart`、`PersonaInspectionService`、`PersonaManagementService`、`ProcessRunner`、`LeadingPassStreamGate`、`ProcessSignalDispatcher`、`GroupChatOrchestrator`、`SharedBoardCoordinator`、`TrajectoryDistiller`、`RetrospectiveRunner`、`BackgroundJobScheduler`、`IsolateWorkerHost`、`SubAgentWorker`、`ProcessSupervisor`、`AgentPrompts` |
+| [`packages/agent_kanban`](../packages/agent_kanban/pubspec.yaml) | Ring 1 カンバン／積層タスク `SystemService` プラグイン（コア 5 パッケージへの依存のみ、コアからの逆依存ゼロ `E3-6`） | `KanbanSystemService`（`onMount` 配線・`svc:kanban` Capability・6 種 syscall 寄与）、`BoardCoordinator` / `BoardEventBus` / `WorkspaceTaskLedger`（Unit of Work・9 台帳サービス）、`BoardCard` ドメイン（`card.md` 全 43 項目フロントマター・`.json` 互換）、`JjMainlineCardIntegrator` / `JjPlanSquashOps` / `PlanSquashService`（本流統合・Plan Squash ポリシー）、`TaskBoundTurnRunner` / `TaskDecompositionService` / `StackedTaskManager`、`BoardCardStore` / `BoardCardMarkdownCodec`、`KanbanRpcMethods`（`board_*` 14・`stack_*` 5・`board_event`）、`KanbanPrompts` |
+| [`packages/agent_acp`](../packages/agent_acp/pubspec.yaml) | ACP v1（JSON-RPC 2.0 over `stdio`）サーバー・対話 CLI クライアント。Composition Root として Ring 1 `packages/agent_kanban` をマウント（`--no-kanban` で非マウント） | `AcpServer`（`AcpRpcRouter` 自己登録ルータ・機能別 RPC サブハンドラ）、`AcpApprovalHandler`、`AcpEventMapper`（`AcpSyscallDescriptor` カタログ）、`bin/agent_os_daemon.dart`、`bin/acp_cli_client.dart`（`AcpCliRunner`・`CliSlashRegistry`・`CliArgsCursor`・`CliTurnExecutor`） |
 | [`packages/agent_workbench`](../packages/agent_workbench/pubspec.yaml) | Pure-Wire ローカル Web ワークベンチ（エンジン層非依存、`agent_wire` のみ依存） | `bin/acp_kanban_app.dart`、`KanbanServer`（宣言的 `KanbanApiRouter` & `KanbanRpcErrorStatusMapper`）、`KanbanAcpBridge`（`BridgeTransportState` コンポジション 6 コンポーネント構成）、`KanbanCliRunner`、3 ペイン Web UI アセット（`web/` 全 10 ファイル・内蔵セーフ Markdown レンダラ含む）＋埋め込み生成ツール（`tool/embed_web_assets.dart`） |
 
 ---
 
-## 2. システムコール体系（全 51 種）
+## 2. システムコール体系（コア 45 種 ＋ Ring 1 `agent_kanban` 寄与 6 種）
 
 エージェントのすべての外界操作は Ring 0 の `SyscallGate` を通過し、Capability・Path ACL・Quota・Pre/Post Hook・承認ゲートの検証を受けます。
 
 | カテゴリ | 数 | システムコール | 主な権限・対象 |
 | :--- | :---: | :--- | :--- |
 | **Read-Only 探索** | 6 | `sys_glob`, `sys_grep`, `sys_read_lines`, `sys_jj_status`, `sys_jj_log`, `sys_jj_diff` | `/workspace` 読取権限保持プロセス |
-| **CAS 編集・`jj` Tx・マージ／積層** | 10 | `sys_edit_block`, `sys_write_file`, `sys_tx_begin`, `sys_tx_describe`, `sys_tx_squash`, `sys_tx_rollback`, `sys_jj_merge`, `sys_jj_conflicts`, `sys_jj_integrate`, `sys_task_stack` | 書込権限保持プロセス（`squash` は承認必須） |
+| **CAS 編集・`jj` Tx・マージ** | 9 | `sys_edit_block`, `sys_write_file`, `sys_tx_begin`, `sys_tx_describe`, `sys_tx_squash`, `sys_tx_rollback`, `sys_jj_merge`, `sys_jj_conflicts`, `sys_jj_integrate` | 書込権限保持プロセス（`squash` は承認必須） |
 | **隔離コマンド実行** | 1 | `sys_exec` | Win32 Job Object 実行（許可ポリシー外は承認必須） |
 | **LLM 推論** | 1 | `sys_llm_chat` | 優先度実行キュー・ページング・Hook 統合 |
 | **仮想コンテキストメモリ** | 1 | `sys_mem_pagein` | 退避済み Clean Page / Dirty Swap / スキル再展開（`pageId`）、または過去画像の単一ステップ Segment 2 再投影（`mediaId`） |
 | **マルチプロセス・IPC・シグナル** | 6 | `sys_spawn`, `sys_wait`, `sys_exit`, `sys_send`, `sys_recv`, `sys_kill` | Ring 2 による Ring 3 制御・有界 IPC |
 | **ユーザー承認要求** | 1 | `sys_request_approval` | `CapRight.requestApproval` 保持プロセス専用 |
 | **構造化停止** | 2 | `sys_request_input`, `sys_report_blocked` | 永続 Suspend / Resume 対応 |
-| **ペルソナ間連携・カンバン制御** | 6 | `sys_ask_persona`, `sys_dispatch_card`, `sys_board_transition`, `sys_board_list`, `sys_board_update`, `sys_board_reorder` | Read-Only 相談・非同期起票・職務分掌遷移・カード参照／常時編集／順列変更 |
+| **ペルソナ間連携** | 1 | `sys_ask_persona` | Read-Only 相談（Bot Mode Task Phase 専用） |
 | **共有テキストボード** | 3 | `sys_shared_board_list`, `sys_shared_board_read`, `sys_shared_board_write` | Bot ホーム共有 Markdown ボードの共同読み書き・消去 |
 | **外部 Web 読取** | 2 | `sys_web_search`, `sys_web_fetch` | 無菌室 `WebResearcher` 専用（Workspace ⊕ Net 隔離） |
 | **外部スキル参照** | 2 | `sys_skill_list`, `sys_skill_read` | Read-Only `/skills` マウント |
 | **スキル・記憶成長** | 7 | `sys_skill_noop`, `sys_skill_create`, `sys_skill_patch`, `sys_skill_consolidate`, `sys_skill_propose_shared`, `sys_memory_journal_append`, `sys_memory_consolidate` | `CapRight.skillGrow` 保持の内省フェーズ専用 |
 | **ペルソナ誕生** | 1 | `sys_persona_bootstrap_commit` | 未初期化 Bot ホームの Bootstrap モード専用 |
 | **`stdio` MCP 連携** | 2 | `sys_mcp_list_tools`, `sys_mcp_call` | Ring 2 専用（`call` は承認必須） |
+
+- **コア 45 種**は `SyscallCatalog.entries`（`agent_runtime`）に静的登録され、`agent_acp` 既定起動（Ring 1 マウント）では `agent_kanban` が寄与する **6 種**（`sys_dispatch_card`, `sys_board_transition`, `sys_board_list`, `sys_board_update`, `sys_board_reorder`, `sys_task_stack`、すべて `requiredScope: 'svc:kanban'`）が動的合成されます。`--no-kanban` ではコア 45 種のみが公開されます。
+- **`svc:*` 非アンビエント分離**: `CapabilityEntry.resourceScope` が `'svc:*'` の権限は通常の `/workspace` 権利に含まれず、`'svc:shared_board'`（コア共有ボード）や `'svc:kanban'`（Ring 1）が個別に付与された場合のみ有効です。`chat:group` の `/workspace` 権限は `read / vcsRead / llmInfer / memManage` のみで `CapRight.vcsTx` / `CapRight.writeCow` を持たず、共有ボード書き込みは `'svc:shared_board'` スコープ権限で行います。
 
 ---
 
@@ -94,6 +105,9 @@ LLM へ送信するプロンプトは以下の 3 セグメントで構成し、P
 ---
 
 ## 4. 永続化・ディレクトリ構造
+
+- **VCS 責務分離**: コア `JjDriver` は汎用名前付きワークスペース（`ws-sess-*` / `ws-worker-*` 等）、単一 `AsyncMutex _mutex`、`runAtomicOps`（`op restore` による原子ロールバック）・`squashWorkspaceAndCascade` 等の純粋 VCS プリミティブのみを提供し、本流統合（`JjMainlineCardIntegrator`）・Plan Squash（`JjPlanSquashOps` / `PlanSquashService`）・`ws-card-*` / `ws-task-*` ワークスペース命名は Ring 1 `agent_kanban` 側が所有します。
+- **カード永続フォーマット互換**: `card.md` の全 43 フロントマター項目および `.json` カードストア形式は `agent_kanban` が所有し、既存データとの 100% 双方向互換を維持します。
 
 セッションや Bot ホームのデータは、原則として `.agent_os/` 配下（自動生成される `.agent_os/.gitignore` により VCS 非追跡）と Bot ホームの `jj` 管理領域に分離保存されます。
 

@@ -6,7 +6,7 @@ import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 
 import 'actor_session_manager.dart';
-import 'board/persona_directory_router.dart';
+import 'persona/persona_directory_router.dart';
 import 'context_inspection_service.dart';
 import 'kernel_bootstrap.dart';
 import 'model_resolver.dart';

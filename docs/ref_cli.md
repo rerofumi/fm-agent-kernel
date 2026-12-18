@@ -70,7 +70,7 @@ build\acp_cli_client.exe context inspect `
   --json
 ```
 
-`context inspect` で利用できるオプション: `--mode`（既定 `auto`）, `--cwd` (`-c`), `--bot-home`, `--persona`, `--model` (`-m`), `--default-model`, `--reasoning-effort`, `--skills-dir`（複数指定可）, `--json`, `--help` (`-h`)。
+`context inspect` で利用できるオプション: `--mode`（既定 `auto`）, `--cwd` (`-c`), `--bot-home`, `--persona`, `--model` (`-m`), `--default-model`, `--reasoning-effort`, `--skills-dir`（複数指定可）, `--json`, `--no-kanban`, `--help` (`-h`)。`--no-kanban` 指定時は Ring 1 `agent_kanban` 非マウント状態（コア 45 syscall）の診断結果を返します。
 
 ---
 
@@ -93,6 +93,7 @@ build\acp_cli_client.exe context inspect `
 | `--ollama-url <url>` | | 環境変数 | Local Ollama ベース URL 上書き |
 | `--max-steps <n>` | | `64` | 1 ターンあたりの最大 ReAct ステップ数（正の整数） |
 | `--kanban-max-steps <n>` | | なし | カンバンカード 1 ターンあたりの最大自律 ReAct ステップ数（`1..1000`、子デーモンへ転送） |
+| `--no-kanban` | | 無効 | 子デーモンを Ring 1 `agent_kanban` 非マウントで起動（コア 45 syscall・コア常設 RPC のみ）。`/kanban`・`/stack` は Fail-Closed 表示、`/diff <rev>` は `jj` revset へ自動フォールバック |
 | `--max-syscalls <n>` | | 自動算出 | 1 ターンあたりの最大システムコール数（正の整数、既定 `max(256, maxSteps * 8)`） |
 | `--skills-dir <path>` | | なし | 外部 `<skill>/SKILL.md` ディレクトリ（複数指定可、先指定優先、`splitCommas: false`） |
 | `--max-context-tokens <n>` | | 自動解決 | セッション共通の実効コンテキスト窓上限（正の整数） |
@@ -146,6 +147,8 @@ build\acp_cli_client.exe --cwd <jj_repo> --batch-commands "/attach sample.png`n/
 
 ### 3.3 カンバンコマンド（`/kanban`：Bot 専用、Mode B / Mode C 両対応）
 
+Ring 1 `agent_kanban` サービスマウント時にのみ利用可能です。`--no-kanban` 接続時は `-32601 Method not found` を Fail-Closed に表示し、コアコマンド（`/board`・`/personas`・`/skills`・`/status` 等）は無影響で継続動作します。
+
 | サブコマンド | 動作・主なオプション |
 | :--- | :--- |
 | `/kanban` / `/kanban list [--state <state>] [--cwd-only]` | カード一覧とボード稼働サマリ（`mode`, `cards`, `idle`, `activeRuns`, `queued`）に加え、各カードの統合ステータス（`[integrated:<sha>]` / `[squashed:<sha>]` / `[conflict]` / `[archived]` 等）と `dependsOn` を表示。`--state` は `backlog\|ready\|in_progress\|review\|done\|needs_input\|blocked\|conflict\|paused\|failed`（エイリアス `todo`=`backlog`, `running`=`in_progress`）を事前検証 |
@@ -185,8 +188,8 @@ build\acp_cli_client.exe --cwd <jj_repo> --batch-commands "/attach sample.png`n/
 | `/pause`（`/stop`） | 両モード | 稼働中ワーカーへ `SIGSTOP` を送信して一時凍結（ターン実行中も入力可） |
 | `/resume [msg]`（`/cont [msg]`） | 両モード | 一時凍結中ワーカーへ `SIGCONT` を送信して再開（`[msg]` 指定時は追加制約を注入、ターン実行中も入力可） |
 | `/kill [pid]` | 両モード | 指定 `pid`（省略時は全子ワーカー）へ `SIGKILL` を送信し一時 `jj workspace` を一括回収（ターン実行中も入力可） |
-| `/stack [list \| create \| edit \| sync]` | 両モード | Stacked Changes タスクツリーの一覧・作成（`create <taskId> [--parent <id>] [--model <m>] [--reasoning-effort <level>] <title>`）・編集（`edit <taskId> <relativePath> <newContent>`）・自動リベース同期（`sync [taskId]`） |
-| `/diff [--rev <rev> \| --task <taskId> \| <revOrTaskId>]` | 両モード | 指定リビジョンまたはタスク／カードの `jj diff` を表示。位置引数は `jj` revset（例: `@-`, `main..@`）と登録済みタスク／カード ID を自動判別してハイブリッド解決 |
+| `/stack [list \| create \| edit \| sync]` | 両モード | Ring 1 `agent_kanban` マウント時の Stacked Changes タスクツリー操作（`--no-kanban` 接続時は Fail-Closed 表示） |
+| `/diff [--rev <rev> \| --task <taskId> \| <revOrTaskId>]` | 両モード | 指定リビジョンまたはタスク／カードの `jj diff` を表示。位置引数は `jj` revset（例: `@-`, `main..@`）と登録済みタスク／カード ID を自動判別してハイブリッド解決。`--no-kanban` 接続時は Ring 1 未マウントを検知し `jj` revset へ自動フォールバック |
 | `/context [--json]` | 両モード | 現行セッションのコンテキスト 6 スロット・スキル・モデル・推論強度を診断表示 |
 | `/reload` | 両モード | ペルソナ定義・5 階層スキルを再読込してコンテキスト世代を更新 |
 | `/skills` | 両モード | 利用可能な 5 階層スキル一覧・成熟度（`tentative` / `verified`）・権限状態を表示 |
@@ -203,6 +206,7 @@ build\acp_cli_client.exe --cwd <jj_repo> --batch-commands "/attach sample.png`n/
 デーモンから受信する全 9 種の通知（`session/update`, `_fm_agent_os/permission_cancelled`, `growth_event`, `board_event`, `shared_board_event`, `chat_event`, `persona_event`, `workspace_event`, `team_event`）を処理・描画します。
 
 - `group` 対話中は各ペルソナのストリーム出力に `[@<personaId>]` プレフィックスを付与し、`chat_event` との二重出力を抑止します。
+- `_fm_agent_os/board_event` は Ring 1 `agent_kanban` マウント時のみ配信され、`--no-kanban` 接続時はコア 9 通知のみを受信します。
 - `shared_board_event` の描画ではメタデータ（`eventKind`, `boardId`, `activeBoardId`, `actorType:actorId`, `charCount`）のみを表示し、ボード本文（`contentMarkdown`）は出力しません。
 - `persona_event` で `persona_deleted` を受信した場合は、`--quiet` 指定時であっても対象ペルソナのセッションキャッシュを即座に破棄し、アクティブだった場合は `group` へフォールバックします。
 - `--quiet`（`-q`）指定時はバックグラウンド通知雑音を抑止します。

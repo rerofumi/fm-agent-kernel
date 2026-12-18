@@ -1,12 +1,10 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:agent_domain/agent_domain.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 
 import '../common/async_mutex.dart';
 import 'jj_cli_runner.dart';
-import 'jj_mainline_merge_ops.dart';
 import 'jj_repository_lock_registry.dart';
 import 'jj_stacked_merge_ops.dart';
 import 'jj_syscalls.dart';
@@ -51,11 +49,6 @@ class JjDriver implements JjSyscallHost {
       workspaceHostRoot: workspaceHostRoot,
       stackedOps: _stackedOps,
     );
-    _mainlineOps = JjMainlineMergeOps(
-      cliRunner: cliRunner,
-      workspaceManager: _workspaceManager,
-      workspaceHostRoot: workspaceHostRoot,
-    );
   }
 
   factory JjDriver.forWorkspace(
@@ -90,7 +83,6 @@ class JjDriver implements JjSyscallHost {
   late final JjStackedMergeOps _stackedOps;
   late final JjWorkspaceManager _workspaceManager;
   late final JjTxManager _txManager;
-  late final JjMainlineMergeOps _mainlineOps;
 
   String get workspaceHostRoot => namespace.workspaceHostRoot!;
 
@@ -492,22 +484,6 @@ class JjDriver implements JjSyscallHost {
   Future<SyscallResult<List<Map<String, dynamic>>>> listWorkspaces() =>
       _withRepositoryLock(_workspaceManager.listWorkspacesLocked);
 
-  /// Allocates an isolated `--no-colocate` `jj workspace` for a Stacked Changes task ([D-311]).
-  Future<SyscallResult<AllocatedWorkspace>> allocateTaskWorkspace({
-    required String taskId,
-    String? baseChangeId,
-    String? description,
-  }) {
-    return _withRepositoryLock(
-      () => _workspaceManager.allocateTaskWorkspaceLocked(
-        taskId: taskId,
-        baseChangeId: baseChangeId,
-        description: description,
-        ensureActiveTransactionLocked: _txManager.ensureActiveTransactionLocked,
-      ),
-    );
-  }
-
   /// Allocates an isolated `--no-colocate` named `jj workspace` at [workspaceRoot] ([D-2004]).
   Future<SyscallResult<AllocatedWorkspace>> allocateNamedWorkspace({
     required String workspaceName,
@@ -636,137 +612,6 @@ class JjDriver implements JjSyscallHost {
         _workspaceManager.resolveLatestCommittedMainlineBaseLocked,
       );
 
-  /// Integrates a completed card change `<W_c>` into mainline `@` under [runSerialized] ([D-1805], [D-1806]).
-  Future<SyscallResult<MainlineMergeResult>> integrateCardIntoMainline({
-    required String cardId,
-    required String cardTitle,
-    required String workingChangeId,
-    String? cardWorkspaceRoot,
-  }) =>
-      _withRepositoryLock(
-        () => _mainlineOps.integrateCardIntoMainlineLocked(
-          cardId: cardId,
-          cardTitle: cardTitle,
-          workingChangeId: workingChangeId,
-          cardWorkspaceRoot: cardWorkspaceRoot,
-        ),
-      );
-
-  /// Rebases an unstarted, clean root card workspace onto the latest committed mainline base ([D-1807]).
-  Future<SyscallResult<RebaseUnstartedCardResult>>
-      rebaseUnstartedCardToLatestMainline({
-    required String workingChangeId,
-    required String currentBaseChangeId,
-    required String cardWorkspaceRoot,
-  }) =>
-      _withRepositoryLock(
-        () => _mainlineOps.rebaseUnstartedCardToLatestMainlineLocked(
-          workingChangeId: workingChangeId,
-          currentBaseChangeId: currentBaseChangeId,
-          cardWorkspaceRoot: cardWorkspaceRoot,
-        ),
-      );
-
-  /// Performs non-destructive safety checks (Guards 1 & 2) and generates preview diff for plan squash ([D-1808]).
-  Future<SyscallResult<PlanSquashPreflight>> preflightPlanSquash({
-    required List<String> planChangeIds,
-  }) =>
-      _withRepositoryLock(
-        () => _mainlineOps.preflightPlanSquashLocked(
-          planChangeIds: planChangeIds,
-        ),
-      );
-
-  /// Executes non-interactive 1-commit plan squash with stale-state re-validation and rollback ([D-1808]).
-  Future<SyscallResult<PlanSquashResult>> executePlanSquash({
-    required List<String> planChangeIds,
-    required String expectedBaseCommitId,
-    required String expectedPlanTipChangeId,
-    required String commitMessage,
-    String? relStatusMdPath,
-    String Function(String currentContent, String squashedChangeId)?
-        statusMdUpdater,
-  }) =>
-      _withRepositoryLock(
-        () => _mainlineOps.executePlanSquashLocked(
-          planChangeIds: planChangeIds,
-          expectedBaseCommitId: expectedBaseCommitId,
-          expectedPlanTipChangeId: expectedPlanTipChangeId,
-          commitMessage: commitMessage,
-          relStatusMdPath: relStatusMdPath,
-          statusMdUpdater: statusMdUpdater,
-        ),
-      );
-
-  /// Allocates an isolated `--no-colocate` `jj workspace` (`ws-card-<cardId>`) for a Kanban card ([D-905] §4.2).
-  Future<SyscallResult<AllocatedWorkspace>> allocateCardWorkspace({
-    required String cardId,
-    String? baseChangeId,
-    String? description,
-    bool resolvePubOffline = true,
-    String dartExecutable = 'dart',
-    Map<String, String>? pubGetEnvironment,
-  }) async {
-    final idErr = BoardCard.validateCardId(cardId);
-    if (idErr != null) {
-      return SyscallResult<AllocatedWorkspace>.failure(idErr);
-    }
-
-    final allocRes = await _withRepositoryLock(
-      () => _workspaceManager.allocateCardWorkspaceLocked(
-        cardId: cardId,
-        baseChangeId: baseChangeId,
-        description: description,
-      ),
-    );
-
-    if (!allocRes.ok || !resolvePubOffline) {
-      return allocRes;
-    }
-
-    final ws = allocRes.value!;
-    final pubRes = await JjWorkspaceOps.runDartPubGetOfflineSafe(
-      workspaceRoot: ws.workspaceRoot,
-      dartExecutable: dartExecutable,
-      environment: pubGetEnvironment,
-    );
-    if (!pubRes.ok) {
-      await removeTaskWorkspace(
-        workspaceName: ws.workspaceName,
-        workspaceRoot: ws.workspaceRoot,
-        workingChangeId: ws.workingChangeId,
-        abandonChange: true,
-      );
-      return SyscallResult<AllocatedWorkspace>.failure(pubRes.error!);
-    }
-
-    return allocRes;
-  }
-
-  /// Re-attaches a card workspace directory whose host folder was deleted externally ([D-905] §4.3 Case B).
-  Future<SyscallResult<AllocatedWorkspace>> reattachCardWorkspace({
-    required String workspaceName,
-    required String workspaceRoot,
-    required String targetChangeId,
-  }) {
-    final validation = JjWorkspaceManager.validateReattachTargetRev(
-      targetChangeId,
-    );
-    if (!validation.ok) {
-      return Future<SyscallResult<AllocatedWorkspace>>.value(
-        SyscallResult<AllocatedWorkspace>.failure(validation.error!),
-      );
-    }
-
-    return _withRepositoryLock(
-      () => _workspaceManager.reattachCardWorkspaceLocked(
-        workspaceName: workspaceName,
-        workspaceRoot: workspaceRoot,
-        trimmedRev: validation.value!,
-      ),
-    );
-  }
-
   /// Rebases [sourceRev] (and its descendants) onto [destinationRev] ([D-905] §4.2).
   Future<SyscallResult<String>> rebaseRevision({
     required String sourceRev,
@@ -793,168 +638,26 @@ class JjDriver implements JjSyscallHost {
     );
   }
 
-  /// Removes a Stacked Changes task workspace (`forget`, optional `abandon`, and directory deletion) ([D-311]).
-  Future<({bool cleanedUp, String opId})> removeTaskWorkspace({
-    required String workspaceName,
-    required String workspaceRoot,
-    String? workingChangeId,
-    bool abandonChange = false,
-  }) async {
-    final opId = await _withRepositoryLock(
-      () => _workspaceManager.removeTaskWorkspaceLocked(
-        workspaceName: workspaceName,
-        workingChangeId: workingChangeId,
-        abandonChange: abandonChange,
-      ),
-    );
-    final cleanedUp = await JjWorkspaceManager.deleteDirectoryWithRetry(
-      Directory(workspaceRoot),
-    );
-    return (cleanedUp: cleanedUp, opId: opId);
-  }
-
-  /// Snapshots [taskNode]'s workspace and cascades `workspace update-stale` in topological order,
-  /// returning immutable [StackedCascadeTaskResult] snapshots without mutating inputs ([D-311], [D-1323]).
+  /// Squashes `@` in [target.workspaceRoot] into its parent and cascades
+  /// `jj workspace update-stale` + conflict inspection across [descendants].
   Future<
       SyscallResult<
           ({
-            StackedCascadeTaskResult task,
-            List<StackedCascadeTaskResult> cascaded,
+            JjWorkspaceRevisionStatus primary,
+            List<JjWorkspaceRevisionStatus> cascaded,
             String opId,
-          })>> syncTaskWorkspaceAndCascade({
-    required StackedTaskNode taskNode,
-    required List<StackedTaskNode> descendants,
-    String? alreadySnapshottedOpId,
+          })>> squashWorkspaceAndCascade({
+    required JjWorkspaceTarget target,
+    List<JjWorkspaceTarget> descendants = const <JjWorkspaceTarget>[],
+    String? message,
   }) {
     return _withRepositoryLock(
-      () => _stackedOps.syncTaskNodeAndCascadeLocked(
-        taskNode: taskNode,
+      () => _stackedOps.squashWorkspaceAndCascadeLocked(
+        target: target,
         descendants: descendants,
-        alreadySnapshottedOpId: alreadySnapshottedOpId,
+        message: message,
       ),
     );
-  }
-
-  /// Integrates one or more worker changes into [taskNode]'s change and cascades `update-stale`,
-  /// returning immutable [StackedCascadeTaskResult] snapshots without mutating inputs ([D-311], [D-1323]).
-  Future<
-      SyscallResult<
-          ({
-            StackedCascadeTaskResult task,
-            List<StackedCascadeTaskResult> cascaded,
-            String opId,
-          })>> integrateWorkerChangesIntoTask({
-    required StackedTaskNode taskNode,
-    required List<String> workerChangeIds,
-    bool abandonWorkerChanges = true,
-    List<StackedTaskNode> descendants = const <StackedTaskNode>[],
-  }) {
-    final err = JjStackedMergeOps.validateIntegrateWorkerChangeIds(
-      workerChangeIds,
-    );
-    if (err != null) {
-      return Future<
-          SyscallResult<
-              ({
-                StackedCascadeTaskResult task,
-                List<StackedCascadeTaskResult> cascaded,
-                String opId,
-              })>>.value(
-        SyscallResult<
-            ({
-              StackedCascadeTaskResult task,
-              List<StackedCascadeTaskResult> cascaded,
-              String opId,
-            })>.failure(err),
-      );
-    }
-
-    return _withRepositoryLock(
-      () => _stackedOps.integrateWorkerChangesIntoTaskLocked(
-        taskNode: taskNode,
-        workerChangeIds: workerChangeIds,
-        abandonWorkerChanges: abandonWorkerChanges,
-        descendants: descendants,
-      ),
-    );
-  }
-
-  /// Non-destructively inspects [taskNode]'s `commitId`, `hasConflicts`, `conflictedFiles`,
-  /// and derived `state` without mutating [taskNode] ([D-311], [D-1323]).
-  Future<SyscallResult<StackedCascadeTaskResult>> inspectTaskNodeMetadata({
-    required StackedTaskNode taskNode,
-  }) {
-    return _withRepositoryLock(
-      () => _stackedOps.inspectTaskNodeMetadataLocked(taskNode),
-    );
-  }
-
-  /// Reads non-destructive Git-format diff for [taskNode]'s workspace (`focus`) ([D-311], [D-1805], [D-1808]).
-  ///
-  /// Falls back to reading historical diff in the main repository when the card
-  /// workspace has been archived/deleted or its original change was squashed.
-  Future<SyscallResult<String>> diffForTask({
-    required StackedTaskNode taskNode,
-  }) async {
-    final wsRoot = taskNode.workspaceRoot.trim();
-    if (wsRoot.isNotEmpty && Directory(wsRoot).existsSync()) {
-      final res = await diff(
-        rev: '@',
-        forceIgnoreWorkingCopy: true,
-        repositoryPath: wsRoot,
-      );
-      if (!res.ok) {
-        return SyscallResult<String>.failure(res.error!);
-      }
-      return SyscallResult<String>.success(
-        (res.value!['diff'] as String?) ?? '',
-      );
-    }
-
-    return _withRepositoryLock(() async {
-      final changeId = taskNode.workingChangeId.trim();
-      if (JjCliRunner.validJjChangeIdPattern.hasMatch(changeId)) {
-        final revset = 'change_id($changeId) ~ root()';
-        final checkRes = await cliRunner.logJson(revset: revset, limit: 1);
-        if (checkRes.ok && checkRes.value!.isNotEmpty) {
-          final diffRes = await _txManager.diffLocked(
-            trimmedRev: revset,
-            resolvedRelPaths: const <String>[],
-            forceIgnoreWorkingCopy: true,
-          );
-          if (diffRes.ok) {
-            return SyscallResult<String>.success(
-              (diffRes.value!['diff'] as String?) ?? '',
-            );
-          }
-        }
-      }
-
-      final commitId = taskNode.commitId.trim();
-      if (commitId.isNotEmpty && !commitId.startsWith('-')) {
-        final diffRes = await _txManager.diffLocked(
-          trimmedRev: commitId,
-          resolvedRelPaths: const <String>[],
-          forceIgnoreWorkingCopy: true,
-        );
-        if (!diffRes.ok) {
-          return SyscallResult<String>.failure(diffRes.error!);
-        }
-        return SyscallResult<String>.success(
-          (diffRes.value!['diff'] as String?) ?? '',
-        );
-      }
-
-      return const SyscallResult<String>.failure(
-        SyscallError(
-          code: SyscallErrorCode.enoent,
-          reason: 'JJ_TARGET_NOT_FOUND',
-          message:
-              'Archived task has neither an existing workingChangeId nor a valid commitId.',
-          recoverable: true,
-        ),
-      );
-    });
   }
 
   /// Non-destructively inspects [target]'s current `commitId`, `hasConflicts`,

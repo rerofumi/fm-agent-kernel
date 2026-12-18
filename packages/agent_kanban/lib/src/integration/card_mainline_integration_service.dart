@@ -800,11 +800,19 @@ class CardMainlineIntegrationService {
         return SyscallResult<BoardCard>.success(card);
       }
 
-      final rebaseRes = await jjDriver.rebaseUnstartedCardToLatestMainline(
-        workingChangeId: card.workingChangeId,
-        currentBaseChangeId: card.baseChangeId,
-        cardWorkspaceRoot: card.workspaceRoot,
-      );
+      final rebaseRes = await jjDriver
+          .runSerializedSession<SyscallResult<RebaseUnstartedCardResult>>((tx) {
+        final integrator = JjMainlineCardIntegrator(
+          cliRunner: tx.cliRunner,
+          workspaceManager: tx.workspaceManager,
+          workspaceHostRoot: tx.workspaceHostRoot,
+        );
+        return integrator.rebaseUnstartedCardToLatestMainlineLocked(
+          workingChangeId: card.workingChangeId,
+          currentBaseChangeId: card.baseChangeId,
+          cardWorkspaceRoot: card.workspaceRoot,
+        );
+      });
       if (!rebaseRes.ok) {
         return SyscallResult<BoardCard>.failure(rebaseRes.error!);
       }

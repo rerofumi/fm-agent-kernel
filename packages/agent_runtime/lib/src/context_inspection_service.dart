@@ -274,17 +274,9 @@ class ContextInspectionService {
       environment: request.environment,
       leadCspace: request.leadCspace,
       hasMcpManager: request.stage >= 3,
-      hasStackedTaskManager: request.stage >= 3,
       enableStructuredStopSyscalls: request.enableStructuredStopSyscalls,
       extraServiceCapabilities: serviceCapabilities,
       extensionCatalogEntries: serviceCatalogEntries,
-      // WP-3A-2h follow-up: service-mount callers (ACP daemon RPC / CLI
-      // context inspect, which always decide the mount state explicitly)
-      // mirror the core catalog path even when `services` is empty, so
-      // legacy Kanban syscalls are never reported in Segment 0. Direct
-      // runtime callers keep the legacy path for 1-for-1 parity with
-      // standalone `KernelBootstrap.create` (Drift #4).
-      useLegacyEntries: !request.serviceMountConfigured,
       extraBotHomeReadOnlySubpaths: serviceReadOnlySubpaths,
       extraBotHomeWritableExceptionSubpaths: serviceWritableExceptions,
       extraStage3ToolBullets: serviceStage3Bullets,

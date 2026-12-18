@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -565,73 +564,5 @@ void main() {
       },
     );
 
-    test(
-      'TaskBoundTurnRunner and ActorSessionManager propagate userImages end-to-end',
-      () async {
-        final pngBytes = _buildMinimalPngBytes(seed: 55);
-        final imgRef = _makeImageRef(pngBytes);
-
-        final driver = _CapturingLlmDriver((req, _) async {
-          return _doneText('Seen via TaskBoundTurnRunner');
-        });
-
-        final providerQueue = ProviderExecutionQueue();
-        final repoLockRegistry = JjRepositoryLockRegistry();
-        final actorManager = ActorSessionManager(
-          providerQueue: providerQueue,
-          repoLockRegistry: repoLockRegistry,
-          jobScheduler: BackgroundJobScheduler(
-            providerQueue: providerQueue,
-            repoLockRegistry: repoLockRegistry,
-          ),
-          defaultCustomizeConfig: (base) => base.copyWith(
-            startupModel: 'openai/gpt-4o',
-            envLoader: LlmEnvLoader(
-              processEnvironment: const <String, String>{
-                'OPENAI_API_KEY': 'sk-test-wp4',
-              },
-            ),
-            llmDrivers: <LlmProviderId, LlmDriver>{
-              LlmProviderId.openai: driver,
-            },
-          ),
-        );
-        addTearDown(actorManager.dispose);
-
-        final openRes = await actorManager.openOrRestoreSession(
-          cwd: workspaceDir,
-          contextId: 'chat:direct:mode_a',
-        );
-        expect(openRes.ok, isTrue);
-        final session = openRes.value!.session;
-
-        // Store blob under session's contextId
-        final putRes = await session.bootstrap.mediaBlobStore.putBlob(
-          contextId: session.sessionKey.contextId,
-          item: MediaBlobWriteItem(ref: imgRef, strippedBytes: pngBytes),
-        );
-        expect(putRes.ok, isTrue);
-
-        final runner = TaskBoundTurnRunner(actorManager: actorManager);
-        final runRes = await runner.runTurn(
-          session: session,
-          userInput: 'Check via runner',
-          userImages: <ImageAttachmentRef>[imgRef],
-        );
-        expect(runRes.ok, isTrue);
-        expect(runRes.value!.execution.turnResult.ok, isTrue);
-        expect(driver.capturedRequests, hasLength(1));
-        expect(driver.capturedRequests.first.resolvedImages[imgRef.mediaId], equals(pngBytes));
-
-        // Verify audit log contains 0 bytes of base64 payload
-        final b64 = base64Encode(pngBytes);
-        final llmIoFile = File(
-          p.join(workspaceDir, '.agent_os', 'audit', '${session.sessionId}_llm_io.jsonl'),
-        );
-        if (llmIoFile.existsSync()) {
-          expect(llmIoFile.readAsStringSync(), isNot(contains(b64)));
-        }
-      },
-    );
   });
 }

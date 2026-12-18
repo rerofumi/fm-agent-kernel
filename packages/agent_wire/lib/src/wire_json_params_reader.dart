@@ -410,21 +410,6 @@ class WireJsonParamsReader {
     return resolved;
   }
 
-  /// Reads a required non-empty card identifier from [primaryKey] (`'cardId'`) or [fallbackKey] (`'taskId'`).
-  ///
-  /// Backward-compatible alias delegating to [requirePrimaryOrFallbackString].
-  String requireCardId({
-    String primaryKey = 'cardId',
-    String fallbackKey = 'taskId',
-    String? message,
-    Object? data,
-  }) => requirePrimaryOrFallbackString(
-    primaryKey: primaryKey,
-    fallbackKey: fallbackKey,
-    message: message,
-    data: data,
-  );
-
   /// Reads an optional JSON object map; throws when non-null value is not a `Map` (`rejectNonMap = true` by default).
   Map<String, dynamic>? optionalMap(
     String key, {

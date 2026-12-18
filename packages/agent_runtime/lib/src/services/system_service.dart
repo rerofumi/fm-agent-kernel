@@ -5,7 +5,7 @@ import 'package:agent_kernel/agent_kernel.dart';
 
 import '../actor_session_manager.dart';
 import '../background_job_scheduler.dart';
-import '../board/persona_directory_router.dart';
+import '../persona/persona_directory_router.dart';
 import '../kernel_bootstrap.dart';
 import '../persona_inspection_service.dart';
 import '../persona_management_service.dart';

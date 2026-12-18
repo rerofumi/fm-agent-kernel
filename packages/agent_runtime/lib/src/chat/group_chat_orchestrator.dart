@@ -7,7 +7,7 @@ import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 
 import '../actor_session_manager.dart';
-import '../board/persona_directory_router.dart';
+import '../persona/persona_directory_router.dart';
 import '../common/workspace_scoped_registry.dart';
 import '../kernel_bootstrap.dart';
 import '../prompts/agent_prompts.dart';

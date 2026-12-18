@@ -140,20 +140,17 @@ void main() {
     });
 
     test('defaultSyscallRequiredRights and filterToolSchemasForPcb enforce consult, Ring 3, and groupChat exclusions', () {
-      expect(defaultSyscallRequiredRights['sys_board_list'], CapRight.llmInfer);
-      expect(defaultSyscallRequiredRights['sys_board_update'], CapRight.vcsTx);
-      expect(defaultSyscallRequiredRights['sys_board_reorder'], CapRight.vcsTx);
       expect(
         defaultSyscallRequiredRights['sys_shared_board_list'],
-        CapRight.llmInfer,
+        CapRight.read,
       );
       expect(
         defaultSyscallRequiredRights['sys_shared_board_read'],
-        CapRight.llmInfer,
+        CapRight.read,
       );
       expect(
         defaultSyscallRequiredRights['sys_shared_board_write'],
-        CapRight.vcsTx,
+        CapRight.writeCow,
       );
 
       final roots = ExecutionRootsResolver.resolve(
@@ -171,9 +168,6 @@ void main() {
       ).value!;
       final normalNames =
           normalCompiled.leadToolSchemas.map((s) => s.name).toSet();
-      expect(normalNames, contains('sys_board_list'));
-      expect(normalNames, contains('sys_board_update'));
-      expect(normalNames, contains('sys_board_reorder'));
       expect(normalNames, contains('sys_shared_board_list'));
       expect(normalNames, contains('sys_shared_board_read'));
       expect(normalNames, contains('sys_shared_board_write'));
@@ -193,11 +187,6 @@ void main() {
           consultCompiled.leadToolSchemas.map((s) => s.name).toSet();
       for (final excluded in const <String>[
         'sys_ask_persona',
-        'sys_dispatch_card',
-        'sys_board_transition',
-        'sys_board_list',
-        'sys_board_update',
-        'sys_board_reorder',
         'sys_shared_board_list',
         'sys_shared_board_read',
         'sys_shared_board_write',
@@ -228,9 +217,6 @@ void main() {
         allSchemas: normalCompiled.allToolSchemas,
       ).map((s) => s.name).toSet();
       for (final excluded in const <String>[
-        'sys_board_list',
-        'sys_board_update',
-        'sys_board_reorder',
         'sys_shared_board_list',
         'sys_shared_board_read',
         'sys_shared_board_write',
@@ -247,14 +233,17 @@ void main() {
         isGroupChatSession: true,
       ).value!;
       expect(
-        groupCompiled.cspace.allRights,
+        groupCompiled.cspace.rightsForScope('/workspace'),
         equals(const <CapRight>{
           CapRight.read,
           CapRight.vcsRead,
-          CapRight.vcsTx,
           CapRight.llmInfer,
           CapRight.memManage,
         }),
+      );
+      expect(
+        groupCompiled.cspace.rightsForScope('svc:shared_board'),
+        equals(const <CapRight>{CapRight.read, CapRight.writeCow}),
       );
       expect(groupCompiled.enableStructuredStop, isFalse);
       expect(groupCompiled.aclPolicy.readOnlySubpaths, equals(const ['/workspace']));
@@ -271,8 +260,6 @@ void main() {
         expect(groupLeadNames, isNot(contains(denied)));
       }
       expect(groupLeadNames, contains('sys_shared_board_write'));
-      expect(groupLeadNames, contains('sys_board_list'));
-      expect(groupLeadNames, contains('sys_board_reorder'));
     });
 
     test('KernelBootstrap enforces EACCES on /workspace/shared_boards direct write and blocks groupChatDeniedSyscalls at SyscallGate', () async {
@@ -367,7 +354,7 @@ void main() {
     late Directory tempRoot;
     late String botHome;
     late ActorSessionManager sessionManager;
-    late BoardCoordinator boardCoordinator;
+    late bool qaInUse;
     late PersonaManagementService personaService;
 
     setUp(() async {
@@ -386,23 +373,29 @@ void main() {
         repoLockRegistry: lockRegistry,
         jobScheduler: scheduler,
       );
-      boardCoordinator = BoardCoordinator(
-        agentHomeDir: botHome,
-        defaultTargetWorkspaceDir: botHome,
-        repoLockRegistry: lockRegistry,
-        actorSessionManager: sessionManager,
-      );
-      await boardCoordinator.restoreAndReconcile();
+      qaInUse = true;
       personaService = PersonaManagementService(
         repoLockRegistry: lockRegistry,
         actorSessionManager: sessionManager,
-        boardCoordinatorProvider: (_) => boardCoordinator,
       );
+      personaService.addUsageGuard(({
+        required String agentHomeDir,
+        required String canonicalPersonaId,
+      }) async {
+        if (qaInUse && canonicalPersonaId.toLowerCase() == 'qa') {
+          return SyscallError(
+            code: SyscallErrorCode.econflict,
+            reason: 'PERSONA_IN_USE',
+            message: 'Persona is in use.',
+            recoverable: true,
+          );
+        }
+        return null;
+      });
     });
 
     tearDown(() async {
       await personaService.dispose();
-      await boardCoordinator.dispose();
       await sessionManager.dispose();
       if (tempRoot.existsSync()) {
         tempRoot.deleteSync(recursive: true);
@@ -499,13 +492,7 @@ void main() {
       expect(delDefault.ok, isFalse);
       expect(delDefault.error!.reason, 'CANNOT_DELETE_DEFAULT_PERSONA');
 
-      // 5. Delete persona assigned to an active/unfinished card is rejected with PERSONA_IN_USE.
-      final cardRes = await boardCoordinator.createCard(
-        title: 'QA Verification Task',
-        assigneePersonaId: 'qa',
-        initialState: BoardCardState.backlog,
-      );
-      expect(cardRes.ok, isTrue);
+      // 5. External PersonaUsageGuard rejects deletePersona with PERSONA_IN_USE.
       final delInUse = await personaService.deletePersona(
         agentHomeDir: botHome,
         personaId: 'qa',
@@ -513,8 +500,8 @@ void main() {
       expect(delInUse.ok, isFalse);
       expect(delInUse.error!.reason, 'PERSONA_IN_USE');
 
-      // 6. Once card is deleted (or done), deletePersona archives profile and evicts idle session.
-      await boardCoordinator.deleteCard(cardRes.value!.cardId);
+      // 6. Once the guard clears, deletePersona archives profile and evicts idle session.
+      qaInUse = false;
       final delOk = await personaService.deletePersona(
         agentHomeDir: botHome,
         personaId: 'qa',
@@ -550,6 +537,13 @@ void main() {
         providerQueue: queue,
         repoLockRegistry: lockRegistry,
         jobScheduler: scheduler,
+        sessionPolicyResolver: (sessionKey, roots) =>
+            sessionKey.contextId.startsWith('card:') ||
+                    sessionKey.contextId.startsWith('task:')
+                ? const SessionLifecyclePolicy(
+                    preserveOnWorkspaceSwitch: true,
+                  )
+                : SessionLifecyclePolicy.interactiveDefault,
       );
       orchestrator = GroupChatOrchestrator(sessionManager: sessionManager);
     });
@@ -767,132 +761,6 @@ void main() {
     });
   });
 
-  group('WP-3 TaskDecompositionService (U-02) & batchCreateCards integration ([D-1408])', () {
-    late Directory tempRoot;
-    late String botHome;
-    late String repoDir;
-    late BoardCoordinator boardCoordinator;
-
-    setUp(() async {
-      tempRoot = Directory.systemTemp.createTempSync('fm_wp3_decomp_');
-      botHome = p.join(tempRoot.path, 'bot_home');
-      repoDir = p.join(tempRoot.path, 'repo');
-      _initBotHome(
-        botHome,
-        subPersonas: const <String>['implementer', 'reviewer'],
-      );
-      _initJjRepo(repoDir, initialFile: 'lib/app.dart', initialContent: 'void main() {}\n');
-
-      boardCoordinator = BoardCoordinator(
-        agentHomeDir: botHome,
-        defaultTargetWorkspaceDir: repoDir,
-        repoLockRegistry: JjRepositoryLockRegistry(),
-      );
-      await boardCoordinator.restoreAndReconcile();
-    });
-
-    tearDown(() async {
-      await boardCoordinator.dispose();
-      if (tempRoot.existsSync()) {
-        tempRoot.deleteSync(recursive: true);
-      }
-    });
-
-    test('preview creates 0 cards, auto-corrects assignee==reviewer, and commits edited subset via batchCreateCards', () async {
-      final driver = _ScriptedLlmDriver((req, _) async {
-        return _textEvents(const <String>[
-          '''
-```json
-{
-  "analysisSummary": "Analyzed lib/app.dart and split into 3 subtasks.",
-  "subtasks": [
-    {
-      "tempId": "sub_1",
-      "title": "Add schema validation",
-      "description": "Validate payloads",
-      "acceptanceCriteria": "Unit tests pass",
-      "assigneePersonaId": "implementer",
-      "reviewerPersonaId": "implementer",
-      "stackOnTempId": null
-    },
-    {
-      "tempId": "sub_2",
-      "title": "Wire API endpoint",
-      "description": "Expose handler",
-      "acceptanceCriteria": "API returns 200",
-      "assigneePersonaId": "implementer",
-      "reviewerPersonaId": "reviewer",
-      "stackOnTempId": "sub_1"
-    },
-    {
-      "tempId": "sub_3",
-      "title": "Optional polish",
-      "description": "Drop me in UI",
-      "acceptanceCriteria": "N/A",
-      "assigneePersonaId": "implementer",
-      "reviewerPersonaId": "reviewer",
-      "stackOnTempId": null
-    }
-  ]
-}
-```
-''',
-        ]);
-      });
-
-      final service = TaskDecompositionService(
-        customizeConfig: (base) => base.copyWith(
-          llmDrivers: <LlmProviderId, LlmDriver>{
-            LlmProviderId.localOllama: driver,
-          },
-        ),
-      );
-
-      // Missing input fails with EINVAL.
-      final missingRes = await service.generateDecompositionPreview(
-        targetWorkspaceDir: repoDir,
-        agentHomeDir: botHome,
-      );
-      expect(missingRes.ok, isFalse);
-      expect(missingRes.error!.reason, 'MISSING_DECOMPOSITION_INPUT');
-
-      // Generate preview: 0 cards created yet, assignee==reviewer auto-corrected.
-      final previewRes = await service.generateDecompositionPreview(
-        requirementText: 'Implement validated API endpoint',
-        targetWorkspaceDir: repoDir,
-        agentHomeDir: botHome,
-        originChatContextId: 'chat:direct:default',
-      );
-      expect(previewRes.ok, isTrue);
-      expect(boardCoordinator.cards, isEmpty);
-
-      final preview = previewRes.value!;
-      expect(preview.subtasks.length, 3);
-      expect(preview.subtasks[0].assigneePersonaId, 'implementer');
-      expect(
-        preview.subtasks[0].reviewerPersonaId,
-        isNot('implementer'),
-      );
-      expect(preview.subtasks[0].sortOrder, 10);
-      expect(preview.subtasks[1].sortOrder, 20);
-
-      // User drops sub_3 and commits sub_1 + sub_2 via batchCreateCards.
-      final commitItems = preview.subtasks
-          .take(2)
-          .map((s) => s.toBatchCreateCardItem(targetWorkspaceDir: repoDir))
-          .toList(growable: false);
-      final batchRes = await boardCoordinator.batchCreateCards(
-        items: commitItems,
-        originChatContextId: preview.originChatContextId,
-        originPersonaId: 'default',
-      );
-      expect(batchRes.ok, isTrue);
-      expect(batchRes.value!.length, 2);
-      expect(boardCoordinator.cards.length, 2);
-      expect(batchRes.value![1].parentTaskId, batchRes.value![0].cardId);
-    });
-  });
-
   group('WP-3 Dynamic Workspace Rebind ([D-1409])', () {
     late Directory tempRoot;
     late String botHome;
@@ -932,6 +800,13 @@ void main() {
         providerQueue: queue,
         repoLockRegistry: lockRegistry,
         jobScheduler: scheduler,
+        sessionPolicyResolver: (sessionKey, roots) =>
+            sessionKey.contextId.startsWith('card:') ||
+                    sessionKey.contextId.startsWith('task:')
+                ? const SessionLifecyclePolicy(
+                    preserveOnWorkspaceSwitch: true,
+                  )
+                : SessionLifecyclePolicy.interactiveDefault,
       );
     });
 
@@ -1022,7 +897,7 @@ void main() {
       final rebind = rebindRes.value!;
       expect(materializedRestored, isTrue);
       expect(rebind.purgedCleanPageCount, 1);
-      expect(rebind.preservedCardSessionIds, contains(cardSession.sessionId));
+      expect(rebind.preservedSessionIds, contains(cardSession.sessionId));
 
       // Rebound chat session carries conversation turns, has 0 old-repo CleanPages,
       // and reads repo_b.txt from /workspace.

@@ -11,6 +11,9 @@
 # 単体起動（stdin/stdout で JSON-RPC 2.0 NDJSON を送受信、診断ログは stderr へ出力）
 build\agent_os_daemon.exe --model local-ollama/gemma4:12b
 
+# Ring 1 カンバンサービスを非マウント（コア 45 syscall・コア常設 RPC のみ公開）
+build\agent_os_daemon.exe --no-kanban
+
 # Bot ホーム（モード B/C）と推論強度・外部スキル・MCP サーバーを指定して起動
 build\agent_os_daemon.exe `
   --bot-home C:\path\to\bot_home `
@@ -42,7 +45,8 @@ build\agent_os_daemon.exe `
 | `--openai-compat-url <url>` | | 環境変数 | OpenAI 互換ローカル LLM のベース URL 上書き |
 | `--system-file <path>` | | なし | Segment 0 システムプロンプト末尾へ追記する UTF-8 ファイル |
 | `--max-steps <n>` | | `64` | チャットセッション 1 ターンあたりの最大 ReAct ステップ数（`1..1000`） |
-| `--kanban-max-steps <n>` | | `max(200, maxSteps)` | カンバンタスク／レビュー 1 ターンあたりの最大 ReAct ステップ数（`1..1000`） |
+| `--kanban-max-steps <n>` | | `max(200, maxSteps)` | カンバンタスク／レビュー 1 ターンあたりの最大 ReAct ステップ数（`1..1000`。Kanban マウント時のみ有効） |
+| `--no-kanban` | | 無効 | Ring 1 `agent_kanban` サービスをマウントしない（コア 45 syscall のみ公開）。未マウント時の `_fm_agent_os/board_*` / `stack_*` は `-32601 Method not found`、`taskId` 指定 `session/prompt` は `-32602 (EINVAL: TASK_SERVICE_NOT_MOUNTED)` を返す |
 | `--max-syscalls <n>` | | `max(256, effectiveMaxSteps * 8)` | 1 ターンあたりの最大総システムコール数（正の整数、ループ上限に応じて自動連動） |
 | `--skills-dir <path>` | | なし | 外部 `<skill>/SKILL.md` ディレクトリ（複数指定可、先指定優先） |
 | `--max-context-tokens <n>` | | 自動解決 | セッション共通の実効コンテキスト窓上限（正の整数） |
@@ -66,6 +70,8 @@ build\agent_os_daemon.exe `
 
 ### FM Agent OS 拡張 RPC メソッド（`_fm_agent_os/*`）
 
+コア常設は **32 メソッド＋9 通知**です。下記のうち `**カンバンボード**` の `board_*` 14 種・`**VCS・Stacked Changes**` の `stack_*` 5 種は Ring 1 `KanbanSystemService` マウント時のみ有効で、`--no-kanban` では `-32601 Method not found` を返します。`_meta["fm_agent_os/taskId"]` または `params["taskId"]` を指定した `session/prompt` は、未マウント時に `-32602 (EINVAL: TASK_SERVICE_NOT_MOUNTED)` で Fail-Closed 応答します。
+
 | ドメイン | メソッド | 説明 |
 | :--- | :--- | :--- |
 | **セッション・プロセス制御** | `_fm_agent_os/session_resume` | 構造化停止・サスペンド済みセッションへの回答投入・再開 |
@@ -76,7 +82,7 @@ build\agent_os_daemon.exe `
 | **VCS・Stacked Changes** | `_fm_agent_os/tx_rollback` | 開始前または指定 `opId` へのトランザクション巻き戻し |
 | | `_fm_agent_os/tx_squash` | トランザクションの `squash` 確定 |
 | | `_fm_agent_os/jj_diff` | 指定リビジョンまたはタスクの `jj diff` 取得 |
-| | `_fm_agent_os/stack_list` / `stack_create` / `stack_update` / `stack_edit` / `stack_sync` | Stacked Changes タスクの一覧・作成・更新・編集・自動リベース同期 |
+| | `_fm_agent_os/stack_list` / `stack_create` / `stack_update` / `stack_edit` / `stack_sync` | **Ring 1 `agent_kanban` マウント時のみ**。Stacked Changes タスクの一覧・作成・更新・編集・自動リベース同期（未マウント時 `-32601`） |
 | **コンテキスト・ペルソナ・成長** | `_fm_agent_os/context_inspect` | 6 スロット・スキル・モデル・推論強度の診断情報取得 |
 | | `_fm_agent_os/context_reload` | ペルソナ定義・5 階層スキルの再読込とコンテキスト世代更新 |
 | | `_fm_agent_os/skills_list` | 利用可能スキル一覧・成熟度・権限状態取得 |
@@ -87,7 +93,7 @@ build\agent_os_daemon.exe `
 | | `_fm_agent_os/skill_promote_shared` | `verified` 個人スキルの `shared/skills/` 共有昇格 |
 | | `_fm_agent_os/persona_list` / `persona_inspect` | ペルソナ一覧（アクティブ `cwd` 連動の実効モデル・選出理由階層含む）および個別ペルソナ詳細の取得 |
 | | `_fm_agent_os/persona_create` / `persona_update` / `persona_delete` | プロファイルの作成・更新（自動 `context_reload` 込み）・削除 |
-| **カンバンボード** | `_fm_agent_os/board_list` | カンバンカード一覧・6 カラム分類・順列状態・`unmetDependencyCardIds`・`integratingCardCount` 取得 |
+| **カンバンボード（Ring 1 `agent_kanban` マウント時のみ、計 14 種）** | `_fm_agent_os/board_list` | カンバンカード一覧・6 カラム分類・順列状態・`unmetDependencyCardIds`・`integratingCardCount` 取得 |
 | | `_fm_agent_os/board_create` | 新規カンバンカード作成（予算・推論強度・担当ペルソナ・`dependsOnCardIds` 指定可） |
 | | `_fm_agent_os/board_update` | 登録済みカンバンカードの常時編集（職務分掌履歴・不変フィールド保護・`dependsOnCardIds` 更新＋循環検証付き） |
 | | `_fm_agent_os/board_reorder` | カード順列（`sortOrder`）の更新・永続化 |
@@ -111,7 +117,7 @@ build\agent_os_daemon.exe `
 - **`session/update`**: テキスト出力・ツール実行・使用量（`usage_update`、`cacheMissWarning` 含む）をストリーム配信。`_meta["fm_agent_os/actor"]` にアクター情報（`personaId`, `contextId`, `runPhase`）、ツール通知の `_meta["fm_agent_os/tool"]` にツール情報（`syscallName`, `isSubprocess`）を付与。
 - **`session/request_permission`**（Server → Client Request）: `sys_tx_squash`・`sys_mcp_call`・未許可 `sys_exec`・オプトイン子プロセス承認時にクライアントへ承認を要求（`_meta` に `pid`, `processName`, `profile`, `requestId` を付与）。
 - **`_fm_agent_os/permission_cancelled`**: 待機中承認がキャンセル・タイムアウトされた際の保留表示クリア通知。
-- **`_fm_agent_os/board_event` / `team_event` / `growth_event` / `workspace_event` / `shared_board_event` / `persona_event` / `chat_event`**: カンバン状態変化（`card_integration_started`, `card_integrated`, `card_integration_failed`, `card_workspace_archived`, `plan_squashed` 含む）・ペルソナ間連携・バックグラウンド内省進行・ワークスペース切替・共有テキストボード更新・プロファイル更新・チャットタイムライン／タスク完了通知イベント。
+- **`_fm_agent_os/board_event`**（Ring 1 `agent_kanban` マウント時のみ）: カンバン状態変化（`card_integration_started`, `card_integrated`, `card_integration_failed`, `card_workspace_archived`, `plan_squashed` 含む）。コア常設通知は **9 種**（`session/update`, `session/request_permission`, `_fm_agent_os/permission_cancelled`, `team_event`, `growth_event`, `workspace_event`, `shared_board_event`, `persona_event`, `chat_event` 等）で、`--no-kanban` でもすべて動作します。
 
 ---
 
@@ -121,6 +127,6 @@ build\agent_os_daemon.exe `
 
 - **`ProviderExecutionQueue`**: プロバイダ別の並列度セマフォ（既定: ローカル/互換 `1`、クラウド `4`）とステップ境界優先割り込み。
 - **`JjRepositoryLockRegistry`**: `.jj/repo` 実体単位の共有ロックで `jj op log` の競合を防止。
-- **`BackgroundJobScheduler` / `ActorSessionManager` / `BoardCoordinatorRegistry`**: 永続ジョブ・並列アクター・永続カンバンボードを統括。
+- **`BackgroundJobScheduler` / `ActorSessionManager`**: 永続ジョブ・並列アクターを統括。永続カンバンボード（`BoardCoordinatorRegistry` / `KanbanSystemService`）は Ring 1 `agent_kanban` がマウント時に所有し、`--no-kanban` 時は生成されません。
 
 `stdin` が閉じられる（EOF）と、実行中ターンのキャンセル・バックグラウンドジョブの安全な停止・アクターセッションのスナップショット永続化・監査ログのフラッシュを行ったうえで終了コード `0` でクリーン終了します（未完了カードのワークスペースは保持されます）。

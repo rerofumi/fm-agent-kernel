@@ -32,6 +32,73 @@ String _stripLineComments(String source) {
   return out.toString();
 }
 
+String _stripDartCommentsPreservingStrings(String source) {
+  final out = StringBuffer();
+  var i = 0;
+  final n = source.length;
+  while (i < n) {
+    final c = source[i];
+    final next = i + 1 < n ? source[i + 1] : '';
+    if (c == '/' && next == '/') {
+      i += 2;
+      while (i < n && source[i] != '\n') {
+        i++;
+      }
+      continue;
+    }
+    if (c == '/' && next == '*') {
+      i += 2;
+      while (i + 1 < n && !(source[i] == '*' && source[i + 1] == '/')) {
+        if (source[i] == '\n') out.write('\n');
+        i++;
+      }
+      i += 2;
+      continue;
+    }
+    if (c == 'r' && (next == "'" || next == '"')) {
+      out.write(c);
+      i++;
+      final q = source[i];
+      out.write(q);
+      i++;
+      while (i < n && source[i] != q) {
+        out.write(source[i]);
+        i++;
+      }
+      if (i < n) {
+        out.write(source[i]);
+        i++;
+      }
+      continue;
+    }
+    if (c == "'" || c == '"') {
+      final triple = i + 2 < n && source[i + 1] == c && source[i + 2] == c;
+      final delim = triple ? c * 3 : c;
+      out.write(delim);
+      i += delim.length;
+      while (i < n) {
+        if (source.startsWith(delim, i)) {
+          out.write(delim);
+          i += delim.length;
+          break;
+        }
+        if (source[i] == '\\' && i + 1 < n) {
+          out.write(source[i]);
+          out.write(source[i + 1]);
+          i += 2;
+          continue;
+        }
+        out.write(source[i]);
+        i++;
+      }
+      continue;
+    }
+    out.write(c);
+    i++;
+  }
+  return out.toString();
+}
+
 Map<String, String> _buildSdkExcludedEnv() {
   final env = Map<String, String>.from(Platform.environment);
   env.remove('OPENROUTER_API_KEY');
@@ -74,7 +141,7 @@ void main() {
   group('Stage 3 E3 Automated Architecture & Purity Checks [D-301]..[D-324]',
       () {
     test(
-        'E3-1 [D-301], [D-1316], [D-1320], [D-1321], [D-1328]: 7-package workspace & agent_wire, agent_kernel & agent_domain enforce purity boundaries',
+        'E3-1 [D-301], [D-1316], [D-1320], [D-1321], [D-1328]: 8-package workspace & agent_wire, agent_kernel & agent_domain enforce purity boundaries',
         () {
       final rootPubspec =
           File(p.join(repoRoot, 'pubspec.yaml')).readAsStringSync();
@@ -84,6 +151,7 @@ void main() {
         'packages/agent_domain',
         'packages/agent_drivers',
         'packages/agent_runtime',
+        'packages/agent_kanban',
         'packages/agent_acp',
         'packages/agent_workbench',
       ]) {
@@ -109,6 +177,7 @@ void main() {
         'agent_runtime:',
         'agent_acp:',
         'agent_workbench:',
+        'agent_kanban:',
       ]) {
         expect(
           wirePubspec,
@@ -131,6 +200,7 @@ void main() {
         'agent_runtime:',
         'agent_acp:',
         'agent_workbench:',
+        'agent_kanban:',
       ]) {
         expect(
           kernelPubspec,
@@ -152,6 +222,7 @@ void main() {
         'agent_runtime:',
         'agent_acp:',
         'agent_workbench:',
+        'agent_kanban:',
       ]) {
         expect(
           domainPubspec,
@@ -315,6 +386,7 @@ void main() {
         Directory(p.join(repoRoot, 'packages', 'agent_domain', 'lib')),
         Directory(p.join(repoRoot, 'packages', 'agent_drivers', 'lib')),
         Directory(p.join(repoRoot, 'packages', 'agent_runtime', 'lib')),
+        Directory(p.join(repoRoot, 'packages', 'agent_kanban', 'lib')),
       ];
 
       final acpEngineFiles = <File>[
@@ -374,6 +446,7 @@ void main() {
         'agent_drivers:',
         'agent_runtime:',
         'agent_acp:',
+        'agent_kanban:',
       ]) {
         expect(
           workbenchPubspec,
@@ -430,6 +503,7 @@ void main() {
               uri.startsWith('package:agent_domain') ||
               uri.startsWith('package:agent_drivers') ||
               uri.startsWith('package:agent_runtime') ||
+              uri.startsWith('package:agent_kanban') ||
               uri.startsWith('package:agent_acp')) {
             forbiddenHits.add('${p.relative(current, from: repoRoot)} -> $uri');
             continue;
@@ -565,6 +639,80 @@ void main() {
       }
       expect(hits, isEmpty, reason: 'Backdoor flags detected: $hits');
     });
+    test(
+        'E3-6: Core 5 packages have zero Kanban / StackedTask dependencies, symbols, or wire literals',
+        () {
+      const corePackages = <String>[
+        'agent_wire',
+        'agent_kernel',
+        'agent_domain',
+        'agent_drivers',
+        'agent_runtime',
+      ];
+
+      // Check 1: pubspec.yaml (core 5 + agent_workbench) has zero agent_kanban deps.
+      final pubspecViolations = <String>[];
+      final pubspecRe = RegExp(r'\bagent_kanban\s*:');
+      for (final pkg in <String>[...corePackages, 'agent_workbench']) {
+        final pubspec = File(
+          p.join(repoRoot, 'packages', pkg, 'pubspec.yaml'),
+        ).readAsStringSync();
+        if (pubspecRe.hasMatch(pubspec)) {
+          pubspecViolations.add(pkg);
+        }
+      }
+      expect(
+        pubspecViolations,
+        isEmpty,
+        reason: 'agent_kanban dependency found: $pubspecViolations',
+      );
+
+      // Check 2: legacy lib/src/board directories are gone.
+      for (final pkg in const <String>[
+        'agent_domain',
+        'agent_drivers',
+        'agent_runtime',
+      ]) {
+        expect(
+          Directory(p.join(repoRoot, 'packages', pkg, 'lib', 'src', 'board'))
+              .existsSync(),
+          isFalse,
+          reason: 'Legacy lib/src/board must not exist in $pkg',
+        );
+      }
+
+      // Check 3: comment-stripped forbidden imports/identifiers/wire literals.
+      final forbiddenPatterns = <String, RegExp>{
+        'import': RegExp(r'''package:agent_kanban\b'''),
+        'domain/runtime': RegExp(
+          r'\b(BoardCard\w*|BoardColumn\w*|BoardIntegrationStatus|BoardActorType|BoardStateMachine|BoardTransition\w*|BoardDiscussion\w*|PendingInputPrompt|CardBudget|AoDevCard\w*|MainlineMerge\w*|RebaseUnstartedCardResult|StackedTask\w*|StackedCascade\w*|WorkspaceTaskLedger|BoardCoordinator\w*|BoardEvent\w*|BoardMainline\w*|PlanSquash\w*|PlanStatusMainline\w*|BoardCardStore|FileSystemBoardCardStore|BoardCardMarkdownCodec|BoardCardFrontmatter\w*|JjMainline\w*|JjPlanSquash\w*|TaskDecompositionService|TaskBoundTurnRunner|ChatNotificationBridge|KanbanSystemService|KanbanRpc\w*|KanbanPrompts|kanbanMaxSteps\w*)\b',
+        ),
+        'old-methods': RegExp(
+          r'\b(allocateCardWorkspace|reattachCardWorkspace|removeCardWorkspace|allocateTaskWorkspace|removeTaskWorkspace|syncTaskWorkspaceAndCascade|integrateWorkerChangesIntoTask|diffForTask|cardWorkspaceName|cardWorkspaceRoot|taskWorkspaceName|taskWorkspaceRoot)\b',
+        ),
+        'wire': RegExp(
+          r'''['"](_fm_agent_os/board_|_fm_agent_os/stack_|sys_board_|sys_dispatch_card|sys_task_stack|svc:kanban|cap_svc_kanban|--kanban-max-steps|ws-card-|ws-task-)''',
+        ),
+        'kanban-word': RegExp(r'kanban', caseSensitive: false),
+      };
+      final violations = <String>[];
+      for (final pkg in corePackages) {
+        for (final file
+            in _dartFilesIn(Directory(p.join(repoRoot, 'packages', pkg, 'lib')))) {
+          final stripped =
+              _stripDartCommentsPreservingStrings(file.readAsStringSync());
+          for (final entry in forbiddenPatterns.entries) {
+            if (entry.value.hasMatch(stripped)) {
+              violations.add(
+                '${p.relative(file.path, from: repoRoot)}: ${entry.key} (${entry.value.pattern})',
+              );
+            }
+          }
+        }
+      }
+      expect(violations, isEmpty, reason: 'E3-6 violations: $violations');
+    });
+
   });
 
   group('Stage 3 E1 AOT 3-Binary Standalone & NDJSON Purity [D-324]', () {
@@ -597,6 +745,7 @@ void main() {
       );
 
       // 1. --help on all 3 binaries
+      final helpOutputs = <String, String>{};
       for (final exe in <String>[daemonExe, cliExe, kanbanExe]) {
         final helpRes = Process.runSync(
           exe,
@@ -609,9 +758,14 @@ void main() {
           equals(0),
           reason: '$exe --help failed: ${helpRes.stderr}',
         );
+        helpOutputs[exe] = '${helpRes.stdout}\n${helpRes.stderr}';
       }
+      expect(helpOutputs[daemonExe], contains('--no-kanban'));
+      expect(helpOutputs[cliExe], contains('--no-kanban'));
 
-      // 2. agent_os_daemon.exe initialize roundtrip
+      // 2. agent_os_daemon.exe initialize -> board_list roundtrip (default mount)
+      final tempProbeDir = createTempTestDir('fm_wp9_no_kanban_probe_');
+      addTearDown(() => safeDeleteDir(tempProbeDir));
       final daemonProc = await Process.start(
         daemonExe,
         const <String>[],
@@ -631,15 +785,98 @@ void main() {
           'params': <String, dynamic>{'protocolVersion': 1},
         }),
       );
+      daemonProc.stdin.writeln(
+        jsonEncode(<String, dynamic>{
+          'jsonrpc': '2.0',
+          'id': 2,
+          'method': '_fm_agent_os/board_list',
+          'params': <String, dynamic>{
+            'sessionId': 'sess_probe',
+            'cwd': tempProbeDir.path,
+          },
+        }),
+      );
       await daemonProc.stdin.flush();
       await daemonProc.stdin.close();
       expect(
         await daemonProc.exitCode.timeout(const Duration(seconds: 10)),
         equals(0),
       );
-      expect(daemonStdout, hasLength(1));
-      final initFrame = jsonDecode(daemonStdout.single) as Map<String, dynamic>;
+      expect(daemonStdout, hasLength(2));
+      final initFrame = jsonDecode(daemonStdout[0]) as Map<String, dynamic>;
       expect((initFrame['result'] as Map<String, dynamic>)['protocolVersion'], 1);
+      final boardFrame = jsonDecode(daemonStdout[1]) as Map<String, dynamic>;
+      expect(boardFrame['id'], 2);
+      expect(
+        (boardFrame['error'] as Map<String, dynamic>?)?['code'],
+        isNot(equals(-32601)),
+        reason: 'Default daemon must mount Ring 1 kanban RPC: $boardFrame',
+      );
+
+      // 2b. --no-kanban daemon fails closed with -32601 for board/stack RPCs.
+      final noKanbanProc = await Process.start(
+        daemonExe,
+        const <String>['--no-kanban'],
+        environment: sdkExcludedEnv,
+        includeParentEnvironment: false,
+      );
+      final noKanbanStdout = <String>[];
+      noKanbanProc.stdout
+          .transform(const Utf8Decoder())
+          .transform(const LineSplitter())
+          .listen(noKanbanStdout.add);
+      noKanbanProc.stdin.writeln(
+        jsonEncode(<String, dynamic>{
+          'jsonrpc': '2.0',
+          'id': 1,
+          'method': 'initialize',
+          'params': <String, dynamic>{'protocolVersion': 1},
+        }),
+      );
+      noKanbanProc.stdin.writeln(
+        jsonEncode(<String, dynamic>{
+          'jsonrpc': '2.0',
+          'id': 2,
+          'method': '_fm_agent_os/board_list',
+          'params': <String, dynamic>{
+            'sessionId': 'sess_probe',
+            'cwd': tempProbeDir.path,
+          },
+        }),
+      );
+      noKanbanProc.stdin.writeln(
+        jsonEncode(<String, dynamic>{
+          'jsonrpc': '2.0',
+          'id': 3,
+          'method': '_fm_agent_os/stack_list',
+          'params': <String, dynamic>{
+            'sessionId': 'sess_probe',
+            'cwd': tempProbeDir.path,
+          },
+        }),
+      );
+      await noKanbanProc.stdin.flush();
+      await noKanbanProc.stdin.close();
+      expect(
+        await noKanbanProc.exitCode.timeout(const Duration(seconds: 10)),
+        equals(0),
+      );
+      expect(noKanbanStdout, hasLength(3));
+      expect(
+        ((jsonDecode(noKanbanStdout[0]) as Map<String, dynamic>)['result']
+            as Map<String, dynamic>)['protocolVersion'],
+        1,
+      );
+      final noBoardFrame = jsonDecode(noKanbanStdout[1]) as Map<String, dynamic>;
+      expect(
+        (noBoardFrame['error'] as Map<String, dynamic>)['code'],
+        equals(-32601),
+      );
+      final noStackFrame = jsonDecode(noKanbanStdout[2]) as Map<String, dynamic>;
+      expect(
+        (noStackFrame['error'] as Map<String, dynamic>)['code'],
+        equals(-32601),
+      );
 
       // 3. acp_kanban_app.exe KANBAN_READY roundtrip with sibling agent_os_daemon.exe
       final tempRepo = createTempTestDir('fm_wp9_sdk_excl_');
@@ -678,6 +915,30 @@ void main() {
       final readyLine =
           await readyCompleter.future.timeout(const Duration(seconds: 15));
       expect(readyLine, startsWith('KANBAN_READY url=http://127.0.0.1:'));
+      final readyPort = int.parse(
+        RegExp(r'url=http://127\.0\.0\.1:(\d+)/').firstMatch(readyLine)!.group(1)!,
+      );
+      final http = HttpClient();
+      try {
+        final htmlReq =
+            await http.getUrl(Uri.parse('http://127.0.0.1:$readyPort/'));
+        final htmlResp = await htmlReq.close();
+        final html = await utf8.decoder.bind(htmlResp).join();
+        expect(htmlResp.statusCode, equals(200));
+        final csrfMatch = RegExp(
+          r'<meta\s+name="csrf-token"\s+content="([^"]+)"\s*/?>',
+        ).firstMatch(html);
+        expect(csrfMatch, isNotNull);
+        final stateReq = await http
+            .getUrl(Uri.parse('http://127.0.0.1:$readyPort/api/state'));
+        stateReq.headers.set('X-CSRF-Token', csrfMatch!.group(1)!);
+        final stateResp = await stateReq.close();
+        final stateBody = await utf8.decoder.bind(stateResp).join();
+        expect(stateResp.statusCode, equals(200));
+        expect(jsonDecode(stateBody), isA<Map<String, dynamic>>());
+      } finally {
+        http.close(force: true);
+      }
 
       await kanbanProc.stdin.close();
       expect(

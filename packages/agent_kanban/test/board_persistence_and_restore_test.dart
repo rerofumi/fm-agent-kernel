@@ -1,10 +1,10 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:agent_drivers/agent_drivers.dart' hide BoardActorType, BoardCard, BoardCardState, BoardCardStore, CardBudget, PendingInputPrompt;
+import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kanban/agent_kanban.dart';
 import 'package:agent_kernel/agent_kernel.dart';
-import 'package:agent_runtime/agent_runtime.dart' hide BoardActorType, BoardCard, BoardCardState, BoardCoordinator, BoardCoordinatorRegistry, BoardEvent, BoardExecutionRunner, CardBudget, CardImplementationTrackerHook, InMemoryBoardCardStore, PendingInputPrompt, StackedTaskManager, WorkspaceTaskLedger;
+import 'package:agent_runtime/agent_runtime.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -623,6 +623,9 @@ void main() {
               workspaceHostRoot: botHome,
               agentHomeDir: botHome,
               personaId: 'implementer',
+              extraBotHomeWritableExceptionSubpaths: const <String>[
+                '/workspace/board/cards/*/artifacts',
+              ],
             ),
           );
 
@@ -1468,7 +1471,7 @@ void main() {
           expect(coord.stackedTaskManager.getTask('card_fail_save'), isNull);
           expect(emittedEvents, isEmpty);
 
-          final expectedWsRoot = JjWorkspaceOps.cardWorkspaceRoot(
+          final expectedWsRoot = KanbanWorkspacePaths.cardWorkspaceRoot(
             repoDir,
             'card_fail_save',
           );

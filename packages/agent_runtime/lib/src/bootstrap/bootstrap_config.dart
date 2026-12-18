@@ -3,11 +3,9 @@ import 'package:agent_kernel/agent_kernel.dart';
 // ignore: depend_on_referenced_packages
 import 'package:meta/meta.dart';
 
-import '../board/board_coordinator.dart';
-import '../board/persona_board_syscalls.dart';
-import '../board/shared_board_coordinator.dart';
 import '../kernel_bootstrap.dart';
-import '../stacked_task_manager.dart';
+import '../persona/persona_directory_router.dart';
+import '../shared_board/shared_board_coordinator.dart';
 import '../sub_agent_worker.dart';
 import '../syscalls/syscall_catalog.dart';
 
@@ -29,12 +27,6 @@ enum DerivedSessionKind {
 
   /// `RetrospectiveRunner`: isolated `ws-retro-*`, skill-growth CSpace, `ExecutionPriority.low`, Stage 1.
   retrospective,
-
-  /// Card implementation / review session binding: `ws-card-*`, card `JjTxContext`, remaining `CardBudget`.
-  ///
-  /// Deprecated legacy alias retained during the WP-1C non-breaking stage;
-  /// treated identically to [autonomousTaskExecution] (removal scheduled for WP-3B).
-  cardExecution,
 
   /// Autonomous task execution / review session binding ([D-2007]): inherits
   /// service contributions (see `KernelBootstrapConfig.deriveChildSession` matrix).
@@ -391,13 +383,7 @@ class McpAndSkillsConfig {
   final List<SyscallCatalogEntry> extensionCatalogEntries;
 
   /// Whether the session was configured through the Ring 1 service-mount
-  /// path (WP-3A-2h transitional discriminator). When `true`, an empty
-  /// [extensionCatalogEntries] selects the core catalog
-  /// (`SyscallCatalog.coreEntries`) instead of the legacy `entries`
-  /// (which still include the Kanban syscalls until WP-3B). When `false`
-  /// (default), the legacy catalog path is preserved unchanged for
-  /// standalone runtimes that wire `boardCoordinator` /
-  /// `stackedTaskManager` manually.
+  /// path (WP-3A-2h discriminator retained for callers).
   final bool serviceMountConfigured;
 
   /// Extra Bot Home read-only VFS subpaths contributed by a service ([D-2008]).
@@ -480,9 +466,7 @@ class RuntimeCollaboratorsConfig {
   const RuntimeCollaboratorsConfig({
     this.repoLockRegistry,
     this.providerExecutionQueue,
-    this.boardCoordinator,
     this.sharedBoardCoordinator,
-    this.stackedTaskManager,
     this.childWorkerBackend,
     this.hooks = const <SyscallHook>[],
     this.llmHooks = const <LlmHook>[],
@@ -511,14 +495,9 @@ class RuntimeCollaboratorsConfig {
   /// Daemon-shared provider priority execution queue ([D-816], `TA-01`).
   final ProviderExecutionQueue? providerExecutionQueue;
 
-  /// Optional daemon-shared [BoardCoordinator] backing `sys_dispatch_card`, `sys_board_transition`,
-  /// and `card:*` trajectory capture ([D-905], [D-909], [D-911]).
-  final BoardCoordinator? boardCoordinator;
-
   /// Optional daemon-shared [SharedBoardCoordinator] backing `sys_shared_board_*` ([D-1404]).
   final SharedBoardCoordinator? sharedBoardCoordinator;
 
-  final StackedTaskManager? stackedTaskManager;
   final ChildWorkerBackend? childWorkerBackend;
   final List<SyscallHook> hooks;
 
@@ -543,7 +522,7 @@ class RuntimeCollaboratorsConfig {
   final bool isConsultSession;
 
   /// When `true`, constructs a group-chat discussion session (`contextId == 'chat:group'`) with
-  /// read-only `/workspace` VFS ACL, `CapRight.vcsTx` preserved for board/shared-board syscalls,
+  /// read-only `/workspace` VFS ACL and scoped core/shared-board syscalls,
   /// and strict exclusion of [groupChatDeniedSyscalls] ([D-1407]).
   final bool isGroupChatSession;
 
@@ -573,9 +552,7 @@ class RuntimeCollaboratorsConfig {
   RuntimeCollaboratorsConfig copyWith({
     JjRepositoryLockRegistry? repoLockRegistry,
     ProviderExecutionQueue? providerExecutionQueue,
-    BoardCoordinator? boardCoordinator,
     SharedBoardCoordinator? sharedBoardCoordinator,
-    StackedTaskManager? stackedTaskManager,
     ChildWorkerBackend? childWorkerBackend,
     List<SyscallHook>? hooks,
     List<LlmHook>? llmHooks,
@@ -603,10 +580,8 @@ class RuntimeCollaboratorsConfig {
       repoLockRegistry: repoLockRegistry ?? this.repoLockRegistry,
       providerExecutionQueue:
           providerExecutionQueue ?? this.providerExecutionQueue,
-      boardCoordinator: boardCoordinator ?? this.boardCoordinator,
       sharedBoardCoordinator:
           sharedBoardCoordinator ?? this.sharedBoardCoordinator,
-      stackedTaskManager: stackedTaskManager ?? this.stackedTaskManager,
       childWorkerBackend: childWorkerBackend ?? this.childWorkerBackend,
       hooks: hooks ?? this.hooks,
       llmHooks: llmHooks ?? this.llmHooks,
@@ -700,7 +675,6 @@ class KernelBootstrapConfig {
     VisionCapabilityResolver? visionCapabilityResolver,
     List<McpServerSpec> mcpServers = const <McpServerSpec>[],
     McpServerManager? mcpServerManager,
-    StackedTaskManager? stackedTaskManager,
     ChildWorkerBackend? childWorkerBackend,
     QuotaLedger? quotaLedger,
     CapabilityTable? leadCspace,
@@ -716,7 +690,6 @@ class KernelBootstrapConfig {
     Duration contextReloadIdleThreshold = const Duration(minutes: 15),
     bool enableStructuredStopSyscalls = false,
     ExecutionPriority executionPriority = ExecutionPriority.normal,
-    BoardCoordinator? boardCoordinator,
     SharedBoardCoordinator? sharedBoardCoordinator,
     bool isConsultSession = false,
     bool isGroupChatSession = false,
@@ -823,9 +796,7 @@ class KernelBootstrapConfig {
         collaborators = RuntimeCollaboratorsConfig(
           repoLockRegistry: repoLockRegistry,
           providerExecutionQueue: providerExecutionQueue,
-          boardCoordinator: boardCoordinator,
           sharedBoardCoordinator: sharedBoardCoordinator,
-          stackedTaskManager: stackedTaskManager,
           childWorkerBackend: childWorkerBackend,
           hooks: hooks,
           llmHooks: llmHooks,
@@ -962,11 +933,8 @@ class KernelBootstrapConfig {
       collaborators.repoLockRegistry;
   ProviderExecutionQueue? get providerExecutionQueue =>
       collaborators.providerExecutionQueue;
-  BoardCoordinator? get boardCoordinator => collaborators.boardCoordinator;
   SharedBoardCoordinator? get sharedBoardCoordinator =>
       collaborators.sharedBoardCoordinator;
-  StackedTaskManager? get stackedTaskManager =>
-      collaborators.stackedTaskManager;
   ChildWorkerBackend? get childWorkerBackend =>
       collaborators.childWorkerBackend;
   List<SyscallHook> get hooks => collaborators.hooks;
@@ -1080,9 +1048,7 @@ class KernelBootstrapConfig {
     // RuntimeCollaboratorsConfig fields
     JjRepositoryLockRegistry? repoLockRegistry,
     ProviderExecutionQueue? providerExecutionQueue,
-    BoardCoordinator? boardCoordinator,
     SharedBoardCoordinator? sharedBoardCoordinator,
-    StackedTaskManager? stackedTaskManager,
     ChildWorkerBackend? childWorkerBackend,
     List<SyscallHook>? hooks,
     List<LlmHook>? llmHooks,
@@ -1196,9 +1162,7 @@ class KernelBootstrapConfig {
       collaborators: baseCollab.copyWith(
         repoLockRegistry: repoLockRegistry,
         providerExecutionQueue: providerExecutionQueue,
-        boardCoordinator: boardCoordinator,
         sharedBoardCoordinator: sharedBoardCoordinator,
-        stackedTaskManager: stackedTaskManager,
         childWorkerBackend: childWorkerBackend,
         hooks: hooks,
         llmHooks: llmHooks,
@@ -1271,9 +1235,8 @@ class KernelBootstrapConfig {
     final isRehydrated = kind == DerivedSessionKind.rehydratedActor;
     final isIsolatedStage1 = isConsult || isRetro;
     // Service-contribution inheritance matrix ([D-2007], §5.1(3)): autonomous
-    // task execution (incl. legacy `cardExecution` kept during WP-1C) and
-    // rehydrated actors inherit service contributions; personaConsult and
-    // retrospective are isolated (except read-only Bot Home subpaths).
+    // task execution and rehydrated actors inherit service contributions;
+    // personaConsult and retrospective are isolated (except read-only Bot Home subpaths).
     final inheritsServiceContributions = isIsolatedStage1 ? false : true;
 
     final String? effectivePersonaId = identical(personaId, _unset)
@@ -1308,11 +1271,9 @@ class KernelBootstrapConfig {
         : (executionPriority ??
             (isRetro
                 ? ExecutionPriority.low
-                : ((kind == DerivedSessionKind.cardExecution ||
-                            kind ==
-                                DerivedSessionKind.autonomousTaskExecution)
-                        ? ExecutionPriority.normal
-                        : quotaAndSteps.executionPriority)));
+                : (kind == DerivedSessionKind.autonomousTaskExecution
+                    ? ExecutionPriority.normal
+                    : quotaAndSteps.executionPriority)));
     final int Function()? effectiveMaxStepsProvider =
         maxStepsPerTurnProvider ??
             (isIsolatedStage1 || maxStepsPerTurn != null
@@ -1381,10 +1342,7 @@ class KernelBootstrapConfig {
     final derivedCollaborators = RuntimeCollaboratorsConfig(
       repoLockRegistry: collaborators.repoLockRegistry,
       providerExecutionQueue: collaborators.providerExecutionQueue,
-      boardCoordinator: collaborators.boardCoordinator,
       sharedBoardCoordinator: collaborators.sharedBoardCoordinator,
-      stackedTaskManager:
-          isIsolatedStage1 ? null : collaborators.stackedTaskManager,
       childWorkerBackend:
           isIsolatedStage1 ? null : collaborators.childWorkerBackend,
       hooks: hooks ?? const <SyscallHook>[],

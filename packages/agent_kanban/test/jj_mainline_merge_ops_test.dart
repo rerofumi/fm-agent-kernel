@@ -1,8 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:agent_drivers/agent_drivers.dart' hide BoardCard, BoardCardState, BoardIntegrationStatus, StackedTaskNode;
-import 'package:agent_kanban/agent_kanban.dart' hide MainlineMergeOutcomeKind, MainlineMergeResult;
+import 'package:agent_drivers/agent_drivers.dart';
+import 'package:agent_kanban/agent_kanban.dart';
+import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -86,6 +87,107 @@ void main() {
         .trim();
   }
 
+Future<SyscallResult<AllocatedWorkspace>> allocateCardWorkspaceForTest(
+  JjDriver driver, {
+  required String cardId,
+  String? baseChangeId,
+  String? description,
+  bool resolvePubOffline = false,
+}) =>
+    driver.allocateNamedWorkspace(
+      workspaceName: KanbanWorkspacePaths.cardWorkspaceName(cardId),
+      workspaceRoot: KanbanWorkspacePaths.cardWorkspaceRoot(
+        driver.workspaceHostRoot,
+        cardId,
+      ),
+      baseChangeId: baseChangeId,
+      description: description,
+      resolvePubOffline: resolvePubOffline,
+    );
+
+Future<SyscallResult<MainlineMergeResult>> integrateCardForTest(
+  JjDriver driver, {
+  required String cardId,
+  required String cardTitle,
+  required String workingChangeId,
+  String? cardWorkspaceRoot,
+}) =>
+    driver.runAtomicOps<MainlineMergeResult>(
+      repositoryPath: driver.workspaceHostRoot,
+      refreshWorkspacesOnRollback: <String>[
+        if (cardWorkspaceRoot != null && cardWorkspaceRoot.isNotEmpty)
+          cardWorkspaceRoot,
+      ],
+      action: (tx, preOpId) async {
+        final integrator = JjMainlineCardIntegrator(
+          cliRunner: tx.cliRunner,
+          workspaceManager: tx.workspaceManager,
+          workspaceHostRoot: tx.workspaceHostRoot,
+        );
+        return integrator.integrateCardIntoMainlineLocked(
+          cardId: cardId,
+          cardTitle: cardTitle,
+          workingChangeId: workingChangeId,
+          cardWorkspaceRoot: cardWorkspaceRoot,
+        );
+      },
+    );
+
+Future<SyscallResult<RebaseUnstartedCardResult>> rebaseUnstartedCardForTest(
+  JjDriver driver, {
+  required String workingChangeId,
+  required String currentBaseChangeId,
+  required String cardWorkspaceRoot,
+}) =>
+    driver.runSerializedSession<SyscallResult<RebaseUnstartedCardResult>>((tx) {
+      final integrator = JjMainlineCardIntegrator(
+        cliRunner: tx.cliRunner,
+        workspaceManager: tx.workspaceManager,
+        workspaceHostRoot: tx.workspaceHostRoot,
+      );
+      return integrator.rebaseUnstartedCardToLatestMainlineLocked(
+        workingChangeId: workingChangeId,
+        currentBaseChangeId: currentBaseChangeId,
+        cardWorkspaceRoot: cardWorkspaceRoot,
+      );
+    });
+
+Future<SyscallResult<PlanSquashPreflight>> preflightPlanSquashForTest(
+  JjDriver driver, {
+  required List<String> planChangeIds,
+}) =>
+    driver.runSerializedSession(
+      (tx) => JjPlanSquashOps(
+        cliRunner: tx.cliRunner,
+        workspaceHostRoot: tx.workspaceHostRoot,
+      ).preflightPlanSquashLocked(planChangeIds: planChangeIds),
+    );
+
+Future<SyscallResult<PlanSquashResult>> executePlanSquashForTest(
+  JjDriver driver, {
+  required List<String> planChangeIds,
+  required String expectedBaseCommitId,
+  required String expectedPlanTipChangeId,
+  required String commitMessage,
+  String? relStatusMdPath,
+  String Function(String currentContent, String squashedChangeId)?
+      statusMdUpdater,
+}) =>
+    driver.runAtomicOps<PlanSquashResult>(
+      repositoryPath: driver.workspaceHostRoot,
+      action: (tx, preOpId) => JjPlanSquashOps(
+        cliRunner: tx.cliRunner,
+        workspaceHostRoot: tx.workspaceHostRoot,
+      ).executePlanSquashLocked(
+        planChangeIds: planChangeIds,
+        expectedBaseCommitId: expectedBaseCommitId,
+        expectedPlanTipChangeId: expectedPlanTipChangeId,
+        commitMessage: commitMessage,
+        relStatusMdPath: relStatusMdPath,
+        statusMdUpdater: statusMdUpdater,
+      ),
+    );
+
   group('JjWorkspaceManager 2-parent @ guard & latest committed base ([D-1804])',
       () {
     test('resolveNonDestructiveBaseChangeId keeps 2-parent @ and descends 1-parent empty @',
@@ -132,7 +234,7 @@ void main() {
       File(p.join(repoDir.path, 'human_wip.txt')).writeAsStringSync('WIP\n');
       final driver = JjDriver.forWorkspace(repoDir.path);
 
-      final allocRes = await driver.allocateCardWorkspace(
+      final allocRes = await allocateCardWorkspaceForTest(driver, 
         cardId: 'card_wip_excl',
         resolvePubOffline: false,
       );
@@ -149,7 +251,7 @@ void main() {
       File(p.join(zeroRepo.path, 'human_zero_wip.txt')).writeAsStringSync('WIP0\n');
       final zeroDriver = JjDriver.forWorkspace(zeroRepo.path);
 
-      final zeroAlloc = await zeroDriver.allocateCardWorkspace(
+      final zeroAlloc = await allocateCardWorkspaceForTest(zeroDriver, 
         cardId: 'card_zero_wip',
         resolvePubOffline: false,
       );
@@ -173,12 +275,12 @@ void main() {
       final driver = JjDriver.forWorkspace(repoDir.path);
 
       // Empty card -> skippedEmpty
-      final emptyWs = (await driver.allocateCardWorkspace(
+      final emptyWs = (await allocateCardWorkspaceForTest(driver, 
         cardId: 'card_empty',
         resolvePubOffline: false,
       ))
           .value!;
-      final emptyRes = await driver.integrateCardIntoMainline(
+      final emptyRes = await integrateCardForTest(driver, 
         cardId: 'card_empty',
         cardTitle: 'Empty research card',
         workingChangeId: emptyWs.workingChangeId,
@@ -188,7 +290,7 @@ void main() {
       expect(emptyRes.value!.outcome, equals(MainlineMergeOutcomeKind.skippedEmpty));
 
       // Non-empty card -> Case 1a FF
-      final cardWs = (await driver.allocateCardWorkspace(
+      final cardWs = (await allocateCardWorkspaceForTest(driver, 
         cardId: 'card_ff',
         resolvePubOffline: false,
       ))
@@ -196,7 +298,7 @@ void main() {
       File(p.join(cardWs.workspaceRoot, 'feature_a.dart'))
           .writeAsStringSync('String featureA() => "ok";\n');
 
-      final ffRes = await driver.integrateCardIntoMainline(
+      final ffRes = await integrateCardForTest(driver, 
         cardId: 'card_ff',
         cardTitle: 'Add feature A',
         workingChangeId: cardWs.workingChangeId,
@@ -223,7 +325,7 @@ void main() {
       expect(logSingle(repoDir.path, 'main', 'commit_id'), equals(mainBookmarkBefore));
 
       // 1d Idempotency: re-running returns alreadyIntegrated with 0 new commits
-      final idemRes = await driver.integrateCardIntoMainline(
+      final idemRes = await integrateCardForTest(driver, 
         cardId: 'card_ff',
         cardTitle: 'Add feature A',
         workingChangeId: cardWs.workingChangeId,
@@ -237,7 +339,7 @@ void main() {
       expect(idemRes.value!.integratedCommitId, equals(ffRes.value!.integratedCommitId));
 
       // Invalid change_id (all-'z' or non-reverse-hex) guarded
-      final invalidIdRes = await driver.integrateCardIntoMainline(
+      final invalidIdRes = await integrateCardForTest(driver, 
         cardId: 'bad',
         cardTitle: 'Bad ID',
         workingChangeId: 'abc12345',
@@ -245,7 +347,7 @@ void main() {
       expect(invalidIdRes.ok, isFalse);
       expect(invalidIdRes.error!.reason, equals('INVALID_CHANGE_ID'));
 
-      final rootAllZRes = await driver.integrateCardIntoMainline(
+      final rootAllZRes = await integrateCardForTest(driver, 
         cardId: 'rootz',
         cardTitle: 'All z',
         workingChangeId: 'zzzzzzzzzzzz',
@@ -261,12 +363,12 @@ void main() {
       final driver = JjDriver.forWorkspace(repoDir.path);
 
       // Allocate two parallel cards from C_0.
-      final ws1 = (await driver.allocateCardWorkspace(
+      final ws1 = (await allocateCardWorkspaceForTest(driver, 
         cardId: 'card_p1',
         resolvePubOffline: false,
       ))
           .value!;
-      final ws2 = (await driver.allocateCardWorkspace(
+      final ws2 = (await allocateCardWorkspaceForTest(driver, 
         cardId: 'card_p2',
         resolvePubOffline: false,
       ))
@@ -275,7 +377,7 @@ void main() {
       File(p.join(ws1.workspaceRoot, 'p1.txt')).writeAsStringSync('p1\n');
       File(p.join(ws2.workspaceRoot, 'p2.txt')).writeAsStringSync('p2\n');
 
-      final r1 = await driver.integrateCardIntoMainline(
+      final r1 = await integrateCardForTest(driver, 
         cardId: 'card_p1',
         cardTitle: 'Parallel 1',
         workingChangeId: ws1.workingChangeId,
@@ -284,7 +386,7 @@ void main() {
       expect(r1.ok, isTrue);
       expect(r1.value!.outcome, equals(MainlineMergeOutcomeKind.integrated));
 
-      final r2 = await driver.integrateCardIntoMainline(
+      final r2 = await integrateCardForTest(driver, 
         cardId: 'card_p2',
         cardTitle: 'Parallel 2',
         workingChangeId: ws2.workingChangeId,
@@ -328,14 +430,14 @@ void main() {
       final hChangeId = logSingle(repoDir.path, '@', 'change_id.short(12)');
 
       // Create card while @ is non-empty H -> allocateCardWorkspace branches from @- (C_0)
-      final cardWs = (await driver.allocateCardWorkspace(
+      final cardWs = (await allocateCardWorkspaceForTest(driver, 
         cardId: 'card_1c',
         resolvePubOffline: false,
       ))
           .value!;
       File(p.join(cardWs.workspaceRoot, 'card_feat.txt')).writeAsStringSync('card feature\n');
 
-      final res1c = await driver.integrateCardIntoMainline(
+      final res1c = await integrateCardForTest(driver, 
         cardId: 'card_1c',
         cardTitle: 'Card during human WIP',
         workingChangeId: cardWs.workingChangeId,
@@ -360,7 +462,7 @@ void main() {
       );
 
       // 2. Explicit baseChangeId creating H -> W_c ancestry MUST still integrate without cycle error via `jj rebase -r`
-      final childOfH = (await driver.allocateCardWorkspace(
+      final childOfH = (await allocateCardWorkspaceForTest(driver, 
         cardId: 'card_h_child',
         baseChangeId: hChangeId,
         resolvePubOffline: false,
@@ -369,7 +471,7 @@ void main() {
       File(p.join(childOfH.workspaceRoot, 'from_h_child.txt'))
           .writeAsStringSync('child of H\n');
 
-      final resRebaseR = await driver.integrateCardIntoMainline(
+      final resRebaseR = await integrateCardForTest(driver, 
         cardId: 'card_h_child',
         cardTitle: 'Explicit child of H',
         workingChangeId: childOfH.workingChangeId,
@@ -397,7 +499,7 @@ void main() {
       runJj(repoDir.path, const <String>['commit', '-m', 'seed shared.dart']);
 
       final driver = JjDriver.forWorkspace(repoDir.path);
-      final wsCard = (await driver.allocateCardWorkspace(
+      final wsCard = (await allocateCardWorkspaceForTest(driver, 
         cardId: 'card_conf',
         resolvePubOffline: false,
       ))
@@ -413,7 +515,7 @@ void main() {
       File(p.join(wsCard.workspaceRoot, 'shared.dart'))
           .writeAsStringSync('int value() => 200;\n');
 
-      final confRes = await driver.integrateCardIntoMainline(
+      final confRes = await integrateCardForTest(driver, 
         cardId: 'card_conf',
         cardTitle: 'Conflicting edit',
         workingChangeId: wsCard.workingChangeId,
@@ -444,7 +546,7 @@ void main() {
       // Resolve conflict in card WS -> retry integrate -> Case 1a FF succeeds!
       File(p.join(wsCard.workspaceRoot, 'shared.dart'))
           .writeAsStringSync('int value() => 300;\n');
-      final resolvedRes = await driver.integrateCardIntoMainline(
+      final resolvedRes = await integrateCardForTest(driver, 
         cardId: 'card_conf',
         cardTitle: 'Conflicting edit',
         workingChangeId: wsCard.workingChangeId,
@@ -468,7 +570,7 @@ void main() {
       runJj(wipRepo.path, const <String>['commit', '-m', 'seed wip.txt']);
 
       final wipDriver = JjDriver.forWorkspace(wipRepo.path);
-      final wipCard = (await wipDriver.allocateCardWorkspace(
+      final wipCard = (await allocateCardWorkspaceForTest(wipDriver, 
         cardId: 'card_wip_c',
         resolvePubOffline: false,
       ))
@@ -479,7 +581,7 @@ void main() {
       // Card edits same line
       File(p.join(wipCard.workspaceRoot, 'wip.txt')).writeAsStringSync('card edit\n');
 
-      final wipConfRes = await wipDriver.integrateCardIntoMainline(
+      final wipConfRes = await integrateCardForTest(wipDriver, 
         cardId: 'card_wip_c',
         cardTitle: 'WIP conflict',
         workingChangeId: wipCard.workingChangeId,
@@ -509,17 +611,17 @@ void main() {
       final c0 = initColocatedRepo(repoDir.path);
       final driver = JjDriver.forWorkspace(repoDir.path);
 
-      final wp1 = (await driver.allocateCardWorkspace(
+      final wp1 = (await allocateCardWorkspaceForTest(driver, 
         cardId: 'wp1',
         resolvePubOffline: false,
       ))
           .value!;
-      final wp2 = (await driver.allocateCardWorkspace(
+      final wp2 = (await allocateCardWorkspaceForTest(driver, 
         cardId: 'wp2',
         resolvePubOffline: false,
       ))
           .value!;
-      final wpStarted = (await driver.allocateCardWorkspace(
+      final wpStarted = (await allocateCardWorkspaceForTest(driver, 
         cardId: 'wp_started',
         resolvePubOffline: false,
       ))
@@ -530,7 +632,7 @@ void main() {
           .writeAsStringSync('name: test_app\n');
       File(p.join(wp1.workspaceRoot, 'lib_wp1.dart'))
           .writeAsStringSync('void wp1() {}\n');
-      final intRes = await driver.integrateCardIntoMainline(
+      final intRes = await integrateCardForTest(driver, 
         cardId: 'wp1',
         cardTitle: 'WP1',
         workingChangeId: wp1.workingChangeId,
@@ -542,7 +644,7 @@ void main() {
       File(p.join(repoDir.path, 'human_only.txt')).writeAsStringSync('secret wip\n');
 
       // Rebase unstarted empty wp2
-      final rb2 = await driver.rebaseUnstartedCardToLatestMainline(
+      final rb2 = await rebaseUnstartedCardForTest(driver, 
         workingChangeId: wp2.workingChangeId,
         currentBaseChangeId: c0,
         cardWorkspaceRoot: wp2.workspaceRoot,
@@ -562,7 +664,7 @@ void main() {
 
       // Started card with local edits is skipped
       File(p.join(wpStarted.workspaceRoot, 'started.txt')).writeAsStringSync('dirty\n');
-      final rbStarted = await driver.rebaseUnstartedCardToLatestMainline(
+      final rbStarted = await rebaseUnstartedCardForTest(driver, 
         workingChangeId: wpStarted.workingChangeId,
         currentBaseChangeId: c0,
         cardWorkspaceRoot: wpStarted.workspaceRoot,
@@ -589,12 +691,12 @@ void main() {
       final driver = JjDriver.forWorkspace(repoDir.path);
 
       // Create plan DAG: wp1 || wp2 -> merge -> finalizer
-      final wp1 = (await driver.allocateCardWorkspace(
+      final wp1 = (await allocateCardWorkspaceForTest(driver, 
         cardId: 'sq_wp1',
         resolvePubOffline: false,
       ))
           .value!;
-      final wp2 = (await driver.allocateCardWorkspace(
+      final wp2 = (await allocateCardWorkspaceForTest(driver, 
         cardId: 'sq_wp2',
         resolvePubOffline: false,
       ))
@@ -603,14 +705,14 @@ void main() {
       File(p.join(wp1.workspaceRoot, 'wp1.txt')).writeAsStringSync('wp1\n');
       File(p.join(wp2.workspaceRoot, 'wp2.txt')).writeAsStringSync('wp2\n');
 
-      final r1 = (await driver.integrateCardIntoMainline(
+      final r1 = (await integrateCardForTest(driver, 
         cardId: 'sq_wp1',
         cardTitle: 'WP1',
         workingChangeId: wp1.workingChangeId,
         cardWorkspaceRoot: wp1.workspaceRoot,
       ))
           .value!;
-      final r2 = (await driver.integrateCardIntoMainline(
+      final r2 = (await integrateCardForTest(driver, 
         cardId: 'sq_wp2',
         cardTitle: 'WP2',
         workingChangeId: wp2.workingChangeId,
@@ -633,7 +735,7 @@ void main() {
       ];
 
       // Guard 1 test: omit wp1 from planChangeIds -> unrelated commit detected!
-      final guard1Fail = await driver.preflightPlanSquash(
+      final guard1Fail = await preflightPlanSquashForTest(driver, 
         planChangeIds: <String>[wp2.workingChangeId, r2.mergeChangeId!, finChangeId],
       );
       expect(guard1Fail.ok, isFalse);
@@ -645,7 +747,7 @@ void main() {
         repoDir.path,
         <String>['new', '--no-edit', 'change_id(${wp1.workingChangeId})', '-m', 'side branch'],
       );
-      final guard2Fail = await driver.preflightPlanSquash(
+      final guard2Fail = await preflightPlanSquashForTest(driver, 
         planChangeIds: planChangeIds,
       );
       expect(guard2Fail.ok, isFalse);
@@ -664,7 +766,7 @@ void main() {
       File(p.join(repoDir.path, 'human_wip.txt')).writeAsStringSync('keep me\n');
 
       // Valid preflight
-      final preflightRes = await driver.preflightPlanSquash(
+      final preflightRes = await preflightPlanSquashForTest(driver, 
         planChangeIds: planChangeIds,
       );
       expect(preflightRes.ok, isTrue, reason: '${preflightRes.error}');
@@ -674,7 +776,7 @@ void main() {
       expect(preflight.diffPreview, contains('wp1.txt'));
 
       // Stale state check: expectedPlanTipChangeId mismatch -> PLAN_SQUASH_STALE_STATE
-      final staleRes = await driver.executePlanSquash(
+      final staleRes = await executePlanSquashForTest(driver, 
         planChangeIds: planChangeIds,
         expectedBaseCommitId: preflight.cBaseCommitId,
         expectedPlanTipChangeId: wp1.workingChangeId,
@@ -685,7 +787,7 @@ void main() {
 
       // Dirty 90_status.md on @ check -> MAINLINE_WORKING_COPY_CONFLICT
       File(p.join(repoDir.path, statusRelPath)).writeAsStringSync('dirty status\n');
-      final dirtyStatusRes = await driver.executePlanSquash(
+      final dirtyStatusRes = await executePlanSquashForTest(driver, 
         planChangeIds: planChangeIds,
         expectedBaseCommitId: preflight.cBaseCommitId,
         expectedPlanTipChangeId: preflight.planTipChangeId,
@@ -698,7 +800,7 @@ void main() {
       runJj(repoDir.path, <String>['restore', statusRelPath]);
 
       // Execute valid plan squash with 90_status.md metadata fold
-      final execRes = await driver.executePlanSquash(
+      final execRes = await executePlanSquashForTest(driver, 
         planChangeIds: planChangeIds,
         expectedBaseCommitId: preflight.cBaseCommitId,
         expectedPlanTipChangeId: preflight.planTipChangeId,
@@ -740,7 +842,7 @@ void main() {
       expect(cTargetLog.value!.first['conflict'], isFalse);
 
       // RV-006: diffForTask fallback after workspace deletion & plan squash
-      await driver.removeTaskWorkspace(
+      await driver.removeNamedWorkspace(
         workspaceName: wp1.workspaceName,
         workspaceRoot: wp1.workspaceRoot,
         workingChangeId: wp1.workingChangeId,
@@ -748,45 +850,18 @@ void main() {
       );
       expect(Directory(wp1.workspaceRoot).existsSync(), isFalse);
 
-      final squashedCard = BoardCard(
-        cardId: 'sq_wp1',
-        title: 'WP1',
-        state: BoardCardState.done,
-        targetWorkspaceDir: repoDir.path,
+      final diffViaProjected = await driver.diffTargetWithFallback(
         workspaceRoot: wp1.workspaceRoot,
-        baseChangeId: wp1.baseChangeId,
         workingChangeId: wp1.workingChangeId,
         commitId: r1.integratedCommitId ?? wp1.commitId,
-        integrationStatus: BoardIntegrationStatus.integrated,
-        integratedCommitId: sq.squashedCommitId,
-        squashedChangeId: sq.squashedChangeId,
-        squashedCommitId: sq.squashedCommitId,
-        workspaceArchived: true,
-        createdAtUtc: '2026-12-16T00:00:00.000Z',
-      );
-      final projectedNode = squashedCard.toStackedTaskNode();
-      final diffViaProjected = await driver.diffTargetWithFallback(
-        workspaceRoot: projectedNode.workspaceRoot,
-        workingChangeId: projectedNode.workingChangeId,
-        commitId: projectedNode.commitId,
       );
       expect(diffViaProjected.ok, isTrue, reason: '${diffViaProjected.error}');
       expect(diffViaProjected.value, contains('wp1.txt'));
 
-      // Even if a legacy StackedTaskNode has abandoned workingChangeId and only valid commitId (<C_target>):
-      final commitFallbackNode = StackedTaskNode(
-        taskId: 'sq_wp1_legacy',
-        title: 'WP1 legacy',
-        baseChangeId: wp1.baseChangeId,
-        workingChangeId: 'kkkkkkkkkkkk', // missing/abandoned
-        commitId: sq.squashedCommitId,
-        workspaceName: wp1.workspaceName,
-        workspaceRoot: wp1.workspaceRoot,
-      );
       final diffViaCommit = await driver.diffTargetWithFallback(
-        workspaceRoot: commitFallbackNode.workspaceRoot,
-        workingChangeId: commitFallbackNode.workingChangeId,
-        commitId: commitFallbackNode.commitId,
+        workspaceRoot: wp1.workspaceRoot,
+        workingChangeId: 'kkkkkkkkkkkk',
+        commitId: sq.squashedCommitId,
       );
       expect(diffViaCommit.ok, isTrue, reason: '${diffViaCommit.error}');
       expect(diffViaCommit.value, contains('wp1.txt'));

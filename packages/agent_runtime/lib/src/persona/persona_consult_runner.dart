@@ -6,7 +6,6 @@ import 'package:path/path.dart' as p;
 
 import '../kernel_bootstrap.dart';
 import '../prompts/agent_prompts.dart';
-import '../board/board_coordinator.dart';
 import 'persona_directory_router.dart';
 
 /// Syscall name for synchronous read-only specialist persona consultation ([D-909]).
@@ -21,7 +20,6 @@ class PersonaConsultRunner {
     required this.workspaceHostRootProvider,
     required this.isConsultSession,
     this.consultBudget = const PersonaConsultBudget(),
-    this.boardCoordinatorProvider,
     this.onTeamEvent,
     this.consultBootstrapFactory,
     this.consultConfigCustomizer,
@@ -33,7 +31,6 @@ class PersonaConsultRunner {
   final String Function() workspaceHostRootProvider;
   final bool isConsultSession;
   final PersonaConsultBudget consultBudget;
-  final BoardCoordinator? Function()? boardCoordinatorProvider;
   final void Function(TeamEvent event)? onTeamEvent;
   final KernelBootstrap Function(KernelBootstrapConfig config)?
       consultBootstrapFactory;
@@ -431,7 +428,6 @@ class PersonaConsultRunner {
 
   void _emitTeam(TeamEvent event) {
     onTeamEvent?.call(event);
-    boardCoordinatorProvider?.call()?.emitTeamEvent(event);
   }
 
   static String _clip(String raw, int maxChars) {

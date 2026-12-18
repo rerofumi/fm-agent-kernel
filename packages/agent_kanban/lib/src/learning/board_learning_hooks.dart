@@ -6,6 +6,42 @@ import 'package:path/path.dart' as p;
 import '../core_deps.dart';
 import '../domain/board_card.dart';
 import '../ledger/board_coordinator.dart';
+/// Trajectory snapshot for a `card:*` / `task:*` session turn buffered until
+/// a confirmed board transition ([D-911] §3.1; moved from agent_runtime in WP-3B).
+class CardTurnTrajectoryRecord {
+  CardTurnTrajectoryRecord({
+    required this.cardId,
+    required this.personaId,
+    required this.isReviewSession,
+    required this.sessionId,
+    required this.turnIndex,
+    required this.userInput,
+    required this.finalResponse,
+    required this.succeeded,
+    required this.suspended,
+    List<ActivatedSkillRecord> activatedSkills = const <ActivatedSkillRecord>[],
+    List<TrajectoryFrictionEvent> frictionEvents =
+        const <TrajectoryFrictionEvent>[],
+    List<String> editedFiles = const <String>[],
+    this.jjDiffStat = '',
+  })  : activatedSkills = List<ActivatedSkillRecord>.unmodifiable(activatedSkills),
+        frictionEvents = List<TrajectoryFrictionEvent>.unmodifiable(frictionEvents),
+        editedFiles = List<String>.unmodifiable(editedFiles);
+
+  final String cardId;
+  final String personaId;
+  final bool isReviewSession;
+  final String sessionId;
+  final int turnIndex;
+  final String userInput;
+  final String finalResponse;
+  final bool succeeded;
+  final bool suspended;
+  final List<ActivatedSkillRecord> activatedSkills;
+  final List<TrajectoryFrictionEvent> frictionEvents;
+  final List<String> editedFiles;
+  final String jjDiffStat;
+}
 
 /// Callback reading the current workspace `commitId` for `sys_exec` mutation detection.
 typedef WorkspaceCommitIdProvider = Future<String?> Function();

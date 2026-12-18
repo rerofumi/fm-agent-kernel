@@ -1,9 +1,8 @@
 import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 
-import '../board/persona_board_syscalls.dart';
-import '../board/shared_board_syscalls.dart';
-import '../stacked_task_manager.dart';
+import '../persona/persona_consult_runner.dart';
+import '../shared_board/shared_board_syscalls.dart';
 import '../structured_stop_syscalls.dart';
 import 'process_syscall_descriptors.dart';
 
@@ -23,7 +22,6 @@ class SyscallExposurePolicy {
     this.requiresBotModeTaskPhase = false,
     this.requiresSkillsMounted = false,
     this.requiresMcpManagerOrStage3 = false,
-    this.requiresStackedTaskManagerOrStage3 = false,
     this.requiresStructuredStopEnabled = false,
     this.opensPassGateOnMutation = false,
     this.exposeSchemaToLlm = true,
@@ -43,7 +41,6 @@ class SyscallExposurePolicy {
   final bool requiresBotModeTaskPhase;
   final bool requiresSkillsMounted;
   final bool requiresMcpManagerOrStage3;
-  final bool requiresStackedTaskManagerOrStage3;
   final bool requiresStructuredStopEnabled;
   final bool opensPassGateOnMutation;
   final bool exposeSchemaToLlm;
@@ -64,7 +61,6 @@ class SyscallSchemaBuildContext {
     required this.isStage2Multiprocess,
     required this.isStage3Team,
     required this.hasMcpManager,
-    required this.hasStackedTaskManager,
     required this.execPolicy,
     required this.skillRegistry,
     required this.enableStructuredStop,
@@ -80,7 +76,6 @@ class SyscallSchemaBuildContext {
   final bool isStage2Multiprocess;
   final bool isStage3Team;
   final bool hasMcpManager;
-  final bool hasStackedTaskManager;
   final ExecPolicyConfig execPolicy;
   final SkillRegistry skillRegistry;
   final bool enableStructuredStop;
@@ -163,7 +158,6 @@ class SyscallCatalogEntry {
 /// - [requiredRightsByName] (`defaultSyscallRequiredRights`)
 /// - [groupChatDeniedNames] (`groupChatDeniedSyscalls`)
 /// - [webResearcherAllowedNames] (`webResearcherAllowedToolNames`)
-/// - [passGateMutatingBoardToolNames] (`LeadAgent.passGateMutatingBoardTools`)
 /// - [buildSchemasForPhase] (`SessionContextCompiler.buildAllToolSchemas`)
 /// - [filterSchemasForPcb] (`filterToolSchemasForPcb`)
 /// - [registerDefinitionsToGate] (`KernelBootstrap.create` gate wiring)
@@ -184,18 +178,14 @@ final class SyscallCatalog {
       buildWebFetchToolSchema();
   static final Map<String, SyscallToolSchema> _staticMcpSchemas =
       _indexSchemas(buildMcpToolSchemas());
-  static final SyscallToolSchema _staticStackedTaskSchema =
-      StackedTaskManager.buildToolSchema();
   static final Map<String, SyscallToolSchema> _staticSkillReadSchemas =
       _indexSchemas(SkillSyscallDriver.toolSchemas());
   static final SyscallToolSchema _staticBootstrapCommitSchema =
       BootstrapCommitDriver.toolSchema();
   static final Map<String, SyscallToolSchema> _staticStructuredStopSchemas =
       _indexSchemas(buildStructuredStopToolSchemas());
-  static final Map<String, SyscallToolSchema> _staticPersonaBoardSchemas =
-      _indexSchemas(
-    buildPersonaBoardToolSchemas(includeExtendedBoardTools: true),
-  );
+  static final SyscallToolSchema _staticAskPersonaSchema =
+      PersonaConsultRunner.buildToolSchema();
   static final Map<String, SyscallToolSchema> _staticSharedBoardSchemas =
       _indexSchemas(buildSharedBoardToolSchemas());
 
@@ -464,7 +454,7 @@ final class SyscallCatalog {
     ),
 
     // -------------------------------------------------------------------------
-    // 5. Stage 3 MCP & Stacked Task Manager
+    // 5. Stage 3 MCP
     // -------------------------------------------------------------------------
     _entry(
       name: 'sys_mcp_list_tools',
@@ -485,16 +475,6 @@ final class SyscallCatalog {
         includeInDefaultRequiredRights: false,
       ),
       schemaBuilder: (_) => _staticMcpSchemas['sys_mcp_call'],
-    ),
-    _entry(
-      name: 'sys_task_stack',
-      requiredRight: CapRight.vcsTx,
-      exposure: const SyscallExposurePolicy(
-        allowedInRing3: false,
-        allowedInGroupChat: false,
-        requiresStackedTaskManagerOrStage3: true,
-      ),
-      schemaBuilder: (_) => _staticStackedTaskSchema,
     ),
 
     // -------------------------------------------------------------------------
@@ -550,7 +530,7 @@ final class SyscallCatalog {
     ),
 
     // -------------------------------------------------------------------------
-    // 8. Bot Mode Persona & Kanban Board Collaboration
+    // 8. Bot Mode Persona Consultation
     // -------------------------------------------------------------------------
     _entry(
       name: sysAskPersonaName,
@@ -560,61 +540,7 @@ final class SyscallCatalog {
         allowedInConsultSession: false,
         requiresBotModeTaskPhase: true,
       ),
-      schemaBuilder: (_) => _staticPersonaBoardSchemas[sysAskPersonaName],
-    ),
-    _entry(
-      name: sysDispatchCardName,
-      requiredRight: CapRight.vcsTx,
-      exposure: const SyscallExposurePolicy(
-        allowedInRing3: false,
-        allowedInConsultSession: false,
-        requiresBotModeTaskPhase: true,
-        opensPassGateOnMutation: true,
-      ),
-      schemaBuilder: (_) => _staticPersonaBoardSchemas[sysDispatchCardName],
-    ),
-    _entry(
-      name: sysBoardTransitionName,
-      requiredRight: CapRight.vcsTx,
-      exposure: const SyscallExposurePolicy(
-        allowedInRing3: false,
-        allowedInConsultSession: false,
-        requiresBotModeTaskPhase: true,
-        opensPassGateOnMutation: true,
-      ),
-      schemaBuilder: (_) => _staticPersonaBoardSchemas[sysBoardTransitionName],
-    ),
-    _entry(
-      name: sysBoardListName,
-      requiredRight: CapRight.llmInfer,
-      exposure: const SyscallExposurePolicy(
-        allowedInRing3: false,
-        allowedInConsultSession: false,
-        requiresBotModeTaskPhase: true,
-      ),
-      schemaBuilder: (_) => _staticPersonaBoardSchemas[sysBoardListName],
-    ),
-    _entry(
-      name: sysBoardUpdateName,
-      requiredRight: CapRight.vcsTx,
-      exposure: const SyscallExposurePolicy(
-        allowedInRing3: false,
-        allowedInConsultSession: false,
-        requiresBotModeTaskPhase: true,
-        opensPassGateOnMutation: true,
-      ),
-      schemaBuilder: (_) => _staticPersonaBoardSchemas[sysBoardUpdateName],
-    ),
-    _entry(
-      name: sysBoardReorderName,
-      requiredRight: CapRight.vcsTx,
-      exposure: const SyscallExposurePolicy(
-        allowedInRing3: false,
-        allowedInConsultSession: false,
-        requiresBotModeTaskPhase: true,
-        opensPassGateOnMutation: true,
-      ),
-      schemaBuilder: (_) => _staticPersonaBoardSchemas[sysBoardReorderName],
+      schemaBuilder: (_) => _staticAskPersonaSchema,
     ),
 
     // -------------------------------------------------------------------------
@@ -622,7 +548,8 @@ final class SyscallCatalog {
     // -------------------------------------------------------------------------
     _entry(
       name: sysSharedBoardListName,
-      requiredRight: CapRight.llmInfer,
+      requiredRight: CapRight.read,
+      requiredScope: 'svc:shared_board',
       exposure: const SyscallExposurePolicy(
         allowedInRing3: false,
         allowedInConsultSession: false,
@@ -632,7 +559,8 @@ final class SyscallCatalog {
     ),
     _entry(
       name: sysSharedBoardReadName,
-      requiredRight: CapRight.llmInfer,
+      requiredRight: CapRight.read,
+      requiredScope: 'svc:shared_board',
       exposure: const SyscallExposurePolicy(
         allowedInRing3: false,
         allowedInConsultSession: false,
@@ -642,7 +570,8 @@ final class SyscallCatalog {
     ),
     _entry(
       name: sysSharedBoardWriteName,
-      requiredRight: CapRight.vcsTx,
+      requiredRight: CapRight.writeCow,
+      requiredScope: 'svc:shared_board',
       exposure: const SyscallExposurePolicy(
         allowedInRing3: false,
         allowedInConsultSession: false,
@@ -697,84 +626,8 @@ final class SyscallCatalog {
     ),
   ]);
 
-  /// Core-only catalog (43 entries) for the Ring 1 service-mount path:
-  /// derived from the legacy 49-entry [entries] by dropping the 6 Kanban /
-  /// stacked-task entries and updating the 3 SharedBoard tools to scoped
-  /// rights (`svc:shared_board`) ([D-2003]). The legacy [entries] list is
-  /// preserved unchanged until the WP-3B unification.
-  static final List<SyscallCatalogEntry> coreEntries =
-      List<SyscallCatalogEntry>.unmodifiable(_buildCoreEntries());
-
-  static List<SyscallCatalogEntry> _buildCoreEntries() {
-    const kanbanNames = <String>{
-      'sys_task_stack',
-      sysDispatchCardName,
-      sysBoardTransitionName,
-      sysBoardListName,
-      sysBoardUpdateName,
-      sysBoardReorderName,
-    };
-    SyscallExposurePolicy copyExposure(
-      SyscallExposurePolicy exp, {
-      bool? opensPassGateOnMutation,
-    }) {
-      return SyscallExposurePolicy(
-        minStage: exp.minStage,
-        allowedInBootstrapPhase: exp.allowedInBootstrapPhase,
-        bootstrapPhaseOnly: exp.bootstrapPhaseOnly,
-        allowedInRing2: exp.allowedInRing2,
-        allowedInRing3: exp.allowedInRing3,
-        allowedInWebResearcher: exp.allowedInWebResearcher,
-        requiresWorkspaceNetIsolation: exp.requiresWorkspaceNetIsolation,
-        allowedInConsultSession: exp.allowedInConsultSession,
-        allowedInGroupChat: exp.allowedInGroupChat,
-        requiresBotModeTaskPhase: exp.requiresBotModeTaskPhase,
-        requiresSkillsMounted: exp.requiresSkillsMounted,
-        requiresMcpManagerOrStage3: exp.requiresMcpManagerOrStage3,
-        requiresStackedTaskManagerOrStage3:
-            exp.requiresStackedTaskManagerOrStage3,
-        requiresStructuredStopEnabled: exp.requiresStructuredStopEnabled,
-        opensPassGateOnMutation:
-            opensPassGateOnMutation ?? exp.opensPassGateOnMutation,
-        exposeSchemaToLlm: exp.exposeSchemaToLlm,
-        includeInDefaultRequiredRights: exp.includeInDefaultRequiredRights,
-        customSchemaPredicate: exp.customSchemaPredicate,
-      );
-    }
-
-    final core = <SyscallCatalogEntry>[];
-    for (final entry in entries) {
-      if (kanbanNames.contains(entry.name)) {
-        continue;
-      }
-      if (entry.name == sysSharedBoardListName ||
-          entry.name == sysSharedBoardReadName) {
-        core.add(SyscallCatalogEntry(
-          name: entry.name,
-          requiredRight: CapRight.read,
-          requiredScope: 'svc:shared_board',
-          exposure: copyExposure(entry.exposure),
-          schemaBuilder: entry.schemaBuilder,
-          definitionBuilder: entry.definitionBuilder,
-        ));
-      } else if (entry.name == sysSharedBoardWriteName) {
-        core.add(SyscallCatalogEntry(
-          name: entry.name,
-          requiredRight: CapRight.writeCow,
-          requiredScope: 'svc:shared_board',
-          exposure: copyExposure(
-            entry.exposure,
-            opensPassGateOnMutation: true,
-          ),
-          schemaBuilder: entry.schemaBuilder,
-          definitionBuilder: entry.definitionBuilder,
-        ));
-      } else {
-        core.add(entry);
-      }
-    }
-    return core;
-  }
+  /// Core-only alias of [entries] retained for API compatibility.
+  static final List<SyscallCatalogEntry> coreEntries = entries;
 
   /// Merges core [coreEntries] with mounted Ring 1 service [extensionEntries].
   /// Throws [StateError] if any `entry.name` duplicates a core or prior extension name.
@@ -782,7 +635,7 @@ final class SyscallCatalog {
     List<SyscallCatalogEntry> extensionEntries = const <SyscallCatalogEntry>[],
   ]) {
     final seen = <String>{};
-    for (final entry in coreEntries) {
+    for (final entry in entries) {
       seen.add(entry.name);
     }
     for (final entry in extensionEntries) {
@@ -793,28 +646,17 @@ final class SyscallCatalog {
       }
     }
     return List<SyscallCatalogEntry>.unmodifiable(
-      <SyscallCatalogEntry>[...coreEntries, ...extensionEntries],
+      <SyscallCatalogEntry>[...entries, ...extensionEntries],
     );
   }
 
-  /// Derives the set of tool names with `exposure.opensPassGateOnMutation == true`.
-  ///
-  /// Migration bridges (WP-1C, [D-2003]; WP-3A-2h discriminator): when
-  /// [extensionEntries] is empty and [useLegacyEntries] is `true` (default),
-  /// derives from the legacy [entries] (49 entries) so the default
-  /// `LeadingPassStreamGate` keeps opening on `sys_board_update` etc. as
-  /// before. When [extensionEntries] is empty and [useLegacyEntries] is
-  /// `false`, derives from `composeEntries([])` (core [coreEntries] only),
-  /// so the legacy Kanban tools no longer open the gate. When non-empty,
-  /// derives from `composeEntries(extensionEntries)` (core + extensions)
-  /// regardless. WP-3Bで entries 43件化時にブリッジ撤去.
+  /// Derives the set of tool names with `exposure.opensPassGateOnMutation == true`
+  /// across core [entries] and [extensionEntries].
   static Set<String> passGateOpeningToolNames([
     List<SyscallCatalogEntry> extensionEntries = const <SyscallCatalogEntry>[],
     bool useLegacyEntries = true,
   ]) {
-    final sourceEntries = extensionEntries.isEmpty && useLegacyEntries
-        ? entries
-        : composeEntries(extensionEntries);
+    final sourceEntries = composeEntries(extensionEntries);
     return Set<String>.unmodifiable(<String>{
       for (final entry in sourceEntries)
         if (entry.exposure.opensPassGateOnMutation) entry.name,
@@ -853,13 +695,6 @@ final class SyscallCatalog {
     },
   );
 
-  /// Derived `LeadAgent.passGateMutatingBoardTools` set (exact 5 mutating board tools).
-  static final Set<String> passGateMutatingBoardToolNames =
-      Set<String>.unmodifiable(<String>{
-    for (final entry in entries)
-      if (entry.exposure.opensPassGateOnMutation) entry.name,
-  });
-
   /// Derived set of syscalls excluded from read-only consult sessions.
   static final Set<String> consultExcludedNames = Set<String>.unmodifiable(
     <String>{
@@ -874,13 +709,7 @@ final class SyscallCatalog {
     SyscallSchemaBuildContext ctx,
   ) {
     final schemas = <SyscallToolSchema>[];
-    // Legacy path (no service extensions, `useLegacyEntries == true`)
-    // preserves the exact 49-entry sequence; the service-mount path
-    // (`useLegacyEntries == false`, WP-3A-2h) composes core (43) +
-    // extensions, i.e. `composeEntries([])` (core only) when empty.
-    final baseEntries = ctx.extensionEntries.isEmpty && ctx.useLegacyEntries
-        ? entries
-        : composeEntries(ctx.extensionEntries);
+    final baseEntries = composeEntries(ctx.extensionEntries);
     if (ctx.phase == SessionRunPhase.bootstrap) {
       for (final entry in baseEntries) {
         if (!entry.exposure.exposeSchemaToLlm ||
@@ -915,10 +744,6 @@ final class SyscallCatalog {
       }
       if (exp.requiresMcpManagerOrStage3 &&
           !(ctx.isStage3Team || ctx.hasMcpManager)) {
-        continue;
-      }
-      if (exp.requiresStackedTaskManagerOrStage3 &&
-          !(ctx.isStage3Team || ctx.hasStackedTaskManager)) {
         continue;
       }
       if (exp.requiresSkillsMounted && !ctx.includeSkillSchemas) {
@@ -968,28 +793,16 @@ final class SyscallCatalog {
     bool useLegacyEntries = true,
   }) {
     final scopesMap = requiredScopesBySyscall;
-    // WP-3A-2h: with `useLegacyEntries == false`, treat the composed
-    // entries as the core catalog even when [extensionEntries] is empty
-    // (`composeEntries([])` == [coreEntries]); with `true` (default),
-    // preserve the legacy empty-composed behaviour.
-    final composedEntries = extensionEntries.isEmpty && useLegacyEntries
-        ? const <SyscallCatalogEntry>[]
-        : composeEntries(extensionEntries);
+    final composedEntries = composeEntries(extensionEntries);
     final extensionEntryByName = <String, SyscallCatalogEntry>{
       for (final entry in composedEntries) entry.name: entry,
     };
-    final Map<String, CapRight> rightsMap;
-    if (requiredRightsBySyscall != null) {
-      rightsMap = requiredRightsBySyscall;
-    } else if (extensionEntries.isNotEmpty || !useLegacyEntries) {
-      rightsMap = <String, CapRight>{
-        for (final entry in composedEntries)
-          if (entry.exposure.includeInDefaultRequiredRights)
-            entry.name: entry.requiredRight,
-      };
-    } else {
-      rightsMap = requiredRightsByName;
-    }
+    final Map<String, CapRight> rightsMap = requiredRightsBySyscall ??
+        <String, CapRight>{
+          for (final entry in composedEntries)
+            if (entry.exposure.includeInDefaultRequiredRights)
+              entry.name: entry.requiredRight,
+        };
     final nonServiceRights = pcb.cspace.nonServiceRights;
     final hasWorkspaceOrSkillsOrExec = pcb.namespace.isWorkspaceMounted ||
         pcb.namespace.isSkillsMounted ||
@@ -1079,13 +892,7 @@ final class SyscallCatalog {
     List<SyscallDefinition> extraSyscalls = const <SyscallDefinition>[],
   }) {
     final registeredNames = <String>{};
-    // Legacy path (no service extensions, `ctx.useLegacyEntries == true`)
-    // preserves the 49-entry loop; the service-mount path
-    // (`ctx.useLegacyEntries == false`, WP-3A-2h) registers
-    // composeEntries(ctx.extensionEntries) (core only when empty).
-    final baseEntries = ctx.extensionEntries.isEmpty && ctx.useLegacyEntries
-        ? entries
-        : composeEntries(ctx.extensionEntries);
+    final baseEntries = composeEntries(ctx.extensionEntries);
     final baseEntryByName = <String, SyscallCatalogEntry>{
       for (final entry in baseEntries) entry.name: entry,
     };

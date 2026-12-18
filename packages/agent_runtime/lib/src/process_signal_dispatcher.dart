@@ -1,4 +1,3 @@
-import 'package:agent_domain/agent_domain.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 
 import 'actor_session_manager.dart';
@@ -65,13 +64,7 @@ class ProcessSignalDispatcher {
             ? trimmedConstraint
             : null;
 
-    final ledger =
-        bootstrap.boardCoordinator?.ledger ?? bootstrap.stackedTaskManager?.ledger;
-    StackedTaskNode? taskNode;
-    if (taskId != null) {
-      taskNode = ledger?.getTaskNode(taskId);
-    }
-    final targetPid = pid ?? taskNode?.activePid ?? 1;
+    final targetPid = pid ?? 1;
 
     final workerHost = bootstrap.workerHost;
     final affectedPids = <int>[targetPid];
@@ -86,32 +79,12 @@ class ProcessSignalDispatcher {
               rootPcb.state == ProcessState.waitingApproval) {
             rootPcb.state = ProcessState.stopped;
           }
-          if (taskNode != null && ledger != null) {
-            await ledger.updateTaskMetadata(
-              taskId: taskNode.taskId,
-              explicitBoardState: BoardCardState.paused,
-            );
-          }
         case ProcessSignalKind.sigcont:
-          if (taskNode != null &&
-              ledger != null &&
-              taskNode.state == StackedTaskState.paused) {
-            await ledger.updateTaskMetadata(
-              taskId: taskNode.taskId,
-              explicitBoardState: BoardCardState.inProgress,
-            );
-          }
+          break;
         case ProcessSignalKind.sigkill:
           actorManager.cancelPrompt(session.sessionId, '$reasonPrefix SIGKILL');
           await bootstrap.processRunner
               .killActiveTurnAndTree('$reasonPrefix SIGKILL');
-          if (taskNode != null && ledger != null) {
-            await ledger.updateTaskMetadata(
-              taskId: taskNode.taskId,
-              explicitBoardState: BoardCardState.failed,
-              clearActivePid: true,
-            );
-          }
       }
       if (workerHost != null) {
         if (cascadeChildren && signal != ProcessSignalKind.sigkill) {

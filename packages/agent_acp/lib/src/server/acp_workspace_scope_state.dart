@@ -21,7 +21,7 @@ class AcpWorkspaceScopeState {
       LeadAgent.maxAllowedStepsPerTurn,
     );
     _kanbanMaxStepsPerTurn = (config.kanbanMaxStepsPerTurn ??
-            max(LeadAgent.defaultKanbanMaxStepsPerTurn, _chatMaxStepsPerTurn))
+            max(LeadAgent.defaultAutonomousMaxStepsPerTurn, _chatMaxStepsPerTurn))
         .clamp(
       LeadAgent.minAllowedStepsPerTurn,
       LeadAgent.maxAllowedStepsPerTurn,
@@ -82,7 +82,9 @@ class AcpWorkspaceScopeState {
     ManagedActorSession session, {
     bool hasBoundTask = false,
   }) {
-    if (hasBoundTask || session.isCardBoundSession) {
+    if (hasBoundTask ||
+        session.lifecyclePolicy.executionCategory ==
+            SessionExecutionCategory.autonomousTask) {
       return _kanbanMaxStepsPerTurn;
     }
     return _chatMaxStepsPerTurn;

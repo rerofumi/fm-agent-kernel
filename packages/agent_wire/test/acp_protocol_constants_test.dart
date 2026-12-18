@@ -4,7 +4,7 @@ import 'package:test/test.dart';
 void main() {
   group('AcpMethods, AcpNotifications, AcpMetaKeys, AcpConfigOptionIds [D-1901]',
       () {
-    test('AcpMethods defines all 6 standard and 51 _fm_agent_os/* methods with unique wire names',
+    test('AcpMethods defines all 6 standard and 32 _fm_agent_os/* methods with unique wire names',
         () {
       const standardMethods = <String>[
         AcpMethods.initialize,
@@ -36,11 +36,6 @@ void main() {
         AcpMethods.txRollback,
         AcpMethods.txSquash,
         AcpMethods.jjDiff,
-        AcpMethods.stackList,
-        AcpMethods.stackCreate,
-        AcpMethods.stackUpdate,
-        AcpMethods.stackEdit,
-        AcpMethods.stackSync,
         AcpMethods.contextInspect,
         AcpMethods.contextReload,
         AcpMethods.reflect,
@@ -54,20 +49,6 @@ void main() {
         AcpMethods.personaUpdate,
         AcpMethods.personaDelete,
         AcpMethods.growthStatus,
-        AcpMethods.boardList,
-        AcpMethods.boardCreate,
-        AcpMethods.boardUpdate,
-        AcpMethods.boardReorder,
-        AcpMethods.boardDecomposePreview,
-        AcpMethods.boardBatchCreate,
-        AcpMethods.boardTransition,
-        AcpMethods.boardAnswerInput,
-        AcpMethods.boardRunReview,
-        AcpMethods.boardRetryIntegrate,
-        AcpMethods.boardArchive,
-        AcpMethods.boardDelete,
-        AcpMethods.boardBatchDelete,
-        AcpMethods.boardPlanSquash,
         AcpMethods.workspaceBrowse,
         AcpMethods.workspaceSwitch,
         AcpMethods.sharedBoardList,
@@ -80,7 +61,7 @@ void main() {
         AcpMethods.groupChatCancel,
       ];
 
-      expect(extensionMethods, hasLength(51));
+      expect(extensionMethods, hasLength(32));
       expect(
         extensionMethods.every((m) => m.startsWith('_fm_agent_os/')),
         isTrue,
@@ -89,12 +70,11 @@ void main() {
       expect(allMethods.toSet(), hasLength(allMethods.length));
     });
 
-    test('AcpNotifications defines all 10 notification names uniquely', () {
+    test('AcpNotifications defines all 9 notification names uniquely', () {
       const notifications = <String>[
         AcpNotifications.sessionCancel,
         AcpNotifications.sessionUpdate,
         AcpNotifications.permissionCancelled,
-        AcpNotifications.boardEvent,
         AcpNotifications.teamEvent,
         AcpNotifications.growthEvent,
         AcpNotifications.workspaceEvent,
@@ -109,7 +89,6 @@ void main() {
           'session/cancel',
           'session/update',
           '_fm_agent_os/permission_cancelled',
-          '_fm_agent_os/board_event',
           '_fm_agent_os/team_event',
           '_fm_agent_os/growth_event',
           '_fm_agent_os/workspace_event',
@@ -118,7 +97,7 @@ void main() {
           '_fm_agent_os/chat_event',
         ]),
       );
-      expect(notifications.toSet(), hasLength(10));
+      expect(notifications.toSet(), hasLength(9));
     });
 
     test('AcpMetaKeys defines all 23 fm_agent_os/* _meta keys uniquely', () {

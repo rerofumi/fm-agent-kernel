@@ -47,9 +47,10 @@ final class VfsAclPolicyBuilder {
   ];
 
   /// Writable subpath patterns exempted from [botHomeTaskReadOnlySubpaths] during Task Phase ([D-904] §3.2).
-  static const List<String> botHomeTaskReadOnlyExceptionSubpaths = <String>[
-    '/workspace/board/cards/*/artifacts',
-  ];
+  ///
+  /// The core default is empty; Ring 1 services contribute exceptions via
+  /// `extraBotHomeWritableExceptionSubpaths`.
+  static const List<String> botHomeTaskReadOnlyExceptionSubpaths = <String>[];
 
   /// Builds the [VfsAclPolicy] for [roots], [phase], and optional [manifest].
   static VfsAclPolicy build({
@@ -329,16 +330,8 @@ class SessionContextCompiler {
   ///
   /// Stage 1 consistently grants [CapRight.memManage] alongside `stage1LeadAgent`
   /// base rights so `KernelBootstrap` and `ContextInspectionService` match exactly.
-  ///
-  /// Migration bridge (WP-1C, [D-2003]): when
-  /// [useServiceScopedCapabilities] is false (legacy path, the default for
-  /// backward compatibility), group-chat sessions keep the legacy
-  /// `/workspace` rights `{read, vcsRead, vcsTx, llmInfer, memManage}` and no
-  /// `svc:*` entries are granted via [grantTaskPhaseServiceCapabilities]
-  /// (only `svc:*` validation of [extraServiceCapabilities] is preserved).
-  /// When true (service path), group-chat rights drop `vcsTx`/`writeCow` and
-  /// service capabilities are granted. WP-3A enables the service path at
-  /// service mount; WP-3B removes this bridge.
+  /// Group-chat sessions hold zero `CapRight.vcsTx` / `CapRight.writeCow` on
+  /// `/workspace` and receive only their scoped service capabilities ([D-2003]).
   static CapabilityTable buildLeadCSpace({
     required int stage,
     ExecutionRoots? roots,
@@ -348,7 +341,6 @@ class SessionContextCompiler {
     CapHandle workspaceHandle = defaultWorkspaceCapHandle,
     bool isConsultSession = false,
     bool isGroupChatSession = false,
-    bool useServiceScopedCapabilities = false,
     List<CapabilityEntry> extraServiceCapabilities = const <CapabilityEntry>[],
   }) {
     if (customCspace != null) {
@@ -382,30 +374,17 @@ class SessionContextCompiler {
 
     final CapabilityTable cspace;
     if (isGroupChatSession) {
-      // Service path: group-chat sessions hold ZERO CapRight.vcsTx and ZERO
-      // CapRight.writeCow on '/workspace' ([D-2003]).
-      // Legacy path (migration bridge, WP-1C): keep the traditional
-      // {read, vcsRead, vcsTx, llmInfer, memManage} rights until WP-3A
-      // mounts services / WP-3B removes the bridge.
       cspace = CapabilityTable(
         initialEntries: <CapabilityEntry>[
           CapabilityEntry(
             handle: workspaceHandle,
             resourceScope: '/workspace',
-            rights: useServiceScopedCapabilities
-                ? const <CapRight>{
-                    CapRight.read,
-                    CapRight.vcsRead,
-                    CapRight.llmInfer,
-                    CapRight.memManage,
-                  }
-                : const <CapRight>{
-                    CapRight.read,
-                    CapRight.vcsRead,
-                    CapRight.vcsTx,
-                    CapRight.llmInfer,
-                    CapRight.memManage,
-                  },
+            rights: const <CapRight>{
+              CapRight.read,
+              CapRight.vcsRead,
+              CapRight.llmInfer,
+              CapRight.memManage,
+            },
           ),
         ],
       );
@@ -429,31 +408,13 @@ class SessionContextCompiler {
       );
     }
 
-    if (useServiceScopedCapabilities) {
-      grantTaskPhaseServiceCapabilities(
-        cspace: cspace,
-        roots: roots,
-        runPhase: runPhase,
-        isConsultSession: false,
-        extraServiceCapabilities: extraServiceCapabilities,
-      );
-    } else {
-      // Legacy path (migration bridge, WP-1C): do not grant any `svc:*`
-      // entries, but preserve the validation previously performed by
-      // grantTaskPhaseServiceCapabilities whenever
-      // [extraServiceCapabilities] are supplied (consult sessions already
-      // returned above).
-      for (final serviceCap in extraServiceCapabilities) {
-        if (!CapabilityTable.isServiceScope(serviceCap.resourceScope)) {
-          throw ArgumentError.value(
-            serviceCap.resourceScope,
-            'extraServiceCapabilities',
-            'SystemService capability entries MUST use an isolated "svc:*" resourceScope.',
-          );
-        }
-      }
-    }
-
+    grantTaskPhaseServiceCapabilities(
+      cspace: cspace,
+      roots: roots,
+      runPhase: runPhase,
+      isConsultSession: false,
+      extraServiceCapabilities: extraServiceCapabilities,
+    );
     return cspace;
   }
 
@@ -481,7 +442,6 @@ class SessionContextCompiler {
     required bool isStage2Multiprocess,
     required bool isStage3Team,
     required bool hasMcpManager,
-    required bool hasStackedTaskManager,
     required ExecPolicyConfig execPolicy,
     required SkillRegistry skillRegistry,
     required bool enableStructuredStop,
@@ -499,7 +459,6 @@ class SessionContextCompiler {
         isStage2Multiprocess: isStage2Multiprocess,
         isStage3Team: isStage3Team,
         hasMcpManager: hasMcpManager,
-        hasStackedTaskManager: hasStackedTaskManager,
         execPolicy: execPolicy,
         skillRegistry: skillRegistry,
         enableStructuredStop: enableStructuredStop,
@@ -523,7 +482,6 @@ class SessionContextCompiler {
     required SkillRegistry skillRegistry,
     required bool enableStructuredStopSyscalls,
     bool hasMcpManager = false,
-    bool hasStackedTaskManager = false,
     bool isConsultSession = false,
     bool isGroupChatSession = false,
     List<SyscallToolSchema> extraToolSchemas = const <SyscallToolSchema>[],
@@ -547,7 +505,6 @@ class SessionContextCompiler {
       isStage2Multiprocess: isStage2,
       isStage3Team: isStage3,
       hasMcpManager: hasMcpManager,
-      hasStackedTaskManager: hasStackedTaskManager,
       execPolicy: execPolicy,
       skillRegistry: skillRegistry,
       enableStructuredStop: enableStructuredStop,
@@ -558,7 +515,8 @@ class SessionContextCompiler {
       useLegacyEntries: useLegacyEntries,
     );
 
-    if (!isStage2 &&
+    if (extensionCatalogEntries.isEmpty &&
+        !isStage2 &&
         phase != SessionRunPhase.bootstrap &&
         !isConsultSession &&
         !isGroupChatSession) {
@@ -636,7 +594,6 @@ class SessionContextCompiler {
     Map<String, String>? environment,
     CapabilityTable? leadCspace,
     bool hasMcpManager = false,
-    bool hasStackedTaskManager = false,
     bool enableStructuredStopSyscalls = false,
     bool isConsultSession = false,
     bool isGroupChatSession = false,
@@ -724,11 +681,6 @@ class SessionContextCompiler {
           promoteServiceCapabilitiesOnCustomCspace,
       isConsultSession: isConsultSession,
       isGroupChatSession: isGroupChatSession,
-      // Migration bridge (WP-1C, [D-2003]): only enable the service-scoped
-      // path when service extensions/capabilities are actually supplied;
-      // otherwise keep the legacy CSpace behaviour. WP-3A/WP-3B remove this.
-      useServiceScopedCapabilities: extensionCatalogEntries.isNotEmpty ||
-          extraServiceCapabilities.isNotEmpty,
       extraServiceCapabilities: extraServiceCapabilities,
     );
 
@@ -776,7 +728,6 @@ class SessionContextCompiler {
       isStage2Multiprocess: isStage2,
       isStage3Team: isStage3,
       hasMcpManager: hasMcpManager,
-      hasStackedTaskManager: hasStackedTaskManager,
       execPolicy: execPolicy,
       skillRegistry: skillRegistry,
       enableStructuredStop: enableStructuredStop,
@@ -796,7 +747,6 @@ class SessionContextCompiler {
       skillRegistry: skillRegistry,
       enableStructuredStopSyscalls: enableStructuredStopSyscalls,
       hasMcpManager: hasMcpManager,
-      hasStackedTaskManager: hasStackedTaskManager,
       isConsultSession: isConsultSession,
       isGroupChatSession: isGroupChatSession,
       extraToolSchemas: extraToolSchemas,

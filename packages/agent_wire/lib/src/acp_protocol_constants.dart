@@ -20,11 +20,6 @@ abstract final class AcpMethods {
   static const String txRollback = '_fm_agent_os/tx_rollback';
   static const String txSquash = '_fm_agent_os/tx_squash';
   static const String jjDiff = '_fm_agent_os/jj_diff';
-  static const String stackList = '_fm_agent_os/stack_list';
-  static const String stackCreate = '_fm_agent_os/stack_create';
-  static const String stackUpdate = '_fm_agent_os/stack_update';
-  static const String stackEdit = '_fm_agent_os/stack_edit';
-  static const String stackSync = '_fm_agent_os/stack_sync';
 
   // Context / Growth / Persona `_fm_agent_os/*` methods
   static const String contextInspect = '_fm_agent_os/context_inspect';
@@ -40,24 +35,6 @@ abstract final class AcpMethods {
   static const String personaUpdate = '_fm_agent_os/persona_update';
   static const String personaDelete = '_fm_agent_os/persona_delete';
   static const String growthStatus = '_fm_agent_os/growth_status';
-
-  // Kanban Board `_fm_agent_os/*` methods
-  static const String boardList = '_fm_agent_os/board_list';
-  static const String boardCreate = '_fm_agent_os/board_create';
-  static const String boardUpdate = '_fm_agent_os/board_update';
-  static const String boardReorder = '_fm_agent_os/board_reorder';
-  static const String boardDecomposePreview =
-      '_fm_agent_os/board_decompose_preview';
-  static const String boardBatchCreate = '_fm_agent_os/board_batch_create';
-  static const String boardTransition = '_fm_agent_os/board_transition';
-  static const String boardAnswerInput = '_fm_agent_os/board_answer_input';
-  static const String boardRunReview = '_fm_agent_os/board_run_review';
-  static const String boardRetryIntegrate =
-      '_fm_agent_os/board_retry_integrate';
-  static const String boardArchive = '_fm_agent_os/board_archive';
-  static const String boardDelete = '_fm_agent_os/board_delete';
-  static const String boardBatchDelete = '_fm_agent_os/board_batch_delete';
-  static const String boardPlanSquash = '_fm_agent_os/board_plan_squash';
 
   // Workspace `_fm_agent_os/*` methods
   static const String workspaceBrowse = '_fm_agent_os/workspace_browse';
@@ -82,7 +59,6 @@ abstract final class AcpNotifications {
   static const String sessionCancel = 'session/cancel';
   static const String sessionUpdate = 'session/update';
   static const String permissionCancelled = '_fm_agent_os/permission_cancelled';
-  static const String boardEvent = '_fm_agent_os/board_event';
   static const String teamEvent = '_fm_agent_os/team_event';
   static const String growthEvent = '_fm_agent_os/growth_event';
   static const String workspaceEvent = '_fm_agent_os/workspace_event';

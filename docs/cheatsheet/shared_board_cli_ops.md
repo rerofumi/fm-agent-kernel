@@ -4,8 +4,8 @@
 - **対象版**: Git `HEAD` `aa53cbd0c4cbc6da99831cc94d3d2b2f73cab0bd` + CLI マルチペルソナ Bot モード実装（`WP-1`〜`WP-4` 反映済み）
 - **対象環境**: Windows 11 (64-bit) / Dart SDK `3.14.1` / `jj 0.47.1`
 - **実コード根拠**:
-  - `packages/agent_runtime/lib/src/board/shared_board_coordinator.dart`（`SharedBoardCoordinatorRegistry`, `SharedBoardCoordinator._boardMutex`, `_mutateBoard`）
-  - `packages/agent_drivers/lib/src/board/shared_board_store.dart`（`SharedBoardStore.encode`, `decode`, `save`, `load`, `_redactAndNormalize`）
+  - `packages/agent_runtime/lib/src/shared_board/shared_board_coordinator.dart`（`SharedBoardCoordinatorRegistry`, `SharedBoardCoordinator._boardMutex`, `_mutateBoard`）
+  - `packages/agent_drivers/lib/src/shared_board/shared_board_store.dart`（`SharedBoardStore.encode`, `decode`, `save`, `load`, `_redactAndNormalize`）
   - `packages/agent_acp/lib/src/server/shared_board_rpc_handlers.dart`（`SharedBoardRpcHandlers`）
   - `packages/agent_acp/lib/src/cli/cli_kanban_and_board_commands.dart`（`CliKanbanAndBoardCommands.handleBoard`）
   - `packages/agent_acp/lib/src/cli/cli_session_renderer.dart`（`CliSessionRenderer.handleSharedBoardEvent`）

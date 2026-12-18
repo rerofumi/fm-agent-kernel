@@ -273,9 +273,9 @@ class WorkspaceRpcHandlers implements AcpRpcModule {
       }
     }
     final activeCardRunsPreserved = activeCardRuns >
-            rebound.preservedCardSessionIds.length
+            rebound.preservedSessionIds.length
         ? activeCardRuns
-        : rebound.preservedCardSessionIds.length;
+        : rebound.preservedSessionIds.length;
 
     return <String, dynamic>{
       'ok': true,

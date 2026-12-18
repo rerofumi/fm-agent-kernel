@@ -649,7 +649,7 @@ void main() {
         expect(pausedCard.state, equals(kanban.BoardCardState.needsInput));
         expect(
           pausedCard.pendingInput?.escalationReason,
-          equals(PendingInputPrompt.reasonStepLimitReached),
+          equals(kanban.PendingInputPrompt.reasonStepLimitReached),
         );
 
         // Resume with continueRun: true and NO answerText

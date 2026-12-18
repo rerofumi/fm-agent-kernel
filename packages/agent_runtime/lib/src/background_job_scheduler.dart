@@ -450,31 +450,8 @@ class BackgroundJobScheduler {
     );
   }
 
-  /// Records final skill telemetry outcome for a completed or reworked Kanban card (`[D-911]` §3.2).
-  ///
-  /// Legacy thin delegate to [recordSupervisedSkillOutcome] ([D-2007]);
-  /// kept for migration compatibility, removal is WP-3A.
-  Future<SkillTelemetryUpdateResult?> recordCardOutcome({
-    required String? agentHomeDir,
-    required String personaId,
-    required String cardId,
-    required Iterable<String> activatedSkillNames,
-    required bool succeeded,
-  }) {
-    if (agentHomeDir == null) {
-      return Future<SkillTelemetryUpdateResult?>.value(null);
-    }
-    return recordSupervisedSkillOutcome(
-      agentHomeDir: agentHomeDir,
-      personaId: personaId,
-      originSessionId: 'card:$cardId',
-      activatedSkillNames: activatedSkillNames,
-      succeeded: succeeded,
-    );
-  }
-
   /// Distills [distillInput] (with optional [outcomeOverride], e.g. `'rework_requested'`)
-  /// and enqueues a persistent FIFO [BackgroundJobRecord] without any Kanban coupling ([D-2007]).
+  /// and enqueues a persistent FIFO [BackgroundJobRecord] ([D-2007]).
   Future<BackgroundJobRecord?> enqueueSupervisedRetrospective({
     required String agentHomeDir,
     required String personaId,
@@ -504,7 +481,7 @@ class BackgroundJobScheduler {
         List<TrajectoryFrictionEvent>.of(distillInput.frictionEvents);
     if (isReworkOverride &&
         !effectiveFrictions
-            .any((e) => e.errorReason == 'CARD_REWORK_REQUESTED')) {
+            .any((e) => (e.errorReason ?? '').toLowerCase().contains('rework'))) {
       final suspectPrefix = suspectTentative.isEmpty
           ? ''
           : '${suspectTentative.map((n) => '[Suspect Tentative Skill: $n]').join(' ')} ';
@@ -563,87 +540,6 @@ class BackgroundJobScheduler {
     final future = _dispatchJob(record, pendingPersist: saveFuture);
     await saveFuture;
     return wait ? future : record;
-  }
-
-  /// Immediately enqueues a persistent retrospective job for a completed or reworked Kanban card
-  /// without waiting for the 3-minute idle delay (`[D-911]` §3.2).
-  ///
-  /// Legacy thin delegate to [enqueueSupervisedRetrospective] ([D-2007]);
-  /// kept for migration compatibility, removal is WP-3A.
-  Future<BackgroundJobRecord?> enqueueCardRetrospective({
-    required String? agentHomeDir,
-    required String personaId,
-    required String cardId,
-    required String cardTitle,
-    String acceptanceCriteria = '',
-    required String outcome,
-    String finalResponseSummary = '',
-    String? reworkComment,
-    List<ActivatedSkillRecord> activatedSkills = const <ActivatedSkillRecord>[],
-    List<TrajectoryFrictionEvent> frictionEvents =
-        const <TrajectoryFrictionEvent>[],
-    List<String> editedFiles = const <String>[],
-    String jjDiffStat = '',
-    bool wait = false,
-  }) async {
-    if (agentHomeDir == null || agentHomeDir.trim().isEmpty || _disposed) {
-      return null;
-    }
-    final isRework = outcome.trim().toLowerCase() == 'rework_requested';
-
-    final suspectTentative = isRework
-        ? activatedSkills
-            .where((s) => s.maturity == SkillMaturity.tentative)
-            .map((s) => s.name)
-            .toList(growable: false)
-        : const <String>[];
-
-    final effectiveFrictions = <TrajectoryFrictionEvent>[];
-    if (isRework) {
-      final cleanComment = (reworkComment ?? '').trim();
-      final suspectPrefix = suspectTentative.isEmpty
-          ? ''
-          : '${suspectTentative.map((n) => '[Suspect Tentative Skill: $n]').join(' ')} ';
-      effectiveFrictions.add(
-        TrajectoryFrictionEvent(
-          kind: 'syscall_error',
-          syscallName: 'sys_board_transition',
-          errorReason: 'CARD_REWORK_REQUESTED',
-          detail:
-              '${suspectPrefix}Reviewer requested rework for card "$cardId": '
-              '${cleanComment.isEmpty ? 'No comment provided.' : cleanComment}',
-        ),
-      );
-    }
-    effectiveFrictions.addAll(frictionEvents);
-
-    final goalBuf = StringBuffer('Card $cardId: $cardTitle');
-    if (acceptanceCriteria.trim().isNotEmpty) {
-      goalBuf.write('\nAcceptance Criteria: ${acceptanceCriteria.trim()}');
-    }
-
-    return enqueueSupervisedRetrospective(
-      agentHomeDir: agentHomeDir,
-      personaId: personaId,
-      originSessionId: 'card:$cardId',
-      triggerReason: isRework ? 'card_rework' : 'card_done',
-      distillInput: TrajectoryDistillInput(
-        initialUserPrompt: goalBuf.toString(),
-        finalResponseSummary: finalResponseSummary.trim().isNotEmpty
-            ? finalResponseSummary
-            : (isRework
-                ? (reworkComment ?? 'Card rework requested.')
-                : 'Card "$cardId" approved and completed.'),
-        outcome: isRework ? 'failed' : outcome,
-        activatedSkills: activatedSkills,
-        suspectTentativeSkills: suspectTentative,
-        frictionEvents: effectiveFrictions,
-        editedFiles: editedFiles,
-        jjDiffStat: jjDiffStat,
-      ),
-      outcomeOverride: isRework ? 'rework_requested' : outcome,
-      wait: wait,
-    );
   }
 
   /// Directly enqueues a pre-built [BackgroundJobRecord] (persisting it and starting FIFO execution).

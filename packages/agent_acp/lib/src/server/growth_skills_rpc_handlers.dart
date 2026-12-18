@@ -51,7 +51,8 @@ class GrowthSkillsRpcHandlers {
         final activeHome = active.bootstrap.executionRoots.agentHomeDir;
         if (activeHome != null &&
             acpPathsEqual(activeHome, homeDir) &&
-            !active.isCardBoundSession &&
+            active.lifecyclePolicy.executionCategory !=
+                SessionExecutionCategory.autonomousTask &&
             active.sessionKey.personaId.toLowerCase() ==
                 canonicalPersona.toLowerCase()) {
           activeSessionId = active.sessionId;

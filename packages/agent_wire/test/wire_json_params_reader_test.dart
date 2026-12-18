@@ -337,23 +337,23 @@ void main() {
       );
     });
 
-    test('requireCardId resolves cardId first, falls back to taskId, and rejects missing/blank',
+    test('requirePrimaryOrFallbackString resolves primary first, falls back, and rejects missing/blank',
         () {
       final both = WireJsonParamsReader.jsonRpc(const <String, dynamic>{
         'cardId': ' card-1 ',
         'taskId': 'task-1',
       });
-      expect(both.requireCardId(), equals('card-1'));
+      expect(both.requirePrimaryOrFallbackString(primaryKey: 'cardId', fallbackKey: 'taskId'), equals('card-1'));
 
       final fallback = WireJsonParamsReader.jsonRpc(const <String, dynamic>{
         'cardId': '   ',
         'taskId': ' task-2 ',
       });
-      expect(fallback.requireCardId(), equals('task-2'));
+      expect(fallback.requirePrimaryOrFallbackString(primaryKey: 'cardId', fallbackKey: 'taskId'), equals('task-2'));
 
       final missing = WireJsonParamsReader.jsonRpc(const <String, dynamic>{});
       expect(
-        () => missing.requireCardId(),
+        () => missing.requirePrimaryOrFallbackString(primaryKey: 'cardId', fallbackKey: 'taskId'),
         _throwsInvalidParams(
           messageContains: 'Invalid params: cardId must be a non-empty string.',
         ),

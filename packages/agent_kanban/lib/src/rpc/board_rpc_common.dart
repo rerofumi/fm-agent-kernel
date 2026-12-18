@@ -21,6 +21,13 @@ abstract interface class KanbanRpcServiceHost {
   Future<({BoardCoordinator coordinator, String? cwd})>
       resolveAndRestoreBoardCoordinator(Map<String, dynamic> params);
 
+  /// Returns an existing [BoardCoordinator] for the scope, or `null` if none
+  /// has been created yet.
+  BoardCoordinator? getExistingBoardCoordinator({
+    String? agentHomeDir,
+    required String targetWorkspaceDir,
+  });
+
   /// Resolves the [ModelPolicy] for a board scope.
   ModelPolicy resolvePolicyForBoardScope({
     required String? agentHomeDir,

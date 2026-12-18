@@ -462,4 +462,136 @@ void main() {
       },
     );
   });
+  group('IsolateWorkerHost [D-907] post-usage quota', () {
+    late Directory tempRoot;
+
+    setUp(() {
+      tempRoot = Directory.systemTemp.createTempSync('fm_d907_quota_');
+    });
+
+    tearDown(() => safeDeleteDir(tempRoot));
+
+    test(
+      'IsolateWorkerHost [D-907] enforces maxUncachedPromptTokens in _checkPostUsageQuota and suppresses Supervisor retry on UNCACHED_TOKEN_QUOTA_EXCEEDED',
+      () async {
+        final targetRepo = p.join(tempRoot.path, 'target_repo');
+        _initJjRepo(targetRepo);
+        var toolCallExecuted = false;
+        final llm = ScriptedFakeLlmDriver(
+          responses: <LlmChatResponse>[
+            LlmChatResponse(
+              content: '',
+              toolCalls: <LlmToolCallSpec>[
+                LlmToolCallSpec(
+                  id: 'tc_child_1',
+                  name: 'sys_read_lines',
+                  arguments: <String, dynamic>{
+                    'path': '/workspace/main.txt',
+                    'startLine': 1,
+                    'endLine': 2,
+                  },
+                ),
+              ],
+              usage: const LlmUsageTelemetry(
+                promptTokens: 1000,
+                completionTokens: 50,
+                cachedTokens: 100,
+                durationMs: 1,
+              ),
+              finishReason: 'tool_calls',
+            ),
+          ],
+        );
+
+        final bootstrap = KernelBootstrap.create(
+          KernelBootstrapConfig(
+            workspaceHostRoot: targetRepo,
+            enableStage2Multiprocess: true,
+            quota: const ResourceQuota(
+              maxChildProcesses: 4,
+              maxSyscallCountPerTurn: 64,
+              maxTotalTokens: 10000,
+              maxUncachedPromptTokens: 600,
+            ),
+            llmDrivers: <LlmProviderId, LlmDriver>{
+              LlmProviderId.localOllama: llm,
+            },
+            childWorkerBackend: const GreenTaskChildWorkerBackend(),
+            hooks: <SyscallHook>[
+              _ReadLinesSpyHook(() => toolCallExecuted = true),
+            ],
+          ),
+        );
+        addTearDown(bootstrap.dispose);
+
+        final ctx = SyscallContext(
+          pid: 1,
+          capHandle: bootstrap.capHandle,
+          sessionId: bootstrap.sessionId,
+        );
+
+        final spawnRes = await bootstrap.syscallGate.invoke(
+          ctx,
+          SyscallRequest(
+            name: 'sys_spawn',
+            args: const <String, dynamic>{
+              'profile': 'explorer',
+              'taskPrompt': 'Read main.txt',
+              'maxTotalTokens': 5000,
+              'supervision': <String, dynamic>{
+                'restart': 'on_failure',
+                'maxRetries': 2,
+              },
+            },
+          ),
+        );
+        expect(spawnRes.ok, isTrue, reason: '${spawnRes.error}');
+        final childPid = spawnRes.value!['childPid'] as int;
+
+        final waitRes = await bootstrap.syscallGate.invoke(
+          ctx,
+          SyscallRequest(
+            name: 'sys_wait',
+            args: <String, dynamic>{
+              'pids': <int>[childPid],
+              'timeoutMs': 15000,
+            },
+          ),
+        );
+        expect(waitRes.ok, isTrue, reason: '${waitRes.error}');
+        final children = (waitRes.value!['children'] as List<dynamic>)
+            .cast<Map<String, dynamic>>();
+        expect(children, hasLength(1));
+        final childExit = children.first;
+        expect(childExit['ok'], isFalse);
+        expect(childExit['reason'], 'UNCACHED_TOKEN_QUOTA_EXCEEDED');
+        expect(childExit['errorCode'], 'EDQUOT');
+        expect(toolCallExecuted, isFalse);
+        final attempts = childExit['attempts'] as List<dynamic>;
+        expect(attempts, hasLength(1));
+        expect(bootstrap.pcb.quotaUsage.uncachedPromptTokensUsed, equals(900));
+        expect(bootstrap.pcb.quotaUsage.donatedUncachedPromptTokensOut, 0);
+      },
+    );
+  });
+
+}
+
+class _ReadLinesSpyHook extends BaseSyscallHook {
+  _ReadLinesSpyHook(this._onRead);
+
+  final void Function() _onRead;
+
+  @override
+  String get name => 'read_lines_spy';
+
+  @override
+  Future<void> afterSyscall(
+    SyscallHookContext context,
+    SyscallResult<Map<String, dynamic>> result,
+  ) async {
+    if (context.syscallName == 'sys_read_lines') {
+      _onRead();
+    }
+  }
 }

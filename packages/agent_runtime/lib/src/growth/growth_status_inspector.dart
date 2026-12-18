@@ -5,7 +5,7 @@ import 'dart:math';
 import 'package:agent_drivers/agent_drivers.dart';
 import 'package:path/path.dart' as p;
 
-import '../board/persona_directory_router.dart' show listPersonaIdsInBotHome;
+import '../persona/persona_directory_router.dart' show listPersonaIdsInBotHome;
 import '../common/workspace_scoped_registry.dart';
 
 /// Structured notification payload for `_fm_agent_os/growth_event` ([D-811] §4.4, [D-814], [D-914], [D-1919]).

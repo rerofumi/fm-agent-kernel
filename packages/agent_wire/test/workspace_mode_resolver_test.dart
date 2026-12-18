@@ -371,7 +371,7 @@ void main() {
     });
   });
 
-  group('SharedDaemonLauncher.resolve kanbanMaxSteps [D-1601]', () {
+  group('SharedDaemonLauncher.resolve extraDaemonArgs [D-1601]', () {
     late Directory tempDir;
     late File fakeDaemon;
 
@@ -391,7 +391,7 @@ void main() {
       final withKanban = SharedDaemonLauncher.resolve(
         explicitDaemonPath: fakeDaemon.path,
         maxSteps: 64,
-        kanbanMaxSteps: 300,
+        extraDaemonArgs: const <String>['--kanban-max-steps', '300'],
         maxSyscalls: 512,
       );
       expect(withKanban, isNotNull);
@@ -400,10 +400,10 @@ void main() {
         equals(<String>[
           '--max-steps',
           '64',
-          '--kanban-max-steps',
-          '300',
           '--max-syscalls',
           '512',
+          '--kanban-max-steps',
+          '300',
         ]),
       );
 
