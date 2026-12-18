@@ -112,14 +112,8 @@ class BoardCardSessionBinder {
           sessionContextIdProvider: base.sessionContextIdProvider,
           isGroupChatSession: base.isGroupChatSession,
         )
-        // NOTE(WP-2A transitional): `KernelBootstrapConfig.boardCoordinator` /
-        // `stackedTaskManager` are still typed with the old runtime
-        // (`agent_runtime`) classes, so the kanban [coordinator] /
-        // `ledger.stackedTaskManager` must NOT be assigned here. They remain
-        // reachable via this binder's/coordinator's kanban-typed fields
-        // (the hooks above capture [coordinator] directly), and the syscalls
-        // themselves are supplied via the kanban contribution applied above
-        // (`applyContributionToConfig`, inherited by `deriveChildSession`).
+        // Kanban syscalls and hooks are supplied via `applyContributionToConfig`
+        // above (and inherited by `deriveChildSession`).
         .copyWith(
           quotaLedger: base.quotaLedger,
           onTeamEvent: base.onTeamEvent ?? coordinator.onTeamEvent,

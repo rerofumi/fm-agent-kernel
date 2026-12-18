@@ -98,7 +98,6 @@ class KernelBootstrap {
         const <CapabilityEntry>[],
     List<SyscallCatalogEntry> extensionCatalogEntries =
         const <SyscallCatalogEntry>[],
-    bool serviceMountConfigured = false,
     List<String> extraBotHomeReadOnlySubpaths = const <String>[],
     List<String> extraBotHomeWritableExceptionSubpaths = const <String>[],
     List<String> extraStage3ToolBullets = const <String>[],
@@ -124,7 +123,6 @@ class KernelBootstrap {
             List<CapabilityEntry>.unmodifiable(extraServiceCapabilities),
         _extensionCatalogEntries =
             List<SyscallCatalogEntry>.unmodifiable(extensionCatalogEntries),
-        _serviceMountConfigured = serviceMountConfigured,
         _extraBotHomeReadOnlySubpaths =
             List<String>.unmodifiable(extraBotHomeReadOnlySubpaths),
         _extraBotHomeWritableExceptionSubpaths = List<String>.unmodifiable(
@@ -202,7 +200,6 @@ class KernelBootstrap {
   final bool _hasExplicitCustomLeadCspace;
   final List<CapabilityEntry> _extraServiceCapabilities;
   final List<SyscallCatalogEntry> _extensionCatalogEntries;
-  final bool _serviceMountConfigured;
   final List<String> _extraBotHomeReadOnlySubpaths;
   final List<String> _extraBotHomeWritableExceptionSubpaths;
   final List<String> _extraStage3ToolBullets;
@@ -215,7 +212,6 @@ class KernelBootstrap {
       _extraServiceCapabilities;
   List<SyscallCatalogEntry> get extensionCatalogEntries =>
       _extensionCatalogEntries;
-  bool get serviceMountConfigured => _serviceMountConfigured;
   List<String> get extraBotHomeReadOnlySubpaths =>
       _extraBotHomeReadOnlySubpaths;
   List<String> get extraBotHomeWritableExceptionSubpaths =>
@@ -807,7 +803,6 @@ class KernelBootstrap {
       hasExplicitCustomLeadCspace: config.leadCspace != null,
       extraServiceCapabilities: config.extraServiceCapabilities,
       extensionCatalogEntries: config.extensionCatalogEntries,
-      serviceMountConfigured: config.serviceMountConfigured,
       extraBotHomeReadOnlySubpaths: config.extraBotHomeReadOnlySubpaths,
       extraBotHomeWritableExceptionSubpaths:
           config.extraBotHomeWritableExceptionSubpaths,

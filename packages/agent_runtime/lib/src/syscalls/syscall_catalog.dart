@@ -68,7 +68,6 @@ class SyscallSchemaBuildContext {
     this.isGroupChatSession = false,
     this.extraToolSchemas = const <SyscallToolSchema>[],
     this.extensionEntries = const <SyscallCatalogEntry>[],
-    this.useLegacyEntries = true,
   });
 
   final ExecutionRoots roots;
@@ -83,12 +82,6 @@ class SyscallSchemaBuildContext {
   final bool isGroupChatSession;
   final List<SyscallToolSchema> extraToolSchemas;
   final List<SyscallCatalogEntry> extensionEntries;
-
-  /// WP-3A-2h discriminator (default `true`): when `false` and
-  /// [extensionEntries] is empty, [SyscallCatalog.coreEntries] is used
-  /// instead of the legacy `entries` (incl. the Kanban syscalls, until
-  /// WP-3B). When `true`, the legacy path is preserved unchanged.
-  final bool useLegacyEntries;
 
   int get effectiveStage {
     if (isStage3Team) {
@@ -111,18 +104,12 @@ class SyscallRuntimeBindContext {
     this.definitions = const <SyscallDefinition>[],
     this.definitionsByName = const <String, SyscallDefinition>{},
     this.extensionEntries = const <SyscallCatalogEntry>[],
-    this.useLegacyEntries = true,
   });
 
   final bool isGroupChatSession;
   final List<SyscallDefinition> definitions;
   final Map<String, SyscallDefinition> definitionsByName;
   final List<SyscallCatalogEntry> extensionEntries;
-
-  /// WP-3A-2h discriminator (default `true`): when `false` and
-  /// [extensionEntries] is empty, [SyscallCatalog.coreEntries] is used
-  /// instead of the legacy `entries`. See [SyscallSchemaBuildContext].
-  final bool useLegacyEntries;
 
   SyscallDefinition? lookupDefinition(String name) => definitionsByName[name];
 }
@@ -654,7 +641,6 @@ final class SyscallCatalog {
   /// across core [entries] and [extensionEntries].
   static Set<String> passGateOpeningToolNames([
     List<SyscallCatalogEntry> extensionEntries = const <SyscallCatalogEntry>[],
-    bool useLegacyEntries = true,
   ]) {
     final sourceEntries = composeEntries(extensionEntries);
     return Set<String>.unmodifiable(<String>{
@@ -790,7 +776,6 @@ final class SyscallCatalog {
     bool alwaysExposeSkillReadTools = false,
     bool isConsultSession = false,
     bool isGroupChatSession = false,
-    bool useLegacyEntries = true,
   }) {
     final scopesMap = requiredScopesBySyscall;
     final composedEntries = composeEntries(extensionEntries);

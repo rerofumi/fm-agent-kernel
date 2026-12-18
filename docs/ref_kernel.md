@@ -70,7 +70,7 @@ build\agent_os_daemon.exe `
 
 ### FM Agent OS 拡張 RPC メソッド（`_fm_agent_os/*`）
 
-コア常設は **32 メソッド＋9 通知**です。下記のうち `**カンバンボード**` の `board_*` 14 種・`**VCS・Stacked Changes**` の `stack_*` 5 種は Ring 1 `KanbanSystemService` マウント時のみ有効で、`--no-kanban` では `-32601 Method not found` を返します。`_meta["fm_agent_os/taskId"]` または `params["taskId"]` を指定した `session/prompt` は、未マウント時に `-32602 (EINVAL: TASK_SERVICE_NOT_MOUNTED)` で Fail-Closed 応答します。
+コア常設は **32 メソッド＋9 通知**です。下記のうち `**カンバンボード**` の `board_*` 14 種・`**VCS・Stacked Changes**` の `stack_*` 5 種は Ring 1 `KanbanSystemService` マウント時のみ有効で、`--no-kanban` では `-32601 Method not found` を返します。`_meta["fm_agent_os/taskId"]` を指定した `session/prompt`、および `params["taskId"]` を指定した `jj_diff` / `tx_squash` / `signal` は、未マウント時に `-32602 (EINVAL: TASK_SERVICE_NOT_MOUNTED)` で Fail-Closed 応答します。
 
 | ドメイン | メソッド | 説明 |
 | :--- | :--- | :--- |
@@ -103,7 +103,7 @@ build\agent_os_daemon.exe `
 | | `_fm_agent_os/board_run_review` | `Review` カードに対する手動自動レビュー実行／再実行 |
 | | `_fm_agent_os/board_retry_integrate` | 統合エスカレーション（`conflict` / `needs_input` / `blocked`）解消後または未統合 `done` カードの本流再統合 |
 | | `_fm_agent_os/board_archive` | 統合済み葉カードの `ws-card-*` 手動アーカイブ（親祖先連鎖回収付き） |
-| | `_fm_agent_os/board_delete` | 葉カードの明示削除（子孫・未完了依存参照ガード、親祖先連鎖アーカイブ付き） |
+| | `_fm_agent_os/board_delete` / `board_batch_delete` | 葉カードの明示削除および複数葉カードの一括削除（子孫・未完了依存参照ガード、親祖先連鎖アーカイブ付き） |
 | | `_fm_agent_os/board_plan_squash` | 完了済みプラン所属コミット群の `ApprovalGate`（`session/request_permission`）承認付き本流 1 コミット圧縮 |
 | **ワークスペース・共有テキスト・チャット** | `_fm_agent_os/workspace_browse` / `workspace_switch` | ホストディレクトリ参照および無再起動での `cwd` / `botHome` 動的切替・再バインド |
 | | `_fm_agent_os/shared_board_list` / `shared_board_get` / `shared_board_save` / `shared_board_set_active` / `shared_board_delete` | Bot ホーム共有テキストボード（Markdown）の一覧・取得・保存・アクティブ切替・削除 |

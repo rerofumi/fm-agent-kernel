@@ -13,8 +13,8 @@ class SharedDaemonLaunchSpec {
   final List<String> arguments;
 }
 
-/// Pure-Wire daemon executable resolver shared by `AcpCliRunner` and `KanbanCliRunner`
-/// ([D-915] §1.2, [D-1211], [D-1317]).
+/// Pure-Wire daemon executable resolver shared across CLI and workbench clients
+/// ([D-915] §1.2, [D-1211], [D-1317], [D-2001]).
 ///
 /// Strictly imports ONLY `dart:io` and `package:path/path.dart` (ZERO engine imports, `E3-1`, `E3-4`).
 final class SharedDaemonLauncher {

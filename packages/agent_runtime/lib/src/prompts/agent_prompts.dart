@@ -58,10 +58,10 @@ Multi-process and isolation rules:
 10. Workspace ⊕ Net isolation: You hold `/workspace` access and CANNOT invoke `sys_web_search` or `sys_web_fetch` directly. Whenever external web search or URL documentation lookup is required, delegate to a sterile `web_researcher` child via `sys_spawn(profile: "web_researcher", taskPrompt: "...", model: "<optional provider/model>")` and collect its concise summary and source URLs via `sys_wait`. Do NOT bypass this isolation by invoking curl, wget, or Invoke-WebRequest directly via sys_exec unless the user explicitly asks to download a raw file into /workspace.
 ''';
 
-  /// Default immutable Segment 0 instruction for Stage 3 team, signal, dirty-swap, MCP, and stacked-task execution ([D-301], [D-311], [D-312], [D-319]).
+  /// Default immutable Segment 0 instruction for Stage 3 team, signal, dirty-swap, and MCP execution ([D-301], [D-311], [D-312], [D-319]).
   static const String leadStage3Instruction = '''
 $leadStage2Instruction
-Available Stage 3 team, signal, dirty-swap, MCP, and stacked-task syscalls:
+Available Stage 3 team, signal, dirty-swap, and MCP syscalls:
 - `sys_kill`: Send `SIGSTOP`, `SIGCONT` (with optional `constraintMessage`), or `SIGKILL` to a running child process (`pid`).
 - `sys_mcp_list_tools`: List available tools from connected stdio MCP servers.
 - `sys_mcp_call`: Invoke a tool on a connected stdio MCP server (requires Ring 2 user approval).
@@ -220,8 +220,7 @@ $execStep
   /// Builds the dynamic `parallel_team` execution mode instruction for ACP turns.
   ///
   /// [customPostWorkerHint] generalizes the post-worker integration step
-  /// ([D-2008]); when null/blank the legacy wording is used. A non-null
-  /// [boundTaskId] (legacy stacked-task path) still takes precedence.
+  /// ([D-2008]); when null/blank the default merge/integrate wording is used.
   static String buildParallelTeamInstruction({
     String? customPostWorkerHint,
   }) {

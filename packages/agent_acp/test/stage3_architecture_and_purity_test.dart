@@ -240,6 +240,7 @@ void main() {
         RegExp(r"import\s+'package:html/"),
         RegExp(r"import\s+'package:agent_drivers/"),
         RegExp(r"import\s+'package:agent_runtime/"),
+        RegExp(r"import\s+'package:agent_kanban/"),
         RegExp(r"import\s+'package:agent_acp/"),
         RegExp(r"import\s+'package:agent_workbench/"),
         RegExp(r'\bHttpClient\b|\bHttpServer\b'),
@@ -358,6 +359,12 @@ void main() {
         mutexDeclMatches,
         hasLength(1),
         reason: 'JjDriver must own exactly one AsyncMutex _mutex',
+      );
+      expect(
+        jjDriver,
+        contains('JJ_DRIVER_LOCK_REENTRY_FORBIDDEN'),
+        reason:
+            'JjDriver must enforce Zone non-reentry detection ([D-2006], [D-2017])',
       );
     });
 
@@ -791,7 +798,6 @@ void main() {
           'id': 2,
           'method': '_fm_agent_os/board_list',
           'params': <String, dynamic>{
-            'sessionId': 'sess_probe',
             'cwd': tempProbeDir.path,
           },
         }),
@@ -808,9 +814,13 @@ void main() {
       final boardFrame = jsonDecode(daemonStdout[1]) as Map<String, dynamic>;
       expect(boardFrame['id'], 2);
       expect(
-        (boardFrame['error'] as Map<String, dynamic>?)?['code'],
-        isNot(equals(-32601)),
-        reason: 'Default daemon must mount Ring 1 kanban RPC: $boardFrame',
+        boardFrame['error'],
+        isNull,
+        reason: 'Default daemon must serve Ring 1 board_list RPC: $boardFrame',
+      );
+      expect(
+        (boardFrame['result'] as Map<String, dynamic>)['cards'],
+        isA<List<dynamic>>(),
       );
 
       // 2b. --no-kanban daemon fails closed with -32601 for board/stack RPCs.

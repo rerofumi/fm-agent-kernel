@@ -1,8 +1,5 @@
-/// Internal transitional barrel for the five core packages ([D-2012]).
-/// Hides every moved symbol that a core barrel still exports, so kanban-local
-/// definitions never collide with the still present core originals. This
-/// library is NOT re-exported from lib/agent_kanban.dart; hides are removed
-/// in WP-3B/WP-3C once the core originals are purged.
+/// Internal barrel re-exporting the five core packages for `agent_kanban`
+/// internal modules ([D-2012]). Not re-exported from `lib/agent_kanban.dart`.
 library;
 
 export 'package:agent_wire/agent_wire.dart';

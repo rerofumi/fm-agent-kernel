@@ -729,7 +729,6 @@ class KanbanSystemService
     return base.copyWith(
       extraServiceCapabilities: mergedCapabilities,
       extensionCatalogEntries: mergedEntries,
-      serviceMountConfigured: true,
       extraBotHomeReadOnlySubpaths: isBotMode
           ? mergeStrings(
               base.extraBotHomeReadOnlySubpaths,

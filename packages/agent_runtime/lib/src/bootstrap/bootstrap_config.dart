@@ -352,7 +352,6 @@ class McpAndSkillsConfig {
     this.extraToolSchemas = const <SyscallToolSchema>[],
     this.extraServiceCapabilities = const <CapabilityEntry>[],
     this.extensionCatalogEntries = const <SyscallCatalogEntry>[],
-    this.serviceMountConfigured = false,
     this.extraBotHomeReadOnlySubpaths = const <String>[],
     this.extraBotHomeWritableExceptionSubpaths = const <String>[],
     this.extraStage3ToolBullets = const <String>[],
@@ -381,10 +380,6 @@ class McpAndSkillsConfig {
 
   /// Ring 1 service catalog extensions composed with core entries ([D-2003]).
   final List<SyscallCatalogEntry> extensionCatalogEntries;
-
-  /// Whether the session was configured through the Ring 1 service-mount
-  /// path (WP-3A-2h discriminator retained for callers).
-  final bool serviceMountConfigured;
 
   /// Extra Bot Home read-only VFS subpaths contributed by a service ([D-2008]).
   final List<String> extraBotHomeReadOnlySubpaths;
@@ -418,7 +413,6 @@ class McpAndSkillsConfig {
     List<SyscallToolSchema>? extraToolSchemas,
     List<CapabilityEntry>? extraServiceCapabilities,
     List<SyscallCatalogEntry>? extensionCatalogEntries,
-    bool? serviceMountConfigured,
     List<String>? extraBotHomeReadOnlySubpaths,
     List<String>? extraBotHomeWritableExceptionSubpaths,
     List<String>? extraStage3ToolBullets,
@@ -443,8 +437,6 @@ class McpAndSkillsConfig {
           extraServiceCapabilities ?? this.extraServiceCapabilities,
       extensionCatalogEntries:
           extensionCatalogEntries ?? this.extensionCatalogEntries,
-      serviceMountConfigured:
-          serviceMountConfigured ?? this.serviceMountConfigured,
       extraBotHomeReadOnlySubpaths:
           extraBotHomeReadOnlySubpaths ?? this.extraBotHomeReadOnlySubpaths,
       extraBotHomeWritableExceptionSubpaths:
@@ -704,7 +696,6 @@ class KernelBootstrapConfig {
         const <CapabilityEntry>[],
     List<SyscallCatalogEntry> extensionCatalogEntries =
         const <SyscallCatalogEntry>[],
-    bool serviceMountConfigured = false,
     List<String> extraBotHomeReadOnlySubpaths = const <String>[],
     List<String> extraBotHomeWritableExceptionSubpaths = const <String>[],
     List<String> extraStage3ToolBullets = const <String>[],
@@ -785,7 +776,6 @@ class KernelBootstrapConfig {
           extraToolSchemas: extraToolSchemas,
           extraServiceCapabilities: extraServiceCapabilities,
           extensionCatalogEntries: extensionCatalogEntries,
-          serviceMountConfigured: serviceMountConfigured,
           extraBotHomeReadOnlySubpaths: extraBotHomeReadOnlySubpaths,
           extraBotHomeWritableExceptionSubpaths:
               extraBotHomeWritableExceptionSubpaths,
@@ -917,7 +907,6 @@ class KernelBootstrapConfig {
       mcpAndSkills.extraServiceCapabilities;
   List<SyscallCatalogEntry> get extensionCatalogEntries =>
       mcpAndSkills.extensionCatalogEntries;
-  bool get serviceMountConfigured => mcpAndSkills.serviceMountConfigured;
   List<String> get extraBotHomeReadOnlySubpaths =>
       mcpAndSkills.extraBotHomeReadOnlySubpaths;
   List<String> get extraBotHomeWritableExceptionSubpaths =>
@@ -1038,7 +1027,6 @@ class KernelBootstrapConfig {
     List<SyscallToolSchema>? extraToolSchemas,
     List<CapabilityEntry>? extraServiceCapabilities,
     List<SyscallCatalogEntry>? extensionCatalogEntries,
-    bool? serviceMountConfigured,
     List<String>? extraBotHomeReadOnlySubpaths,
     List<String>? extraBotHomeWritableExceptionSubpaths,
     List<String>? extraStage3ToolBullets,
@@ -1150,7 +1138,6 @@ class KernelBootstrapConfig {
         extraToolSchemas: extraToolSchemas,
         extraServiceCapabilities: extraServiceCapabilities,
         extensionCatalogEntries: extensionCatalogEntries,
-        serviceMountConfigured: serviceMountConfigured,
         extraBotHomeReadOnlySubpaths: extraBotHomeReadOnlySubpaths,
         extraBotHomeWritableExceptionSubpaths:
             extraBotHomeWritableExceptionSubpaths,
@@ -1321,9 +1308,6 @@ class KernelBootstrapConfig {
       extensionCatalogEntries: inheritsServiceContributions
           ? mcpAndSkills.extensionCatalogEntries
           : const <SyscallCatalogEntry>[],
-      serviceMountConfigured: inheritsServiceContributions
-          ? mcpAndSkills.serviceMountConfigured
-          : false,
       extraBotHomeReadOnlySubpaths:
           mcpAndSkills.extraBotHomeReadOnlySubpaths,
       extraBotHomeWritableExceptionSubpaths: inheritsServiceContributions

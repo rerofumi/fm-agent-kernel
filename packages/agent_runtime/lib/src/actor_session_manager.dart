@@ -259,10 +259,7 @@ class ActorSessionManager {
   ///
   /// Generic form ([D-2007]):
   /// `explicitPriority ?? (hasBoundTask ? normal : session.lifecyclePolicy.defaultPriority)`.
-  /// [session] / [lifecyclePolicy] supply the policy when available. While no
-  /// resolver policy has been applied (the interactive default), the legacy
-  /// `'task:'` / `'card:'` prefix check is retained for migration compatibility;
-  /// that fallback is removed in WP-3B.
+  /// [session] / [lifecyclePolicy] supply the policy when available.
   static ExecutionPriority resolveTurnPriority({
     ExecutionPriority? explicitPriority,
     required SessionKey sessionKey,

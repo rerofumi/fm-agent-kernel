@@ -449,7 +449,6 @@ class AcpBootstrapWiring {
       sharedBoardCoordinator: resolvedSharedBoard,
       extraServiceCapabilities: mergedCapabilities,
       extensionCatalogEntries: mergedCatalogEntries,
-      serviceMountConfigured: true,
       extraBotHomeReadOnlySubpaths: mergedReadOnlySubpaths,
       extraBotHomeWritableExceptionSubpaths: mergedWritableExceptions,
       extraStage3ToolBullets: mergedStage3Bullets,

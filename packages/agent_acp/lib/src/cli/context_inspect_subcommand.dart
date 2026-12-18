@@ -152,7 +152,6 @@ class ContextInspectSubcommand {
       services: parsed.flag('no-kanban')
           ? const <SystemService>[]
           : <SystemService>[KanbanSystemService()],
-      serviceMountConfigured: true,
     );
 
     final res = const ContextInspectionService().inspect(req);
