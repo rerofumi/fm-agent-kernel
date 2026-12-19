@@ -949,6 +949,15 @@ void main() {
         expect(overflowRes.error!.code, SyscallErrorCode.edquot);
         expect(overflowRes.error!.reason, 'CONTEXT_FRAME_EXCEEDED');
         expect(overflowRes.error!.recoverable, isTrue);
+        expect(
+          overflowRes.error!.details!['dirtySwapSkippedReason'],
+          'no_backend',
+        );
+        // ACP consumes this observer even when inference never starts.
+        expect(pagingReports, hasLength(3));
+        expect(pagingReports[1].dirtySwapSkippedReason, 'not_required');
+        expect(pagingReports.last.effectiveWindowTokens, 512);
+        expect(pagingReports.last.dirtySwapSkippedReason, 'no_backend');
 
         // Verify llm_io.jsonl contains paging telemetry 5 fields + process attribution 4 fields ([D-207], [D-215]).
         await auditLogger.flush();
@@ -963,6 +972,10 @@ void main() {
         expect(rec2['evictedCleanPages'], greaterThan(0));
         expect(rec2.containsKey('residentCleanPages'), isTrue);
         expect(rec2.containsKey('stalePagesCount'), isTrue);
+        final rec3 = jsonDecode(lines[2]) as Map<String, dynamic>;
+        expect(rec3['dirtySwapSkippedReason'], 'no_backend');
+        expect(rec3['swappedDirtyPagesInStep'], 0);
+        expect(rec3['swappedTurnGroupsInStep'], 0);
 
         resolver.close();
       },

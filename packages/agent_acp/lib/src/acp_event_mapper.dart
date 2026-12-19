@@ -148,6 +148,8 @@ class AcpEventMapper {
       'swappedDirtyPagesInStep': report.swappedDirtyPagesInStep,
       'swappedDirtyPagesTotal': report.swappedDirtyPagesTotal,
       'swappedTurnGroupsInStep': report.swappedTurnGroupsInStep,
+      if (report.dirtySwapSkippedReason != null)
+        'dirtySwapSkippedReason': report.dirtySwapSkippedReason,
     };
   }
 
@@ -165,6 +167,8 @@ class AcpEventMapper {
         'lastEvictedPagesInStep': _lastPagingReport!.evictedPagesInStep,
         'swappedDirtyPagesInStep': _lastPagingReport!.swappedDirtyPagesInStep,
         'swappedTurnGroupsInStep': _lastPagingReport!.swappedTurnGroupsInStep,
+        if (_lastPagingReport!.dirtySwapSkippedReason != null)
+          'dirtySwapSkippedReason': _lastPagingReport!.dirtySwapSkippedReason,
       },
     };
   }
@@ -399,6 +403,9 @@ class AcpEventMapper {
             'swappedDirtyPagesInStep':
                 _lastPagingReport!.swappedDirtyPagesInStep,
             'swappedDirtyPagesTotal': _lastPagingReport!.swappedDirtyPagesTotal,
+            if (_lastPagingReport!.dirtySwapSkippedReason != null)
+              'dirtySwapSkippedReason':
+                  _lastPagingReport!.dirtySwapSkippedReason,
           },
           if (_lastPagingSummary != null) 'paging': _lastPagingSummary,
           if (usage.cacheMissWarning != null)
