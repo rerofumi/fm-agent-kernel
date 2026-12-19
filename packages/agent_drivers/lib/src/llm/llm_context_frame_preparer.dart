@@ -19,7 +19,7 @@ final class LlmPagingTelemetrySnapshot {
     required this.swappedDirtyPagesInStep,
     required this.swappedDirtyPagesTotal,
     required this.swappedTurnGroupsInStep,
-    required this.dirtySwapSkippedReason,
+    this.dirtySwapSkippedReason,
   });
 
   factory LlmPagingTelemetrySnapshot.fromState({
@@ -204,11 +204,16 @@ class LlmContextFramePreparer {
         pid: pid,
         sessionId: execContext.context.sessionId,
       );
-      if (!pagingRes.ok) {
-        return PreparedLlmFrame(error: pagingRes.error);
+      final error = pagingRes.error;
+      pagingReport = error is ContextFrameExceededError
+          ? error.report
+          : pagingRes.value;
+      if (pagingReport != null) {
+        onPagingReport?.call(pagingReport, pid: pid);
       }
-      pagingReport = pagingRes.value!;
-      onPagingReport?.call(pagingReport, pid: pid);
+      if (error != null) {
+        return PreparedLlmFrame(error: error, pagingReport: pagingReport);
+      }
     } else if (freshnessChecker != null) {
       await pager.refreshFreshness(
         pcb.memory,

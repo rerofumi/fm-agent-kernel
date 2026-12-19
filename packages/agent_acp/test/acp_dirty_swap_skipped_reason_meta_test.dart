@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:agent_acp/agent_acp.dart';
+import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:agent_runtime/agent_runtime.dart';
 import 'package:test/test.dart';
@@ -137,6 +138,49 @@ void main() {
         expect(telemetry2['dirtySwapSkippedReason'], equals('not_required'));
         final paging2 = telemetry2['paging'] as Map<String, dynamic>;
         expect(paging2['dirtySwapSkippedReason'], equals('not_required'));
+
+        // 3) A rejected frame has no LlmDoneEvent. Its report must still
+        // replace the previous successful step in the ACP turn summary.
+        final preparer = LlmContextFramePreparer(
+          projector: const CanonicalIrProjector(),
+          pager: const ContextPager(),
+          onPagingReport: (report, {Pid pid = 1}) =>
+              mapper.recordPagingReport(report),
+        );
+        memory.appendUserTurn('x' * 12000);
+        final frame = await preparer.prepareFrame(
+          execContext: SyscallExecutionContext(
+            syscallSeq: 3,
+            context: SyscallContext(
+              pid: 1,
+              capHandle: const CapHandle('cap_workspace_rw'),
+              sessionId: memory.sessionId,
+            ),
+            pcb: ProcessControlBlock(
+              pid: 1,
+              name: 'lead-agent',
+              ring: ProtectionRing.ring2,
+              cspace: CapabilityTable.stage1LeadAgent(),
+              quota: ResourceQuota.stage1Default,
+              namespace: const VfsNamespace.empty(),
+              memory: memory,
+            ),
+            syscallName: 'sys_llm_chat',
+            args: const <String, dynamic>{},
+          ),
+          model: model,
+          windowSpec: const ContextWindowSpec(contextWindowTokens: 2048),
+          maxTokens: 512,
+          isModelSwitch: false,
+        );
+        expect(frame.error!.code, SyscallErrorCode.edquot);
+        final failedMeta = mapper.buildTurnSummaryPagingMeta(memory);
+        expect(failedMeta['effectiveContextWindow'], 2048);
+        expect(failedMeta['dirtySwapSkippedReason'], 'no_backend');
+        expect(
+          failedMeta['dirtySwapSkippedReason'],
+          frame.error!.details!['dirtySwapSkippedReason'],
+        );
       },
     );
   });

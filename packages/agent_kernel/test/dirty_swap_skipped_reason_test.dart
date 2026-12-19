@@ -510,20 +510,33 @@ void main() {
       },
     );
 
-    test('4 skip-reason values are mutually distinct', () {
-      const reasons = <String>[
-        'not_required',
-        'no_backend',
-        'single_group',
-        'no_eligible_groups',
-      ];
-      expect(reasons.toSet().length, equals(4));
-      for (var i = 0; i < reasons.length; i++) {
-        for (var j = i + 1; j < reasons.length; j++) {
-          expect(reasons[i], isNot(equals(reasons[j])));
-        }
-      }
-    });
+    test(
+      'EDQUOT after a swap reports the work done without a skip reason',
+      () async {
+        final memory = _buildThreePlusGroupDirtyMemory();
+        // The protected latest request alone exceeds the input budget.
+        memory.appendUserTurn('protected ${'a' * 40000}');
+        final backend = _InMemoryDirtySwapBackend();
+        final result = await ContextPager(dirtySwapBackend: backend)
+            .prepareFrameForModelAsync(
+              memory: memory,
+              targetModel: _localModel,
+              windowSpec: const ContextWindowSpec(contextWindowTokens: 12000),
+              requestedMaxTokens: 6000,
+            );
+
+        expect(result.error!.code, SyscallErrorCode.edquot);
+        expect(backend.stored, isNotEmpty);
+        final details = result.error!.details!;
+        expect(details.containsKey('dirtySwapSkippedReason'), isFalse);
+        expect(details['swappedDirtyPagesInStep'], backend.stored.length);
+        expect(details['swappedTurnGroupsInStep'], greaterThan(0));
+        expect(
+          details['swappedDirtyPagesTotal'],
+          memory.pageTable.swappedDirtyPagesTotal,
+        );
+      },
+    );
 
     test(
       'LlmIoAuditRecord.toJson omits dirtySwapSkippedReason when null and emits it when non-null',

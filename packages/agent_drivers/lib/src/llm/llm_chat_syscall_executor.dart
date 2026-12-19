@@ -315,6 +315,7 @@ class LlmChatSyscallExecutor {
           ..paging = LlmPagingTelemetrySnapshot.fromState(
             memory: pcb.memory,
             windowSpec: windowSpec,
+            pagingReport: frame.pagingReport,
           );
         return SyscallResult<Map<String, dynamic>>.failure(err);
       }
