@@ -19,6 +19,7 @@ final class LlmPagingTelemetrySnapshot {
     required this.swappedDirtyPagesInStep,
     required this.swappedDirtyPagesTotal,
     required this.swappedTurnGroupsInStep,
+    required this.dirtySwapSkippedReason,
   });
 
   factory LlmPagingTelemetrySnapshot.fromState({
@@ -40,6 +41,7 @@ final class LlmPagingTelemetrySnapshot {
       swappedDirtyPagesTotal: pagingReport?.swappedDirtyPagesTotal ??
           memory.pageTable.swappedDirtyPagesTotal,
       swappedTurnGroupsInStep: pagingReport?.swappedTurnGroupsInStep ?? 0,
+      dirtySwapSkippedReason: pagingReport?.dirtySwapSkippedReason,
     );
   }
 
@@ -51,6 +53,7 @@ final class LlmPagingTelemetrySnapshot {
   final int swappedDirtyPagesInStep;
   final int swappedDirtyPagesTotal;
   final int swappedTurnGroupsInStep;
+  final String? dirtySwapSkippedReason;
 }
 
 /// Transactional guard for Case A Step-1 Segment 2 dynamic context summary delta injection ([D-1101], [D-1909]).

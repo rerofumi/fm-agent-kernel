@@ -220,6 +220,7 @@ class LlmIoAuditRecord {
     this.swappedDirtyPagesInStep = 0,
     this.swappedDirtyPagesTotal = 0,
     this.swappedTurnGroupsInStep = 0,
+    this.dirtySwapSkippedReason,
     this.requestDebug,
     this.responseDebug,
     this.personaId,
@@ -261,6 +262,7 @@ class LlmIoAuditRecord {
   final int swappedDirtyPagesInStep;
   final int swappedDirtyPagesTotal;
   final int swappedTurnGroupsInStep;
+  final String? dirtySwapSkippedReason;
   final Map<String, dynamic>? requestDebug;
   final Map<String, dynamic>? responseDebug;
   final String? personaId;
@@ -303,6 +305,8 @@ class LlmIoAuditRecord {
       'swappedDirtyPagesInStep': swappedDirtyPagesInStep,
       'swappedDirtyPagesTotal': swappedDirtyPagesTotal,
       'swappedTurnGroupsInStep': swappedTurnGroupsInStep,
+      if (dirtySwapSkippedReason != null)
+        'dirtySwapSkippedReason': dirtySwapSkippedReason,
       if (requestDebug != null) 'requestDebug': requestDebug,
       if (responseDebug != null) 'responseDebug': responseDebug,
       if (personaId != null) 'personaId': personaId,

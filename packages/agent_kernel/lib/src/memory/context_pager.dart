@@ -40,6 +40,7 @@ class ContextPagingReport {
     this.swappedDirtyPagesInStep = 0,
     this.swappedDirtyPagesTotal = 0,
     this.swappedTurnGroupsInStep = 0,
+    this.dirtySwapSkippedReason,
   }) : evictedPageIds = List<String>.unmodifiable(evictedPageIds);
 
   final int effectiveWindowTokens;
@@ -54,6 +55,11 @@ class ContextPagingReport {
   final int swappedDirtyPagesInStep;
   final int swappedDirtyPagesTotal;
   final int swappedTurnGroupsInStep;
+
+  /// Reason why Pass 2 Dirty Page Turn Group Swap did not swap in this step:
+  /// `not_required` / `no_backend` / `single_group` / `no_eligible_groups`,
+  /// or `null` when the swap succeeded.
+  final String? dirtySwapSkippedReason;
 
   bool get didEvict => evictedPagesInStep > 0;
   bool get didSwapDirty => swappedDirtyPagesInStep > 0;
@@ -222,6 +228,7 @@ class ContextPager {
           swappedDirtyPagesInStep: 0,
           swappedDirtyPagesTotal: memory.pageTable.swappedDirtyPagesTotal,
           swappedTurnGroupsInStep: 0,
+          dirtySwapSkippedReason: 'not_required',
         ),
       );
     }
@@ -308,11 +315,16 @@ class ContextPager {
 
     var swappedDirtyPagesInStep = 0;
     var swappedTurnGroupsInStep = 0;
+    String? dirtySwapSkippedReason;
 
     // Pass 2: Dirty Page Turn Group Swap (only if still exceeding watermark/budget after Pass 1).
-    if (dirtySwapBackend != null &&
-        (estimatedAfter > highWatermark ||
-            estimatedAfter > effectiveInputBudget)) {
+    final needsDirtySwap =
+        estimatedAfter > highWatermark || estimatedAfter > effectiveInputBudget;
+    if (!needsDirtySwap) {
+      dirtySwapSkippedReason = 'not_required';
+    } else if (dirtySwapBackend == null) {
+      dirtySwapSkippedReason = 'no_backend';
+    } else {
       final swapOutcome = await _runDirtySwapPass(
         memory: memory,
         targetModel: targetModel,
@@ -330,6 +342,7 @@ class ContextPager {
       swappedDirtyPagesInStep = swapStats.swappedDirtyPages;
       swappedTurnGroupsInStep = swapStats.swappedTurnGroups;
       estimatedAfter = swapStats.estimatedTokensAfter;
+      dirtySwapSkippedReason = swapStats.dirtySwapSkippedReason;
     }
 
     // Pass 3: Final frame boundary check.
@@ -353,6 +366,10 @@ class ContextPager {
             'estimatedTokens': estimatedAfter,
             'evictedCleanPages': memory.pageTable.evictedCleanPagesCount,
             'swappedDirtyPagesTotal': memory.pageTable.swappedDirtyPagesTotal,
+            // Always non-null on EDQUOT: when Pass 2 swapped groups but the
+            // frame still exceeds budget, all eligible groups are exhausted.
+            'dirtySwapSkippedReason':
+                dirtySwapSkippedReason ?? 'no_eligible_groups',
           },
         ),
       );
@@ -372,6 +389,7 @@ class ContextPager {
         swappedDirtyPagesInStep: swappedDirtyPagesInStep,
         swappedDirtyPagesTotal: memory.pageTable.swappedDirtyPagesTotal,
         swappedTurnGroupsInStep: swappedTurnGroupsInStep,
+        dirtySwapSkippedReason: dirtySwapSkippedReason,
       ),
     );
   }
@@ -382,6 +400,7 @@ class ContextPager {
         int swappedDirtyPages,
         int swappedTurnGroups,
         int estimatedTokensAfter,
+        String? dirtySwapSkippedReason,
       })
     >
   >
@@ -402,6 +421,7 @@ class ContextPager {
         swappedDirtyPages: 0,
         swappedTurnGroups: 0,
         estimatedTokensAfter: estimatedAfterCleanPass,
+        dirtySwapSkippedReason: 'single_group',
       ));
     }
 
@@ -428,6 +448,7 @@ class ContextPager {
         swappedDirtyPages: 0,
         swappedTurnGroups: 0,
         estimatedTokensAfter: estimatedAfterCleanPass,
+        dirtySwapSkippedReason: 'no_eligible_groups',
       ));
     }
 
@@ -449,11 +470,15 @@ class ContextPager {
       projectedTokens -= math.max(0, groupTokens - 120);
     }
 
+    // Defensive/unreachable: when [eligibleGroups] is non-empty the loop above
+    // always selects at least the first group, so this branch cannot be hit.
+    // Reuses `no_eligible_groups` to keep the 4-value reason contract total.
     if (selectedGroups.isEmpty) {
       return SyscallResult.success((
         swappedDirtyPages: 0,
         swappedTurnGroups: 0,
         estimatedTokensAfter: estimatedAfterCleanPass,
+        dirtySwapSkippedReason: 'no_eligible_groups',
       ));
     }
 
@@ -547,6 +572,7 @@ class ContextPager {
       swappedDirtyPages: records.length,
       swappedTurnGroups: selectedGroups.length,
       estimatedTokensAfter: estimatedAfter,
+      dirtySwapSkippedReason: null,
     ));
   }
 

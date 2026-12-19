@@ -703,6 +703,7 @@ class LlmChatSyscallExecutor {
         swappedDirtyPagesInStep: paging.swappedDirtyPagesInStep,
         swappedDirtyPagesTotal: paging.swappedDirtyPagesTotal,
         swappedTurnGroupsInStep: paging.swappedTurnGroupsInStep,
+        dirtySwapSkippedReason: paging.dirtySwapSkippedReason,
         requestedReasoningEffort: wireRes.requested?.wireValue,
         effectiveReasoningEffort: wireRes.auditEffectiveValue,
         reasoningEffortShifted:
@@ -765,6 +766,8 @@ class LlmChatSyscallExecutor {
           'swappedDirtyPagesInStep': pagingReport.swappedDirtyPagesInStep,
           'swappedDirtyPagesTotal': pagingReport.swappedDirtyPagesTotal,
           'swappedTurnGroupsInStep': pagingReport.swappedTurnGroupsInStep,
+          if (pagingReport.dirtySwapSkippedReason != null)
+            'dirtySwapSkippedReason': pagingReport.dirtySwapSkippedReason,
         },
     };
   }
