@@ -5,6 +5,7 @@ import 'dart:isolate';
 
 import 'package:agent_kanban/agent_kanban.dart';
 import 'package:agent_kernel/agent_kernel.dart';
+import 'package:agent_observer/agent_observer.dart';
 import 'package:agent_runtime/agent_runtime.dart';
 import 'package:agent_shared_board/agent_shared_board.dart';
 import 'package:path/path.dart' as p;
@@ -144,7 +145,7 @@ void main() {
   group('Stage 3 E3 Automated Architecture & Purity Checks [D-301]..[D-324]',
       () {
     test(
-        'E3-1 [D-301], [D-1316], [D-1320], [D-1321], [D-1328], [D-2312]: 9-package workspace & agent_wire, agent_kernel & agent_domain enforce purity boundaries',
+        'E3-1 [D-301], [D-1316], [D-1320], [D-1321], [D-1328], [D-2312], [D-2411]: 10-package workspace & agent_wire, agent_kernel & agent_domain enforce purity boundaries',
         () {
       final rootPubspec =
           File(p.join(repoRoot, 'pubspec.yaml')).readAsStringSync();
@@ -156,6 +157,7 @@ void main() {
         'packages/agent_runtime',
         'packages/agent_kanban',
         'packages/agent_shared_board',
+        'packages/agent_observer',
         'packages/agent_acp',
         'packages/agent_workbench',
       ]) {
@@ -183,6 +185,7 @@ void main() {
         'agent_workbench:',
         'agent_kanban:',
         'agent_shared_board:',
+        'agent_observer:',
       ]) {
         expect(
           wirePubspec,
@@ -207,6 +210,7 @@ void main() {
         'agent_workbench:',
         'agent_kanban:',
         'agent_shared_board:',
+        'agent_observer:',
       ]) {
         expect(
           kernelPubspec,
@@ -230,6 +234,7 @@ void main() {
         'agent_workbench:',
         'agent_kanban:',
         'agent_shared_board:',
+        'agent_observer:',
       ]) {
         expect(
           domainPubspec,
@@ -249,6 +254,7 @@ void main() {
         RegExp(r"import\s+'package:agent_runtime/"),
         RegExp(r"import\s+'package:agent_kanban/"),
         RegExp(r"import\s+'package:agent_shared_board/"),
+        RegExp(r"import\s+'package:agent_observer/"),
         RegExp(r"import\s+'package:agent_acp/"),
         RegExp(r"import\s+'package:agent_workbench/"),
         RegExp(r'\bHttpClient\b|\bHttpServer\b'),
@@ -402,6 +408,7 @@ void main() {
         Directory(p.join(repoRoot, 'packages', 'agent_drivers', 'lib')),
         Directory(p.join(repoRoot, 'packages', 'agent_runtime', 'lib')),
         Directory(p.join(repoRoot, 'packages', 'agent_kanban', 'lib')),
+        Directory(p.join(repoRoot, 'packages', 'agent_observer', 'lib')),
       ];
 
       final acpEngineFiles = <File>[
@@ -462,6 +469,7 @@ void main() {
         'agent_runtime:',
         'agent_acp:',
         'agent_kanban:',
+        'agent_observer:',
       ]) {
         expect(
           workbenchPubspec,
@@ -519,6 +527,7 @@ void main() {
               uri.startsWith('package:agent_drivers') ||
               uri.startsWith('package:agent_runtime') ||
               uri.startsWith('package:agent_kanban') ||
+              uri.startsWith('package:agent_observer') ||
               uri.startsWith('package:agent_acp')) {
             forbiddenHits.add('${p.relative(current, from: repoRoot)} -> $uri');
             continue;
@@ -655,7 +664,7 @@ void main() {
       expect(hits, isEmpty, reason: 'Backdoor flags detected: $hits');
     });
     test(
-        'E3-6 [D-2312]: Core 5 + agent_workbench have zero Ring 1 dependencies/symbols/wire literals & Ring 1 mutual imports are 0',
+        'E3-6 [D-2312], [D-2411]: Core 5 + agent_workbench have zero Ring 1 dependencies/symbols/wire literals & Ring 1 mutual imports are 0',
         () {
       const corePackages = <String>[
         'agent_wire',
@@ -667,12 +676,13 @@ void main() {
       const ring1Packages = <String>[
         'agent_kanban',
         'agent_shared_board',
+        'agent_observer',
       ];
 
       // Check 1: pubspec.yaml (core 5 + agent_workbench) has zero Ring 1 deps.
       final pubspecViolations = <String>[];
       final ring1PubspecRe =
-          RegExp(r'\b(agent_kanban|agent_shared_board)\s*:');
+          RegExp(r'\b(agent_kanban|agent_shared_board|agent_observer)\s*:');
       for (final pkg in <String>[...corePackages, 'agent_workbench']) {
         final pubspec = File(
           p.join(repoRoot, 'packages', pkg, 'pubspec.yaml'),
@@ -706,15 +716,17 @@ void main() {
 
       // Check 3: comment-stripped forbidden imports/identifiers/wire literals.
       final forbiddenPatterns = <String, RegExp>{
-        'import': RegExp(r'''package:(agent_kanban|agent_shared_board)\b'''),
+        'import': RegExp(
+          r'''package:(agent_kanban|agent_shared_board|agent_observer)\b''',
+        ),
         'domain/runtime': RegExp(
-          r'\b(BoardCard\w*|BoardColumn\w*|BoardIntegrationStatus|BoardActorType|BoardStateMachine|BoardTransition\w*|BoardDiscussion\w*|PendingInputPrompt|CardBudget|AoDevCard\w*|MainlineMerge\w*|RebaseUnstartedCardResult|StackedTask\w*|StackedCascade\w*|WorkspaceTaskLedger|BoardCoordinator\w*|BoardEvent\w*|BoardMainline\w*|PlanSquash\w*|PlanStatusMainline\w*|BoardCardStore|FileSystemBoardCardStore|BoardCardMarkdownCodec|BoardCardFrontmatter\w*|JjMainline\w*|JjPlanSquash\w*|TaskDecompositionService|TaskBoundTurnRunner|ChatNotificationBridge|KanbanSystemService|KanbanRpc\w*|KanbanPrompts|kanbanMaxSteps\w*|SharedBoardDocument|SharedBoardStore|SharedBoardCoordinator\w*|SharedBoardEvent\w*|SharedBoardRpcHandlers|SharedBoardSystemService|sysSharedBoard\w*|sharedBoardCoordinator\w*|sharedBoardRegistry)\b',
+          r'\b(BoardCard\w*|BoardColumn\w*|BoardIntegrationStatus|BoardActorType|BoardStateMachine|BoardTransition\w*|BoardDiscussion\w*|PendingInputPrompt|CardBudget|AoDevCard\w*|MainlineMerge\w*|RebaseUnstartedCardResult|StackedTask\w*|StackedCascade\w*|WorkspaceTaskLedger|BoardCoordinator\w*|BoardEvent\w*|BoardMainline\w*|PlanSquash\w*|PlanStatusMainline\w*|BoardCardStore|FileSystemBoardCardStore|BoardCardMarkdownCodec|BoardCardFrontmatter\w*|JjMainline\w*|JjPlanSquash\w*|TaskDecompositionService|TaskBoundTurnRunner|ChatNotificationBridge|KanbanSystemService|KanbanRpc\w*|KanbanPrompts|kanbanMaxSteps\w*|SharedBoardDocument|SharedBoardStore|SharedBoardCoordinator\w*|SharedBoardEvent\w*|SharedBoardRpcHandlers|SharedBoardSystemService|sysSharedBoard\w*|sharedBoardCoordinator\w*|sharedBoardRegistry|ObserverSystemService|ObserverAggregator|ObserverRpc\w*)\b',
         ),
         'old-methods': RegExp(
           r'\b(allocateCardWorkspace|reattachCardWorkspace|removeCardWorkspace|allocateTaskWorkspace|removeTaskWorkspace|syncTaskWorkspaceAndCascade|integrateWorkerChangesIntoTask|diffForTask|cardWorkspaceName|cardWorkspaceRoot|taskWorkspaceName|taskWorkspaceRoot)\b',
         ),
         'wire': RegExp(
-          r'''['"](_fm_agent_os/board_|_fm_agent_os/stack_|sys_board_|sys_dispatch_card|sys_task_stack|kanban_board_|kanban_dispatch_card|kanban_task_stack|svc:kanban|cap_svc_kanban|--kanban-max-steps|ws-card-|ws-task-|sys_shared_board_|shared_board_(list|read|write)|svc:shared_board|cap_svc_shared_board)''',
+          r'''['"](_fm_agent_os/board_|_fm_agent_os/stack_|_fm_agent_os/observer/|sys_board_|sys_dispatch_card|sys_task_stack|kanban_board_|kanban_dispatch_card|kanban_task_stack|svc:kanban|cap_svc_kanban|--kanban-max-steps|ws-card-|ws-task-|sys_shared_board_|shared_board_(list|read|write)|svc:shared_board|cap_svc_shared_board|svc:observer)''',
         ),
         'kanban-word': RegExp(r'kanban', caseSensitive: false),
       };
@@ -777,7 +789,7 @@ void main() {
     });
 
     test(
-        'E3-7 [D-2219], [D-2312], [REQ-08.2]: ServiceManifest contract & JSON round-trip checks pass for KanbanSystemService, SharedBoardSystemService, and test services',
+        'E3-7 [D-2219], [D-2312], [D-2411], [REQ-08.2]: ServiceManifest contract & JSON round-trip checks pass for KanbanSystemService, SharedBoardSystemService, ObserverSystemService, and test services',
         () async {
       final serviceIdRe = RegExp(r'^[a-z][a-z0-9_]{1,31}$');
 
@@ -881,11 +893,39 @@ void main() {
       final sharedBoardService = SharedBoardSystemService(
         coordinatorRegistry: sharedBoardRegistry,
       );
+      final observerService = ObserverSystemService();
       final testEchoService = _ManifestContractEchoService();
 
       verifyManifestContract(kanbanService.manifest);
       verifyManifestContract(sharedBoardService.manifest);
+      verifyManifestContract(observerService.manifest);
       verifyManifestContract(testEchoService.manifest);
+
+      // ObserverSystemService must expose zero LLM commands (hidden read-only telemetry service, [D-2407]/[D-2411]).
+      final observerManifest = observerService.manifest;
+      expect(
+        observerManifest.commands,
+        isEmpty,
+        reason: 'ObserverSystemService must expose 0 commands',
+      );
+      expect(
+        observerManifest.commands
+            .where((c) => c.exposureTier == ServiceExposureTier.direct)
+            .length,
+        equals(0),
+        reason: 'ObserverSystemService direct command count must be 0',
+      );
+      expect(
+        observerManifest.commands
+            .where((c) => c.exposureTier == ServiceExposureTier.discoverable)
+            .length,
+        equals(0),
+        reason: 'ObserverSystemService discoverable command count must be 0',
+      );
+      assertJsonRoundTrip(
+        observerManifest.rpcMethods.toList()..sort(),
+        'observer.manifest.rpcMethods',
+      );
 
       final registry = ServiceRegistry(<SystemService>[
         kanbanService,

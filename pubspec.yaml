@@ -14,6 +14,7 @@ workspace:
   - packages/agent_workbench
   - packages/agent_kanban
   - packages/agent_shared_board
+  - packages/agent_observer
 
 dev_dependencies:
   lints: ">=5.0.0 <7.0.0"

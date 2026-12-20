@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:agent_acp/agent_acp.dart';
 import 'package:agent_kanban/agent_kanban.dart' as kanban;
 import 'package:agent_kernel/agent_kernel.dart';
+import 'package:agent_observer/agent_observer.dart' as observer;
 import 'package:agent_runtime/agent_runtime.dart';
 import 'package:agent_shared_board/agent_shared_board.dart' as shared_board;
 import 'package:agent_wire/agent_wire.dart';
@@ -108,9 +109,12 @@ void main() {
       AcpMethods.chatNewSession,
       AcpMethods.groupChatSend,
       AcpMethods.groupChatCancel,
+      // Observer (2)
+      observer.ObserverRpcMethods.summary,
+      observer.ObserverRpcMethods.reset,
     };
 
-    test('AcpServer registers all 58 client->daemon RPC routes and session/cancel notification',
+    test('AcpServer registers all 60 client->daemon RPC routes and session/cancel notification',
         () async {
       final inbound = StreamController<List<int>>.broadcast();
       final outbound = StreamController<List<int>>.broadcast();

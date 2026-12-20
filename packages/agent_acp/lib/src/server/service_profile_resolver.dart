@@ -2,7 +2,7 @@ import 'package:args/args.dart';
 
 /// Built-in Ring 1 service startup profiles supported by the 1-exe build ([D-2308]).
 enum ServiceProfile {
-  full('full', <String>{'kanban', 'shared_board'}),
+  full('full', <String>{'kanban', 'shared_board', 'observer'}),
   coding('coding', <String>{}),
   core('core', <String>{});
 
@@ -30,6 +30,7 @@ enum ServiceProfile {
 const Set<String> kKnownBuiltinServiceIds = <String>{
   'kanban',
   'shared_board',
+  'observer',
 };
 
 /// Result of resolving `--profile`, `--enable-service`, `--disable-service`,

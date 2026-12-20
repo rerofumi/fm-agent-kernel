@@ -102,6 +102,7 @@ class AcpBootstrapWiring {
       repoLockRegistry: base.repoLockRegistry ?? _container.repoLockRegistry,
       providerExecutionQueue:
           base.providerExecutionQueue ?? _container.providerQueue,
+      eventBus: base.eventBus ?? _container.eventBus,
       clock: base.clock ?? config.clock,
     );
   }
@@ -315,6 +316,7 @@ class AcpBootstrapWiring {
       repoLockRegistry: base.repoLockRegistry ?? _container.repoLockRegistry,
       providerExecutionQueue:
           base.providerExecutionQueue ?? _container.providerQueue,
+      eventBus: base.eventBus ?? _container.eventBus,
       clock: base.clock ?? config.clock,
       onPagingReport: (report, {Pid pid = 1}) {
         if (pid == 1) {

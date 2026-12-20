@@ -495,6 +495,7 @@ class KanbanSystemService
       }
     }
     _host.sendNotification(KanbanRpcNotifications.boardEvent, payload);
+    _host.eventBus.publish('kanban.${event.kind.wireValue}', payload);
   }
 
   // ---------------------------------------------------------------------------

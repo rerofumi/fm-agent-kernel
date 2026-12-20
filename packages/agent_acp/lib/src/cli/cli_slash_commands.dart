@@ -5,6 +5,7 @@ import 'package:agent_wire/agent_wire.dart';
 import 'cli_attachment_manager.dart';
 import 'cli_bot_persona_workspace_commands.dart';
 import 'cli_kanban_and_board_commands.dart';
+import 'cli_observer_commands.dart';
 import 'cli_permission_and_stdin.dart';
 import 'cli_session_control_commands.dart';
 import 'cli_session_renderer.dart';
@@ -30,6 +31,11 @@ class CliSlashCommandHandler {
           state: state,
         ),
         _kanbanAndBoard = CliKanbanAndBoardCommands(
+          out: out,
+          peer: peer,
+          state: state,
+        ),
+        _observer = CliObserverCommands(
           out: out,
           peer: peer,
           state: state,
@@ -78,6 +84,7 @@ class CliSlashCommandHandler {
 
   final CliBotPersonaWorkspaceCommands _botPersonaWorkspace;
   final CliKanbanAndBoardCommands _kanbanAndBoard;
+  final CliObserverCommands _observer;
   final CliVcsAndGrowthCommands _vcsAndGrowth;
   late final CliSessionControlCommands _sessionControl;
   late final CliSlashRegistry _registry;
@@ -455,6 +462,15 @@ class CliSlashCommandHandler {
         execute: (trimmed, _) => Future<CliLineAction>.value(
           _sessionControl.handlePermission(trimmed),
         ),
+      ),
+    );
+    reg.register(
+      CliSlashCommandSpec(
+        name: '/observer',
+        helpCategory: 'Process & Debug',
+        usage: '/observer [summary|reset]',
+        summary: 'Show or reset Observer telemetry summary.',
+        execute: (trimmed, _) => _observer.handleObserver(trimmed),
       ),
     );
     reg.register(

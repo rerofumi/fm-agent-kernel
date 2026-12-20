@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:agent_kanban/agent_kanban.dart' show KanbanSystemService;
 import 'package:agent_kernel/agent_kernel.dart';
+import 'package:agent_observer/agent_observer.dart' show ObserverSystemService;
 import 'package:agent_runtime/agent_runtime.dart';
 import 'package:agent_shared_board/agent_shared_board.dart'
     show SharedBoardSystemService;
@@ -161,6 +162,8 @@ class ContextInspectSubcommand {
           KanbanSystemService(),
         if (resolvedServices.enabledServiceIds.contains('shared_board'))
           SharedBoardSystemService(),
+        if (resolvedServices.enabledServiceIds.contains('observer'))
+          ObserverSystemService(),
       ],
     );
 

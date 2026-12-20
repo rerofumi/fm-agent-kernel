@@ -451,7 +451,7 @@ class _NullStreamSink implements StreamSink<List<int>> {
 void main() {
   group('WP-3A-2g no-kanban mount ([D-2010] §6.6, [D-2011])', () {
     test(
-      '(a) enableKanban:false mounts only shared_board and services:[] mounts '
+      '(a) enableKanban:false mounts observer and shared_board and services:[] mounts '
       'none; both hide the Kanban six from Segment 0 leadToolSchemas',
       () async {
         final repo = initTempJjRepo(
@@ -465,9 +465,9 @@ void main() {
               enableKanban: false,
               startupModel: 'local-ollama/test-model',
             ),
-            // Step 2 ([REQ-05], [D-2309]): shared_board is included in the
-            // default mount; enableKanban:false excludes only kanban.
-            expectedServiceIds: const <String>['shared_board'],
+            // Step 3 ([REQ-04], [D-2409]): shared_board and observer are included
+            // in the default mount (mount order); enableKanban:false excludes only kanban.
+            expectedServiceIds: const <String>['shared_board', 'observer'],
           ),
           'services:[]': (
             config: const AcpServerConfig(

@@ -97,6 +97,9 @@ class _MockSystemServiceHost implements SystemServiceHost {
   bool get isDisposed => disposed;
 
   @override
+  final SystemEventPort eventBus = SystemEventBus().scopeFor('kanban');
+
+  @override
   Set<String> get knownAgentHomeDirs => const <String>{};
 
   @override

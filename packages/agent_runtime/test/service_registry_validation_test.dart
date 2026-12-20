@@ -769,6 +769,9 @@ class _MinimalCoreWorkspaceHost
   String? get activeAgentHomeDir => null;
 
   @override
+  final SystemEventPort eventBus = SystemEventBus().scopeFor('test');
+
+  @override
   void sendNotification(String method, Map<String, dynamic> params) {
     sentNotifications.add((method, params));
   }

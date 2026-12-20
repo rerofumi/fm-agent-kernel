@@ -4,13 +4,16 @@ import 'package:test/test.dart';
 
 void main() {
   group('ServiceProfileResolver [D-2308]', () {
-    test('defaults to full profile with sorted kanban and shared_board', () {
+    test('defaults to full profile with sorted kanban, observer, and shared_board', () {
       final resolved = ServiceProfileResolver.resolveFromArgs(const <String>[]);
       expect(resolved.profile, ServiceProfile.full);
-      expect(resolved.enabledServiceIds, equals(<String>['kanban', 'shared_board']));
+      expect(
+        resolved.enabledServiceIds,
+        equals(<String>['kanban', 'observer', 'shared_board']),
+      );
       expect(
         resolved.enabledServiceIdSet,
-        equals(<String>{'kanban', 'shared_board'}),
+        equals(<String>{'kanban', 'observer', 'shared_board'}),
       );
     });
 
@@ -18,7 +21,7 @@ void main() {
       expect(
         ServiceProfileResolver.resolveFromArgs(<String>['--profile', 'full'])
             .enabledServiceIds,
-        equals(<String>['kanban', 'shared_board']),
+        equals(<String>['kanban', 'observer', 'shared_board']),
       );
       expect(
         ServiceProfileResolver.resolveFromArgs(<String>['--profile=coding'])
@@ -72,7 +75,7 @@ void main() {
           '--enable-service',
           'kanban',
         ]).enabledServiceIds,
-        equals(<String>['kanban', 'shared_board']),
+        equals(<String>['kanban', 'observer', 'shared_board']),
       );
 
       // --enable-service kanban then --no-kanban -> kanban removed

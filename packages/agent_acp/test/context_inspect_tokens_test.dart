@@ -102,10 +102,16 @@ void main() {
           .cast<Map<String, dynamic>>();
       expect(
         fullServices.map((e) => e['id']).toList(),
-        equals(<String>['kanban', 'shared_board']),
+        equals(<String>['kanban', 'observer', 'shared_board']),
       );
       for (final svc in fullServices) {
-        expect(svc['estimatedToolSchemaTokens'], greaterThan(0));
+        if (svc['id'] == 'observer') {
+          expect(svc['estimatedToolSchemaTokens'], 0);
+          expect(svc['estimatedServiceIndexTokens'], 0);
+          expect(svc['estimatedSegment0Tokens'], 0);
+        } else {
+          expect(svc['estimatedToolSchemaTokens'], greaterThan(0));
+        }
         expect(
           svc['estimatedSegment0Tokens'],
           equals(
@@ -119,8 +125,12 @@ void main() {
       final (textCode, textOut, textErr) =
           await runInspect(<String>['--profile', 'full']);
       expect(textCode, 0, reason: textErr);
-      expect(textOut, contains('--- Mounted Services (2) ---'));
+      expect(textOut, contains('--- Mounted Services (3) ---'));
       expect(textOut, matches(RegExp(r'\* kanban v1\.0\.0 .*~\d+ tok \[tools=\d+, index=\d+\]')));
+      expect(
+        textOut,
+        matches(RegExp(r'\* observer v1\.0\.0 .*~0 tok \[tools=0, index=0\]')),
+      );
       expect(
         textOut,
         matches(RegExp(r'\* shared_board v1\.0\.0 .*~\d+ tok \[tools=\d+, index=\d+\]')),
@@ -132,7 +142,7 @@ void main() {
       expect(coreCode, 0, reason: coreErr);
       expect(coreOut, contains('Mounted Services: none'));
 
-      // --disable-service shared_board -> kanban only
+      // --disable-service shared_board -> kanban + observer
       final (noSbCode, noSbJsonStr, noSbErr) = await runInspect(<String>[
         '--profile',
         'full',
@@ -147,10 +157,10 @@ void main() {
             .cast<Map<String, dynamic>>()
             .map((e) => e['id'])
             .toList(),
-        equals(<String>['kanban']),
+        equals(<String>['kanban', 'observer']),
       );
 
-      // --no-kanban -> shared_board only
+      // --no-kanban -> observer + shared_board
       final (noKCode, noKJsonStr, noKErr) =
           await runInspect(<String>['--no-kanban', '--json']);
       expect(noKCode, 0, reason: noKErr);
@@ -160,7 +170,7 @@ void main() {
             .cast<Map<String, dynamic>>()
             .map((e) => e['id'])
             .toList(),
-        equals(<String>['shared_board']),
+        equals(<String>['observer', 'shared_board']),
       );
 
       // unknown profile / service -> exitCode 64

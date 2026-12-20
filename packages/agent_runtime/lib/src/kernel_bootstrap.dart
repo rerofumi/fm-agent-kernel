@@ -599,8 +599,43 @@ class KernelBootstrap {
       },
       dynamicContextNoticeProvider: () =>
           bootstrap._consumeOneShotDynamicNotices(),
-      onTurnCompleted: (_) {
+      onTurnCompleted: (result) {
         bootstrap._lastTurnEndedAt = effectiveClock();
+        final eventBus = config.eventBus;
+        if (eventBus != null && !eventBus.isDisposed) {
+          try {
+            eventBus.publishKernel(
+              'kernel.turn.completed',
+              <String, dynamic>{
+                'sessionId': bootstrap.sessionId,
+                'personaId':
+                    roots.isBotMode ? (roots.personaId ?? 'default') : 'mode_a',
+                'turnIndex': result.turnIndex,
+                'ok': result.ok,
+                'model': result.model?.canonicalId,
+                'steps': result.steps,
+                'toolCallsExecuted': result.toolCallsExecuted,
+                'stopReason': result.stopReason.wireName,
+                'suppressedPass': result.suppressedPass,
+                'errorCode': result.error?.code.codeName,
+                if (result.usage != null)
+                  'usage': <String, dynamic>{
+                    'promptTokens': result.usage!.promptTokens,
+                    'completionTokens': result.usage!.completionTokens,
+                    'totalTokens': result.usage!.totalTokens,
+                    'cachedTokens': result.usage!.cachedTokens,
+                    'cacheWriteTokens': result.usage!.cacheWriteTokens,
+                    'cacheHitRate': result.usage!.cacheHitRate,
+                    'durationMs': result.usage!.durationMs,
+                  },
+              },
+            );
+          } on Object catch (error) {
+            stderr.writeln(
+              '[kernel_bootstrap] failed to emit kernel.turn.completed: $error',
+            );
+          }
+        }
       },
       passGateOpeningTools: passGateOpeningTools,
       opensPassGatePredicate: effectiveToolCallNormalizer == null

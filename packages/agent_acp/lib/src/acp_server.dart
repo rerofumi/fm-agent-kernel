@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:agent_kanban/agent_kanban.dart' show KanbanSystemService;
+import 'package:agent_observer/agent_observer.dart' show ObserverSystemService;
 import 'package:agent_runtime/agent_runtime.dart';
 import 'package:agent_shared_board/agent_shared_board.dart'
     show SharedBoardSystemService;
@@ -123,6 +124,7 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
           SharedBoardSystemService(
             clock: config.clock,
           ),
+        if (ids.contains('observer')) ObserverSystemService(),
         ...config.extraServices,
       ];
     } else {
@@ -135,6 +137,7 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
         SharedBoardSystemService(
           clock: config.clock,
         ),
+        ObserverSystemService(),
         ...config.extraServices,
       ];
     }
@@ -144,7 +147,9 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
       reservedCoreRpcNotifications: _router.registeredNotificationMethods.toSet(),
     );
     for (final service in _serviceRegistry.mountOrderServices) {
-      service.onMount(this);
+      final scopedBus = _container.eventBus.scopeFor(service.serviceId);
+      _eventBusScopes[service.serviceId] = scopedBus;
+      service.onMount(_ScopedSystemServiceHost(this, scopedBus));
       final registrar = _AcpServiceRpcRegistrar(
         _router,
         serviceId: service.serviceId,
@@ -202,6 +207,8 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
   late final AcpBootstrapWiring _wiring;
 
   late final ServiceRegistry _serviceRegistry;
+  final Map<String, ScopedEventBus> _eventBusScopes =
+      <String, ScopedEventBus>{};
   TaskBoundRpcDelegate? _taskBoundRpcDelegate;
 
   bool _disposed = false;
@@ -291,6 +298,12 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
   @override
   String? get activeAgentHomeDir => _scopeState.activeAgentHomeDir;
 
+  late final SystemEventPort _hostEventBus =
+      _container.eventBus.scopeFor('acp_host');
+
+  @override
+  SystemEventPort get eventBus => _hostEventBus;
+
   /// Current dynamic ReAct step limit for chat sessions ([D-1505]).
   @override
   int get chatMaxStepsPerTurn => _scopeState.chatMaxStepsPerTurn;
@@ -337,6 +350,10 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
     } catch (e) {
       stderr.writeln('[service_registry] disposeAll error: $e');
     }
+    for (final scope in _eventBusScopes.values) {
+      scope.dispose();
+    }
+    _eventBusScopes.clear();
     await _container.dispose(
       disposeSessions: _wiring.disposeSessions,
     );
@@ -617,4 +634,125 @@ final class _AcpServiceRpcRegistrar implements ServiceRpcRegistrar {
     }
     _router.registerNotification(method, handler);
   }
+}
+
+/// Per-service [SystemServiceHost] wrapper injecting a service-scoped
+/// [ScopedEventBus] so topic ownership (`<serviceId>.*`) and disposal cleanup
+/// are enforced structurally without breaking `onMount` signatures ([D-2402]).
+final class _ScopedSystemServiceHost implements SystemServiceHost {
+  const _ScopedSystemServiceHost(this._delegate, this._scopedEventBus);
+
+  final AcpServer _delegate;
+  final ScopedEventBus _scopedEventBus;
+
+  @override
+  SystemEventPort get eventBus => _scopedEventBus;
+
+  // ServiceHostCore
+  @override
+  DateTime Function() get clock => _delegate.clock;
+
+  @override
+  bool get isDisposed => _delegate.isDisposed;
+
+  @override
+  String? get activeWorkspaceCwd => _delegate.activeWorkspaceCwd;
+
+  @override
+  String? get activeAgentHomeDir => _delegate.activeAgentHomeDir;
+
+  @override
+  void sendNotification(String method, Map<String, dynamic> params) =>
+      _delegate.sendNotification(method, params);
+
+  // ServiceHostWorkspace
+  @override
+  JjRepositoryLockRegistry get repoLockRegistry => _delegate.repoLockRegistry;
+
+  @override
+  String get jjExecutable => _delegate.jjExecutable;
+
+  @override
+  Set<String> get knownAgentHomeDirs => _delegate.knownAgentHomeDirs;
+
+  @override
+  Future<String?> resolveOptionalAgentHomeDir(Map<String, dynamic> params) =>
+      _delegate.resolveOptionalAgentHomeDir(params);
+
+  @override
+  String? resolveActiveWorkspaceCwd(Map<String, dynamic> params) =>
+      _delegate.resolveActiveWorkspaceCwd(params);
+
+  // ServiceHostRuntime
+  @override
+  ActorSessionManager get actorManager => _delegate.actorManager;
+
+  @override
+  BackgroundJobScheduler get jobScheduler => _delegate.jobScheduler;
+
+  @override
+  ProviderExecutionQueue get providerQueue => _delegate.providerQueue;
+
+  @override
+  ModelCatalogService get modelCatalogService => _delegate.modelCatalogService;
+
+  @override
+  PersonaInspectionService get personaInspectionService =>
+      _delegate.personaInspectionService;
+
+  @override
+  ProcessSignalDispatcher get processSignalDispatcher =>
+      _delegate.processSignalDispatcher;
+
+  @override
+  ActorBootstrapFactory? get bootstrapFactory => _delegate.bootstrapFactory;
+
+  @override
+  int get chatMaxStepsPerTurn => _delegate.chatMaxStepsPerTurn;
+
+  @override
+  int get autonomousMaxStepsPerTurn => _delegate.autonomousMaxStepsPerTurn;
+
+  @override
+  ManagedActorSession requireActiveSession(Map<String, dynamic> params) =>
+      _delegate.requireActiveSession(params);
+
+  @override
+  Future<ManagedActorSession> requireOrReloadManagedSession(
+    Map<String, dynamic> params,
+  ) =>
+      _delegate.requireOrReloadManagedSession(params);
+
+  @override
+  ModelPolicy resolvePolicyForScope({
+    required String? agentHomeDir,
+    required String cwd,
+  }) =>
+      _delegate.resolvePolicyForScope(
+        agentHomeDir: agentHomeDir,
+        cwd: cwd,
+      );
+
+  @override
+  KernelBootstrapConfig customizeAuxiliaryBootstrapConfig(
+    KernelBootstrapConfig base,
+  ) =>
+      _delegate.customizeAuxiliaryBootstrapConfig(base);
+
+  @override
+  void emitTeamEvent(TeamEvent event, {String? sessionId}) =>
+      _delegate.emitTeamEvent(event, sessionId: sessionId);
+
+  @override
+  void emitChatTaskNotification(ChatTimelineEntry entry) =>
+      _delegate.emitChatTaskNotification(entry);
+
+  // ServiceHostExtensions
+  @override
+  void registerPersonaUsageGuard(PersonaUsageGuard guard) =>
+      _delegate.registerPersonaUsageGuard(guard);
+
+  @override
+  void registerTaskBoundRpcDelegate(TaskBoundRpcDelegate delegate) =>
+      _delegate.registerTaskBoundRpcDelegate(delegate);
 }

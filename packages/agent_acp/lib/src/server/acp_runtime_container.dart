@@ -42,6 +42,13 @@ class AcpRuntimeContainer {
     providerQueue = config.providerExecutionQueue ??
         ProviderExecutionQueue(clock: config.clock);
     repoLockRegistry = config.repoLockRegistry ?? JjRepositoryLockRegistry();
+    if (config.eventBus != null) {
+      eventBus = config.eventBus!;
+      _ownsEventBus = false;
+    } else {
+      eventBus = SystemEventBus(clock: config.clock);
+      _ownsEventBus = true;
+    }
 
     final retroExecutor = config.retrospectiveExecutor ??
         RetrospectiveRunner(
@@ -127,6 +134,8 @@ class AcpRuntimeContainer {
   late final bool _ownsModelCatalogService;
   late final ProviderExecutionQueue providerQueue;
   late final JjRepositoryLockRegistry repoLockRegistry;
+  late final SystemEventBus eventBus;
+  late final bool _ownsEventBus;
   late final BackgroundJobScheduler jobScheduler;
   late final ActorSessionManager actorManager;
   late final PersonaInspectionService personaInspectionService;
@@ -148,6 +157,9 @@ class AcpRuntimeContainer {
     await actorManager.dispose();
     if (_ownsModelCatalogService) {
       modelCatalogService.close();
+    }
+    if (_ownsEventBus) {
+      await eventBus.dispose();
     }
   }
 }

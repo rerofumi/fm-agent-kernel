@@ -29,10 +29,7 @@ class SessionProcessRpcHandlers {
         running += counts['running'] ?? 0;
         conflictPending += counts['conflictPending'] ?? 0;
       }
-      final serviceStatus = <String, dynamic>{
-        for (final service in host.mountedServices)
-          ...service.contributeStatus(),
-      };
+      final serviceStatus = _mergeServiceStatus(host.mountedServices);
       return <String, dynamic>{
         'daemonPid': pid,
         'activeSessionCount': host.actorManager.activeSessionCount,
@@ -99,10 +96,10 @@ class SessionProcessRpcHandlers {
       'mountedServices': host.serviceRegistry.buildMountedServicesReport(
         cspace: session.bootstrap.pcb.cspace,
       ),
-      ...<String, dynamic>{
-        for (final service in host.mountedServices)
-          ...service.contributeStatus(session: session.managed),
-      },
+      ..._mergeServiceStatus(
+        host.mountedServices,
+        session: session.managed,
+      ),
       'runtimeSettings': host.getRuntimeSettingsJson(),
       'primarySessionModel': primarySessionModel,
       'configOptions': session.buildConfigOptions(),
@@ -247,4 +244,37 @@ class SessionProcessRpcHandlers {
       host.cancelSessionTurn(sessionId, 'ACP session/cancel');
     }
   }
+}
+
+/// Deep-merges `serviceStatus` namespace maps contributed by mounted Ring 1
+/// services so independent services never overwrite each other ([D-2409]).
+Map<String, dynamic> _mergeServiceStatus(
+  List<SystemService> services, {
+  ManagedActorSession? session,
+}) {
+  final merged = <String, dynamic>{};
+  final mergedServiceStatus = <String, dynamic>{};
+  var hasServiceStatus = false;
+
+  for (final service in services) {
+    final contribution = service.contributeStatus(session: session);
+    for (final entry in contribution.entries) {
+      if (entry.key == 'serviceStatus' && entry.value is Map) {
+        hasServiceStatus = true;
+        final nested = entry.value as Map;
+        for (final nestedEntry in nested.entries) {
+          if (nestedEntry.key is String) {
+            mergedServiceStatus[nestedEntry.key as String] = nestedEntry.value;
+          }
+        }
+      } else {
+        merged[entry.key] = entry.value;
+      }
+    }
+  }
+
+  if (hasServiceStatus) {
+    merged['serviceStatus'] = mergedServiceStatus;
+  }
+  return merged;
 }

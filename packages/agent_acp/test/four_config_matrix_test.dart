@@ -106,9 +106,9 @@ void main() {
         expectSharedBoardRpc: false,
       ),
       (
-        name: '③ shared_board only (--no-kanban)',
+        name: '③ shared_board + observer (--no-kanban)',
         cliArgs: const <String>['--no-kanban'],
-        expectedMounted: const <String>['shared_board'],
+        expectedMounted: const <String>['observer', 'shared_board'],
         expectedDirectTools: const <String>[
           'shared_board_list',
           'shared_board_read',
@@ -120,7 +120,7 @@ void main() {
       (
         name: '④ full (--profile full)',
         cliArgs: const <String>['--profile', 'full'],
-        expectedMounted: const <String>['kanban', 'shared_board'],
+        expectedMounted: const <String>['kanban', 'observer', 'shared_board'],
         expectedDirectTools: const <String>[
           'kanban_board_get',
           'kanban_board_list',

@@ -75,10 +75,11 @@ build\acp_cli_client.exe context inspect `
 マウント済みサービス一覧（`mountedServices`）のテキスト出力例（`id`, `version`, Tier 別件数, **Segment 0 推定トークン内訳**, `'svc:*'` スコープ・権限を表示）：
 
 ```text
-# --profile full（既定起動時・WP-4A 実測例: --bot-home <botDir> --model local-ollama/test-model, phase=task）
+# --profile full（既定起動時・Step 3 構成: kanban + observer + shared_board）
 Segment 0 Est. : 12392 tok (instruction=2419, tools=9973)
---- Mounted Services (2) ---
+--- Mounted Services (3) ---
   * kanban v1.0.0 (direct=6, discoverable=1, hidden=0, ~2681 tok [tools=2594, index=87]) scopes=[svc:kanban] rights=[read, writeCow]
+  * observer v1.0.0 (direct=0, discoverable=0, hidden=0, ~0 tok [tools=0, index=0]) scopes=[] rights=[]
   * shared_board v1.0.0 (direct=3, discoverable=0, hidden=0, ~582 tok [tools=582, index=0]) scopes=[svc:shared_board] rights=[read, writeCow]
 
 # --profile core 指定時
@@ -107,9 +108,9 @@ Mounted Services: none
 | `--ollama-url <url>` | | 環境変数 | Local Ollama ベース URL 上書き |
 | `--max-steps <n>` | | `64` | 1 ターンあたりの最大 ReAct ステップ数（正の整数） |
 | `--kanban-max-steps <n>` | | なし | カンバンカード 1 ターンあたりの最大自律 ReAct ステップ数（`1..1000`、子デーモンへ転送） |
-| `--profile <full\|coding\|core>` | | `full` | 組み込み Ring 1 サービス起動プロファイル（`full`: `kanban` + `shared_board`, `coding` / `core`: 0 件。未知値は終了コード `64`） |
-| `--enable-service <id>` | | なし | 組み込み Ring 1 サービス ID（`kanban`, `shared_board`）を有効化（複数指定可、左から右の後勝ち増減。未知値は終了コード `64`） |
-| `--disable-service <id>` | | なし | 組み込み Ring 1 サービス ID（`kanban`, `shared_board`）を無効化（複数指定可、左から右の後勝ち増減。未知値は終了コード `64`） |
+| `--profile <full\|coding\|core>` | | `full` | 組み込み Ring 1 サービス起動プロファイル（`full`: `kanban` + `shared_board` + `observer`, `coding` / `core`: 0 件。未知値は終了コード `64`） |
+| `--enable-service <id>` | | なし | 組み込み Ring 1 サービス ID（`kanban`, `shared_board`, `observer`）を有効化（複数指定可、左から右の後勝ち増減。未知値は終了コード `64`） |
+| `--disable-service <id>` | | なし | 組み込み Ring 1 サービス ID（`kanban`, `shared_board`, `observer`）を無効化（複数指定可、左から右の後勝ち増減。未知値は終了コード `64`） |
 | `--no-kanban` | | 無効 | `--disable-service kanban` の後方互換エイリアス。子デーモンで Ring 1 `agent_kanban` を非マウントにする（コア **45 syscall**）。`/kanban`・`/stack` は Fail-Closed 表示、`/diff <rev>` は `jj` revset へ自動フォールバック |
 | `--max-syscalls <n>` | | 自動算出 | 1 ターンあたりの最大システムコール数（正の整数、既定 `max(256, maxSteps * 8)`） |
 | `--skills-dir <path>` | | なし | 外部 `<skill>/SKILL.md` ディレクトリ（複数指定可、先指定優先、`splitCommas: false`） |
@@ -201,6 +202,7 @@ Ring 1 `agent_shared_board` サービスマウント時にのみ利用可能で�
 | `/model <provider>/<model>` | 両モード | 同一セッション内でモデルを即時切替（`default` 指定でセッション選択クリア、小窓モデル切替時は Clean Page 自動縮小） |
 | `/effort` / `/effort <level\|default>` | 両モード | 推論強度の確認・即時切替（エイリアス `/reasoning`。`default` でセッション選択をクリア） |
 | `/status` | 両モード | セッション ID・モデル・推論強度・`jjChange` / `jjOp`・トランザクション状態・累計トークン数を表示 |
+| `/observer [summary\|reset]` | 両モード | Ring 1 `agent_observer` マウント時のテレメトリ診断（`_fm_agent_os/observer/{summary,reset}`、既定 `summary`）。全体／セッション／ペルソナ／サービス別トークン・キャッシュヒット率・`INVALID_ARGS` 率・ターン統計・`kanban.*`/`shared_board.*` 件数・反復呼び出し兆候を表示。非マウント時（`--disable-service observer` 等）は `-32601` を受けて `Observer service is not mounted.` を表示し失敗（`failed: true`） |
 | `/rollback [opId]` | 両モード | 開始前または指定 `opId` へ一発復元（監査ログは保持） |
 | `/cancel` | 両モード | 実行中ターンを中断（グループチャット実行中は `_fm_agent_os/group_chat_cancel`、1:1／Single 実行中は `session/cancel`。ターン実行中の `Ctrl+C` でも同様に中断） |
 | `/ps` | 両モード | 稼働中プロセスツリー（`pid`, `profile`, `state`, `model`, `ws`, `change`, Heartbeat `step`/`idle`）を表示（ターン実行中も入力可） |

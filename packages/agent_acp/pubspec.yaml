@@ -11,6 +11,7 @@ resolution: workspace
 dependencies:
   agent_domain: ^0.1.0
   agent_kanban: ^0.1.0
+  agent_observer: ^0.1.0
   agent_shared_board: ^0.1.0
   agent_drivers: ^0.1.0
   agent_kernel: ^0.1.0

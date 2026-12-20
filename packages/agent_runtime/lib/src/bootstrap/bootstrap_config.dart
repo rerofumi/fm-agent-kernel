@@ -6,6 +6,7 @@ import 'package:meta/meta.dart';
 import '../kernel_bootstrap.dart';
 import '../persona/persona_directory_router.dart';
 import '../services/service_registry.dart';
+import '../services/system_event_bus.dart';
 import '../sub_agent_worker.dart';
 import '../syscalls/syscall_catalog.dart';
 
@@ -491,6 +492,7 @@ class RuntimeCollaboratorsConfig {
     this.onLlmRetry,
     this.onPagingReport,
     this.onTeamEvent,
+    this.eventBus,
     this.clock,
     this.runtimeSyscallBuilders =
         const <List<SyscallDefinition> Function(KernelBootstrap)>[],
@@ -543,6 +545,9 @@ class RuntimeCollaboratorsConfig {
   /// Optional callback notified on `sys_ask_persona` / `sys_dispatch_card` team collaboration events ([D-914]).
   final void Function(TeamEvent event)? onTeamEvent;
 
+  /// Optional daemon-shared Plane 3 [SystemEventBus] receiving `kernel.*` lifecycle & audit events ([D-2404]).
+  final SystemEventBus? eventBus;
+
   /// Injectable clock for deterministic generation reload & structured stop timestamps (`TA-03`).
   final DateTime Function()? clock;
 
@@ -574,6 +579,8 @@ class RuntimeCollaboratorsConfig {
     PagingReportObserver? onPagingReport,
     void Function(TeamEvent event)? onTeamEvent,
     bool clearOnTeamEvent = false,
+    SystemEventBus? eventBus,
+    bool clearEventBus = false,
     DateTime Function()? clock,
     List<List<SyscallDefinition> Function(KernelBootstrap bootstrap)>?
         runtimeSyscallBuilders,
@@ -604,6 +611,7 @@ class RuntimeCollaboratorsConfig {
       onLlmRetry: onLlmRetry ?? this.onLlmRetry,
       onPagingReport: onPagingReport ?? this.onPagingReport,
       onTeamEvent: clearOnTeamEvent ? null : (onTeamEvent ?? this.onTeamEvent),
+      eventBus: clearEventBus ? null : (eventBus ?? this.eventBus),
       clock: clock ?? this.clock,
       runtimeSyscallBuilders:
           runtimeSyscallBuilders ?? this.runtimeSyscallBuilders,
@@ -697,6 +705,7 @@ class KernelBootstrapConfig {
     String? Function()? sessionContextIdProvider,
     PersonaConsultBudget? consultBudget,
     void Function(TeamEvent event)? onTeamEvent,
+    SystemEventBus? eventBus,
     String? jjWorkspaceName,
     String? jjWorkspaceRoot,
     JjTxContext? initialJjTxContext,
@@ -816,6 +825,7 @@ class KernelBootstrapConfig {
           onLlmRetry: onLlmRetry,
           onPagingReport: onPagingReport,
           onTeamEvent: onTeamEvent,
+          eventBus: eventBus,
           clock: clock,
           runtimeSyscallBuilders: runtimeSyscallBuilders,
           customWorkingCopySyncForPcb: customWorkingCopySyncForPcb,
@@ -957,6 +967,7 @@ class KernelBootstrapConfig {
   LlmRetryObserver? get onLlmRetry => collaborators.onLlmRetry;
   PagingReportObserver? get onPagingReport => collaborators.onPagingReport;
   void Function(TeamEvent event)? get onTeamEvent => collaborators.onTeamEvent;
+  SystemEventBus? get eventBus => collaborators.eventBus;
   DateTime Function()? get clock => collaborators.clock;
   List<List<SyscallDefinition> Function(KernelBootstrap bootstrap)>
       get runtimeSyscallBuilders => collaborators.runtimeSyscallBuilders;
@@ -1068,6 +1079,8 @@ class KernelBootstrapConfig {
     PagingReportObserver? onPagingReport,
     void Function(TeamEvent event)? onTeamEvent,
     bool clearOnTeamEvent = false,
+    SystemEventBus? eventBus,
+    bool clearEventBus = false,
     DateTime Function()? clock,
     List<List<SyscallDefinition> Function(KernelBootstrap bootstrap)>?
         runtimeSyscallBuilders,
@@ -1183,6 +1196,8 @@ class KernelBootstrapConfig {
         onPagingReport: onPagingReport,
         onTeamEvent: onTeamEvent,
         clearOnTeamEvent: clearOnTeamEvent,
+        eventBus: eventBus,
+        clearEventBus: clearEventBus,
         clock: clock,
         runtimeSyscallBuilders: runtimeSyscallBuilders,
         customWorkingCopySyncForPcb: customWorkingCopySyncForPcb,
@@ -1370,6 +1385,7 @@ class KernelBootstrapConfig {
       onLlmRetry: null,
       onPagingReport: null,
       onTeamEvent: collaborators.onTeamEvent,
+      eventBus: collaborators.eventBus,
       clock: collaborators.clock,
       runtimeSyscallBuilders: inheritsServiceContributions
           ? collaborators.runtimeSyscallBuilders

@@ -72,6 +72,7 @@ class AcpServerConfig {
     this.retrospectiveExecutor,
     this.providerExecutionQueue,
     this.repoLockRegistry,
+    this.eventBus,
     this.enableKanban = true,
     this.enabledServiceIds,
     this.services,
@@ -150,6 +151,10 @@ class AcpServerConfig {
 
   /// Optional shared [JjRepositoryLockRegistry] (defaults to a single daemon-wide instance, [D-813]).
   final JjRepositoryLockRegistry? repoLockRegistry;
+
+  /// Optional shared Plane 3 [SystemEventBus] instance (defaults to a single
+  /// daemon-wide bus owned and disposed by `AcpRuntimeContainer`; [D-2404]).
+  final SystemEventBus? eventBus;
 
   /// Mounts the default Ring 1 `KanbanSystemService` when `true` (default
   /// `true`; set to `false` by `agent_os_daemon --no-kanban`; [D-2011]).

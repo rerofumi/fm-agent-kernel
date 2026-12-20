@@ -22,6 +22,9 @@ import 'package:agent_runtime/agent_runtime.dart'
         ServiceRpcRequestHandler,
         ServiceRegistry,
         ServiceSessionCompilationContext,
+        SystemEvent,
+        SystemEventBus,
+        SystemEventPort,
         buildServiceIpcSyscallDefinitions;
 import 'package:agent_shared_board/agent_shared_board.dart';
 import 'package:agent_wire/agent_wire.dart';
@@ -44,9 +47,12 @@ class _MinimalSharedBoardHost implements ServiceHostCore, ServiceHostWorkspace {
   _MinimalSharedBoardHost({
     this.activeAgentHomeDir,
     DateTime Function()? clock,
-  }) : _clock = clock ?? DateTime.now;
+    SystemEventBus? bus,
+  })  : _clock = clock ?? DateTime.now,
+        _eventBus = (bus ?? SystemEventBus()).scopeFor('shared_board');
 
   final DateTime Function() _clock;
+  final SystemEventPort _eventBus;
   bool disposed = false;
   final List<({String method, Map<String, dynamic> params})> notifications =
       <({String method, Map<String, dynamic> params})>[];
@@ -62,6 +68,9 @@ class _MinimalSharedBoardHost implements ServiceHostCore, ServiceHostWorkspace {
 
   @override
   String? activeAgentHomeDir;
+
+  @override
+  SystemEventPort get eventBus => _eventBus;
 
   @override
   void sendNotification(String method, Map<String, dynamic> params) {
@@ -939,4 +948,200 @@ void main() {
       );
     },
   );
+
+  group('[D-2406] SharedBoardSystemService SystemEventBus publishing', () {
+    test(
+      'publishes all 5 shared_board.* events with persistence-before-emit and ACP notification compatibility',
+      () async {
+        final homeDir = _createTempDir('fm_sb_eventbus_');
+        final bus = SystemEventBus();
+        addTearDown(bus.dispose);
+
+        final received = <SystemEvent>[];
+        final observedDiskStateAtEmit = <String, String?>{};
+        final sub = bus.subscribe('shared_board.*', (event) {
+          received.add(event);
+          final boardFile =
+              File(p.join(homeDir.path, 'shared_boards', 'notes.md'));
+          final activeFile =
+              File(p.join(homeDir.path, 'shared_boards', '_active.json'));
+          observedDiskStateAtEmit[event.topic] = jsonEncode(<String, dynamic>{
+            'boardExists': boardFile.existsSync(),
+            'boardText':
+                boardFile.existsSync() ? boardFile.readAsStringSync() : null,
+            'activeExists': activeFile.existsSync(),
+            'activeText':
+                activeFile.existsSync() ? activeFile.readAsStringSync() : null,
+          });
+        });
+        addTearDown(sub.cancel);
+
+        final host = _MinimalSharedBoardHost(
+          activeAgentHomeDir: homeDir.path,
+          bus: bus,
+        );
+        final service = SharedBoardSystemService()
+          ..mountWith(core: host, workspace: host);
+        addTearDown(service.dispose);
+
+        final coordinator = service.getOrCreateCoordinator(homeDir.path);
+
+        // 1. board_created
+        final createRes = await coordinator.saveBoard(
+          boardId: 'notes',
+          title: 'Notes',
+          contentMarkdown: 'v1 content',
+          actorType: 'bot',
+          actorId: 'coder',
+        );
+        expect(createRes.ok, isTrue);
+
+        // 2. board_updated
+        final updateRes = await coordinator.saveBoard(
+          boardId: 'notes',
+          title: 'Notes',
+          contentMarkdown: 'v2 content',
+          actorType: 'bot',
+          actorId: 'coder',
+        );
+        expect(updateRes.ok, isTrue);
+
+        // 3. board_cleared
+        final clearRes = await coordinator.writeBoard(
+          mode: 'clear',
+          boardId: 'notes',
+          actorType: 'bot',
+          actorId: 'coder',
+        );
+        expect(clearRes.ok, isTrue);
+
+        // 4. board_activated
+        final activateRes = await coordinator.setActiveBoard(
+          'notes',
+          actorType: 'human',
+          actorId: 'human',
+        );
+        expect(activateRes.ok, isTrue);
+
+        // 5. board_deleted
+        final deleteRes = await coordinator.deleteBoard(
+          'notes',
+          actorType: 'human',
+          actorId: 'human',
+        );
+        expect(deleteRes.ok, isTrue);
+
+        // Verify all 5 topics in FIFO order, sourceServiceId, and payload keys.
+        const expectedTopics = <String>[
+          'shared_board.board_created',
+          'shared_board.board_updated',
+          'shared_board.board_cleared',
+          'shared_board.board_activated',
+          'shared_board.board_deleted',
+        ];
+        expect(received.map((e) => e.topic).toList(), expectedTopics);
+        expect(host.notifications, hasLength(5));
+
+        for (var i = 0; i < received.length; i++) {
+          final evt = received[i];
+          final notif = host.notifications[i];
+          expect(evt.sourceServiceId, 'shared_board');
+          expect(notif.method, AcpNotifications.sharedBoardEvent);
+          expect(evt.payload, equals(notif.params));
+          expect(
+            evt.payload.keys.toSet(),
+            containsAll(<String>[
+              'eventKind',
+              'agentHomeDir',
+              'activeBoardId',
+              'board',
+              'actorType',
+              'actorId',
+              'timestampUtc',
+            ]),
+          );
+        }
+
+        // Verify persistence-before-emit observed inside subscriber callbacks.
+        final createdDisk = jsonDecode(
+          observedDiskStateAtEmit['shared_board.board_created']!,
+        ) as Map<String, dynamic>;
+        expect(createdDisk['boardExists'], isTrue);
+        expect(createdDisk['boardText'], contains('v1 content'));
+
+        final updatedDisk = jsonDecode(
+          observedDiskStateAtEmit['shared_board.board_updated']!,
+        ) as Map<String, dynamic>;
+        expect(updatedDisk['boardExists'], isTrue);
+        expect(updatedDisk['boardText'], contains('v2 content'));
+
+        final clearedDisk = jsonDecode(
+          observedDiskStateAtEmit['shared_board.board_cleared']!,
+        ) as Map<String, dynamic>;
+        expect(clearedDisk['boardExists'], isTrue);
+        expect(clearedDisk['boardText'], isNot(contains('v2 content')));
+
+        final activatedDisk = jsonDecode(
+          observedDiskStateAtEmit['shared_board.board_activated']!,
+        ) as Map<String, dynamic>;
+        expect(activatedDisk['activeExists'], isTrue);
+        expect(activatedDisk['activeText'], contains('notes'));
+
+        final deletedDisk = jsonDecode(
+          observedDiskStateAtEmit['shared_board.board_deleted']!,
+        ) as Map<String, dynamic>;
+        expect(deletedDisk['boardExists'], isFalse);
+      },
+    );
+
+    test(
+      'suppresses shared_board.* events and ACP notifications after dispose() or host disposal',
+      () async {
+        final homeDir = _createTempDir('fm_sb_eventbus_dispose_');
+        final bus = SystemEventBus();
+        addTearDown(bus.dispose);
+
+        final received = <SystemEvent>[];
+        final sub = bus.subscribe('shared_board.*', received.add);
+        addTearDown(sub.cancel);
+
+        final host = _MinimalSharedBoardHost(
+          activeAgentHomeDir: homeDir.path,
+          bus: bus,
+        );
+        final service = SharedBoardSystemService()
+          ..mountWith(core: host, workspace: host);
+
+        final coordinator = service.getOrCreateCoordinator(homeDir.path);
+        await coordinator.saveBoard(
+          boardId: 'before',
+          title: 'Before',
+          contentMarkdown: 'ok',
+        );
+        expect(received, hasLength(1));
+        expect(host.notifications, hasLength(1));
+
+        // Suppress when host is disposed.
+        host.disposed = true;
+        await coordinator.saveBoard(
+          boardId: 'host_disposed',
+          title: 'Host Disposed',
+          contentMarkdown: 'suppressed',
+        );
+        expect(received, hasLength(1));
+        expect(host.notifications, hasLength(1));
+
+        // Suppress after service.dispose() even if host is not marked disposed.
+        host.disposed = false;
+        await service.dispose();
+        await coordinator.saveBoard(
+          boardId: 'service_disposed',
+          title: 'Service Disposed',
+          contentMarkdown: 'suppressed',
+        );
+        expect(received, hasLength(1));
+        expect(host.notifications, hasLength(1));
+      },
+    );
+  });
 }

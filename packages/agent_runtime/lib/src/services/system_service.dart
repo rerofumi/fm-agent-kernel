@@ -12,6 +12,7 @@ import '../persona_management_service.dart';
 import '../process_signal_dispatcher.dart';
 import '../session/session_lifecycle_policy.dart';
 import 'service_manifest.dart';
+import 'system_event_bus.dart';
 
 /// Formats a human-readable tool title for ACP `tool_call.title` ([D-2010]; matches `AcpToolTitleFormatter`).
 typedef ServiceToolTitleFormatter = String Function(Map<String, dynamic> args);
@@ -153,12 +154,15 @@ abstract interface class TaskBoundRpcDelegate {
   });
 }
 
-/// Core host capabilities required by every mounted Ring 1 [SystemService] ([D-2307]).
+/// Core host capabilities required by every mounted Ring 1 [SystemService] ([D-2307], [D-2402]).
 abstract interface class ServiceHostCore {
   DateTime Function() get clock;
   bool get isDisposed;
   String? get activeWorkspaceCwd;
   String? get activeAgentHomeDir;
+
+  /// Service-scoped Plane 3 event bus port enforcing `<serviceId>.*` publish ownership ([D-2402]).
+  SystemEventPort get eventBus;
 
   /// Emits a JSON-RPC notification (`method`, `params`) to the connected ACP peer.
   void sendNotification(String method, Map<String, dynamic> params);

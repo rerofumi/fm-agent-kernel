@@ -142,6 +142,10 @@ class SharedBoardSystemService implements SystemService {
       return;
     }
     _core.sendNotification(AcpNotifications.sharedBoardEvent, event.toJson());
+    _core.eventBus.publish(
+      'shared_board.${event.kind.wireValue}',
+      event.toJson(),
+    );
   }
 
   @override

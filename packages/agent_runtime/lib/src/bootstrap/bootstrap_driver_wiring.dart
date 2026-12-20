@@ -6,6 +6,7 @@ import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 
 import 'bootstrap_config.dart';
+import 'event_bus_audit_log_sink.dart';
 import 'llm_runtime_factory.dart';
 
 /// Assembled Stage 1..3 driver, storage, LLM, media, and paging bundle wired
@@ -86,13 +87,21 @@ final class BootstrapDriverWiring {
 
     // Ensure `.agent_os/.gitignore` exists before any `jj` command ([D-003], [D-803], [D-1321]).
     ensureAgentOsGitignoreSync(stateRootDir);
+    final fileSink = FileAuditLogSink(workspaceHostRoot: stateRootDir);
+    final AuditLogSink effectiveSink = config.eventBus != null
+        ? EventBusAuditLogSink(
+            delegate: fileSink,
+            eventBus: config.eventBus!,
+            defaultPersonaId: roots.isBotMode ? roots.personaId : null,
+          )
+        : fileSink;
     final auditLogger = AuditLogger(
       workspaceHostRoot: stateRootDir,
       sessionId: sessionId,
       redactor: redactor,
       personaId: roots.isBotMode ? roots.personaId : null,
       targetWorkspaceDir: roots.isBotMode ? roots.targetWorkspaceDir : null,
-      sink: FileAuditLogSink(workspaceHostRoot: stateRootDir),
+      sink: effectiveSink,
     );
 
     final ioCapper = IoPayloadCapper(

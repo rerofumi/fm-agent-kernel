@@ -21,6 +21,7 @@
 | Jujutsu (`jj`) カンバンカード本流マージ・中間 `empty` 掃除・コンフリクト隔離解消・プラン一括 `squash` | `jj 0.48.0` (`7c41378fabc3`), Git `2.56.1.windows.2` (`--colocate`), Dart SDK `3.14.1` | `2026-12-16` | ローカル隔離実測 + 外部一次資料 + 現行実装境界照合 | カンバンカード `done` 時の `jj new` 本流統合（空 `@` FF/Parallel・`abandon`+`simplify-parents`・2親マージ後の `describe`+`new`・dirty `@` 上の `--no-edit`+`rebase -s`）、`(::@- ~ root()) & change_id(...)` 冪等判定、コンフリクト時の `ws-card-*` 隔離解消、未着手 `backlog` カードの最新本流追従、プラン完了時の多親マージ含む一括 `squash` と無関係人間コミット混入検出ガードの設計・実装時 | [jj_mainline_card_merge_and_plan_squash.md](./jj_mainline_card_merge_and_plan_squash.md) |
 
 | カンバン `ready` ディスパッチ・`sys_board_get`・チャット新規セッション実装境界 | Dart SDK `3.14.1`, Windows 11, 8 パッケージ現行実装, `jj 0.47.1+` | `2026-12-18` | 現行実装コード精査 + 計画境界整理 | `board_dispatch` と UI 状態別開始、`err.reason` 主キー文言、Bot 作成ガード、`sys_board_get` 権限・`_withKanbanScope`・トップレベル `cappedTextFields`、`chat_new_session` の履歴/スナップショット/アクターセッション/プール/Mode A 主セッション再オープン、契約テスト更新箇所の実装・保守時 | [kanban_dispatch_and_chat_session_ops.md](./kanban_dispatch_and_chat_session_ops.md) |
+| Ring 1 ツール露出方式（`direct` vs `discoverable`）比較計測・実測 | Windows 11, Dart SDK `3.14.1`, 10 パッケージ現行実装, Local Ollama (`gemma4:12b`, `llamacpp`), `ExposureBenchmarkAnalyzer` | `2026-12-20` | ローカル実機 LLM 実測 (`E2`) + 決定論的テスト (`E1`) + 経験則 | Ring 1 サービスの `direct` / `discoverable` / `hidden` Tier 設計・見直し、`acp_cli_client context inspect` の Segment 0 トークン確認、`ExposureBenchmarkAnalyzer` による `llm_io.jsonl` / `syscalls.jsonl` 比較集計時 | [ring1_tool_exposure_benchmarks.md](./ring1_tool_exposure_benchmarks.md) |
 
 ## 関連索引
 - 外部一次資料 URL 台帳: [link.md](./link.md)
