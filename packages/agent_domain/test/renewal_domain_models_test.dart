@@ -1,53 +1,8 @@
 import 'package:agent_domain/agent_domain.dart';
-import 'package:agent_kernel/agent_kernel.dart';
 import 'package:test/test.dart';
 
 void main() {
-  group('[D-1404] SharedBoardDocument', () {
-    test('validates boardId and blocks path traversal / reserved names', () {
-      expect(
-        SharedBoardDocument.validateBoardId('2026-12-08_design_notes'),
-        isNull,
-      );
-      expect(SharedBoardDocument.validateBoardId('a'), isNull);
-
-      for (final badId in const <String>[
-        '',
-        '..',
-        '../SOUL',
-        'dir/board',
-        r'dir\board',
-        '_index',
-        '_active',
-        '-leading-dash',
-      ]) {
-        final err = SharedBoardDocument.validateBoardId(badId);
-        expect(err, isNotNull, reason: 'Expected rejection for "$badId"');
-        expect(err!.code, SyscallErrorCode.einval);
-        expect(err.reason, 'INVALID_SHARED_BOARD_ID');
-      }
-    });
-
-    test('round-trips JSON and summary JSON', () {
-      const doc = SharedBoardDocument(
-        boardId: 'notes_01',
-        title: 'Architecture Notes',
-        contentMarkdown: '# Title\n\nBody text',
-        createdAtUtc: '2026-12-08T01:00:00.000Z',
-        updatedAtUtc: '2026-12-08T02:00:00.000Z',
-        lastEditedByActorType: 'bot',
-        lastEditedById: 'architect',
-      );
-
-      final summary = doc.toSummaryJson();
-      expect(summary['boardId'], 'notes_01');
-      expect(summary['charCount'], doc.contentMarkdown.length);
-      expect(summary.containsKey('contentMarkdown'), isFalse);
-
-      final restored = SharedBoardDocument.fromJson(doc.toJson());
-      expect(restored, equals(doc));
-    });
-  });
+  // SharedBoardDocument tests moved to packages/agent_shared_board/test/ ([D-2301]).
 
   group('[D-1405] PersonaManifest.icon', () {
     test('serializes and deserializes optional icon field', () {

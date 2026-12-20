@@ -89,12 +89,6 @@ Future<void> _runDaemon(List<String> args) async {
       help:
           'Maximum ReAct steps per turn for Kanban tasks/reviews (1..1000; defaults to max(200, maxSteps)).',
     )
-    ..addFlag(
-      'no-kanban',
-      negatable: false,
-      help:
-          'Start without mounting the Ring 1 Kanban / StackedTask system service.',
-    )
     ..addOption(
       'max-syscalls',
       help:
@@ -122,6 +116,7 @@ Future<void> _runDaemon(List<String> args) async {
       negatable: false,
       help: 'Print usage to stderr.',
     );
+  ServiceProfileResolver.addProfileFlags(parser);
 
   final ArgResults parsed;
   try {
@@ -138,6 +133,15 @@ Future<void> _runDaemon(List<String> args) async {
       'FM Agent OS (束石 / Tsuka-Ishi) — ACP v1 stdio Daemon (agent_os_daemon)',
     );
     stderr.writeln(parser.usage);
+    return;
+  }
+
+  final ResolvedServiceProfile resolvedServices;
+  try {
+    resolvedServices = ServiceProfileResolver.resolveFromArgs(args);
+  } on FormatException catch (e) {
+    stderr.writeln('Argument error: ${e.message}');
+    exitCode = 64;
     return;
   }
 
@@ -353,7 +357,8 @@ Future<void> _runDaemon(List<String> args) async {
       modelCatalogService: catalogService,
       maxStepsPerTurn: maxSteps,
       kanbanMaxStepsPerTurn: kanbanMaxSteps,
-      enableKanban: !parsed.flag('no-kanban'),
+      enableKanban: resolvedServices.enabledServiceIds.contains('kanban'),
+      enabledServiceIds: resolvedServices.enabledServiceIdSet,
       maxSyscallsPerTurn: maxSyscalls,
       skillsDirs: skillsDirs,
       skillsDirEnv: Platform.environment['AGENT_OS_SKILLS_DIR'],

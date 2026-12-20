@@ -260,10 +260,6 @@ class AcpBootstrapWiring {
       maxChildProcesses: ResourceQuota.stage2Default.maxChildProcesses,
       maxSyscallCountPerTurn: effectiveMaxSyscalls,
     );
-    final resolvedSharedBoard = base.sharedBoardCoordinator ??
-        ((base.agentHomeDir != null && base.agentHomeDir!.trim().isNotEmpty)
-            ? _scopeState.getOrCreateSharedBoardCoordinator(base.agentHomeDir!)
-            : null);
 
     // Ring 1 service contributions via ServiceRegistry ([D-2010], [D-2212]):
     // synthesized deterministically in `serviceId` ascending order and guarded
@@ -311,7 +307,6 @@ class AcpBootstrapWiring {
       enableStage3Team: true,
       maxContextTokens: effectiveMaxContextTokens,
       mcpServers: mergedMcpServers,
-      sharedBoardCoordinator: resolvedSharedBoard,
       onTeamEvent: base.onTeamEvent ?? _broadcaster.emitTeamEventNotification,
       maxStepsPerTurn: initialMaxSteps,
       jjExecutable: config.jjExecutable,

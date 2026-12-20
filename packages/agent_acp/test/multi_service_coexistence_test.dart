@@ -406,7 +406,7 @@ class _SpyKanbanService extends kanban.KanbanSystemService {
 void main() {
   group('Multi-service coexistence, diagnostics, disposal & invalidation ([D-2212..D-2218])',
       () {
-    test('0/1/3 service configs keep core 48 invariant, isolate telemetry, and report mountedServices',
+    test('0/1/3 service configs keep core 45 invariant, isolate telemetry, and report mountedServices',
         () async {
       final repo = initTempJjRepo(
         prefix: 'fm_multi_svc_',
@@ -419,10 +419,10 @@ void main() {
         }
       });
 
-      // 0-service configuration (--no-kanban equivalent).
+      // 0-service configuration (--profile core equivalent).
       final h0 = await _startServer(repo: repo, services: const <SystemService>[]);
       addTearDown(h0.dispose);
-      expect(SyscallCatalog.coreEntries, hasLength(48));
+      expect(SyscallCatalog.coreEntries, hasLength(45));
       final list0 = await h0.invokeRaw(kSysServiceListName, const <String, dynamic>{});
       expect(list0.ok, isTrue);
       expect(list0.value!['services'], isEmpty);
@@ -449,7 +449,7 @@ void main() {
         services: <SystemService>[kanbanSvc, notes, telemetry],
       );
 
-      expect(SyscallCatalog.coreEntries, hasLength(48));
+      expect(SyscallCatalog.coreEntries, hasLength(45));
       expect(notes.mounted, isTrue);
       expect(telemetry.mounted, isTrue);
 

@@ -140,18 +140,10 @@ void main() {
     });
 
     test('defaultSyscallRequiredRights and filterToolSchemasForPcb enforce consult, Ring 3, and groupChat exclusions', () {
-      expect(
-        defaultSyscallRequiredRights['sys_shared_board_list'],
-        CapRight.read,
-      );
-      expect(
-        defaultSyscallRequiredRights['sys_shared_board_read'],
-        CapRight.read,
-      );
-      expect(
-        defaultSyscallRequiredRights['sys_shared_board_write'],
-        CapRight.writeCow,
-      );
+      // SharedBoard syscalls are now Ring 1 SystemService tools (not in core catalog).
+      expect(defaultSyscallRequiredRights.containsKey('sys_shared_board_list'), isFalse);
+      expect(defaultSyscallRequiredRights.containsKey('sys_shared_board_read'), isFalse);
+      expect(defaultSyscallRequiredRights.containsKey('sys_shared_board_write'), isFalse);
 
       final roots = ExecutionRootsResolver.resolve(
         cwd: botHome,
@@ -160,7 +152,7 @@ void main() {
       ).value!;
       const compiler = SessionContextCompiler();
 
-      // Normal Mode B/C Task Phase exposes extended board + shared board tools.
+      // Normal Mode B/C Task Phase does not include unmounted Ring 1 shared_board tools.
       final normalCompiled = compiler.compile(
         roots: roots,
         stage: 3,
@@ -168,12 +160,12 @@ void main() {
       ).value!;
       final normalNames =
           normalCompiled.leadToolSchemas.map((s) => s.name).toSet();
-      expect(normalNames, contains('sys_shared_board_list'));
-      expect(normalNames, contains('sys_shared_board_read'));
-      expect(normalNames, contains('sys_shared_board_write'));
+      expect(normalNames, isNot(contains('sys_shared_board_list')));
+      expect(normalNames, isNot(contains('sys_shared_board_read')));
+      expect(normalNames, isNot(contains('sys_shared_board_write')));
       expect(
         normalCompiled.aclPolicy.readOnlySubpaths,
-        contains('/workspace/shared_boards'),
+        isNot(contains('/workspace/shared_boards')),
       );
 
       // Consult session excludes all 6 new tools + existing board/consult tools.
@@ -243,7 +235,7 @@ void main() {
       );
       expect(
         groupCompiled.cspace.rightsForScope('svc:shared_board'),
-        equals(const <CapRight>{CapRight.read, CapRight.writeCow}),
+        isEmpty,
       );
       expect(groupCompiled.enableStructuredStop, isFalse);
       expect(groupCompiled.aclPolicy.readOnlySubpaths, equals(const ['/workspace']));
@@ -259,22 +251,23 @@ void main() {
         expect(groupAllNames, isNot(contains(denied)));
         expect(groupLeadNames, isNot(contains(denied)));
       }
-      expect(groupLeadNames, contains('sys_shared_board_write'));
+      // SharedBoard is now a Ring 1 SystemService (not part of core catalog).
+      expect(groupLeadNames, isNot(contains('sys_shared_board_write')));
     });
 
-    test('KernelBootstrap enforces EACCES on /workspace/shared_boards direct write and blocks groupChatDeniedSyscalls at SyscallGate', () async {
-      final sharedCoordinator = SharedBoardCoordinator(agentHomeDir: botHome);
+    test('KernelBootstrap enforces EACCES on service-contributed /workspace/shared_boards direct write and blocks groupChatDeniedSyscalls at SyscallGate', () async {
       final normalBootstrap = KernelBootstrap.create(
         KernelBootstrapConfig(
           workspaceHostRoot: botHome,
           agentHomeDir: botHome,
           personaId: 'architect',
           enableStage3Team: true,
-          sharedBoardCoordinator: sharedCoordinator,
+          extraBotHomeReadOnlySubpaths: const <String>[
+            '/workspace/shared_boards',
+          ],
         ),
       );
       addTearDown(normalBootstrap.dispose);
-      addTearDown(sharedCoordinator.dispose);
 
       // Direct sys_write_file to /workspace/shared_boards/notes.md must fail with EACCES.
       final directWriteRes = await normalBootstrap.syscallGate.invoke(
@@ -294,8 +287,7 @@ void main() {
       expect(directWriteRes.ok, isFalse);
       expect(directWriteRes.error!.code, SyscallErrorCode.eacces);
 
-      // Group chat bootstrap: sys_write_file & sys_tx_begin are NOT registered,
-      // while sys_shared_board_write succeeds.
+      // Group chat bootstrap: sys_write_file & sys_tx_begin are NOT registered.
       final groupBootstrap = KernelBootstrap.create(
         KernelBootstrapConfig(
           workspaceHostRoot: botHome,
@@ -303,7 +295,6 @@ void main() {
           personaId: 'architect',
           enableStage3Team: true,
           isGroupChatSession: true,
-          sharedBoardCoordinator: sharedCoordinator,
         ),
       );
       addTearDown(groupBootstrap.dispose);
@@ -331,7 +322,7 @@ void main() {
       );
       expect(deniedTx.ok, isFalse);
 
-      final allowedSharedWrite = await groupBootstrap.syscallGate.invoke(
+      final unmountedSharedWrite = await groupBootstrap.syscallGate.invoke(
         ctx,
         SyscallRequest(
           name: 'sys_shared_board_write',
@@ -343,10 +334,7 @@ void main() {
           },
         ),
       );
-      expect(allowedSharedWrite.ok, isTrue);
-      final readBack = await sharedCoordinator.getBoard(boardId: 'group_notes');
-      expect(readBack.ok, isTrue);
-      expect(readBack.value!.contentMarkdown, contains('Agreed Architecture'));
+      expect(unmountedSharedWrite.ok, isFalse);
     });
   });
 

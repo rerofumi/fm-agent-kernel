@@ -14,7 +14,6 @@ abstract interface class AcpRuntimeServicesHost {
   JjRepositoryLockRegistry get repoLockRegistry;
   BackgroundJobScheduler get jobScheduler;
   ActorSessionManager get actorManager;
-  SharedBoardCoordinatorRegistry get sharedBoardRegistry;
   PersonaInspectionService get personaInspectionService;
   PersonaManagementService get personaManagementService;
   GroupChatOrchestrator get groupChatOrchestrator;
@@ -54,9 +53,6 @@ abstract interface class AcpWorkspaceScopeHost {
     String? agentHomeDir,
     bool detachBotHome = false,
   });
-
-  /// Obtains or creates a [SharedBoardCoordinator] with ACP event wiring ([D-1413]).
-  SharedBoardCoordinator getOrCreateSharedBoardCoordinator(String agentHomeDir);
 
   Future<String?> resolveOptionalAgentHomeDir(Map<String, dynamic> params);
 
@@ -129,7 +125,6 @@ abstract interface class AcpEventNotificationHost {
   void emitTeamEventNotification(TeamEvent event);
   void emitGrowthEventNotification(GrowthEvent event);
   void emitWorkspaceEventNotification(Map<String, dynamic> payload);
-  void emitSharedBoardEventNotification(SharedBoardEvent event);
   void emitPersonaEventNotification(PersonaEvent event);
   void emitChatEventNotification(Map<String, dynamic> payload);
 }

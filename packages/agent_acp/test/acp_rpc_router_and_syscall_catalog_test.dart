@@ -4,13 +4,17 @@ import 'package:agent_acp/agent_acp.dart';
 import 'package:agent_kanban/agent_kanban.dart' as kanban;
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:agent_runtime/agent_runtime.dart';
+import 'package:agent_shared_board/agent_shared_board.dart' as shared_board;
 import 'package:agent_wire/agent_wire.dart';
 import 'package:test/test.dart';
 
 /// Builds a [ToolCallNormalizer] backed by a [ServiceRegistry] containing the
-/// mounted Kanban service ([D-2215]).
-ToolCallNormalizer _kanbanToolCallNormalizer() {
-  final registry = ServiceRegistry(<SystemService>[kanban.KanbanSystemService()]);
+/// mounted Kanban and SharedBoard services ([D-2215], [D-2302]).
+ToolCallNormalizer _builtinToolCallNormalizer() {
+  final registry = ServiceRegistry(<SystemService>[
+    kanban.KanbanSystemService(),
+    shared_board.SharedBoardSystemService(),
+  ]);
   return ToolCallNormalizer.fromRegistry(registry);
 }
 
@@ -137,6 +141,46 @@ void main() {
       expect(server, isA<AcpEventNotificationHost>());
     });
 
+    test('returns -32601 for all 5 shared_board RPCs when SharedBoardSystemService is unmounted',
+        () async {
+      final inbound = StreamController<List<int>>.broadcast();
+      final outbound = StreamController<List<int>>.broadcast();
+      final peer = JsonRpcPeer(
+        input: inbound.stream,
+        output: outbound.sink,
+      );
+      final server = AcpServer(
+        peer: peer,
+        config: const AcpServerConfig(services: <SystemService>[]),
+      );
+      addTearDown(() async {
+        await server.dispose();
+        await peer.close(closeOutput: false);
+        await inbound.close();
+        await outbound.close();
+      });
+
+      for (final method in const <String>[
+        AcpMethods.sharedBoardList,
+        AcpMethods.sharedBoardGet,
+        AcpMethods.sharedBoardSave,
+        AcpMethods.sharedBoardSetActive,
+        AcpMethods.sharedBoardDelete,
+      ]) {
+        await expectLater(
+          () => server.rpcRouter.dispatchRequest(
+            method,
+            const <String, dynamic>{},
+          ),
+          throwsA(
+            isA<JsonRpcException>()
+                .having((e) => e.code, 'code', JsonRpcErrorCodes.methodNotFound),
+          ),
+          reason: 'Expected -32601 for unmounted RPC $method',
+        );
+      }
+    });
+
     test('AcpRpcRouter rejects duplicate route registrations with StateError', () {
       final router = AcpRpcRouter();
       router.registerRequest('test/method', (_) => const <String, dynamic>{});
@@ -195,13 +239,10 @@ void main() {
 
     test('covers SyscallCatalog.coreEntries display descriptors (excluding internal sys_llm_chat) plus mounted Kanban descriptors [D-2010][D-2018]',
         () {
-      // Count basis, counted from the real catalog lists (not the plan
-      // text, whose 43/49 figures miscount them): SyscallCatalog.entries
-      // holds 51 entries; coreEntries drops the six Kanban/stacked-task
-      // names below, leaving 45. kAcpSyscallCatalog holds 44 because the
-      // internal sys_llm_chat has no ACP display descriptor. The six
-      // Kanban names are contributed only by the mounted Kanban service.
-      const kanbanNames = <String>{
+      // Count basis: SyscallCatalog.coreEntries holds 45 entries (after moving
+      // Kanban 7 and SharedBoard 3 into Ring 1 SystemServices). kAcpSyscallCatalog
+      // holds 44 because the internal sys_llm_chat has no ACP display descriptor.
+      const serviceOwnedNames = <String>{
         'sys_dispatch_card',
         'sys_board_list',
         'sys_board_get',
@@ -209,23 +250,26 @@ void main() {
         'sys_board_reorder',
         'sys_board_transition',
         'sys_task_stack',
+        'sys_shared_board_list',
+        'sys_shared_board_read',
+        'sys_shared_board_write',
       };
 
-      expect(SyscallCatalog.coreEntries, hasLength(48));
+      expect(SyscallCatalog.coreEntries, hasLength(45));
       final coreNames =
           SyscallCatalog.coreEntries.map((entry) => entry.name).toSet();
       expect(
-        coreNames.intersection(kanbanNames),
+        coreNames.intersection(serviceOwnedNames),
         isEmpty,
-        reason: 'Kanban six must not be in SyscallCatalog.coreEntries: '
-            '${coreNames.intersection(kanbanNames)}',
+        reason: 'Ring 1 service syscalls must not be in SyscallCatalog.coreEntries: '
+            '${coreNames.intersection(serviceOwnedNames)}',
       );
-      expect(kAcpSyscallCatalog, hasLength(47));
+      expect(kAcpSyscallCatalog, hasLength(44));
       expect(
-        kAcpSyscallCatalog.keys.toSet().intersection(kanbanNames),
+        kAcpSyscallCatalog.keys.toSet().intersection(serviceOwnedNames),
         isEmpty,
-        reason: 'Kanban six must not be in core kAcpSyscallCatalog: '
-            '${kAcpSyscallCatalog.keys.toSet().intersection(kanbanNames)}',
+        reason: 'Ring 1 service syscalls must not be in core kAcpSyscallCatalog: '
+            '${kAcpSyscallCatalog.keys.toSet().intersection(serviceOwnedNames)}',
       );
 
       final missing = <String>[];
@@ -271,7 +315,7 @@ void main() {
       final kanbanManifest = kanban.KanbanSystemService().manifest;
       expect(kanbanManifest.commands, hasLength(7));
       final mountedMapper = _buildTestMapper(
-        toolCallNormalizer: _kanbanToolCallNormalizer(),
+        toolCallNormalizer: _builtinToolCallNormalizer(),
       );
       for (final cmd in kanbanManifest.commands) {
         expect(
@@ -378,12 +422,15 @@ void main() {
         ),
         equals('Execute: dart test'),
       );
+      final serviceMapper = _buildTestMapper(
+        toolCallNormalizer: _builtinToolCallNormalizer(),
+      );
       expect(
-        mapper.formatToolTitle(
+        serviceMapper.formatToolTitle(
           'sys_shared_board_write',
           const <String, dynamic>{'boardId': 'b1', 'mode': 'append'},
         ),
-        equals('Write shared board b1 (append)'),
+        equals('Update shared board (append): b1'),
       );
       expect(
         mapper.formatToolTitle(

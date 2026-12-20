@@ -11,6 +11,7 @@ export 'src/acp_event_mapper.dart';
 export 'src/acp_server.dart';
 export 'src/cli/acp_cli_runner.dart';
 export 'src/json_rpc_peer.dart';
+export 'src/server/service_profile_resolver.dart';
 
 /// Workspace dependency resolution banner.
 String agentAcpWorkspaceBanner() =>

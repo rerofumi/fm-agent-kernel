@@ -44,7 +44,6 @@ final class VfsAclPolicyBuilder {
     '/workspace/shared/skills',
     '/workspace/profiles',
     '/workspace/board',
-    '/workspace/shared_boards',
   ];
 
   /// Writable subpath patterns exempted from [botHomeTaskReadOnlySubpaths] during Task Phase ([D-904] §3.2).
@@ -285,12 +284,8 @@ class SessionContextCompiler {
   static const CapHandle defaultWorkspaceCapHandle =
       CapHandle('cap_workspace_rw');
 
-  static const CapHandle defaultSharedBoardCapHandle =
-      CapHandle('cap_svc_shared_board');
-
-  /// Idempotently grants Bot Mode `'svc:shared_board'` and Ring 1
-  /// [extraServiceCapabilities] onto [cspace] when transitioning into (or
-  /// starting in) `SessionRunPhase.task` ([D-2003]).
+  /// Idempotently grants Ring 1 [extraServiceCapabilities] onto [cspace] when
+  /// transitioning into (or starting in) `SessionRunPhase.task` ([D-2003], [D-2302]).
   static void grantTaskPhaseServiceCapabilities({
     required CapabilityTable cspace,
     required ExecutionRoots? roots,
@@ -300,15 +295,6 @@ class SessionContextCompiler {
   }) {
     if (runPhase != SessionRunPhase.task || isConsultSession) {
       return;
-    }
-    if (roots?.isBotMode ?? false) {
-      cspace.grant(
-        CapabilityEntry(
-          handle: defaultSharedBoardCapHandle,
-          resourceScope: 'svc:shared_board',
-          rights: const <CapRight>{CapRight.read, CapRight.writeCow},
-        ),
-      );
     }
     for (final serviceCap in extraServiceCapabilities) {
       if (!CapabilityTable.isServiceScope(serviceCap.resourceScope)) {

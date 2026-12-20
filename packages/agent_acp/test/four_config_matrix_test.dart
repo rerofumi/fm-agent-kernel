@@ -1,0 +1,259 @@
+import 'package:agent_acp/agent_acp.dart';
+import 'package:agent_runtime/agent_runtime.dart';
+import 'package:agent_wire/agent_wire.dart';
+import 'package:test/test.dart';
+
+import 'support/acp_test_support.dart';
+
+Future<({
+  AcpServer server,
+  JsonRpcPeer client,
+  String sessionId,
+})> _startServer({
+  required String botHomePath,
+  required AcpServerConfig config,
+}) async {
+  final pair = InMemoryAcpStreamPair();
+  final server = AcpServer(
+    peer: JsonRpcPeer(input: pair.serverIn, output: pair.serverOut),
+    config: config,
+  );
+  final client = JsonRpcPeer(
+    input: pair.clientIn,
+    output: pair.clientOut,
+    onRequest: (method, params) async {
+      throw JsonRpcException(
+        JsonRpcErrorCodes.methodNotFound,
+        'Unhandled client request: $method',
+      );
+    },
+  );
+  addTearDown(() async {
+    await server.dispose();
+    await client.close();
+    await pair.close();
+  });
+
+  final newRes = await client.sendRequest(
+    'session/new',
+    <String, dynamic>{
+      'cwd': botHomePath,
+      'mcpServers': const <Object>[],
+      '_meta': <String, dynamic>{
+        'fm_agent_os/agentHomeDir': botHomePath,
+        'fm_agent_os/personaId': 'default',
+        'fm_agent_os/contextId': 'chat:direct:default',
+      },
+    },
+  ) as Map<String, dynamic>;
+
+  return (
+    server: server,
+    client: client,
+    sessionId: newRes['sessionId'] as String,
+  );
+}
+
+Future<void> _expectMethodNotFound(
+  JsonRpcPeer client,
+  String method,
+  Map<String, dynamic> params,
+) async {
+  await expectLater(
+    client.sendRequest(method, params),
+    throwsA(
+      isA<JsonRpcException>().having(
+        (e) => e.code,
+        'code',
+        JsonRpcErrorCodes.methodNotFound,
+      ),
+    ),
+    reason: 'Expected $method to return -32601 when unmounted',
+  );
+}
+
+void main() {
+  group('4-config matrix & AcpServerConfig precedence [D-2309]', () {
+    final matrix = <({
+      String name,
+      List<String> cliArgs,
+      List<String> expectedMounted,
+      List<String> expectedDirectTools,
+      bool expectKanbanRpc,
+      bool expectSharedBoardRpc,
+    })>[
+      (
+        name: '① core (neither kanban nor shared_board)',
+        cliArgs: const <String>['--profile', 'core'],
+        expectedMounted: const <String>[],
+        expectedDirectTools: const <String>[],
+        expectKanbanRpc: false,
+        expectSharedBoardRpc: false,
+      ),
+      (
+        name: '② kanban only (--profile core --enable-service kanban)',
+        cliArgs: const <String>['--profile', 'core', '--enable-service', 'kanban'],
+        expectedMounted: const <String>['kanban'],
+        expectedDirectTools: const <String>[
+          'kanban_board_get',
+          'kanban_board_list',
+          'kanban_board_transition',
+          'kanban_board_update',
+          'kanban_dispatch_card',
+          'kanban_task_stack',
+        ],
+        expectKanbanRpc: true,
+        expectSharedBoardRpc: false,
+      ),
+      (
+        name: '③ shared_board only (--no-kanban)',
+        cliArgs: const <String>['--no-kanban'],
+        expectedMounted: const <String>['shared_board'],
+        expectedDirectTools: const <String>[
+          'shared_board_list',
+          'shared_board_read',
+          'shared_board_write',
+        ],
+        expectKanbanRpc: false,
+        expectSharedBoardRpc: true,
+      ),
+      (
+        name: '④ full (--profile full)',
+        cliArgs: const <String>['--profile', 'full'],
+        expectedMounted: const <String>['kanban', 'shared_board'],
+        expectedDirectTools: const <String>[
+          'kanban_board_get',
+          'kanban_board_list',
+          'kanban_board_transition',
+          'kanban_board_update',
+          'kanban_dispatch_card',
+          'kanban_task_stack',
+          'shared_board_list',
+          'shared_board_read',
+          'shared_board_write',
+        ],
+        expectKanbanRpc: true,
+        expectSharedBoardRpc: true,
+      ),
+    ];
+
+    for (final c in matrix) {
+      test(c.name, () async {
+        final botHome = initTempJjRepo(
+          prefix: 'fm_4cfg_',
+          initialFiles: <String, String>{'SOUL.md': '# Matrix Bot\n'},
+          initialCommit: true,
+        );
+        final resolved = ServiceProfileResolver.resolveFromArgs(c.cliArgs);
+        expect(resolved.enabledServiceIds, equals(c.expectedMounted));
+
+        final started = await _startServer(
+          botHomePath: botHome.path,
+          config: AcpServerConfig(
+            startupModel: 'local-ollama/test-model',
+            defaultAgentHomeDir: botHome.path,
+            enableKanban: resolved.enabledServiceIds.contains('kanban'),
+            enabledServiceIds: resolved.enabledServiceIdSet,
+          ),
+        );
+
+        expect(SyscallCatalog.coreEntries.length, 45);
+
+        final status = await started.client.sendRequest(
+          AcpMethods.status,
+          <String, dynamic>{'sessionId': started.sessionId},
+        ) as Map<String, dynamic>;
+        final mountedReport = (status['mountedServices'] as List<dynamic>)
+            .cast<Map<String, dynamic>>();
+        expect(
+          mountedReport.map((e) => e['id'] as String).toList(),
+          equals(c.expectedMounted),
+        );
+        final actualDirectTools = mountedReport
+            .expand((e) => (e['directTools'] as List<dynamic>).cast<String>())
+            .toList()
+          ..sort();
+        expect(actualDirectTools, equals(c.expectedDirectTools));
+
+        final scopeParams = <String, dynamic>{
+          'sessionId': started.sessionId,
+          'agentHomeDir': botHome.path,
+          'cwd': botHome.path,
+        };
+
+        if (c.expectKanbanRpc) {
+          final res = await started.client.sendRequest(
+            '_fm_agent_os/board_list',
+            scopeParams,
+          );
+          expect(res, isA<Map<String, dynamic>>());
+        } else {
+          await _expectMethodNotFound(
+            started.client,
+            '_fm_agent_os/board_list',
+            scopeParams,
+          );
+          await _expectMethodNotFound(
+            started.client,
+            '_fm_agent_os/stack_list',
+            scopeParams,
+          );
+        }
+
+        if (c.expectSharedBoardRpc) {
+          final res = await started.client.sendRequest(
+            AcpMethods.sharedBoardList,
+            scopeParams,
+          );
+          expect(res, isA<Map<String, dynamic>>());
+        } else {
+          await _expectMethodNotFound(
+            started.client,
+            AcpMethods.sharedBoardList,
+            scopeParams,
+          );
+        }
+      });
+    }
+
+    test('AcpServerConfig.services takes absolute precedence over enabledServiceIds and enableKanban', () async {
+      final botHome = initTempJjRepo(
+        prefix: 'fm_cfg_prec_',
+        initialFiles: <String, String>{'SOUL.md': '# Precedence Bot\n'},
+        initialCommit: true,
+      );
+      final started = await _startServer(
+        botHomePath: botHome.path,
+        config: AcpServerConfig(
+          startupModel: 'local-ollama/test-model',
+          defaultAgentHomeDir: botHome.path,
+          enableKanban: true,
+          enabledServiceIds: const <String>{'kanban', 'shared_board'},
+          services: const <SystemService>[],
+        ),
+      );
+      expect(started.server.mountedServices, isEmpty);
+    });
+
+    test('enableKanban: false excludes kanban even if enabledServiceIds contains it', () async {
+      final botHome = initTempJjRepo(
+        prefix: 'fm_cfg_nokanban_',
+        initialFiles: <String, String>{'SOUL.md': '# NoKanban Bot\n'},
+        initialCommit: true,
+      );
+      final started = await _startServer(
+        botHomePath: botHome.path,
+        config: AcpServerConfig(
+          startupModel: 'local-ollama/test-model',
+          defaultAgentHomeDir: botHome.path,
+          enableKanban: false,
+          enabledServiceIds: const <String>{'kanban', 'shared_board'},
+        ),
+      );
+      expect(
+        started.server.mountedServices.map((s) => s.serviceId).toList(),
+        equals(<String>['shared_board']),
+      );
+    });
+  });
+}

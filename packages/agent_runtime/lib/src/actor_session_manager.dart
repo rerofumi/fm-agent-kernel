@@ -7,7 +7,6 @@ import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 
 import 'background_job_scheduler.dart';
-import 'shared_board/shared_board_coordinator.dart';
 import 'common/workspace_scoped_registry.dart';
 import 'kernel_bootstrap.dart';
 import 'process_runner.dart';
@@ -1305,7 +1304,6 @@ class ActorSessionManager {
     bool cancelActiveChat = false,
     String? primarySessionId,
     String? targetPersonaId,
-    SharedBoardCoordinator? newSharedBoardCoordinator,
     bool Function()? hasActiveBotJobsCheck,
     KernelBootstrapConfig? Function(KernelBootstrapConfig baseConfig)?
         customizeConfig,
@@ -1318,7 +1316,6 @@ class ActorSessionManager {
       cancelActiveChat: cancelActiveChat,
       primarySessionId: primarySessionId,
       targetPersonaId: targetPersonaId,
-      newSharedBoardCoordinator: newSharedBoardCoordinator,
       hasActiveBotJobsCheck: hasActiveBotJobsCheck,
       getActiveSessions: () => _activeById.values.toList(growable: false),
       getActiveById: (id) => _activeById[id],

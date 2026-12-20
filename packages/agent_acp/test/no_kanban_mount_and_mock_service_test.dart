@@ -451,31 +451,43 @@ class _NullStreamSink implements StreamSink<List<int>> {
 void main() {
   group('WP-3A-2g no-kanban mount ([D-2010] §6.6, [D-2011])', () {
     test(
-      '(a) enableKanban:false and services:[] hide the Kanban six from '
-      'Segment 0 leadToolSchemas',
+      '(a) enableKanban:false mounts only shared_board and services:[] mounts '
+      'none; both hide the Kanban six from Segment 0 leadToolSchemas',
       () async {
         final repo = initTempJjRepo(
           prefix: 'fm_no_kanban_seg0_',
           initialFiles: const <String, String>{'hello.txt': 'hello v1\n'},
           initialCommit: true,
         );
-        final configs = <String, AcpServerConfig>{
-          'enableKanban:false': const AcpServerConfig(
-            enableKanban: false,
-            startupModel: 'local-ollama/test-model',
+        final configs = <String, ({AcpServerConfig config, List<String> expectedServiceIds})>{
+          'enableKanban:false': (
+            config: const AcpServerConfig(
+              enableKanban: false,
+              startupModel: 'local-ollama/test-model',
+            ),
+            // Step 2 ([REQ-05], [D-2309]): shared_board is included in the
+            // default mount; enableKanban:false excludes only kanban.
+            expectedServiceIds: const <String>['shared_board'],
           ),
-          'services:[]': const AcpServerConfig(
-            services: <SystemService>[],
-            startupModel: 'local-ollama/test-model',
+          'services:[]': (
+            config: const AcpServerConfig(
+              services: <SystemService>[],
+              startupModel: 'local-ollama/test-model',
+            ),
+            expectedServiceIds: const <String>[],
           ),
         };
 
         for (final entry in configs.entries) {
-          final harness = await _startHarness(repo: repo, config: entry.value);
+          final harness = await _startHarness(
+            repo: repo,
+            config: entry.value.config,
+          );
           expect(
-            harness.server.mountedServices,
-            isEmpty,
-            reason: '${entry.key} must mount no services',
+            harness.server.mountedServices.map((s) => s.serviceId).toList(),
+            equals(entry.value.expectedServiceIds),
+            reason:
+                '${entry.key} must mount ${entry.value.expectedServiceIds}',
           );
           expect(
             harness.server.findService<kanban.KanbanSystemService>(),

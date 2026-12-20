@@ -6,6 +6,7 @@ import 'dart:isolate';
 import 'package:agent_kanban/agent_kanban.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:agent_runtime/agent_runtime.dart';
+import 'package:agent_shared_board/agent_shared_board.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -143,7 +144,7 @@ void main() {
   group('Stage 3 E3 Automated Architecture & Purity Checks [D-301]..[D-324]',
       () {
     test(
-        'E3-1 [D-301], [D-1316], [D-1320], [D-1321], [D-1328]: 8-package workspace & agent_wire, agent_kernel & agent_domain enforce purity boundaries',
+        'E3-1 [D-301], [D-1316], [D-1320], [D-1321], [D-1328], [D-2312]: 9-package workspace & agent_wire, agent_kernel & agent_domain enforce purity boundaries',
         () {
       final rootPubspec =
           File(p.join(repoRoot, 'pubspec.yaml')).readAsStringSync();
@@ -154,6 +155,7 @@ void main() {
         'packages/agent_drivers',
         'packages/agent_runtime',
         'packages/agent_kanban',
+        'packages/agent_shared_board',
         'packages/agent_acp',
         'packages/agent_workbench',
       ]) {
@@ -180,6 +182,7 @@ void main() {
         'agent_acp:',
         'agent_workbench:',
         'agent_kanban:',
+        'agent_shared_board:',
       ]) {
         expect(
           wirePubspec,
@@ -203,6 +206,7 @@ void main() {
         'agent_acp:',
         'agent_workbench:',
         'agent_kanban:',
+        'agent_shared_board:',
       ]) {
         expect(
           kernelPubspec,
@@ -225,6 +229,7 @@ void main() {
         'agent_acp:',
         'agent_workbench:',
         'agent_kanban:',
+        'agent_shared_board:',
       ]) {
         expect(
           domainPubspec,
@@ -243,6 +248,7 @@ void main() {
         RegExp(r"import\s+'package:agent_drivers/"),
         RegExp(r"import\s+'package:agent_runtime/"),
         RegExp(r"import\s+'package:agent_kanban/"),
+        RegExp(r"import\s+'package:agent_shared_board/"),
         RegExp(r"import\s+'package:agent_acp/"),
         RegExp(r"import\s+'package:agent_workbench/"),
         RegExp(r'\bHttpClient\b|\bHttpServer\b'),
@@ -649,7 +655,7 @@ void main() {
       expect(hits, isEmpty, reason: 'Backdoor flags detected: $hits');
     });
     test(
-        'E3-6: Core 5 packages have zero Kanban / StackedTask dependencies, symbols, or wire literals',
+        'E3-6 [D-2312]: Core 5 + agent_workbench have zero Ring 1 dependencies/symbols/wire literals & Ring 1 mutual imports are 0',
         () {
       const corePackages = <String>[
         'agent_wire',
@@ -658,52 +664,62 @@ void main() {
         'agent_drivers',
         'agent_runtime',
       ];
+      const ring1Packages = <String>[
+        'agent_kanban',
+        'agent_shared_board',
+      ];
 
-      // Check 1: pubspec.yaml (core 5 + agent_workbench) has zero agent_kanban deps.
+      // Check 1: pubspec.yaml (core 5 + agent_workbench) has zero Ring 1 deps.
       final pubspecViolations = <String>[];
-      final pubspecRe = RegExp(r'\bagent_kanban\s*:');
+      final ring1PubspecRe =
+          RegExp(r'\b(agent_kanban|agent_shared_board)\s*:');
       for (final pkg in <String>[...corePackages, 'agent_workbench']) {
         final pubspec = File(
           p.join(repoRoot, 'packages', pkg, 'pubspec.yaml'),
         ).readAsStringSync();
-        if (pubspecRe.hasMatch(pubspec)) {
+        if (ring1PubspecRe.hasMatch(pubspec)) {
           pubspecViolations.add(pkg);
         }
       }
       expect(
         pubspecViolations,
         isEmpty,
-        reason: 'agent_kanban dependency found: $pubspecViolations',
+        reason: 'Ring 1 dependency found: $pubspecViolations',
       );
 
-      // Check 2: legacy lib/src/board directories are gone.
+      // Check 2: legacy lib/src/board and lib/src/shared_board directories are gone.
       for (final pkg in const <String>[
         'agent_domain',
         'agent_drivers',
         'agent_runtime',
       ]) {
-        expect(
-          Directory(p.join(repoRoot, 'packages', pkg, 'lib', 'src', 'board'))
-              .existsSync(),
-          isFalse,
-          reason: 'Legacy lib/src/board must not exist in $pkg',
-        );
+        for (final legacySubdir in const <String>['board', 'shared_board']) {
+          expect(
+            Directory(
+              p.join(repoRoot, 'packages', pkg, 'lib', 'src', legacySubdir),
+            ).existsSync(),
+            isFalse,
+            reason: 'Legacy lib/src/$legacySubdir must not exist in $pkg',
+          );
+        }
       }
 
       // Check 3: comment-stripped forbidden imports/identifiers/wire literals.
       final forbiddenPatterns = <String, RegExp>{
-        'import': RegExp(r'''package:agent_kanban\b'''),
+        'import': RegExp(r'''package:(agent_kanban|agent_shared_board)\b'''),
         'domain/runtime': RegExp(
-          r'\b(BoardCard\w*|BoardColumn\w*|BoardIntegrationStatus|BoardActorType|BoardStateMachine|BoardTransition\w*|BoardDiscussion\w*|PendingInputPrompt|CardBudget|AoDevCard\w*|MainlineMerge\w*|RebaseUnstartedCardResult|StackedTask\w*|StackedCascade\w*|WorkspaceTaskLedger|BoardCoordinator\w*|BoardEvent\w*|BoardMainline\w*|PlanSquash\w*|PlanStatusMainline\w*|BoardCardStore|FileSystemBoardCardStore|BoardCardMarkdownCodec|BoardCardFrontmatter\w*|JjMainline\w*|JjPlanSquash\w*|TaskDecompositionService|TaskBoundTurnRunner|ChatNotificationBridge|KanbanSystemService|KanbanRpc\w*|KanbanPrompts|kanbanMaxSteps\w*)\b',
+          r'\b(BoardCard\w*|BoardColumn\w*|BoardIntegrationStatus|BoardActorType|BoardStateMachine|BoardTransition\w*|BoardDiscussion\w*|PendingInputPrompt|CardBudget|AoDevCard\w*|MainlineMerge\w*|RebaseUnstartedCardResult|StackedTask\w*|StackedCascade\w*|WorkspaceTaskLedger|BoardCoordinator\w*|BoardEvent\w*|BoardMainline\w*|PlanSquash\w*|PlanStatusMainline\w*|BoardCardStore|FileSystemBoardCardStore|BoardCardMarkdownCodec|BoardCardFrontmatter\w*|JjMainline\w*|JjPlanSquash\w*|TaskDecompositionService|TaskBoundTurnRunner|ChatNotificationBridge|KanbanSystemService|KanbanRpc\w*|KanbanPrompts|kanbanMaxSteps\w*|SharedBoardDocument|SharedBoardStore|SharedBoardCoordinator\w*|SharedBoardEvent\w*|SharedBoardRpcHandlers|SharedBoardSystemService|sysSharedBoard\w*|sharedBoardCoordinator\w*|sharedBoardRegistry)\b',
         ),
         'old-methods': RegExp(
           r'\b(allocateCardWorkspace|reattachCardWorkspace|removeCardWorkspace|allocateTaskWorkspace|removeTaskWorkspace|syncTaskWorkspaceAndCascade|integrateWorkerChangesIntoTask|diffForTask|cardWorkspaceName|cardWorkspaceRoot|taskWorkspaceName|taskWorkspaceRoot)\b',
         ),
         'wire': RegExp(
-          r'''['"](_fm_agent_os/board_|_fm_agent_os/stack_|sys_board_|sys_dispatch_card|sys_task_stack|kanban_board_|kanban_dispatch_card|kanban_task_stack|svc:kanban|cap_svc_kanban|--kanban-max-steps|ws-card-|ws-task-)''',
+          r'''['"](_fm_agent_os/board_|_fm_agent_os/stack_|sys_board_|sys_dispatch_card|sys_task_stack|kanban_board_|kanban_dispatch_card|kanban_task_stack|svc:kanban|cap_svc_kanban|--kanban-max-steps|ws-card-|ws-task-|sys_shared_board_|shared_board_(list|read|write)|svc:shared_board|cap_svc_shared_board)''',
         ),
         'kanban-word': RegExp(r'kanban', caseSensitive: false),
       };
+      // agent_wire legitimately defines AcpMethods.sharedBoard* / AcpNotifications.sharedBoardEvent constants.
+      final sharedBoardWireCore4 = RegExp(r'''['"]_fm_agent_os/shared_board_''');
       final violations = <String>[];
       for (final pkg in corePackages) {
         for (final file
@@ -717,13 +733,51 @@ void main() {
               );
             }
           }
+          if (pkg != 'agent_wire' && sharedBoardWireCore4.hasMatch(stripped)) {
+            violations.add(
+              '${p.relative(file.path, from: repoRoot)}: shared-board-wire (${sharedBoardWireCore4.pattern})',
+            );
+          }
+        }
+      }
+
+      // Check 4: Ring 1 packages have zero mutual pubspec dependencies or package: imports.
+      final mutualViolations = <String>[];
+      for (final pkgA in ring1Packages) {
+        final pubspecA = File(
+          p.join(repoRoot, 'packages', pkgA, 'pubspec.yaml'),
+        ).readAsStringSync();
+        for (final pkgB in ring1Packages) {
+          if (pkgA == pkgB) {
+            continue;
+          }
+          if (RegExp('\\b$pkgB\\s*:').hasMatch(pubspecA)) {
+            mutualViolations.add('$pkgA/pubspec.yaml -> $pkgB');
+          }
+          final importB = RegExp('package:$pkgB\\b');
+          for (final file in _dartFilesIn(
+            Directory(p.join(repoRoot, 'packages', pkgA, 'lib')),
+          )) {
+            final stripped =
+                _stripDartCommentsPreservingStrings(file.readAsStringSync());
+            if (importB.hasMatch(stripped)) {
+              mutualViolations.add(
+                '${p.relative(file.path, from: repoRoot)} -> package:$pkgB',
+              );
+            }
+          }
         }
       }
       expect(violations, isEmpty, reason: 'E3-6 violations: $violations');
+      expect(
+        mutualViolations,
+        isEmpty,
+        reason: 'E3-6 Ring 1 mutual violations: $mutualViolations',
+      );
     });
 
     test(
-        'E3-7 [D-2219], [REQ-08.2]: ServiceManifest contract & JSON round-trip checks pass for KanbanSystemService and test services',
+        'E3-7 [D-2219], [D-2312], [REQ-08.2]: ServiceManifest contract & JSON round-trip checks pass for KanbanSystemService, SharedBoardSystemService, and test services',
         () async {
       final serviceIdRe = RegExp(r'^[a-z][a-z0-9_]{1,31}$');
 
@@ -823,13 +877,19 @@ void main() {
       final kanbanService = KanbanSystemService(
         standaloneBoardCoordinatorProvider: () => coordinator,
       );
+      final sharedBoardRegistry = SharedBoardCoordinatorRegistry();
+      final sharedBoardService = SharedBoardSystemService(
+        coordinatorRegistry: sharedBoardRegistry,
+      );
       final testEchoService = _ManifestContractEchoService();
 
       verifyManifestContract(kanbanService.manifest);
+      verifyManifestContract(sharedBoardService.manifest);
       verifyManifestContract(testEchoService.manifest);
 
       final registry = ServiceRegistry(<SystemService>[
         kanbanService,
+        sharedBoardService,
         testEchoService,
       ]);
 
@@ -838,6 +898,11 @@ void main() {
           CapabilityEntry(
             handle: const CapHandle('cap_svc_kanban'),
             resourceScope: 'svc:kanban',
+            rights: const <CapRight>{CapRight.read, CapRight.writeCow},
+          ),
+          CapabilityEntry(
+            handle: const CapHandle('cap_svc_shared_board'),
+            resourceScope: 'svc:shared_board',
             rights: const <CapRight>{CapRight.read, CapRight.writeCow},
           ),
           CapabilityEntry(
@@ -875,10 +940,17 @@ void main() {
       };
       assertJsonRoundTrip(listPayload, 'sys_service_list');
       final listedIds = listedServices.map((s) => s.id).toList();
-      expect(listedIds, containsAll(<String>['echo_check', 'kanban']));
+      expect(
+        listedIds,
+        containsAll(<String>['echo_check', 'kanban', 'shared_board']),
+      );
 
       // (d) sys_service_describe (overview & single command detail) output round-trip.
-      for (final svc in <SystemService>[kanbanService, testEchoService]) {
+      for (final svc in <SystemService>[
+        kanbanService,
+        sharedBoardService,
+        testEchoService,
+      ]) {
         final sid = svc.manifest.serviceId;
         final overview = serviceResolver.describeVisibleService(
           callerPcb: pcb,
@@ -921,6 +993,18 @@ void main() {
           ],
         },
         'kanban.board_list representative response',
+      );
+      final listedBoards = await sharedBoardRegistry
+          .getOrCreate(agentHomeDir: tempDir.path)
+          .listBoards();
+      assertJsonRoundTrip(
+        <String, dynamic>{
+          'activeBoardId': listedBoards.activeBoardId,
+          'boards': <Map<String, dynamic>>[
+            for (final b in listedBoards.boards) b.toJson(),
+          ],
+        },
+        'shared_board.shared_board_list representative response',
       );
       assertJsonRoundTrip(
         <String, dynamic>{

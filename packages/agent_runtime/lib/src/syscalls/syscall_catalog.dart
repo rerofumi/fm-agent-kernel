@@ -2,7 +2,6 @@ import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 
 import '../persona/persona_consult_runner.dart';
-import '../shared_board/shared_board_syscalls.dart';
 import '../structured_stop_syscalls.dart';
 import 'process_syscall_descriptors.dart';
 import 'service_ipc_syscall_descriptors.dart';
@@ -174,8 +173,6 @@ final class SyscallCatalog {
       _indexSchemas(buildStructuredStopToolSchemas());
   static final SyscallToolSchema _staticAskPersonaSchema =
       PersonaConsultRunner.buildToolSchema();
-  static final Map<String, SyscallToolSchema> _staticSharedBoardSchemas =
-      _indexSchemas(buildSharedBoardToolSchemas());
   static final Map<String, SyscallToolSchema> _staticServiceIpcSchemas =
       _indexSchemas(buildServiceIpcToolSchemas());
 
@@ -534,45 +531,7 @@ final class SyscallCatalog {
     ),
 
     // -------------------------------------------------------------------------
-    // 9. Bot Mode Shared Markdown Boards
-    // -------------------------------------------------------------------------
-    _entry(
-      name: sysSharedBoardListName,
-      requiredRight: CapRight.read,
-      requiredScope: 'svc:shared_board',
-      exposure: const SyscallExposurePolicy(
-        allowedInRing3: false,
-        allowedInConsultSession: false,
-        requiresBotModeTaskPhase: true,
-      ),
-      schemaBuilder: (_) => _staticSharedBoardSchemas[sysSharedBoardListName],
-    ),
-    _entry(
-      name: sysSharedBoardReadName,
-      requiredRight: CapRight.read,
-      requiredScope: 'svc:shared_board',
-      exposure: const SyscallExposurePolicy(
-        allowedInRing3: false,
-        allowedInConsultSession: false,
-        requiresBotModeTaskPhase: true,
-      ),
-      schemaBuilder: (_) => _staticSharedBoardSchemas[sysSharedBoardReadName],
-    ),
-    _entry(
-      name: sysSharedBoardWriteName,
-      requiredRight: CapRight.writeCow,
-      requiredScope: 'svc:shared_board',
-      exposure: const SyscallExposurePolicy(
-        allowedInRing3: false,
-        allowedInConsultSession: false,
-        requiresBotModeTaskPhase: true,
-        opensPassGateOnMutation: true,
-      ),
-      schemaBuilder: (_) => _staticSharedBoardSchemas[sysSharedBoardWriteName],
-    ),
-
-    // -------------------------------------------------------------------------
-    // 10. Fixed Ring 1 Service IPC Core Syscalls ([D-2202])
+    // 9. Fixed Ring 1 Service IPC Core Syscalls ([D-2202])
     // -------------------------------------------------------------------------
     _entry(
       name: kSysServiceListName,

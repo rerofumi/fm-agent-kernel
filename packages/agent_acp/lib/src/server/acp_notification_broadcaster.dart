@@ -45,13 +45,6 @@ class AcpNotificationBroadcaster {
     _peer.sendNotification(AcpNotifications.workspaceEvent, payload);
   }
 
-  void emitSharedBoardEventNotification(SharedBoardEvent event) {
-    if (_isDisposed()) {
-      return;
-    }
-    _peer.sendNotification(AcpNotifications.sharedBoardEvent, event.toJson());
-  }
-
   void emitPersonaEventNotification(PersonaEvent event) {
     if (_isDisposed()) {
       return;

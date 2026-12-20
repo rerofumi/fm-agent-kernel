@@ -529,5 +529,272 @@ void main() {
       expect(autonomous.serviceRegistry, same(registry));
       expect(autonomous.appliedServiceIds, equals(const <String>{'svc_iso'}));
     });
+
+    test('buildMountedServicesReport computes Segment 0 estimated tokens accurately ([D-2310])', () {
+      const estimator = TokenEstimator();
+      final svcMixed = _TestManifestService(
+        _manifest(
+          id: 'mixed_svc',
+          description: 'Mixed service.',
+          whenToUse: 'When mixing.',
+          commands: <ServiceCommandSpec>[
+            _cmd(name: 'read_item', description: 'Reads an item.'),
+            _cmd(
+              name: 'reorder',
+              tier: ServiceExposureTier.discoverable,
+              effect: ServiceCommandEffect.write,
+              right: CapRight.writeCow,
+              opensPassGate: true,
+            ),
+            _cmd(
+              name: 'secret_op',
+              tier: ServiceExposureTier.hidden,
+              example: null,
+            ),
+          ],
+        ),
+      );
+      final svcDirectOnly = _TestManifestService(
+        _manifest(
+          id: 'direct_only',
+          description: 'Direct only service.',
+          whenToUse: 'When direct.',
+          commands: <ServiceCommandSpec>[
+            _cmd(name: 'ping', description: 'Pings.'),
+          ],
+        ),
+      );
+      final svcHiddenOnly = _TestManifestService(
+        _manifest(
+          id: 'hidden_only',
+          description: 'Hidden only service.',
+          whenToUse: 'Never directly.',
+          commands: <ServiceCommandSpec>[
+            _cmd(
+              name: 'internal',
+              tier: ServiceExposureTier.hidden,
+              example: null,
+            ),
+          ],
+        ),
+      );
+      final svcUnexposedDirect = _TestManifestService(
+        _manifest(
+          id: 'unexposed_svc',
+          description: 'Unexposed service.',
+          whenToUse: 'In another mode.',
+          commands: <ServiceCommandSpec>[
+            _cmd(name: 'write', description: 'Writes data.'),
+          ],
+        ),
+      );
+
+      final mixedTool = SyscallToolSchema(
+        name: 'mixed_svc_read_item',
+        description: 'Reads an item.',
+        parametersJsonSchema: const <String, dynamic>{
+          'type': 'object',
+          'properties': <String, dynamic>{},
+        },
+      );
+      final directOnlyTool = SyscallToolSchema(
+        name: 'direct_only_ping',
+        description: 'Pings.',
+        parametersJsonSchema: const <String, dynamic>{
+          'type': 'object',
+          'properties': <String, dynamic>{},
+        },
+      );
+      final unrelatedTool = SyscallToolSchema(
+        name: 'core_unrelated',
+        description: 'Core tool.',
+        parametersJsonSchema: const <String, dynamic>{
+          'type': 'object',
+          'properties': <String, dynamic>{},
+        },
+      );
+
+      final registry = ServiceRegistry(<SystemService>[
+        svcMixed,
+        svcDirectOnly,
+        svcHiddenOnly,
+        svcUnexposedDirect,
+      ]);
+      final report = registry.buildMountedServicesReport(
+        leadToolSchemas: <SyscallToolSchema>[
+          mixedTool,
+          directOnlyTool,
+          unrelatedTool,
+        ],
+        tokenEstimator: estimator,
+      );
+
+      final byId = <String, Map<String, dynamic>>{
+        for (final entry in report) entry['id'] as String: entry,
+      };
+
+      final expectedMixedToolTokens =
+          estimator.estimateTextTokens(jsonEncode(mixedTool.toJson())) +
+          TokenEstimator.toolSchemaOverheadTokens;
+      final expectedMixedIndexTokens = estimator.estimateTextTokens(
+        '- mixed_svc: Mixed service. When to use: When mixing.',
+      );
+      final mixed = byId['mixed_svc']!;
+      expect(mixed['version'], equals('1.0.0'));
+      expect(mixed['directTools'], equals(const <String>['mixed_svc_read_item']));
+      expect(mixed['discoverableCommands'], equals(const <String>['reorder']));
+      expect(mixed['estimatedToolSchemaTokens'], equals(expectedMixedToolTokens));
+      expect(mixed['estimatedServiceIndexTokens'], equals(expectedMixedIndexTokens));
+      expect(
+        mixed['estimatedSegment0Tokens'],
+        equals(expectedMixedToolTokens + expectedMixedIndexTokens),
+      );
+
+      final expectedDirectOnlyTokens =
+          estimator.estimateTextTokens(jsonEncode(directOnlyTool.toJson())) +
+          TokenEstimator.toolSchemaOverheadTokens;
+      final directOnly = byId['direct_only']!;
+      expect(directOnly['estimatedToolSchemaTokens'], equals(expectedDirectOnlyTokens));
+      expect(directOnly['estimatedServiceIndexTokens'], equals(0));
+      expect(directOnly['estimatedSegment0Tokens'], equals(expectedDirectOnlyTokens));
+
+      final hiddenOnly = byId['hidden_only']!;
+      expect(hiddenOnly['estimatedToolSchemaTokens'], equals(0));
+      expect(hiddenOnly['estimatedServiceIndexTokens'], equals(0));
+      expect(hiddenOnly['estimatedSegment0Tokens'], equals(0));
+
+      final unexposed = byId['unexposed_svc']!;
+      expect(unexposed['estimatedToolSchemaTokens'], equals(0));
+      expect(unexposed['estimatedServiceIndexTokens'], equals(0));
+      expect(unexposed['estimatedSegment0Tokens'], equals(0));
+    });
+
+    test('ContextInspectionService.inspect populates per-service estimated tokens ([D-2311])', () {
+      final tmp = Directory.systemTemp.createTempSync('ctx_inspect_svc_tok_');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      Directory('${tmp.path}/.jj/repo/store').createSync(recursive: true);
+
+      final svc = _TestManifestService(
+        _manifest(
+          id: 'note_svc',
+          description: 'Note service.',
+          whenToUse: 'Taking notes.',
+          commands: <ServiceCommandSpec>[
+            _cmd(name: 'read', description: 'Reads a note.'),
+            _cmd(
+              name: 'compact',
+              tier: ServiceExposureTier.discoverable,
+              effect: ServiceCommandEffect.write,
+              right: CapRight.writeCow,
+              opensPassGate: true,
+            ),
+          ],
+        ),
+      );
+
+      const inspector = ContextInspectionService();
+      final res = inspector.inspect(
+        ContextInspectionRequest(
+          cwd: tmp.path,
+          stage: 3,
+          leadCspace: CapabilityTable(
+            initialEntries: <CapabilityEntry>[
+              CapabilityEntry(
+                handle: const CapHandle('cap_svc_note'),
+                resourceScope: 'svc:note_svc',
+                rights: const <CapRight>{CapRight.read, CapRight.writeCow},
+              ),
+            ],
+          ),
+          services: <SystemService>[svc],
+        ),
+      );
+      expect(res.ok, isTrue, reason: res.error?.message);
+      final report = res.value!;
+      expect(report.mountedServices, hasLength(1));
+      final entry = report.mountedServices.single;
+      expect(entry['id'], equals('note_svc'));
+      expect(entry['estimatedToolSchemaTokens'] as int, greaterThan(0));
+      expect(entry['estimatedServiceIndexTokens'] as int, greaterThan(0));
+      expect(
+        entry['estimatedSegment0Tokens'],
+        equals(
+          (entry['estimatedToolSchemaTokens'] as int) +
+              (entry['estimatedServiceIndexTokens'] as int),
+        ),
+      );
+    });
+
+    test('ServiceHostContext supports minimal narrow-facade mocks ([D-2307])', () async {
+      final minimalHost = _MinimalCoreWorkspaceHost();
+      final ctx = ServiceHostContext(
+        core: minimalHost,
+        workspace: minimalHost,
+      );
+      expect(ctx.core, same(minimalHost));
+      expect(ctx.workspace, same(minimalHost));
+      expect(ctx.runtime, isNull);
+      expect(ctx.extensions, isNull);
+      ctx.core.sendNotification('test/event', const <String, dynamic>{'ok': true});
+      expect(minimalHost.sentNotifications, hasLength(1));
+      expect(await ctx.workspace!.resolveOptionalAgentHomeDir(const <String, dynamic>{}), isNull);
+    });
+
+    test('ServiceHostContext.fromHost exposes all 4 narrow facades from SystemServiceHost ([D-2307])', () {
+      final fullHost = _FullStubSystemServiceHost();
+      final ctx = ServiceHostContext.fromHost(fullHost);
+      expect(ctx.core, same(fullHost));
+      expect(ctx.workspace, same(fullHost));
+      expect(ctx.runtime, same(fullHost));
+      expect(ctx.extensions, same(fullHost));
+    });
   });
+}
+
+class _MinimalCoreWorkspaceHost
+    implements ServiceHostCore, ServiceHostWorkspace {
+  final List<(String, Map<String, dynamic>)> sentNotifications =
+      <(String, Map<String, dynamic>)>[];
+
+  @override
+  DateTime Function() get clock => DateTime.now;
+
+  @override
+  bool get isDisposed => false;
+
+  @override
+  String? get activeWorkspaceCwd => '/tmp/ws';
+
+  @override
+  String? get activeAgentHomeDir => null;
+
+  @override
+  void sendNotification(String method, Map<String, dynamic> params) {
+    sentNotifications.add((method, params));
+  }
+
+  @override
+  JjRepositoryLockRegistry get repoLockRegistry => JjRepositoryLockRegistry();
+
+  @override
+  String get jjExecutable => 'jj';
+
+  @override
+  Set<String> get knownAgentHomeDirs => const <String>{};
+
+  @override
+  Future<String?> resolveOptionalAgentHomeDir(
+    Map<String, dynamic> params,
+  ) async =>
+      null;
+
+  @override
+  String? resolveActiveWorkspaceCwd(Map<String, dynamic> params) => '/tmp/ws';
+}
+
+class _FullStubSystemServiceHost
+    extends _MinimalCoreWorkspaceHost
+    implements SystemServiceHost {
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

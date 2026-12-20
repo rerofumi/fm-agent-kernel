@@ -425,39 +425,7 @@ final List<AcpSyscallDescriptor> _acpSyscallDescriptors =
   ),
 
   // ---------------------------------------------------------------------------
-  // 9. Bot Mode Shared Markdown Boards
-  // ---------------------------------------------------------------------------
-  AcpSyscallDescriptor(
-    name: 'sys_shared_board_list',
-    kind: 'read',
-    formatTitle: (_) => 'List shared boards',
-  ),
-  AcpSyscallDescriptor(
-    name: 'sys_shared_board_read',
-    kind: 'read',
-    formatTitle: (args) {
-      final boardId = args['boardId'];
-      return boardId is String && boardId.trim().isNotEmpty
-          ? 'Read shared board ${boardId.trim()}'
-          : 'Read active shared board';
-    },
-  ),
-  AcpSyscallDescriptor(
-    name: 'sys_shared_board_write',
-    kind: 'edit',
-    formatTitle: (args) {
-      final mode = (args['mode'] as String?)?.trim();
-      final boardId = (args['boardId'] as String?)?.trim();
-      final modeLabel = (mode != null && mode.isNotEmpty) ? mode : 'update';
-      if (boardId != null && boardId.isNotEmpty) {
-        return 'Write shared board $boardId ($modeLabel)';
-      }
-      return 'Write shared board ($modeLabel)';
-    },
-  ),
-
-  // ---------------------------------------------------------------------------
-  // 10. Fixed Ring 1 Service IPC Core Syscalls ([D-2202], [D-2215])
+  // 9. Fixed Ring 1 Service IPC Core Syscalls ([D-2202], [D-2215])
   // ---------------------------------------------------------------------------
   AcpSyscallDescriptor(
     name: kSysServiceListName,

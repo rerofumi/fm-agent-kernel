@@ -6,6 +6,7 @@ import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kanban/agent_kanban.dart' as kanban;
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:agent_runtime/agent_runtime.dart';
+import 'package:agent_shared_board/agent_shared_board.dart' as shared_board;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -58,9 +59,12 @@ ModelPolicy _testAllowLocalPolicy() => ModelPolicy(
     );
 
 /// Builds a [ToolCallNormalizer] backed by a [ServiceRegistry] containing the
-/// mounted Kanban service ([D-2215]).
-ToolCallNormalizer _kanbanToolCallNormalizer() {
-  final registry = ServiceRegistry(<SystemService>[kanban.KanbanSystemService()]);
+/// mounted Kanban and SharedBoard services ([D-2215], [D-2302]).
+ToolCallNormalizer _builtinToolCallNormalizer() {
+  final registry = ServiceRegistry(<SystemService>[
+    kanban.KanbanSystemService(),
+    shared_board.SharedBoardSystemService(),
+  ]);
   return ToolCallNormalizer.fromRegistry(registry);
 }
 
@@ -85,13 +89,12 @@ void main() {
       () {
     test('AcpEventMapper maps new board & shared board syscalls ([D-1403], [D-1404])',
         () {
-      // Kanban board syscalls are resolved via ToolCallNormalizer across
-      // direct, legacyAliases, and sys_service_call ([D-2215]).
+      // Kanban and SharedBoard syscalls are resolved via ToolCallNormalizer
+      // across direct, legacyAliases, and sys_service_call ([D-2215], [D-2302]).
       final kanbanMapper = _buildTestMapper(
-        toolCallNormalizer: _kanbanToolCallNormalizer(),
+        toolCallNormalizer: _builtinToolCallNormalizer(),
       );
-      // Shared-board syscalls remain core descriptors: no extra needed.
-      final coreMapper = _buildTestMapper();
+      final coreMapper = kanbanMapper;
 
       expect(kanbanMapper.mapToolKind('sys_board_list'), equals('read'));
       expect(coreMapper.mapToolKind('sys_shared_board_list'), equals('read'));
@@ -152,7 +155,7 @@ void main() {
           'sys_shared_board_read',
           const <String, dynamic>{'boardId': 'notes_1'},
         ),
-        equals('Read shared board notes_1'),
+        equals('Read shared board: notes_1'),
       );
       expect(
         coreMapper.formatToolTitle(
@@ -166,7 +169,7 @@ void main() {
           'sys_shared_board_write',
           const <String, dynamic>{'mode': 'append', 'boardId': 'notes_1'},
         ),
-        equals('Write shared board notes_1 (append)'),
+        equals('Update shared board (append): notes_1'),
       );
     });
 

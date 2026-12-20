@@ -70,16 +70,19 @@ build\acp_cli_client.exe context inspect `
   --json
 ```
 
-`context inspect` で利用できるオプション: `--mode`（既定 `auto`）, `--cwd` (`-c`), `--bot-home`, `--persona`, `--model` (`-m`), `--default-model`, `--reasoning-effort`, `--skills-dir`（複数指定可）, `--json`, `--no-kanban`, `--help` (`-h`)。`--no-kanban` 指定時は Ring 1 `agent_kanban` 非マウント状態（コア 48 syscall）の診断結果を返します（CLI `--profile` / `--enable-service` / `--disable-service` は Step 2 予定）。
+`context inspect` で利用できるオプション: `--mode`（既定 `auto`）, `--cwd` (`-c`), `--bot-home`, `--persona`, `--model` (`-m`), `--default-model`, `--reasoning-effort`, `--skills-dir`（複数指定可）, `--json`, `--profile <full|coding|core>`（既定 `full`）, `--enable-service <id>`, `--disable-service <id>`, `--no-kanban`（`--disable-service kanban` 互換）, `--help` (`-h`)。未知のプロファイル名またはサービス ID 指定時は `exitCode = 64` で終了します。`--profile core` 指定時は Ring 1 全サービス非マウント状態（コア **45 syscall**）の診断結果を返します。
 
-マウント済みサービス一覧（`mountedServices`）のテキスト出力例（`id`, `version`, Tier 別件数, `'svc:*'` スコープ・権限を表示）：
+マウント済みサービス一覧（`mountedServices`）のテキスト出力例（`id`, `version`, Tier 別件数, **Segment 0 推定トークン内訳**, `'svc:*'` スコープ・権限を表示）：
 
 ```text
-# 既定起動時
---- Mounted Services (1) ---
-  * kanban v1.0.0 (direct=6, discoverable=1, hidden=0) scopes=[svc:kanban] rights=[read, writeCow]
+# --profile full（既定起動時・WP-4A 実測例: --bot-home <botDir> --model local-ollama/test-model, phase=task）
+Segment 0 Est. : 12392 tok (instruction=2419, tools=9973)
+--- Mounted Services (2) ---
+  * kanban v1.0.0 (direct=6, discoverable=1, hidden=0, ~2681 tok [tools=2594, index=87]) scopes=[svc:kanban] rights=[read, writeCow]
+  * shared_board v1.0.0 (direct=3, discoverable=0, hidden=0, ~582 tok [tools=582, index=0]) scopes=[svc:shared_board] rights=[read, writeCow]
 
-# --no-kanban 指定時
+# --profile core 指定時
+Segment 0 Est. : 9015 tok (instruction=2218, tools=6797)
 Mounted Services: none
 ```
 
@@ -104,7 +107,10 @@ Mounted Services: none
 | `--ollama-url <url>` | | 環境変数 | Local Ollama ベース URL 上書き |
 | `--max-steps <n>` | | `64` | 1 ターンあたりの最大 ReAct ステップ数（正の整数） |
 | `--kanban-max-steps <n>` | | なし | カンバンカード 1 ターンあたりの最大自律 ReAct ステップ数（`1..1000`、子デーモンへ転送） |
-| `--no-kanban` | | 無効 | 子デーモンを Ring 1 `agent_kanban` 非マウントで起動（コア 48 syscall・コア常設 RPC のみ、`mountedServices: []`）。`/kanban`・`/stack` は Fail-Closed 表示、`/diff <rev>` は `jj` revset へ自動フォールバック |
+| `--profile <full\|coding\|core>` | | `full` | 組み込み Ring 1 サービス起動プロファイル（`full`: `kanban` + `shared_board`, `coding` / `core`: 0 件。未知値は終了コード `64`） |
+| `--enable-service <id>` | | なし | 組み込み Ring 1 サービス ID（`kanban`, `shared_board`）を有効化（複数指定可、左から右の後勝ち増減。未知値は終了コード `64`） |
+| `--disable-service <id>` | | なし | 組み込み Ring 1 サービス ID（`kanban`, `shared_board`）を無効化（複数指定可、左から右の後勝ち増減。未知値は終了コード `64`） |
+| `--no-kanban` | | 無効 | `--disable-service kanban` の後方互換エイリアス。子デーモンで Ring 1 `agent_kanban` を非マウントにする（コア **45 syscall**）。`/kanban`・`/stack` は Fail-Closed 表示、`/diff <rev>` は `jj` revset へ自動フォールバック |
 | `--max-syscalls <n>` | | 自動算出 | 1 ターンあたりの最大システムコール数（正の整数、既定 `max(256, maxSteps * 8)`） |
 | `--skills-dir <path>` | | なし | 外部 `<skill>/SKILL.md` ディレクトリ（複数指定可、先指定優先、`splitCommas: false`） |
 | `--max-context-tokens <n>` | | 自動解決 | セッション共通の実効コンテキスト窓上限（正の整数） |
@@ -178,6 +184,8 @@ Ring 1 `agent_kanban` サービスマウント時にのみ利用可能です。`
 
 ### 3.4 共有テキストボードコマンド（`/board`：Bot 専用）
 
+Ring 1 `agent_shared_board` サービスマウント時にのみ利用可能です。`--profile core` や `--disable-service shared_board` 接続時は `-32601 Method not found` を Fail-Closed に表示します。
+
 | サブコマンド | 動作・安全仕様 |
 | :--- | :--- |
 | `/board` / `/board list` | アクティブボード ID と全共有ボードのメタデータ一覧（`boardId`, `chars`, `updated`, 最終編集アクター `by`, `title`）を表示 |
@@ -217,7 +225,7 @@ Ring 1 `agent_kanban` サービスマウント時にのみ利用可能です。`
 デーモンから受信する全 9 種の通知（`session/update`, `_fm_agent_os/permission_cancelled`, `growth_event`, `board_event`, `shared_board_event`, `chat_event`, `persona_event`, `workspace_event`, `team_event`）を処理・描画します。
 
 - `group` 対話中は各ペルソナのストリーム出力に `[@<personaId>]` プレフィックスを付与し、`chat_event` との二重出力を抑止します。
-- `_fm_agent_os/board_event` は Ring 1 `agent_kanban` マウント時のみ配信され、`--no-kanban` 接続時はコア 9 通知のみを受信します。
+- `_fm_agent_os/board_event` は Ring 1 `agent_kanban` マウント時のみ、`_fm_agent_os/shared_board_event` は Ring 1 `agent_shared_board` マウント時のみ配信されます。`--profile core` 接続時はコア通知のみを受信します。
 - `shared_board_event` の描画ではメタデータ（`eventKind`, `boardId`, `activeBoardId`, `actorType:actorId`, `charCount`）のみを表示し、ボード本文（`contentMarkdown`）は出力しません。
 - `persona_event` で `persona_deleted` を受信した場合は、`--quiet` 指定時であっても対象ペルソナのセッションキャッシュを即座に破棄し、アクティブだった場合は `group` へフォールバックします。
 - `--quiet`（`-q`）指定時はバックグラウンド通知雑音を抑止します。

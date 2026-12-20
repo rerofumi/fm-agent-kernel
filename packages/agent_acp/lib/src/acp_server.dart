@@ -5,6 +5,8 @@ import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:agent_kanban/agent_kanban.dart' show KanbanSystemService;
 import 'package:agent_runtime/agent_runtime.dart';
+import 'package:agent_shared_board/agent_shared_board.dart'
+    show SharedBoardSystemService;
 import 'package:agent_wire/agent_wire.dart' show AcpMetaKeys, AcpNotifications;
 
 import 'json_rpc_peer.dart';
@@ -17,7 +19,6 @@ import 'server/acp_workspace_scope_state.dart';
 import 'server/chat_rpc_handlers.dart';
 import 'server/context_growth_rpc_handlers.dart';
 import 'server/session_rpc_handlers.dart';
-import 'server/shared_board_rpc_handlers.dart';
 import 'server/vcs_rpc_handlers.dart';
 import 'server/workspace_rpc_handlers.dart';
 
@@ -57,7 +58,6 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
     );
     _scopeState = AcpWorkspaceScopeState(
       config: config,
-      broadcaster: _broadcaster,
     );
     _container = AcpRuntimeContainer(
       config: config,
@@ -92,25 +92,52 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
       VcsRpcHandlers(this),
       ContextGrowthRpcHandlers(this),
       WorkspaceRpcHandlers(this),
-      SharedBoardRpcHandlers(this),
       ChatRpcHandlers(this),
     ];
     for (final module in modules) {
       _router.registerModule(module);
     }
 
-    // Synchronous Ring 1 mount via ServiceRegistry ([D-2010], [D-2208]):
-    // explicit `config.services` overrides `enableKanban` completely; otherwise
-    // the Kanban service is mounted first, followed by `extraServices`.
-    final resolvedServices = config.services ??
-        <SystemService>[
-          if (config.enableKanban)
-            KanbanSystemService(
-              jjExecutable: config.jjExecutable,
-              clock: config.clock,
-            ),
-          ...config.extraServices,
-        ];
+    // Synchronous Ring 1 mount via ServiceRegistry ([D-2010], [D-2208], [D-2306], [D-2309]):
+    // Priority:
+    //   1. `config.services != null` -> mount exactly `config.services!`.
+    //   2. `config.enabledServiceIds != null` -> mount selected built-ins
+    //      (also honoring `enableKanban: false`), followed by `extraServices`.
+    //   3. Both `null` -> default built-ins (Kanban if `enableKanban`, plus
+    //      SharedBoard), followed by `extraServices`.
+    final List<SystemService> resolvedServices;
+    if (config.services != null) {
+      resolvedServices = config.services!;
+    } else if (config.enabledServiceIds != null) {
+      final ids = Set<String>.from(config.enabledServiceIds!);
+      if (!config.enableKanban) {
+        ids.remove('kanban');
+      }
+      resolvedServices = <SystemService>[
+        if (ids.contains('kanban'))
+          KanbanSystemService(
+            jjExecutable: config.jjExecutable,
+            clock: config.clock,
+          ),
+        if (ids.contains('shared_board'))
+          SharedBoardSystemService(
+            clock: config.clock,
+          ),
+        ...config.extraServices,
+      ];
+    } else {
+      resolvedServices = <SystemService>[
+        if (config.enableKanban)
+          KanbanSystemService(
+            jjExecutable: config.jjExecutable,
+            clock: config.clock,
+          ),
+        SharedBoardSystemService(
+          clock: config.clock,
+        ),
+        ...config.extraServices,
+      ];
+    }
     _serviceRegistry = ServiceRegistry(
       resolvedServices,
       reservedCoreRpcMethods: _router.registeredRequestMethods.toSet(),
@@ -223,10 +250,6 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
 
   @override
   ActorSessionManager get actorManager => _container.actorManager;
-
-  @override
-  SharedBoardCoordinatorRegistry get sharedBoardRegistry =>
-      _container.sharedBoardRegistry;
 
   @override
   PersonaInspectionService get personaInspectionService =>
@@ -434,12 +457,6 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
       );
 
   @override
-  SharedBoardCoordinator getOrCreateSharedBoardCoordinator(
-    String agentHomeDir,
-  ) =>
-      _scopeState.getOrCreateSharedBoardCoordinator(agentHomeDir);
-
-  @override
   Future<String?> resolveOptionalAgentHomeDir(Map<String, dynamic> params) =>
       _scopeState.resolveOptionalAgentHomeDir(params);
 
@@ -464,10 +481,6 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
   @override
   void emitWorkspaceEventNotification(Map<String, dynamic> payload) =>
       _broadcaster.emitWorkspaceEventNotification(payload);
-
-  @override
-  void emitSharedBoardEventNotification(SharedBoardEvent event) =>
-      _broadcaster.emitSharedBoardEventNotification(event);
 
   @override
   void emitPersonaEventNotification(PersonaEvent event) =>

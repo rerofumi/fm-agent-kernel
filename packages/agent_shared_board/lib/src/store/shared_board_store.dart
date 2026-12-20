@@ -1,16 +1,18 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:agent_domain/agent_domain.dart';
+import 'package:agent_drivers/agent_drivers.dart'
+    show
+        AtomicFileWriter,
+        HostPathUtils,
+        Utf8TextGuard,
+        YamlFrontmatterParser;
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 
-import '../common/atomic_file_writer.dart';
-import '../common/host_path_utils.dart';
-import '../common/utf8_text_guard.dart';
-import '../common/yaml_frontmatter_parser.dart';
+import '../domain/shared_board_document.dart';
 
-/// Atomic file-backed persistent store for Bot-home shared Markdown boards ([D-1404], U-04).
+/// Atomic file-backed persistent store for Bot-home shared Markdown boards ([D-1404], [D-2304]).
 ///
 /// Storage layout:
 /// - `<agentHomeDir>/shared_boards/<boardId>.md` (YAML Frontmatter + Markdown body)
@@ -396,7 +398,8 @@ class SharedBoardStore {
         SyscallError(
           code: SyscallErrorCode.eio,
           reason: 'CORRUPTED_SHARED_BOARD_FILE',
-          message: 'Failed to read shared board file "${file.path}": ${e.message}',
+          message:
+              'Failed to read shared board file "${file.path}": ${e.message}',
           recoverable: false,
         ),
       );

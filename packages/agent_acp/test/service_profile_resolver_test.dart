@@ -1,0 +1,169 @@
+import 'package:agent_acp/agent_acp.dart';
+import 'package:args/args.dart';
+import 'package:test/test.dart';
+
+void main() {
+  group('ServiceProfileResolver [D-2308]', () {
+    test('defaults to full profile with sorted kanban and shared_board', () {
+      final resolved = ServiceProfileResolver.resolveFromArgs(const <String>[]);
+      expect(resolved.profile, ServiceProfile.full);
+      expect(resolved.enabledServiceIds, equals(<String>['kanban', 'shared_board']));
+      expect(
+        resolved.enabledServiceIdSet,
+        equals(<String>{'kanban', 'shared_board'}),
+      );
+    });
+
+    test('supports full, coding, and core presets including --profile= form', () {
+      expect(
+        ServiceProfileResolver.resolveFromArgs(<String>['--profile', 'full'])
+            .enabledServiceIds,
+        equals(<String>['kanban', 'shared_board']),
+      );
+      expect(
+        ServiceProfileResolver.resolveFromArgs(<String>['--profile=coding'])
+            .profile,
+        ServiceProfile.coding,
+      );
+      expect(
+        ServiceProfileResolver.resolveFromArgs(<String>['--profile', 'coding'])
+            .enabledServiceIds,
+        isEmpty,
+      );
+      expect(
+        ServiceProfileResolver.resolveFromArgs(<String>['--profile=core'])
+            .enabledServiceIds,
+        isEmpty,
+      );
+    });
+
+    test('applies strict left-to-right last-write-wins across flags', () {
+      // enable then disable -> removed
+      expect(
+        ServiceProfileResolver.resolveFromArgs(<String>[
+          '--profile',
+          'core',
+          '--enable-service',
+          'kanban',
+          '--disable-service',
+          'kanban',
+        ]).enabledServiceIds,
+        isEmpty,
+      );
+
+      // disable then enable -> enabled
+      expect(
+        ServiceProfileResolver.resolveFromArgs(<String>[
+          '--profile',
+          'core',
+          '--disable-service',
+          'shared_board',
+          '--enable-service=shared_board',
+        ]).enabledServiceIds,
+        equals(<String>['shared_board']),
+      );
+
+      // --no-kanban then --enable-service kanban -> kanban re-enabled
+      expect(
+        ServiceProfileResolver.resolveFromArgs(<String>[
+          '--profile',
+          'full',
+          '--no-kanban',
+          '--enable-service',
+          'kanban',
+        ]).enabledServiceIds,
+        equals(<String>['kanban', 'shared_board']),
+      );
+
+      // --enable-service kanban then --no-kanban -> kanban removed
+      expect(
+        ServiceProfileResolver.resolveFromArgs(<String>[
+          '--profile',
+          'core',
+          '--enable-service',
+          'kanban',
+          '--no-kanban',
+        ]).enabledServiceIds,
+        isEmpty,
+      );
+    });
+
+    test('ignores unrelated args and stops scanning after --', () {
+      final resolved = ServiceProfileResolver.resolveFromArgs(<String>[
+        '--model',
+        'local-ollama/test',
+        '--profile',
+        'core',
+        '--enable-service',
+        'shared_board',
+        '--',
+        '--enable-service',
+        'kanban',
+        '--profile',
+        'bogus',
+      ]);
+      expect(resolved.profile, ServiceProfile.core);
+      expect(resolved.enabledServiceIds, equals(<String>['shared_board']));
+    });
+
+    test('throws FormatException on unknown profile, unknown ID, empty, or missing value', () {
+      expect(
+        () => ServiceProfileResolver.resolveFromArgs(<String>[
+          '--profile',
+          'enterprise',
+        ]),
+        throwsA(isA<FormatException>()),
+      );
+      expect(
+        () => ServiceProfileResolver.resolveFromArgs(<String>['--profile']),
+        throwsA(isA<FormatException>()),
+      );
+      expect(
+        () => ServiceProfileResolver.resolveFromArgs(<String>[
+          '--enable-service',
+          'unknown_svc',
+        ]),
+        throwsA(isA<FormatException>()),
+      );
+      expect(
+        () => ServiceProfileResolver.resolveFromArgs(<String>[
+          '--disable-service=',
+        ]),
+        throwsA(isA<FormatException>()),
+      );
+      expect(
+        () => ServiceProfileResolver.resolveFromArgs(<String>[
+          '--enable-service',
+        ]),
+        throwsA(isA<FormatException>()),
+      );
+      expect(
+        () => ServiceProfileResolver.resolveFromArgs(<String>[
+          '--disable-service',
+        ]),
+        throwsA(isA<FormatException>()),
+      );
+    });
+
+    test('addProfileFlags registers all four flags compatible with ArgParser', () {
+      final parser = ArgParser();
+      ServiceProfileResolver.addProfileFlags(parser);
+      final parsed = parser.parse(<String>[
+        '--profile',
+        'core',
+        '--enable-service',
+        'kanban',
+        '--disable-service',
+        'shared_board',
+        '--no-kanban',
+      ]);
+      expect(parsed.option('profile'), 'core');
+      expect(parsed.multiOption('enable-service'), equals(<String>['kanban']));
+      expect(
+        parsed.multiOption('disable-service'),
+        equals(<String>['shared_board']),
+      );
+      expect(parsed.flag('no-kanban'), isTrue);
+    });
+  });
+}

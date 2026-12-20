@@ -8,8 +8,6 @@ import 'package:path/path.dart' as p;
 
 import 'persona/persona_consult_runner.dart';
 import 'persona/persona_directory_router.dart';
-import 'shared_board/shared_board_coordinator.dart';
-import 'shared_board/shared_board_syscalls.dart';
 import 'bootstrap/bootstrap_config.dart';
 import 'bootstrap/bootstrap_driver_wiring.dart';
 import 'bootstrap/session_context_compiler.dart';
@@ -94,7 +92,6 @@ class KernelBootstrap {
     this.workerHost,
     this.dirtySwapBackend,
     this.mcpServerManager,
-    this.sharedBoardCoordinator,
     ServiceRegistry? serviceRegistry,
     this.toolCallNormalizer,
     bool isConsultSession = false,
@@ -194,7 +191,6 @@ class KernelBootstrap {
   final IsolateWorkerHost? workerHost;
   final DirtySwapBackend? dirtySwapBackend;
   final McpServerManager? mcpServerManager;
-  final SharedBoardCoordinator? sharedBoardCoordinator;
   final ServiceRegistry? _serviceRegistry;
   final ToolCallNormalizer? toolCallNormalizer;
 
@@ -752,16 +748,6 @@ class KernelBootstrap {
       clock: effectiveClock,
     );
     activeDefinitions.add(consultRunner.buildSyscallDefinition());
-
-    activeDefinitions.addAll(
-      buildSharedBoardSyscallDefinitions(
-        executionRoots: roots,
-        runPhaseProvider: () => bootstrap.runPhase,
-        isConsultSession: config.isConsultSession,
-        sharedBoardCoordinatorProvider: () => bootstrap.sharedBoardCoordinator,
-        clock: effectiveClock,
-      ),
-    );
     activeDefinitions.addAll(
       buildServiceIpcSyscallDefinitions(
         resolverProvider: () => boundServiceResolver,
@@ -840,7 +826,6 @@ class KernelBootstrap {
       workerHost: workerHost,
       dirtySwapBackend: drivers.dirtySwapBackend,
       mcpServerManager: drivers.mcpServerManager,
-      sharedBoardCoordinator: config.sharedBoardCoordinator,
       serviceRegistry: effectiveServiceRegistry,
       toolCallNormalizer: effectiveToolCallNormalizer,
       isConsultSession: config.isConsultSession,

@@ -6,7 +6,6 @@ import 'package:path/path.dart' as p;
 
 import '../actor_session_manager.dart';
 import '../background_job_scheduler.dart';
-import '../shared_board/shared_board_coordinator.dart';
 import '../kernel_bootstrap.dart';
 import '../trajectory_distiller.dart';
 
@@ -41,7 +40,6 @@ class ChatWorkspaceRebindService {
     bool cancelActiveChat = false,
     String? primarySessionId,
     String? targetPersonaId,
-    SharedBoardCoordinator? newSharedBoardCoordinator,
     bool Function()? hasActiveBotJobsCheck,
     required List<ManagedActorSession> Function() getActiveSessions,
     required ManagedActorSession? Function(String sessionId) getActiveById,
@@ -382,7 +380,6 @@ class ChatWorkspaceRebindService {
       sessionUuid: savedSessionUuid,
       repoLockRegistry: repoLockRegistry,
       providerExecutionQueue: providerQueue,
-      sharedBoardCoordinator: newSharedBoardCoordinator,
       clock: clock,
       contextReloadIdleThreshold: snapshotIdleReloadThreshold,
       hooks: <SyscallHook>[collector],
@@ -399,8 +396,6 @@ class ChatWorkspaceRebindService {
       agentHomeDir: nextRoots.agentHomeDir,
       personaId: nextRoots.personaId,
       executionRoots: nextRoots,
-      sharedBoardCoordinator:
-          newSharedBoardCoordinator ?? effectiveConfig.sharedBoardCoordinator,
       isGroupChatSession: isGroupChat,
       sessionContextIdProvider: () => nextSessionKey.contextId,
       hooks: effectiveHooks,

@@ -4,18 +4,17 @@ import 'package:agent_runtime/agent_runtime.dart';
 import 'package:path/path.dart' as p;
 
 import '../json_rpc_peer.dart';
-import 'acp_notification_broadcaster.dart';
 import 'acp_rpc_params.dart';
 import 'acp_runtime_container.dart';
 
-/// Holds mutable workspace / Bot Home scope state, dynamic ReAct step limits,
-/// and shared-board coordinator resolution for `AcpServer` ([D-1920]).
-/// Kanban board resolution lives in the mounted Ring 1 Kanban service ([D-2010]).
+/// Holds mutable workspace / Bot Home scope state and dynamic ReAct step limits
+/// for `AcpServer` ([D-1920], [D-2302]).
+/// Kanban and SharedBoard coordinator resolution live in their mounted Ring 1
+/// services ([D-2010], [D-2306]).
 class AcpWorkspaceScopeState {
   AcpWorkspaceScopeState({
     required this.config,
-    required AcpNotificationBroadcaster broadcaster,
-  }) : _broadcaster = broadcaster {
+  }) {
     _chatMaxStepsPerTurn = config.maxStepsPerTurn.clamp(
       LeadAgent.minAllowedStepsPerTurn,
       LeadAgent.maxAllowedStepsPerTurn,
@@ -37,7 +36,6 @@ class AcpWorkspaceScopeState {
   }
 
   final AcpServerConfig config;
-  final AcpNotificationBroadcaster _broadcaster;
 
   late AcpRuntimeContainer _container;
   late AcpSessionEntry? Function(String sessionId) _lookupSession;
@@ -205,17 +203,6 @@ class AcpWorkspaceScopeState {
       _hasDetachedBotHome = false;
       knownAgentHomeDirs.add(normHome);
     }
-  }
-
-  SharedBoardCoordinator getOrCreateSharedBoardCoordinator(
-    String agentHomeDir,
-  ) {
-    final normHome = p.normalize(p.absolute(agentHomeDir.trim()));
-    knownAgentHomeDirs.add(normHome);
-    return _container.sharedBoardRegistry.getOrCreate(
-      agentHomeDir: normHome,
-      onEvent: _broadcaster.emitSharedBoardEventNotification,
-    );
   }
 
   Future<String?> resolveOptionalAgentHomeDir(

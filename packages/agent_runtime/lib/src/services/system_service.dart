@@ -153,24 +153,39 @@ abstract interface class TaskBoundRpcDelegate {
   });
 }
 
-/// Host runtime services exposed by `AcpServer` to mounted Ring 1 [SystemService]s ([D-2010]).
-abstract interface class SystemServiceHost {
+/// Core host capabilities required by every mounted Ring 1 [SystemService] ([D-2307]).
+abstract interface class ServiceHostCore {
+  DateTime Function() get clock;
+  bool get isDisposed;
+  String? get activeWorkspaceCwd;
+  String? get activeAgentHomeDir;
+
+  /// Emits a JSON-RPC notification (`method`, `params`) to the connected ACP peer.
+  void sendNotification(String method, Map<String, dynamic> params);
+}
+
+/// Optional workspace and Bot Home resolution capabilities for Ring 1 [SystemService]s ([D-2307]).
+abstract interface class ServiceHostWorkspace {
+  JjRepositoryLockRegistry get repoLockRegistry;
+  String get jjExecutable;
+  Set<String> get knownAgentHomeDirs;
+
+  /// Resolves optional `agentHomeDir` from `params`, `sessionId`, or active scope.
+  Future<String?> resolveOptionalAgentHomeDir(Map<String, dynamic> params);
+
+  /// Resolves active workspace `cwd` from `params`, `sessionId`, or active scope.
+  String? resolveActiveWorkspaceCwd(Map<String, dynamic> params);
+}
+
+/// Optional runtime execution, session, and event capabilities for Ring 1 [SystemService]s ([D-2307]).
+abstract interface class ServiceHostRuntime {
   ActorSessionManager get actorManager;
   BackgroundJobScheduler get jobScheduler;
-  JjRepositoryLockRegistry get repoLockRegistry;
   ProviderExecutionQueue get providerQueue;
   ModelCatalogService get modelCatalogService;
   PersonaInspectionService get personaInspectionService;
   ProcessSignalDispatcher get processSignalDispatcher;
   ActorBootstrapFactory? get bootstrapFactory;
-  String get jjExecutable;
-  DateTime Function() get clock;
-  bool get isDisposed;
-
-  Set<String> get knownAgentHomeDirs;
-  String? get activeWorkspaceCwd;
-  String? get activeAgentHomeDir;
-
   int get chatMaxStepsPerTurn;
   int get autonomousMaxStepsPerTurn;
 
@@ -182,12 +197,6 @@ abstract interface class SystemServiceHost {
   Future<ManagedActorSession> requireOrReloadManagedSession(
     Map<String, dynamic> params,
   );
-
-  /// Resolves optional `agentHomeDir` from `params`, `sessionId`, or active scope.
-  Future<String?> resolveOptionalAgentHomeDir(Map<String, dynamic> params);
-
-  /// Resolves active workspace `cwd` from `params`, `sessionId`, or active scope.
-  String? resolveActiveWorkspaceCwd(Map<String, dynamic> params);
 
   /// Resolves `ModelPolicy` for `(agentHomeDir, cwd)`.
   ModelPolicy resolvePolicyForScope({
@@ -201,21 +210,52 @@ abstract interface class SystemServiceHost {
     KernelBootstrapConfig base,
   );
 
-  /// Emits a JSON-RPC notification (`method`, `params`) to the connected ACP peer.
-  void sendNotification(String method, Map<String, dynamic> params);
-
   /// Emits `_fm_agent_os/team_event` (or session-scoped team event when [sessionId] is known).
   void emitTeamEvent(TeamEvent event, {String? sessionId});
 
   /// Emits `_fm_agent_os/chat_event` (`eventKind: 'task_notification'`) for [entry].
   void emitChatTaskNotification(ChatTimelineEntry entry);
+}
 
+/// Optional extension registration hooks for Ring 1 [SystemService]s ([D-2307]).
+abstract interface class ServiceHostExtensions {
   /// Registers a [PersonaUsageGuard] onto `PersonaManagementService`.
   void registerPersonaUsageGuard(PersonaUsageGuard guard);
 
   /// Registers the single optional [TaskBoundRpcDelegate] (throws [StateError] on duplicate).
   void registerTaskBoundRpcDelegate(TaskBoundRpcDelegate delegate);
 }
+
+/// Role-scoped facade bundle for services that only need a subset of host capabilities ([D-2307]).
+class ServiceHostContext {
+  const ServiceHostContext({
+    required this.core,
+    this.workspace,
+    this.runtime,
+    this.extensions,
+  });
+
+  factory ServiceHostContext.fromHost(SystemServiceHost host) =>
+      ServiceHostContext(
+        core: host,
+        workspace: host,
+        runtime: host,
+        extensions: host,
+      );
+
+  final ServiceHostCore core;
+  final ServiceHostWorkspace? workspace;
+  final ServiceHostRuntime? runtime;
+  final ServiceHostExtensions? extensions;
+}
+
+/// Full Ring 1 host surface implemented by `AcpServer` (composed of the 4 narrow facades; [D-2010], [D-2307]).
+abstract interface class SystemServiceHost
+    implements
+        ServiceHostCore,
+        ServiceHostWorkspace,
+        ServiceHostRuntime,
+        ServiceHostExtensions {}
 
 /// Pluggable Ring 1 system service contract ([D-2010], [D-2207]).
 abstract interface class SystemService {

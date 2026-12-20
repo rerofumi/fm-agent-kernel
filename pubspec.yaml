@@ -13,6 +13,7 @@ workspace:
   - packages/agent_acp
   - packages/agent_workbench
   - packages/agent_kanban
+  - packages/agent_shared_board
 
 dev_dependencies:
   lints: ">=5.0.0 <7.0.0"

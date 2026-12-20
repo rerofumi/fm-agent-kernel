@@ -73,6 +73,7 @@ class AcpServerConfig {
     this.providerExecutionQueue,
     this.repoLockRegistry,
     this.enableKanban = true,
+    this.enabledServiceIds,
     this.services,
     this.extraServices = const <SystemService>[],
   });
@@ -153,6 +154,11 @@ class AcpServerConfig {
   /// Mounts the default Ring 1 `KanbanSystemService` when `true` (default
   /// `true`; set to `false` by `agent_os_daemon --no-kanban`; [D-2011]).
   final bool enableKanban;
+
+  /// Optional resolved set of built-in Ring 1 service IDs from CLI profile flags
+  /// (`--profile`, `--enable-service`, `--disable-service`, `--no-kanban`;
+  /// [D-2308], [D-2309]). Ignored when [services] is non-null.
+  final Set<String>? enabledServiceIds;
 
   /// Optional explicit list of [SystemService]s to mount. When non-null,
   /// overrides [enableKanban] completely (e.g. `services: const []` or

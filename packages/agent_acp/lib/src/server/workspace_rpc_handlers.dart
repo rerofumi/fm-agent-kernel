@@ -169,14 +169,14 @@ class WorkspaceRpcHandlers implements AcpRpcModule {
       }
     }
 
-    // 3. Reload scope ModelPolicy and obtain/update BoardCoordinator & SharedBoardCoordinator.
+    // 3. Reload scope ModelPolicy and let mounted Ring 1 services prepare/abort
+    //    the switch (e.g. Kanban & SharedBoard rebind their coordinators for
+    //    the new scope; [D-2010] §6.1/§6.6, [D-2306]).
     host.resolvePolicyForBoardScope(
       agentHomeDir: resolvedHome,
       cwd: resolvedCwd,
     );
 
-    // Mounted Ring 1 services prepare/abort the switch (e.g. Kanban
-    // restores its coordinator for the new scope; [D-2010] §6.1/§6.6).
     // A non-null error aborts fail-closed before any session rebind.
     for (final service in host.mountedServices) {
       final switchErr = await service.onBeforeWorkspaceSwitch(
@@ -189,10 +189,6 @@ class WorkspaceRpcHandlers implements AcpRpcModule {
       }
     }
 
-    final sharedCoordinator = resolvedHome != null
-        ? host.getOrCreateSharedBoardCoordinator(resolvedHome)
-        : null;
-
     // 4. Rebind chat sessions cleanly while keeping running `card:*` sessions untouched.
     final rebindRes = await host.actorManager.rebindChatSessionsWorkspace(
       newCwd: resolvedCwd,
@@ -202,7 +198,6 @@ class WorkspaceRpcHandlers implements AcpRpcModule {
       cancelActiveChat: cancelActiveChat,
       primarySessionId: primarySessionId,
       targetPersonaId: targetPersonaId,
-      newSharedBoardCoordinator: sharedCoordinator,
       hasActiveBotJobsCheck: () => hasActiveBotJobs,
     );
     if (!rebindRes.ok) {

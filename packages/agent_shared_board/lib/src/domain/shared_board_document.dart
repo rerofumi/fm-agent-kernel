@@ -1,7 +1,7 @@
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:meta/meta.dart';
 
-/// Pure immutable value object representing a collaborative Markdown shared board ([D-1404], U-04).
+/// Pure immutable value object representing a collaborative Markdown shared board ([D-1404], [D-2301]).
 @immutable
 final class SharedBoardDocument {
   const SharedBoardDocument({
@@ -134,14 +134,14 @@ final class SharedBoardDocument {
     }
 
     final nowFallback = DateTime.now().toUtc().toIso8601String();
-    final createdAtUtc =
-        json['createdAtUtc'] is String && (json['createdAtUtc'] as String).isNotEmpty
-            ? json['createdAtUtc'] as String
-            : nowFallback;
-    final updatedAtUtc =
-        json['updatedAtUtc'] is String && (json['updatedAtUtc'] as String).isNotEmpty
-            ? json['updatedAtUtc'] as String
-            : createdAtUtc;
+    final createdAtUtc = json['createdAtUtc'] is String &&
+            (json['createdAtUtc'] as String).isNotEmpty
+        ? json['createdAtUtc'] as String
+        : nowFallback;
+    final updatedAtUtc = json['updatedAtUtc'] is String &&
+            (json['updatedAtUtc'] as String).isNotEmpty
+        ? json['updatedAtUtc'] as String
+        : createdAtUtc;
     final actorType = json['lastEditedByActorType'] is String &&
             (json['lastEditedByActorType'] as String).trim().isNotEmpty
         ? (json['lastEditedByActorType'] as String).trim()

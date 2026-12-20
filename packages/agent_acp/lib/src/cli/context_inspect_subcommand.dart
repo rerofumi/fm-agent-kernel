@@ -3,9 +3,12 @@ import 'dart:io';
 import 'package:agent_kanban/agent_kanban.dart' show KanbanSystemService;
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:agent_runtime/agent_runtime.dart';
+import 'package:agent_shared_board/agent_shared_board.dart'
+    show SharedBoardSystemService;
 import 'package:agent_wire/agent_wire.dart';
 import 'package:args/args.dart';
 
+import '../server/service_profile_resolver.dart';
 import 'context_inspect_formatter.dart';
 
 /// Offline `acp_cli_client context inspect` subcommand with strictly ZERO HTTP
@@ -21,7 +24,7 @@ class ContextInspectSubcommand {
 
   /// Builds the [ArgParser] for `context inspect`.
   static ArgParser buildArgParser() {
-    return ArgParser()
+    final parser = ArgParser()
       ..addOption(
         'mode',
         defaultsTo: 'auto',
@@ -65,17 +68,13 @@ class ContextInspectSubcommand {
         help: 'Emit structured JSON instead of human-readable text.',
       )
       ..addFlag(
-        'no-kanban',
-        negatable: false,
-        help:
-            'Inspect without the Ring 1 Kanban / StackedTask system service.',
-      )
-      ..addFlag(
         'help',
         abbr: 'h',
         negatable: false,
         help: 'Show usage for context inspect.',
       );
+    ServiceProfileResolver.addProfileFlags(parser);
+    return parser;
   }
 
   /// Executes `context inspect` with [subArgs] and returns the process exit code.
@@ -93,10 +92,18 @@ class ContextInspectSubcommand {
 
     if (parsed.flag('help')) {
       out.writeln(
-        'Usage: acp_cli_client context inspect [--mode auto|single|bot] [--cwd <dir>] [--bot-home <dir>] [--persona <id>] [--model <id>] [--reasoning-effort <level>] [--json] [--no-kanban]',
+        'Usage: acp_cli_client context inspect [--mode auto|single|bot] [--cwd <dir>] [--bot-home <dir>] [--persona <id>] [--model <id>] [--reasoning-effort <level>] [--json] [--profile full|coding|core] [--enable-service <id>] [--disable-service <id>] [--no-kanban]',
       );
       out.writeln(parser.usage);
       return 0;
+    }
+
+    final ResolvedServiceProfile resolvedServices;
+    try {
+      resolvedServices = ServiceProfileResolver.resolveFromArgs(subArgs);
+    } on FormatException catch (e) {
+      err.writeln('Argument error: ${e.message}');
+      return 64;
     }
 
     final ResolvedWorkspaceMode resolved;
@@ -149,9 +156,12 @@ class ContextInspectSubcommand {
       cliExplicitReasoningEffort: cliExplicitReasoningEffort,
       skillsDirs: skillsDirs,
       skillsDirEnv: Platform.environment['AGENT_OS_SKILLS_DIR'],
-      services: parsed.flag('no-kanban')
-          ? const <SystemService>[]
-          : <SystemService>[KanbanSystemService()],
+      services: <SystemService>[
+        if (resolvedServices.enabledServiceIds.contains('kanban'))
+          KanbanSystemService(),
+        if (resolvedServices.enabledServiceIds.contains('shared_board'))
+          SharedBoardSystemService(),
+      ],
     );
 
     final res = const ContextInspectionService().inspect(req);

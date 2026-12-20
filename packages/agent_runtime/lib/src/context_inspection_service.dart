@@ -374,6 +374,8 @@ class ContextInspectionService {
             ? const <Map<String, dynamic>>[]
             : serviceRegistry.buildMountedServicesReport(
                 cspace: compiled.cspace,
+                leadToolSchemas: compiled.pinnedSystemInstruction.tools,
+                tokenEstimator: tokenEstimator,
               ),
       ),
     );
@@ -459,6 +461,8 @@ class ContextInspectionService {
             ? const <Map<String, dynamic>>[]
             : bootstrap.serviceRegistry!.buildMountedServicesReport(
                 cspace: bootstrap.pcb.cspace,
+                leadToolSchemas: pinned.tools,
+                tokenEstimator: tokenEstimator,
               ),
       ),
     );

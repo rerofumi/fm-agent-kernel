@@ -202,11 +202,6 @@ void main() {
             WorkspaceScopedRegistry.normalizePathKey(subA.toLowerCase());
         expect(upperKey, equals(lowerKey));
       }
-
-      expect(
-        SharedBoardCoordinatorRegistry.homeKey(subA),
-        equals(WorkspaceScopedRegistry.normalizePathKey(subA)),
-      );
     });
 
     test('resolveJjCanonicalStore falls back safely for missing/non-jj paths and supports getOrCreate/disposeAll', () async {

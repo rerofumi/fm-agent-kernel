@@ -103,10 +103,6 @@ class AcpRuntimeContainer {
       jjExecutable: config.jjExecutable,
     );
 
-    sharedBoardRegistry = SharedBoardCoordinatorRegistry(
-      clock: config.clock,
-    );
-
     personaInspectionService = const PersonaInspectionService();
     // Persona-in-use protection is contributed by mounted Ring 1 services
     // via `PersonaManagementService.addUsageGuard` during `onMount`
@@ -133,7 +129,6 @@ class AcpRuntimeContainer {
   late final JjRepositoryLockRegistry repoLockRegistry;
   late final BackgroundJobScheduler jobScheduler;
   late final ActorSessionManager actorManager;
-  late final SharedBoardCoordinatorRegistry sharedBoardRegistry;
   late final PersonaInspectionService personaInspectionService;
   late final PersonaManagementService personaManagementService;
   late final GroupChatOrchestrator groupChatOrchestrator;
@@ -148,7 +143,6 @@ class AcpRuntimeContainer {
   }) async {
     await groupChatOrchestrator.dispose();
     await personaManagementService.dispose();
-    await sharedBoardRegistry.disposeAll();
     await jobScheduler.dispose();
     await disposeSessions();
     await actorManager.dispose();

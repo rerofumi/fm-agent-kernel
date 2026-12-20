@@ -835,9 +835,12 @@ final class ServiceRegistry implements ServiceCommandResolver {
   }
 
   /// Builds the `mountedServices` diagnostic array in deterministic `serviceId` ascending order
-  /// matching `context inspect` and `_fm_agent_os/status` schema ([D-2217]).
+  /// matching `context inspect` and `_fm_agent_os/status` schema ([D-2217], [D-2310]).
   List<Map<String, dynamic>> buildMountedServicesReport({
     CapabilityTable? cspace,
+    List<SyscallToolSchema> leadToolSchemas = const <SyscallToolSchema>[],
+    TokenEstimator tokenEstimator = const TokenEstimator(),
+    List<String> extraGroupChatActionHints = const <String>[],
   }) {
     final result = <Map<String, dynamic>>[];
     for (final service in _sortedManifestServices) {
@@ -863,6 +866,25 @@ final class ServiceRegistry implements ServiceCommandResolver {
       directTools.sort();
       discoverableCommands.sort();
 
+      final directToolSet = directTools.toSet();
+      var estimatedToolSchemaTokens = 0;
+      if (directToolSet.isNotEmpty && leadToolSchemas.isNotEmpty) {
+        for (final tool in leadToolSchemas) {
+          if (directToolSet.contains(tool.name)) {
+            estimatedToolSchemaTokens +=
+                tokenEstimator.estimateTextTokens(jsonEncode(tool.toJson())) +
+                TokenEstimator.toolSchemaOverheadTokens;
+          }
+        }
+      }
+      final estimatedServiceIndexTokens = discoverableCount > 0
+          ? tokenEstimator.estimateTextTokens(
+              '- $sid: ${manifest.description} When to use: ${manifest.whenToUse}',
+            )
+          : 0;
+      final estimatedSegment0Tokens =
+          estimatedToolSchemaTokens + estimatedServiceIndexTokens;
+
       final entry = <String, dynamic>{
         'id': sid,
         'version': manifest.version,
@@ -875,6 +897,9 @@ final class ServiceRegistry implements ServiceCommandResolver {
         },
         'directTools': directTools,
         'discoverableCommands': discoverableCommands,
+        'estimatedToolSchemaTokens': estimatedToolSchemaTokens,
+        'estimatedServiceIndexTokens': estimatedServiceIndexTokens,
+        'estimatedSegment0Tokens': estimatedSegment0Tokens,
       };
       if (cspace != null) {
         final requiredScope = 'svc:$sid';

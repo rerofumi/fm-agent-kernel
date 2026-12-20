@@ -82,9 +82,6 @@ void main() {
         'sys_request_input': CapRight.llmInfer,
         'sys_report_blocked': CapRight.llmInfer,
         'sys_ask_persona': CapRight.llmInfer,
-        'sys_shared_board_list': CapRight.read,
-        'sys_shared_board_read': CapRight.read,
-        'sys_shared_board_write': CapRight.writeCow,
         'sys_service_list': CapRight.llmInfer,
         'sys_service_describe': CapRight.llmInfer,
         'sys_service_call': CapRight.llmInfer,
@@ -130,16 +127,13 @@ void main() {
 
       expect(
         SyscallCatalog.passGateOpeningToolNames(),
-        equals(const <String>{'sys_shared_board_write'}),
+        isEmpty,
       );
 
       expect(
         SyscallCatalog.consultExcludedNames,
         equals(const <String>{
           'sys_ask_persona',
-          'sys_shared_board_list',
-          'sys_shared_board_read',
-          'sys_shared_board_write',
         }),
       );
     });

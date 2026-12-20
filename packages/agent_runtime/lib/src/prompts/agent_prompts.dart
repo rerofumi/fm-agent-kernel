@@ -333,11 +333,11 @@ Inspect only the relevant files or skills needed to give a concise, structured, 
       ..writeln(
         addressedByMention
             ? 'You were explicitly addressed in the group discussion. Respond concisely from your specialist perspective. '
-                'You may inspect `/workspace` read-only or update shared notes via `sys_shared_board_*`. '
+                'You may inspect `/workspace` read-only. '
                 '$extraSentence'
                 'To hand off directly to another teammate, mention them with `@<personaId>`.'
             : 'Respond concisely from your specialist perspective to move the group discussion forward. '
-                'You may inspect `/workspace` read-only or update shared notes via `sys_shared_board_*`. '
+                'You may inspect `/workspace` read-only. '
                 '$extraSentence'
                 'To ask a specific teammate to weigh in next, mention them with `@<personaId>`.',
       );

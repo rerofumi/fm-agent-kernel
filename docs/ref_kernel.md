@@ -11,8 +11,14 @@
 # 単体起動（stdin/stdout で JSON-RPC 2.0 NDJSON を送受信、診断ログは stderr へ出力）
 build\agent_os_daemon.exe --model local-ollama/gemma4:12b
 
-# Ring 1 カンバンサービスを非マウント（コア 48 syscall・コア常設 RPC のみ公開）
+# Ring 1 サービス全非マウント（コア 45 syscall・コア常設 RPC のみ公開）
+build\agent_os_daemon.exe --profile core
+
+# Ring 1 カンバンサービスのみ非マウント（--disable-service kanban 互換エイリアス）
 build\agent_os_daemon.exe --no-kanban
+
+# 個別サービスの増減（後勝ち・複数指定可）
+build\agent_os_daemon.exe --profile core --enable-service shared_board
 
 # Bot ホーム（モード B/C）と推論強度・外部スキル・MCP サーバーを指定して起動
 build\agent_os_daemon.exe `
@@ -46,7 +52,10 @@ build\agent_os_daemon.exe `
 | `--system-file <path>` | | なし | Segment 0 システムプロンプト末尾へ追記する UTF-8 ファイル |
 | `--max-steps <n>` | | `64` | チャットセッション 1 ターンあたりの最大 ReAct ステップ数（`1..1000`） |
 | `--kanban-max-steps <n>` | | `max(200, maxSteps)` | カンバンタスク／レビュー 1 ターンあたりの最大 ReAct ステップ数（`1..1000`。Kanban マウント時のみ有効） |
-| `--no-kanban` | | 無効 | Ring 1 `agent_kanban` サービスをマウントしない（コア 48 syscall のみ公開、`mountedServices: []`）。未マウント時の `_fm_agent_os/board_*` / `stack_*` は `-32601 Method not found`、`taskId` 指定 `session/prompt` は `-32602 (EINVAL: TASK_SERVICE_NOT_MOUNTED)` を返す |
+| `--profile <full\|coding\|core>` | | `full` | 組み込み Ring 1 サービス起動プロファイル（`full`: `kanban` + `shared_board`, `coding` / `core`: 0 件）。未知値は `exitCode = 64` |
+| `--enable-service <id>` | | なし | 組み込み Ring 1 サービス ID（`kanban`, `shared_board`）を有効化（複数指定可、左から右の後勝ち増減）。未知値は `exitCode = 64` |
+| `--disable-service <id>` | | なし | 組み込み Ring 1 サービス ID（`kanban`, `shared_board`）を無効化（複数指定可、左から右の後勝ち増減）。未知値は `exitCode = 64` |
+| `--no-kanban` | | 無効 | `--disable-service kanban` の後方互換エイリアス。未マウント時の `_fm_agent_os/board_*` / `stack_*` は `-32601 Method not found`、`taskId` 指定 `session/prompt` は `-32602 (EINVAL: TASK_SERVICE_NOT_MOUNTED)` を返す |
 | `--max-syscalls <n>` | | `max(256, effectiveMaxSteps * 8)` | 1 ターンあたりの最大総システムコール数（正の整数、ループ上限に応じて自動連動） |
 | `--skills-dir <path>` | | なし | 外部 `<skill>/SKILL.md` ディレクトリ（複数指定可、先指定優先） |
 | `--max-context-tokens <n>` | | 自動解決 | セッション共通の実効コンテキスト窓上限（正の整数） |
@@ -70,7 +79,7 @@ build\agent_os_daemon.exe `
 
 ### FM Agent OS 拡張 RPC メソッド（`_fm_agent_os/*`）
 
-コア常設は **32 メソッド＋9 通知**です。下記のうち `**カンバンボード**` の `board_*` 14 種・`**VCS・Stacked Changes**` の `stack_*` 5 種は Ring 1 `KanbanSystemService` マウント時のみ有効で、`--no-kanban` では `-32601 Method not found` を返します。`_meta["fm_agent_os/taskId"]` を指定した `session/prompt`、および `params["taskId"]` を指定した `jj_diff` / `tx_squash` / `signal` は、未マウント時に `-32602 (EINVAL: TASK_SERVICE_NOT_MOUNTED)` で Fail-Closed 応答します。
+下記のうち **`カンバンボード`** の `board_*` 14 種・**`VCS・Stacked Changes`** の `stack_*` 5 種は Ring 1 `KanbanSystemService` マウント時のみ有効で、非マウント時は `-32601 Method not found` を返します。**`shared_board_*`** の 5 種は Ring 1 `SharedBoardSystemService` マウント時のみ有効で、非マウント時は `-32601 Method not found` を返します。`_meta["fm_agent_os/taskId"]` を指定した `session/prompt`、および `params["taskId"]` を指定した `jj_diff` / `tx_squash` / `signal` は、未マウント時に `-32602 (EINVAL: TASK_SERVICE_NOT_MOUNTED)` で Fail-Closed 応答します。
 
 | ドメイン | メソッド | 説明 |
 | :--- | :--- | :--- |
@@ -106,7 +115,7 @@ build\agent_os_daemon.exe `
 | | `_fm_agent_os/board_delete` / `board_batch_delete` | 葉カードの明示削除および複数葉カードの一括削除（子孫・未完了依存参照ガード、親祖先連鎖アーカイブ付き） |
 | | `_fm_agent_os/board_plan_squash` | 完了済みプラン所属コミット群の `ApprovalGate`（`session/request_permission`）承認付き本流 1 コミット圧縮 |
 | **ワークスペース・共有テキスト・チャット** | `_fm_agent_os/workspace_browse` / `workspace_switch` | ホストディレクトリ参照および無再起動での `cwd` / `botHome` 動的切替・再バインド |
-| | `_fm_agent_os/shared_board_list` / `shared_board_get` / `shared_board_save` / `shared_board_set_active` / `shared_board_delete` | Bot ホーム共有テキストボード（Markdown）の一覧・取得・保存・アクティブ切替・削除 |
+| | `_fm_agent_os/shared_board_list` / `shared_board_get` / `shared_board_save` / `shared_board_set_active` / `shared_board_delete` | **Ring 1 `agent_shared_board` マウント時のみ**。Bot ホーム共有テキストボード（Markdown）の一覧・取得・保存・アクティブ切替・削除（非マウント時 `-32601`） |
 | | `_fm_agent_os/chat_history` | シングル／グループチャットの永続履歴取得（画像付き発言は `metadata.images` にメタ参照のみ記録・base64 非出力、画像のみ発言の `text` は `"[Attached N image(s)]"`） |
 | | `_fm_agent_os/group_chat_send` / `group_chat_cancel` | ハイブリッド進行（`@mention` 連鎖＋ラウンドロビン口挟み／`PASS` 収束＋上限強制）グループチャット送信・中断。`images` 配列（インライン生 base64、テキスト併記／画像のみ可）を受理し `<agentHomeDir>/.agent_os/media/<encoded('chat:group')>/` へ無汚染保存して複数ペルソナ間でゼロコピー共有（Vision 非対応ペルソナ混在時はラウンドロビン候補を非消費スキップし、有効な対応応答者が 0 人の場合は `VISION_NOT_SUPPORTED` エラーで安全停止） |
 
@@ -117,7 +126,9 @@ build\agent_os_daemon.exe `
 - **`session/update`**: テキスト出力・ツール実行・使用量（`usage_update`、`cacheMissWarning` 含む）をストリーム配信。`_meta["fm_agent_os/actor"]` にアクター情報（`personaId`, `contextId`, `runPhase`）、ツール通知の `_meta["fm_agent_os/tool"]` にツール情報（`syscallName`, `isSubprocess`）を付与。
 - **`session/request_permission`**（Server → Client Request）: `sys_tx_squash`・`sys_mcp_call`・未許可 `sys_exec`・オプトイン子プロセス承認時にクライアントへ承認を要求（`_meta` に `pid`, `processName`, `profile`, `requestId` を付与）。
 - **`_fm_agent_os/permission_cancelled`**: 待機中承認がキャンセル・タイムアウトされた際の保留表示クリア通知。
-- **`_fm_agent_os/board_event`**（Ring 1 `agent_kanban` マウント時のみ）: カンバン状態変化（`card_integration_started`, `card_integrated`, `card_integration_failed`, `card_workspace_archived`, `plan_squashed` 含む）。コア常設通知は **9 種**（`session/update`, `session/request_permission`, `_fm_agent_os/permission_cancelled`, `team_event`, `growth_event`, `workspace_event`, `shared_board_event`, `persona_event`, `chat_event` 等）で、`--no-kanban` でもすべて動作します。
+- **`_fm_agent_os/board_event`**（Ring 1 `agent_kanban` マウント時のみ）: カンバン状態変化（`card_integration_started`, `card_integrated`, `card_integration_failed`, `card_workspace_archived`, `plan_squashed` 含む）。
+- **`_fm_agent_os/shared_board_event`**（Ring 1 `agent_shared_board` マウント時のみ）: 共有ボード更新通知（persistence-before-notification 保証）。
+- コア常設通知（`session/update`, `session/request_permission`, `_fm_agent_os/permission_cancelled`, `team_event`, `growth_event`, `workspace_event`, `persona_event`, `chat_event` 等）は `--profile core` でもすべて動作します。
 
 ---
 
@@ -133,11 +144,11 @@ build\agent_os_daemon.exe `
 
 ---
 
-## 6. Ring 1 汎用 Service IPC・5 不変条件・`mountedServices` 仕様（Step 1 確定）
+## 6. Ring 1 汎用 Service IPC・5 不変条件・`mountedServices` 仕様（Step 1〜2 確定）
 
-### 6.1 固定 3 システムコール（コア 48 種固定）
+### 6.1 固定 3 システムコール（コア 45 種固定）
 
-`SyscallCatalog.coreEntries` は **48 種**（`defaultSyscallRequiredRights` 46 種、Stage 1 公開ツール 17 種、`kAcpSyscallCatalog` 47 記述子［内部 `sys_llm_chat` 除外］）に固定され、Ring 1 サービスの増減で変化しません。
+`SyscallCatalog.coreEntries` は **45 種**（`kAcpSyscallCatalog` **44 記述子**［内部 `sys_llm_chat` 除外］）に固定され、Ring 1 サービスの増減で変化しません。
 
 | システムコール | 引数 | 役割 |
 | :--- | :--- | :--- |
@@ -153,14 +164,24 @@ build\agent_os_daemon.exe `
 4. **`sys_request_approval` 共通正規化**: `sys_service_call`・`direct` ツール名・`legacyAliases` のいずれで要求されても `(pid, 'sys_service_call', canonicalArgsJson)` に束縛されたワンタイム `ApprovalGrant` を発行。
 5. **構造化監査ログ（`syscalls.jsonl`）帰属**: `SyscallAuditRecord` にオプショナルフィールド `serviceId`・`serviceCommand`・`invokedViaAlias`（別名経由時のみ）を追加し、全終了経路で `SecretRedactor` 適用済みのレコードを出力。
 
-### 6.3 `kanban` サービス構成と `mountedServices` 実出力例
+### 6.3 2 本番サービス構成（`kanban` / `shared_board`）と推定トークン消費量
 
-- `ServiceManifest(serviceId: 'kanban', version: '1.0.0')`:
+- **`kanban`**（`ServiceManifest(serviceId: 'kanban', version: '1.0.0')`・重量: 全 4 狭小ファサード利用）:
   - `direct`（6 種）: `kanban_board_get`, `kanban_board_list`, `kanban_board_transition`, `kanban_board_update`, `kanban_dispatch_card`, `kanban_task_stack`
   - `discoverable`（1 種）: `board_reorder`（`sys_service_describe` → `sys_service_call`）
   - `hidden`（0 種）
   - `legacyAliases`（7 種・互換受理専用）: `sys_board_get`, `sys_board_list`, `sys_board_transition`, `sys_board_update`, `sys_board_reorder`, `sys_dispatch_card`, `sys_task_stack`
-- `_fm_agent_os/status` の `mountedServices` 出力例（既定起動時。`--no-kanban` 時は `[]`）:
+- **`shared_board`**（`ServiceManifest(serviceId: 'shared_board', version: '1.0.0')`・軽量: `ServiceHostCore` + `ServiceHostWorkspace` のみ）:
+  - `direct`（3 種・`applyIoCap: false`）: `shared_board_list`, `shared_board_read`, `shared_board_write`
+  - `discoverable`（0 種） / `hidden`（0 種）
+  - `legacyAliases`（3 種・互換受理専用）: `sys_shared_board_list`, `sys_shared_board_read`, `sys_shared_board_write`
+  - RPC 5 種（`shared_board_list`, `shared_board_get`, `shared_board_save`, `shared_board_set_active`, `shared_board_delete`）＋通知 1 種（`_fm_agent_os/shared_board_event`）＋ VFS 保護 `botHomeReadOnlySubpaths: ['shared_boards']`
+- **Segment 0 推定トークン消費量（`context inspect` / `_fm_agent_os/context_inspect`）**:
+  - `buildMountedServicesReport` が `estimatedToolSchemaTokens`, `estimatedServiceIndexTokens`, `estimatedSegment0Tokens` を出力します（`TokenEstimator` 再利用）。
+  - 実測例（`acp_cli_client.exe context inspect --bot-home <botDir> --model local-ollama/test-model`, `phase=task`）:
+    - `--profile full`: `Segment 0 Est. : 12392 tok (instruction=2419, tools=9973)`（`kanban ~2681 tok [tools=2594, index=87]`, `shared_board ~582 tok [tools=582, index=0]`）
+    - `--profile core`: `Segment 0 Est. : 9015 tok (instruction=2218, tools=6797)`（`Mounted Services: none`）
+- `_fm_agent_os/status` の `mountedServices` 出力例（`--profile full` 時。`--profile core` 時は `[]`）:
 
 ```json
 {

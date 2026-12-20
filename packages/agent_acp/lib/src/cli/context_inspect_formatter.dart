@@ -161,9 +161,16 @@ final class ContextInspectFormatter {
         final rightsPart = rights.isNotEmpty
             ? ' rights=[${rights.join(', ')}]'
             : '';
+        final estTotal = s['estimatedSegment0Tokens'];
+        final estTools = s['estimatedToolSchemaTokens'];
+        final estIndex = s['estimatedServiceIndexTokens'];
+        final tokenPart =
+            (estTotal != null || estTools != null || estIndex != null)
+                ? ', ~${estTotal ?? 0} tok [tools=${estTools ?? 0}, index=${estIndex ?? 0}]'
+                : '';
         buf.writeln(
           '  * ${s['id']} v${s['version'] ?? '?'} '
-          '(direct=$direct, discoverable=$discoverable, hidden=$hidden)'
+          '(direct=$direct, discoverable=$discoverable, hidden=$hidden$tokenPart)'
           '$scopePart$rightsPart',
         );
       }

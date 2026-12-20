@@ -28,3 +28,8 @@
      - `jj` バージョン: **自己申告のみ（未照合）**（サンドボックス内で `jj` 設定ディレクトリへのアクセス権限エラーが発生したため。`WP-4A` / 受け入れ時の実環境実行で確認）
 5. **変更履歴（`ready` 以降）**:
    - `2026-12-20` / 初版作成（計画 `r1` `ready` 確定） / 初回計画策定完了 / 実装（`WP-1`〜`WP-4B`）後に実装版 commit・3 `.exe` SHA-256・テスト件数へ更新予定 / 影響を受ける試験結果: なし（実装未着手）
+   - `2026-12-20` / **WP-4A 完了**（基準 `a8cc6e4` / `aef69d3` 上の実装ツリー・3 `.exe` 再生成・全 9 パッケージ 1,254 件検証完了） / `WP-1`〜`WP-4A` 実装・旧期待値テスト 2 件修正（`multi_service_coexistence_test.dart`, `no_kanban_mount_and_mock_service_test.dart`） / 再確認範囲: 全 9 パッケージ（1,254/1,254 合格: `agent_wire` 48, `agent_kernel` 192, `agent_domain` 19, `agent_shared_board` 14, `agent_drivers` 331, `agent_runtime` 190, `agent_kanban` 162, `agent_acp` 196, `agent_workbench` 102）、`stage3_architecture_and_purity_test.dart` 10/10、`web:check` OK、`dart analyze` 0 issues、`jj` `0.48.0-7c41378fabc3603d72c4b77fc3ab77cc0aab1412` 照合済み、Ring 0 (`packages/agent_kernel/`) 差分 0 行 / 3 `.exe` SHA-256:
+     - `build/agent_os_daemon.exe` (13,557,248 bytes): `2b7c1a6e40c3756ea8769ce4dd5833e4227fa3a227ab44265248753760a4a010`
+     - `build/acp_cli_client.exe` (8,275,456 bytes): `e4ba80d0d0de7bd5b7596b16d7ae6072ec7356d37e779f580b1291922192a079`
+     - `build/acp_kanban_app.exe` (8,108,032 bytes): `75eb11da9222ddbbcb598039a2ba713f91dd8de0347bd5ca9fb0fc11ad1e83ed`
+   - `2026-12-20` / **独立受け入れ完了（`complete`）** / `WP-4B`（As-Built 5 文書同期）完了後、独立 `fm-dev-acceptance`（`12fd631c-edca-4d80-8a47-036c86f8807a`）にて対象ソース版・Ring 0 差分 0 行・Dart SDK `3.14.1`・3 `.exe` サイズ＆SHA-256 を **照合済み（一致）** 確認。代表テスト 57/57 独立再実行・クリーン `PATH` スポット観測・5 文書直接読解により `REQ-01`〜`REQ-09` 全 9 件 **`pass`** 確定。

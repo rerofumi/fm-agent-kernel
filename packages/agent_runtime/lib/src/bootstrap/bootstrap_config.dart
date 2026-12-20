@@ -6,7 +6,6 @@ import 'package:meta/meta.dart';
 import '../kernel_bootstrap.dart';
 import '../persona/persona_directory_router.dart';
 import '../services/service_registry.dart';
-import '../shared_board/shared_board_coordinator.dart';
 import '../sub_agent_worker.dart';
 import '../syscalls/syscall_catalog.dart';
 
@@ -476,7 +475,6 @@ class RuntimeCollaboratorsConfig {
   const RuntimeCollaboratorsConfig({
     this.repoLockRegistry,
     this.providerExecutionQueue,
-    this.sharedBoardCoordinator,
     this.childWorkerBackend,
     this.hooks = const <SyscallHook>[],
     this.llmHooks = const <LlmHook>[],
@@ -504,9 +502,6 @@ class RuntimeCollaboratorsConfig {
 
   /// Daemon-shared provider priority execution queue ([D-816], `TA-01`).
   final ProviderExecutionQueue? providerExecutionQueue;
-
-  /// Optional daemon-shared [SharedBoardCoordinator] backing `sys_shared_board_*` ([D-1404]).
-  final SharedBoardCoordinator? sharedBoardCoordinator;
 
   final ChildWorkerBackend? childWorkerBackend;
   final List<SyscallHook> hooks;
@@ -562,7 +557,6 @@ class RuntimeCollaboratorsConfig {
   RuntimeCollaboratorsConfig copyWith({
     JjRepositoryLockRegistry? repoLockRegistry,
     ProviderExecutionQueue? providerExecutionQueue,
-    SharedBoardCoordinator? sharedBoardCoordinator,
     ChildWorkerBackend? childWorkerBackend,
     List<SyscallHook>? hooks,
     List<LlmHook>? llmHooks,
@@ -590,8 +584,6 @@ class RuntimeCollaboratorsConfig {
       repoLockRegistry: repoLockRegistry ?? this.repoLockRegistry,
       providerExecutionQueue:
           providerExecutionQueue ?? this.providerExecutionQueue,
-      sharedBoardCoordinator:
-          sharedBoardCoordinator ?? this.sharedBoardCoordinator,
       childWorkerBackend: childWorkerBackend ?? this.childWorkerBackend,
       hooks: hooks ?? this.hooks,
       llmHooks: llmHooks ?? this.llmHooks,
@@ -700,7 +692,6 @@ class KernelBootstrapConfig {
     Duration contextReloadIdleThreshold = const Duration(minutes: 15),
     bool enableStructuredStopSyscalls = false,
     ExecutionPriority executionPriority = ExecutionPriority.normal,
-    SharedBoardCoordinator? sharedBoardCoordinator,
     bool isConsultSession = false,
     bool isGroupChatSession = false,
     String? Function()? sessionContextIdProvider,
@@ -808,7 +799,6 @@ class KernelBootstrapConfig {
         collaborators = RuntimeCollaboratorsConfig(
           repoLockRegistry: repoLockRegistry,
           providerExecutionQueue: providerExecutionQueue,
-          sharedBoardCoordinator: sharedBoardCoordinator,
           childWorkerBackend: childWorkerBackend,
           hooks: hooks,
           llmHooks: llmHooks,
@@ -946,8 +936,6 @@ class KernelBootstrapConfig {
       collaborators.repoLockRegistry;
   ProviderExecutionQueue? get providerExecutionQueue =>
       collaborators.providerExecutionQueue;
-  SharedBoardCoordinator? get sharedBoardCoordinator =>
-      collaborators.sharedBoardCoordinator;
   ChildWorkerBackend? get childWorkerBackend =>
       collaborators.childWorkerBackend;
   List<SyscallHook> get hooks => collaborators.hooks;
@@ -1063,7 +1051,6 @@ class KernelBootstrapConfig {
     // RuntimeCollaboratorsConfig fields
     JjRepositoryLockRegistry? repoLockRegistry,
     ProviderExecutionQueue? providerExecutionQueue,
-    SharedBoardCoordinator? sharedBoardCoordinator,
     ChildWorkerBackend? childWorkerBackend,
     List<SyscallHook>? hooks,
     List<LlmHook>? llmHooks,
@@ -1179,7 +1166,6 @@ class KernelBootstrapConfig {
       collaborators: baseCollab.copyWith(
         repoLockRegistry: repoLockRegistry,
         providerExecutionQueue: providerExecutionQueue,
-        sharedBoardCoordinator: sharedBoardCoordinator,
         childWorkerBackend: childWorkerBackend,
         hooks: hooks,
         llmHooks: llmHooks,
@@ -1361,7 +1347,6 @@ class KernelBootstrapConfig {
     final derivedCollaborators = RuntimeCollaboratorsConfig(
       repoLockRegistry: collaborators.repoLockRegistry,
       providerExecutionQueue: collaborators.providerExecutionQueue,
-      sharedBoardCoordinator: collaborators.sharedBoardCoordinator,
       childWorkerBackend:
           isIsolatedStage1 ? null : collaborators.childWorkerBackend,
       hooks: hooks ?? const <SyscallHook>[],

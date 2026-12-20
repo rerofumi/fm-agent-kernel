@@ -40,8 +40,6 @@ export 'src/services/tool_call_normalizer.dart';
 export 'src/session/chat_workspace_rebind_service.dart';
 export 'src/session/session_lifecycle_policy.dart';
 export 'src/session/session_snapshot_mapper.dart';
-export 'src/shared_board/shared_board_coordinator.dart';
-export 'src/shared_board/shared_board_syscalls.dart';
 export 'src/skill_usage_tracker_hook.dart';
 export 'src/structured_stop_syscalls.dart';
 export 'src/sub_agent_worker.dart';

@@ -1,13 +1,15 @@
 import 'dart:async';
 
-import 'package:agent_drivers/agent_drivers.dart';
+import 'package:agent_drivers/agent_drivers.dart' show AsyncMutex;
 import 'package:agent_kernel/agent_kernel.dart';
+import 'package:agent_runtime/agent_runtime.dart' show WorkspaceScopedRegistry;
 import 'package:path/path.dart' as p;
 
-import '../common/workspace_scoped_registry.dart';
+import '../domain/shared_board_document.dart';
+import '../store/shared_board_store.dart';
 
 /// Event kinds emitted by [SharedBoardCoordinator] after persistence succeeds
-/// and Level 1 `_boardMutex` is released ([D-1404]).
+/// and Level 1 `_boardMutex` is released ([D-1404], [D-2304]).
 enum SharedBoardEventKind {
   boardCreated('board_created'),
   boardUpdated('board_updated'),
@@ -20,7 +22,7 @@ enum SharedBoardEventKind {
   final String wireValue;
 }
 
-/// Real-time notification payload for `_fm_agent_os/shared_board_event` ([D-1404]).
+/// Real-time notification payload for `_fm_agent_os/shared_board_event` ([D-1404], [D-2304]).
 class SharedBoardEvent {
   const SharedBoardEvent({
     required this.kind,
@@ -54,7 +56,7 @@ class SharedBoardEvent {
 }
 
 /// Daemon-wide registry sharing one [SharedBoardCoordinator] (and its single Level 1
-/// `_boardMutex`) per normalized Bot Home directory ([D-1404]).
+/// `_boardMutex`) per normalized Bot Home directory ([D-1404], [D-2306]).
 class SharedBoardCoordinatorRegistry {
   SharedBoardCoordinatorRegistry({
     SecretRedactor? redactor,
@@ -108,7 +110,7 @@ class SharedBoardCoordinatorRegistry {
 }
 
 /// Level 1 mutex-serialized coordinator for Bot-home collaborative Markdown boards
-/// (`<botHome>/shared_boards/*.md`, `_active.json`) ([D-1404], U-04).
+/// (`<botHome>/shared_boards/*.md`, `_active.json`) ([D-1404], [D-2304]).
 ///
 /// Guarantees persistence-before-notification and strictly releases `_boardMutex`
 /// before broadcasting [SharedBoardEvent].
@@ -406,7 +408,9 @@ class SharedBoardCoordinator {
       final effectiveTitle = (title != null && title.trim().isNotEmpty)
           ? title.trim()
           : (existing?.title ??
-              (effectiveId == defaultBoardId ? defaultBoardTitle : effectiveId));
+              (effectiveId == defaultBoardId
+                  ? defaultBoardTitle
+                  : effectiveId));
 
       final nextDoc = SharedBoardDocument(
         boardId: effectiveId,

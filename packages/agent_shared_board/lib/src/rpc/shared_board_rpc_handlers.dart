@@ -1,39 +1,71 @@
-import 'package:agent_runtime/agent_runtime.dart';
+import 'package:agent_kernel/agent_kernel.dart';
+import 'package:agent_runtime/agent_runtime.dart'
+    show ServiceHostWorkspace, ServiceRpcRegistrar;
 import 'package:agent_wire/agent_wire.dart';
 
-import 'acp_rpc_params.dart';
-import 'acp_rpc_router.dart';
+import '../coordinator/shared_board_coordinator.dart';
 
-/// Handles collaborative shared Markdown board RPCs ([D-1413], U-04, [D-1921]).
+/// Converts a kernel/runtime [SyscallError] into a structured [JsonRpcException]
+/// (local port avoiding any dependency on `agent_acp`, [D-2306]).
+Never throwSharedBoardSyscallRpcError(
+  SyscallError err, {
+  SecretRedactor? redactor,
+  bool mapEnoentToInvalidParams = false,
+}) {
+  final isInvalidParams = err.code == SyscallErrorCode.einval ||
+      (mapEnoentToInvalidParams &&
+          err.code == SyscallErrorCode.enoent &&
+          err.reason != 'WORKSPACE_MISSING_ON_RESUME');
+  final rpcCode = isInvalidParams
+      ? JsonRpcErrorCodes.invalidParams
+      : JsonRpcErrorCodes.serverError;
+  final message =
+      redactor != null ? redactor.redactString(err.message) : err.message;
+  final data =
+      redactor != null ? redactor.redactJson(err.toJson()) : err.toJson();
+  throw JsonRpcException(rpcCode, message, data: data);
+}
+
+/// Handles collaborative shared Markdown board RPCs ([D-1413], [D-2303], [D-2306]).
 ///
 /// Covers: `_fm_agent_os/shared_board_list`, `_fm_agent_os/shared_board_get`,
 /// `_fm_agent_os/shared_board_save`, `_fm_agent_os/shared_board_set_active`,
 /// and `_fm_agent_os/shared_board_delete`.
-class SharedBoardRpcHandlers implements AcpRpcModule {
-  const SharedBoardRpcHandlers(this.host);
+class SharedBoardRpcHandlers {
+  const SharedBoardRpcHandlers({
+    required this.workspace,
+    required this.resolveCoordinator,
+  });
 
-  final AcpServerHost host;
+  final ServiceHostWorkspace workspace;
+  final SharedBoardCoordinator Function(String agentHomeDir) resolveCoordinator;
 
-  @override
-  void registerRoutes(AcpRpcRouter router) {
-    router.registerRequest(AcpMethods.sharedBoardList, onSharedBoardList);
-    router.registerRequest(AcpMethods.sharedBoardGet, onSharedBoardGet);
-    router.registerRequest(AcpMethods.sharedBoardSave, onSharedBoardSave);
-    router.registerRequest(
+  void registerRoutes(ServiceRpcRegistrar registrar) {
+    registrar.registerRequest(AcpMethods.sharedBoardList, onSharedBoardList);
+    registrar.registerRequest(AcpMethods.sharedBoardGet, onSharedBoardGet);
+    registrar.registerRequest(AcpMethods.sharedBoardSave, onSharedBoardSave);
+    registrar.registerRequest(
       AcpMethods.sharedBoardSetActive,
       onSharedBoardSetActive,
     );
-    router.registerRequest(AcpMethods.sharedBoardDelete, onSharedBoardDelete);
+    registrar.registerRequest(
+      AcpMethods.sharedBoardDelete,
+      onSharedBoardDelete,
+    );
   }
 
   Future<SharedBoardCoordinator> _resolveCoordinator(
     Map<String, dynamic> params,
   ) async {
-    final homeDir = await host.resolveRequiredAgentHomeDir(
-      params,
-      missingReason: 'SHARED_BOARD_REQUIRES_BOT_HOME',
-    );
-    return host.getOrCreateSharedBoardCoordinator(homeDir);
+    final homeDir = await workspace.resolveOptionalAgentHomeDir(params);
+    if (homeDir == null || homeDir.trim().isEmpty) {
+      throw const JsonRpcException(
+        JsonRpcErrorCodes.invalidParams,
+        'Shared board operations require Bot Mode (--bot-home).',
+        data: <String, dynamic>{'reason': 'SHARED_BOARD_REQUIRES_BOT_HOME'},
+      );
+    }
+    return resolveCoordinator(homeDir);
   }
 
   /// Lists all shared boards (sorted by `updatedAtUtc` descending) and the active board ID ([D-1413]).
@@ -55,12 +87,15 @@ class SharedBoardRpcHandlers implements AcpRpcModule {
     Map<String, dynamic> params,
   ) async {
     final coordinator = await _resolveCoordinator(params);
-    final reader = AcpRpcParams(params);
+    final reader = WireJsonParamsReader.jsonRpc(params);
     final boardId = reader.optionalNonEmptyString('boardId');
 
     final res = await coordinator.getBoard(boardId: boardId);
     if (!res.ok) {
-      throwSyscallRpcError(res.error!, mapEnoentToInvalidParams: true);
+      throwSharedBoardSyscallRpcError(
+        res.error!,
+        mapEnoentToInvalidParams: true,
+      );
     }
     final activeId = await coordinator.store.getActiveBoardId();
     return <String, dynamic>{
@@ -74,7 +109,7 @@ class SharedBoardRpcHandlers implements AcpRpcModule {
     Map<String, dynamic> params,
   ) async {
     final coordinator = await _resolveCoordinator(params);
-    final reader = AcpRpcParams(params);
+    final reader = WireJsonParamsReader.jsonRpc(params);
     final boardId = reader.optionalNonEmptyString('boardId');
     final title = reader.optionalString('title');
     final mode = reader.optionalNonEmptyString('mode') ?? 'overwrite';
@@ -96,7 +131,10 @@ class SharedBoardRpcHandlers implements AcpRpcModule {
       actorId: 'human',
     );
     if (!res.ok) {
-      throwSyscallRpcError(res.error!, mapEnoentToInvalidParams: true);
+      throwSharedBoardSyscallRpcError(
+        res.error!,
+        mapEnoentToInvalidParams: true,
+      );
     }
 
     final saved = res.value!;
@@ -112,7 +150,7 @@ class SharedBoardRpcHandlers implements AcpRpcModule {
     Map<String, dynamic> params,
   ) async {
     final coordinator = await _resolveCoordinator(params);
-    final reader = AcpRpcParams(params);
+    final reader = WireJsonParamsReader.jsonRpc(params);
     final boardId = reader.requireString('boardId');
 
     final res = await coordinator.setActiveBoard(
@@ -121,7 +159,10 @@ class SharedBoardRpcHandlers implements AcpRpcModule {
       actorId: 'human',
     );
     if (!res.ok) {
-      throwSyscallRpcError(res.error!, mapEnoentToInvalidParams: true);
+      throwSharedBoardSyscallRpcError(
+        res.error!,
+        mapEnoentToInvalidParams: true,
+      );
     }
 
     final docRes = await coordinator.getBoard(boardId: res.value);
@@ -136,7 +177,7 @@ class SharedBoardRpcHandlers implements AcpRpcModule {
     Map<String, dynamic> params,
   ) async {
     final coordinator = await _resolveCoordinator(params);
-    final reader = AcpRpcParams(params);
+    final reader = WireJsonParamsReader.jsonRpc(params);
     final boardId = reader.requireString('boardId');
 
     final res = await coordinator.deleteBoard(
@@ -145,7 +186,10 @@ class SharedBoardRpcHandlers implements AcpRpcModule {
       actorId: 'human',
     );
     if (!res.ok) {
-      throwSyscallRpcError(res.error!, mapEnoentToInvalidParams: true);
+      throwSharedBoardSyscallRpcError(
+        res.error!,
+        mapEnoentToInvalidParams: true,
+      );
     }
 
     return <String, dynamic>{
