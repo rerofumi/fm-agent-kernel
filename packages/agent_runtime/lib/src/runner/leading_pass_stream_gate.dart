@@ -17,22 +17,44 @@ typedef PassStreamDispatcher = void Function(
   void Function(LlmStreamEvent event)? externalSink,
 );
 
-/// Single-layer leading `[PASS]` / `PASS` stream suppression state machine ([D-1407], [D-1919]).
+/// Callback evaluating whether a tool call `(toolName, toolArgs)` should open
+/// [LeadingPassStreamGate] and flush buffered stream events ([D-2211]).
+typedef PassGateOpeningPredicate = bool Function(
+  String toolName,
+  Map<String, dynamic> toolArgs,
+);
+
+/// Single-layer leading `[PASS]` / `PASS` stream suppression state machine ([D-1407], [D-1919], [D-2211]).
 ///
 /// Buffers incremental [LlmStreamEvent] deltas during round-robin intent checks
 /// while accumulated text could still resolve to `[PASS]` or `PASS`, and
 /// immediately releases + flushes the buffer whenever:
 /// - accumulated text diverges from a `[PASS]` / `PASS` prefix, or
-/// - any mutating tool (derived from [SyscallCatalog.passGateOpeningToolNames])
-///   is called.
+/// - any mutating tool (derived from [SyscallCatalog.passGateOpeningToolNames]
+///   or [opensPassGatePredicate]) is called.
 class LeadingPassStreamGate {
-  LeadingPassStreamGate({Set<String>? passGateOpeningTools})
-      : _passGateOpeningTools =
-            passGateOpeningTools ?? SyscallCatalog.passGateOpeningToolNames();
+  LeadingPassStreamGate({
+    Set<String>? passGateOpeningTools,
+    PassGateOpeningPredicate? opensPassGatePredicate,
+  })  : _passGateOpeningTools =
+            passGateOpeningTools ?? SyscallCatalog.passGateOpeningToolNames(),
+        _opensPassGatePredicate = opensPassGatePredicate;
 
   final Set<String> _passGateOpeningTools;
+  final PassGateOpeningPredicate? _opensPassGatePredicate;
 
   Set<String> get passGateOpeningTools => _passGateOpeningTools;
+
+  bool _opensPassGate(String toolName, Map<String, dynamic> toolArgs) {
+    if (_passGateOpeningTools.contains(toolName)) {
+      return true;
+    }
+    final predicate = _opensPassGatePredicate;
+    if (predicate != null) {
+      return predicate(toolName, toolArgs);
+    }
+    return false;
+  }
 
   bool _active = false;
   bool _released = false;
@@ -93,7 +115,7 @@ class LeadingPassStreamGate {
   }) {
     if (_active && !_released) {
       if (event is LlmToolCallEvent &&
-          _passGateOpeningTools.contains(event.toolCall.name)) {
+          _opensPassGate(event.toolCall.name, event.toolCall.arguments)) {
         _mutatingToolCalled = true;
         release(dispatch);
         dispatch(turnIndex, event, externalSink);
@@ -127,7 +149,22 @@ class LeadingPassStreamGate {
     if (!_active) {
       return;
     }
-    if (toolNames.any(_passGateOpeningTools.contains)) {
+    if (toolNames.any((name) => _opensPassGate(name, const <String, dynamic>{}))) {
+      _mutatingToolCalled = true;
+      release(dispatch);
+    }
+  }
+
+  /// Records canonical tool calls with their full arguments so `(toolName, args)`
+  /// predicates (e.g. `sys_service_call` dispatch) are evaluated accurately ([D-2211]).
+  void noteCanonicalToolCallEntries(
+    Iterable<({String name, Map<String, dynamic> arguments})> calls,
+    PassStreamDispatcher dispatch,
+  ) {
+    if (!_active) {
+      return;
+    }
+    if (calls.any((tc) => _opensPassGate(tc.name, tc.arguments))) {
       _mutatingToolCalled = true;
       release(dispatch);
     }

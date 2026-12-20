@@ -5,17 +5,21 @@ import 'approval_gate.dart';
 import 'audit_logger.dart';
 import 'cancellation.dart';
 import 'pcb.dart';
+import 'service_ipc_contracts.dart';
 import 'syscall_contracts.dart';
 import 'syscall_error.dart';
 import 'syscall_hook.dart';
 
-/// Outcome of Stage 1 through Stage 4 pre-approval policy evaluation ([D-1905]).
+/// Outcome of Stage 1 through Stage 4 pre-approval policy evaluation ([D-1905], [D-2203]).
 final class SyscallPolicyEvaluation {
   const SyscallPolicyEvaluation.failure({
     required this.error,
     required this.errorDecision,
     this.definition,
     this.normalizedArgs,
+    this.serviceId,
+    this.serviceCommand,
+    this.resolvedServiceCommand,
   }) : hookContext = null,
        ringDecision = null;
 
@@ -24,6 +28,9 @@ final class SyscallPolicyEvaluation {
     required this.normalizedArgs,
     required this.hookContext,
     required this.ringDecision,
+    this.serviceId,
+    this.serviceCommand,
+    this.resolvedServiceCommand,
   }) : error = null,
        errorDecision = null;
 
@@ -33,6 +40,9 @@ final class SyscallPolicyEvaluation {
   final Map<String, dynamic>? normalizedArgs;
   final SyscallHookContext? hookContext;
   final RingDecision? ringDecision;
+  final String? serviceId;
+  final String? serviceCommand;
+  final ResolvedServiceCommand? resolvedServiceCommand;
 
   bool get ok => error == null;
 }
@@ -41,13 +51,16 @@ class _HookRewriteOutcome {
   const _HookRewriteOutcome.proceed({
     required this.args,
     required this.hookContext,
+    this.innerArgs,
   }) : failure = null;
 
   const _HookRewriteOutcome.blocked(this.failure)
     : args = null,
-      hookContext = null;
+      hookContext = null,
+      innerArgs = null;
 
   final Map<String, dynamic>? args;
+  final Map<String, dynamic>? innerArgs;
   final SyscallHookContext? hookContext;
   final SyscallPolicyEvaluation? failure;
 }
@@ -61,9 +74,11 @@ final class SyscallPolicyPipeline {
     required Map<String, SyscallDefinition> definitions,
     required List<SyscallHook> hooks,
     required List<TxHook> txHooks,
+    ServiceCommandResolver? serviceCommandResolver,
   }) : _definitions = definitions,
        _hooks = hooks,
-       _txHooks = txHooks;
+       _txHooks = txHooks,
+       _serviceCommandResolver = serviceCommandResolver;
 
   final KernelProcessTable processTable;
   final ApprovalGate approvalGate;
@@ -71,6 +86,34 @@ final class SyscallPolicyPipeline {
   final Map<String, SyscallDefinition> _definitions;
   final List<SyscallHook> _hooks;
   final List<TxHook> _txHooks;
+  final ServiceCommandResolver? _serviceCommandResolver;
+
+  /// Builds the isolated `allow_always` approval signature for `sys_service_call` ([D-2205]).
+  static String buildScopedServiceApprovalSignature({
+    required String serviceId,
+    required String command,
+    required Map<String, dynamic> innerArgs,
+    String Function(Map<String, dynamic> innerArgs)? signatureBuilder,
+  }) {
+    final raw = signatureBuilder?.call(innerArgs).trim() ?? '';
+    return raw.isEmpty
+        ? 'svc:$serviceId:$command'
+        : 'svc:$serviceId:$command:$raw';
+  }
+
+  /// Extracts the inner `args` map from a normalized `sys_service_call` outer envelope.
+  static Map<String, dynamic> extractServiceInnerArgs(
+    Map<String, dynamic> outerArgs,
+  ) {
+    final inner = outerArgs['args'];
+    if (inner is Map<String, dynamic>) {
+      return inner;
+    }
+    if (inner is Map) {
+      return Map<String, dynamic>.from(inner);
+    }
+    return const <String, dynamic>{};
+  }
 
   /// Unified Stage 0.5 / Stage 4.5 cooperative suspend barrier (`SIGSTOP`), excluding `sys_exit` ([D-312], [D-704], [D-1905]).
   Future<SyscallError?> awaitCooperativeSuspendBarrier({
@@ -133,6 +176,17 @@ final class SyscallPolicyPipeline {
         ),
         errorDecision: AuditDecision.invalidArgs,
         normalizedArgs: currentArgs,
+      );
+    }
+
+    if (syscallName == kSysServiceCallName) {
+      return _evaluateServiceCallStages1To4(
+        pcb: pcb,
+        context: context,
+        definition: definition,
+        rawArgs: currentArgs,
+        isApprovalPrecheck: isApprovalPrecheck,
+        checkQuotaAndRecord: checkQuotaAndRecord,
       );
     }
 
@@ -461,6 +515,8 @@ final class SyscallPolicyPipeline {
     required String syscallName,
     required Map<String, dynamic> args,
     required bool isApprovalPrecheck,
+    String? serviceId,
+    String? serviceCommand,
   }) {
     return SyscallHookContext(
       pid: pcb.pid,
@@ -471,6 +527,465 @@ final class SyscallPolicyPipeline {
       jjContext: pcb.jjContext,
       namespace: pcb.namespace,
       isApprovalPrecheck: isApprovalPrecheck,
+      serviceId: serviceId,
+      serviceCommand: serviceCommand,
+    );
+  }
+
+  /// Dedicated Stage 1..4 evaluation for `sys_service_call` enforcing invariants (1) & (2) ([D-2203], [D-2204]).
+  Future<SyscallPolicyEvaluation> _evaluateServiceCallStages1To4({
+    required ProcessControlBlock pcb,
+    required SyscallContext context,
+    required SyscallDefinition definition,
+    required Map<String, dynamic> rawArgs,
+    required bool isApprovalPrecheck,
+    required bool checkQuotaAndRecord,
+  }) async {
+    // Capture any parseable service/command early for Stage 8 audit attribution.
+    final rawSvc = rawArgs['service'];
+    final rawCmd = rawArgs['command'];
+    final parsedServiceId =
+        rawSvc is String && rawSvc.trim().isNotEmpty ? rawSvc.trim() : null;
+    final parsedServiceCommand =
+        rawCmd is String && rawCmd.trim().isNotEmpty ? rawCmd.trim() : null;
+
+    // 1. Strict outer envelope validation.
+    for (final key in rawArgs.keys) {
+      if (key != 'service' && key != 'command' && key != 'args') {
+        return SyscallPolicyEvaluation.failure(
+          error: const SyscallError(
+            code: SyscallErrorCode.einval,
+            reason: 'INVALID_SERVICE_CALL_ENVELOPE',
+            message:
+                'sys_service_call accepts only "service", "command", and optional "args".',
+            recoverable: true,
+          ),
+          errorDecision: AuditDecision.invalidArgs,
+          definition: definition,
+          normalizedArgs: rawArgs,
+          serviceId: parsedServiceId,
+          serviceCommand: parsedServiceCommand,
+        );
+      }
+    }
+
+    if (parsedServiceId == null ||
+        !kServiceIdPattern.hasMatch(parsedServiceId)) {
+      return SyscallPolicyEvaluation.failure(
+        error: const SyscallError(
+          code: SyscallErrorCode.einval,
+          reason: 'INVALID_SERVICE_ID',
+          message:
+              'Field "service" must match ^[a-z][a-z0-9_]{1,31}\$.',
+          recoverable: true,
+        ),
+        errorDecision: AuditDecision.invalidArgs,
+        definition: definition,
+        normalizedArgs: rawArgs,
+        serviceId: parsedServiceId,
+        serviceCommand: parsedServiceCommand,
+      );
+    }
+
+    if (parsedServiceCommand == null ||
+        !kServiceCommandPattern.hasMatch(parsedServiceCommand)) {
+      return SyscallPolicyEvaluation.failure(
+        error: const SyscallError(
+          code: SyscallErrorCode.einval,
+          reason: 'INVALID_SERVICE_COMMAND',
+          message:
+              'Field "command" must match ^[a-z][a-z0-9_]{1,47}\$.',
+          recoverable: true,
+        ),
+        errorDecision: AuditDecision.invalidArgs,
+        definition: definition,
+        normalizedArgs: rawArgs,
+        serviceId: parsedServiceId,
+        serviceCommand: parsedServiceCommand,
+      );
+    }
+
+    final rawInner = rawArgs['args'];
+    if (rawInner != null && rawInner is! Map) {
+      return SyscallPolicyEvaluation.failure(
+        error: const SyscallError(
+          code: SyscallErrorCode.einval,
+          reason: 'INVALID_SERVICE_CALL_ARGS',
+          message: 'Field "args" must be a JSON object when provided.',
+          recoverable: true,
+        ),
+        errorDecision: AuditDecision.invalidArgs,
+        definition: definition,
+        normalizedArgs: rawArgs,
+        serviceId: parsedServiceId,
+        serviceCommand: parsedServiceCommand,
+      );
+    }
+
+    // 2. Destination lock.
+    final lockedService = parsedServiceId;
+    final lockedCommand = parsedServiceCommand;
+    var currentInnerArgs = rawInner == null
+        ? <String, dynamic>{}
+        : Map<String, dynamic>.from(rawInner as Map);
+
+    // 3. Command resolution (hidden / unknown / unmounted => ENOENT without leaking valid names).
+    final resolved = _serviceCommandResolver?.resolveCommand(
+      serviceId: lockedService,
+      command: lockedCommand,
+      callerPcb: pcb,
+    );
+    if (resolved == null) {
+      return SyscallPolicyEvaluation.failure(
+        error: SyscallError(
+          code: SyscallErrorCode.enoent,
+          reason: 'SERVICE_COMMAND_NOT_AVAILABLE',
+          message:
+              'Service command "$lockedService.$lockedCommand" is not available in this session.',
+          recoverable: false,
+        ),
+        errorDecision: AuditDecision.deniedByPolicy,
+        definition: definition,
+        normalizedArgs: <String, dynamic>{
+          'service': lockedService,
+          'command': lockedCommand,
+          'args': Map<String, dynamic>.unmodifiable(currentInnerArgs),
+        },
+        serviceId: lockedService,
+        serviceCommand: lockedCommand,
+      );
+    }
+
+    // 4. Inner args validation & normalization.
+    final validationError = resolved.validateArgs?.call(currentInnerArgs);
+    if (validationError != null) {
+      return SyscallPolicyEvaluation.failure(
+        error: redactError(validationError),
+        errorDecision: AuditDecision.invalidArgs,
+        definition: definition,
+        normalizedArgs: <String, dynamic>{
+          'service': lockedService,
+          'command': lockedCommand,
+          'args': Map<String, dynamic>.unmodifiable(currentInnerArgs),
+        },
+        serviceId: lockedService,
+        serviceCommand: lockedCommand,
+        resolvedServiceCommand: resolved,
+      );
+    }
+
+    if (resolved.normalizeArgs != null) {
+      currentInnerArgs = Map<String, dynamic>.from(
+        resolved.normalizeArgs!(currentInnerArgs),
+      );
+    }
+    var currentOuterArgs = <String, dynamic>{
+      'service': lockedService,
+      'command': lockedCommand,
+      'args': Map<String, dynamic>.unmodifiable(currentInnerArgs),
+    };
+
+    // Stage 2: Quota, forced `'svc:$lockedService'` scope check (Invariant ①), preconditions.
+    if (checkQuotaAndRecord) {
+      final quotaError = pcb.quotaUsage.checkBeforeSyscall(pcb.quota);
+      if (quotaError != null) {
+        return SyscallPolicyEvaluation.failure(
+          error: redactError(quotaError),
+          errorDecision: AuditDecision.quotaExceeded,
+          definition: definition,
+          normalizedArgs: currentOuterArgs,
+          serviceId: lockedService,
+          serviceCommand: lockedCommand,
+          resolvedServiceCommand: resolved,
+        );
+      }
+    }
+
+    final requiredScope = 'svc:$lockedService';
+    final hasCapability = pcb.cspace.hasScopedRightForContext(
+      context.capHandle,
+      resolved.requiredRight,
+      requiredScope: requiredScope,
+    );
+    if (!hasCapability) {
+      return SyscallPolicyEvaluation.failure(
+        error: SyscallError(
+          code: SyscallErrorCode.eperm,
+          reason: 'CAPABILITY_DENIED',
+          message:
+              'Capability "${context.capHandle.id}" lacks right "${resolved.requiredRight.name}" '
+              'in scope "$requiredScope" for sys_service_call ($lockedService.$lockedCommand).',
+          recoverable: false,
+          details: <String, dynamic>{
+            'syscall': kSysServiceCallName,
+            'service': lockedService,
+            'command': lockedCommand,
+            'requiredRight': resolved.requiredRight.name,
+            'requiredScope': requiredScope,
+          },
+        ),
+        errorDecision: AuditDecision.deniedByPolicy,
+        definition: definition,
+        normalizedArgs: currentOuterArgs,
+        serviceId: lockedService,
+        serviceCommand: lockedCommand,
+        resolvedServiceCommand: resolved,
+      );
+    }
+
+    if (resolved.checkPreconditions != null) {
+      final preError = await resolved.checkPreconditions!(
+        pcb,
+        Map<String, dynamic>.unmodifiable(currentInnerArgs),
+      );
+      if (preError != null) {
+        return SyscallPolicyEvaluation.failure(
+          error: redactError(preError),
+          errorDecision: decisionForPreconditionError(preError.code),
+          definition: definition,
+          normalizedArgs: currentOuterArgs,
+          serviceId: lockedService,
+          serviceCommand: lockedCommand,
+          resolvedServiceCommand: resolved,
+        );
+      }
+    }
+
+    if (checkQuotaAndRecord) {
+      pcb.quotaUsage.recordSyscall();
+    }
+
+    // Stage 3: beforeSyscall hooks with Hook Target Lock (Invariant ②).
+    var hookContext = buildHookContext(
+      pcb: pcb,
+      context: context,
+      syscallName: kSysServiceCallName,
+      args: currentOuterArgs,
+      isApprovalPrecheck: isApprovalPrecheck,
+      serviceId: lockedService,
+      serviceCommand: lockedCommand,
+    );
+
+    for (final hook in _hooks) {
+      final hookResult = await hook.beforeSyscall(hookContext);
+      final rewriteOutcome = await _applyServiceCallHookBeforeResult(
+        hookResult: hookResult,
+        hookName: hook.name,
+        pcb: pcb,
+        context: context,
+        definition: definition,
+        lockedService: lockedService,
+        lockedCommand: lockedCommand,
+        requiredScope: requiredScope,
+        resolved: resolved,
+        currentOuterArgs: currentOuterArgs,
+        currentInnerArgs: currentInnerArgs,
+        currentHookContext: hookContext,
+        isApprovalPrecheck: isApprovalPrecheck,
+      );
+      if (rewriteOutcome.failure != null) {
+        return rewriteOutcome.failure!;
+      }
+      currentOuterArgs = rewriteOutcome.args!;
+      if (rewriteOutcome.innerArgs != null) {
+        currentInnerArgs = rewriteOutcome.innerArgs!;
+      }
+      hookContext = rewriteOutcome.hookContext!;
+    }
+
+    // Stage 4: Policy evaluation on final validated/rewritten inner args.
+    final ringDecision = resolved.evaluatePolicy != null
+        ? await resolved.evaluatePolicy!(
+            pcb,
+            Map<String, dynamic>.unmodifiable(currentInnerArgs),
+          )
+        : RingDecision.allow;
+
+    return SyscallPolicyEvaluation.success(
+      definition: definition,
+      normalizedArgs: currentOuterArgs,
+      hookContext: hookContext,
+      ringDecision: ringDecision,
+      serviceId: lockedService,
+      serviceCommand: lockedCommand,
+      resolvedServiceCommand: resolved,
+    );
+  }
+
+  Future<_HookRewriteOutcome> _applyServiceCallHookBeforeResult({
+    required HookBeforeResult hookResult,
+    required String hookName,
+    required ProcessControlBlock pcb,
+    required SyscallContext context,
+    required SyscallDefinition definition,
+    required String lockedService,
+    required String lockedCommand,
+    required String requiredScope,
+    required ResolvedServiceCommand resolved,
+    required Map<String, dynamic> currentOuterArgs,
+    required Map<String, dynamic> currentInnerArgs,
+    required SyscallHookContext currentHookContext,
+    required bool isApprovalPrecheck,
+  }) async {
+    if (hookResult is HookBlock) {
+      return _HookRewriteOutcome.blocked(
+        SyscallPolicyEvaluation.failure(
+          error: redactError(
+            SyscallError(
+              code: SyscallErrorCode.eperm,
+              reason: 'HOOK_BLOCKED',
+              message: hookResult.message,
+              recoverable: true,
+              hint: hookResult.hint,
+              details: <String, dynamic>{
+                'hookName': hookName,
+                'blockReason': hookResult.reason,
+                'hookPoint': 'beforeSyscall',
+              },
+            ),
+          ),
+          errorDecision: AuditDecision.hookBlocked,
+          definition: definition,
+          normalizedArgs: currentOuterArgs,
+          serviceId: lockedService,
+          serviceCommand: lockedCommand,
+          resolvedServiceCommand: resolved,
+        ),
+      );
+    }
+
+    if (hookResult is HookModifyArgs) {
+      final newArgs = hookResult.args;
+      final hasOnlyAllowedKeys = newArgs.keys.every(
+        (k) => k == 'service' || k == 'command' || k == 'args',
+      );
+      final targetMutated =
+          !hasOnlyAllowedKeys ||
+          newArgs['service'] != lockedService ||
+          newArgs['command'] != lockedCommand ||
+          (newArgs['args'] != null && newArgs['args'] is! Map);
+      if (targetMutated) {
+        return _HookRewriteOutcome.blocked(
+          SyscallPolicyEvaluation.failure(
+            error: SyscallError(
+              code: SyscallErrorCode.eperm,
+              reason: 'HOOK_TARGET_MUTATION_FORBIDDEN',
+              message:
+                  'SyscallHook "$hookName" attempted to mutate locked service target '
+                  '("$lockedService.$lockedCommand").',
+              recoverable: false,
+            ),
+            errorDecision: AuditDecision.hookBlocked,
+            definition: definition,
+            normalizedArgs: currentOuterArgs,
+            serviceId: lockedService,
+            serviceCommand: lockedCommand,
+            resolvedServiceCommand: resolved,
+          ),
+        );
+      }
+
+      // Revalidate inner args against the LOCKED resolved command (no re-resolve, no quota double-count).
+      final rewrittenInner = newArgs['args'] == null
+          ? <String, dynamic>{}
+          : Map<String, dynamic>.from(newArgs['args'] as Map);
+      final revalidationError = resolved.validateArgs?.call(rewrittenInner);
+      if (revalidationError != null) {
+        return _HookRewriteOutcome.blocked(
+          SyscallPolicyEvaluation.failure(
+            error: redactError(revalidationError),
+            errorDecision: AuditDecision.invalidArgs,
+            definition: definition,
+            normalizedArgs: currentOuterArgs,
+            serviceId: lockedService,
+            serviceCommand: lockedCommand,
+            resolvedServiceCommand: resolved,
+          ),
+        );
+      }
+
+      final nextInnerArgs = resolved.normalizeArgs != null
+          ? Map<String, dynamic>.from(resolved.normalizeArgs!(rewrittenInner))
+          : rewrittenInner;
+      final nextOuterArgs = <String, dynamic>{
+        'service': lockedService,
+        'command': lockedCommand,
+        'args': Map<String, dynamic>.unmodifiable(nextInnerArgs),
+      };
+
+      final stillHasCapability = pcb.cspace.hasScopedRightForContext(
+        context.capHandle,
+        resolved.requiredRight,
+        requiredScope: requiredScope,
+      );
+      if (!stillHasCapability) {
+        return _HookRewriteOutcome.blocked(
+          SyscallPolicyEvaluation.failure(
+            error: SyscallError(
+              code: SyscallErrorCode.eperm,
+              reason: 'CAPABILITY_DENIED',
+              message:
+                  'Capability "${context.capHandle.id}" lacks right "${resolved.requiredRight.name}" '
+                  'in scope "$requiredScope" for sys_service_call ($lockedService.$lockedCommand).',
+              recoverable: false,
+              details: <String, dynamic>{
+                'syscall': kSysServiceCallName,
+                'service': lockedService,
+                'command': lockedCommand,
+                'requiredRight': resolved.requiredRight.name,
+                'requiredScope': requiredScope,
+              },
+            ),
+            errorDecision: AuditDecision.deniedByPolicy,
+            definition: definition,
+            normalizedArgs: nextOuterArgs,
+            serviceId: lockedService,
+            serviceCommand: lockedCommand,
+            resolvedServiceCommand: resolved,
+          ),
+        );
+      }
+
+      if (resolved.checkPreconditions != null) {
+        final preError = await resolved.checkPreconditions!(
+          pcb,
+          Map<String, dynamic>.unmodifiable(nextInnerArgs),
+        );
+        if (preError != null) {
+          return _HookRewriteOutcome.blocked(
+            SyscallPolicyEvaluation.failure(
+              error: redactError(preError),
+              errorDecision: decisionForPreconditionError(preError.code),
+              definition: definition,
+              normalizedArgs: nextOuterArgs,
+              serviceId: lockedService,
+              serviceCommand: lockedCommand,
+              resolvedServiceCommand: resolved,
+            ),
+          );
+        }
+      }
+
+      final nextHookContext = buildHookContext(
+        pcb: pcb,
+        context: context,
+        syscallName: kSysServiceCallName,
+        args: nextOuterArgs,
+        isApprovalPrecheck: isApprovalPrecheck,
+        serviceId: lockedService,
+        serviceCommand: lockedCommand,
+      );
+      return _HookRewriteOutcome.proceed(
+        args: nextOuterArgs,
+        innerArgs: nextInnerArgs,
+        hookContext: nextHookContext,
+      );
+    }
+
+    return _HookRewriteOutcome.proceed(
+      args: currentOuterArgs,
+      innerArgs: currentInnerArgs,
+      hookContext: currentHookContext,
     );
   }
 

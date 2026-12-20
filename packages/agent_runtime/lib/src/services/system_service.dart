@@ -11,7 +11,7 @@ import '../persona_inspection_service.dart';
 import '../persona_management_service.dart';
 import '../process_signal_dispatcher.dart';
 import '../session/session_lifecycle_policy.dart';
-import '../syscalls/syscall_catalog.dart';
+import 'service_manifest.dart';
 
 /// Formats a human-readable tool title for ACP `tool_call.title` ([D-2010]; matches `AcpToolTitleFormatter`).
 typedef ServiceToolTitleFormatter = String Function(Map<String, dynamic> args);
@@ -24,23 +24,6 @@ typedef ServiceToolResultContentBuilder = List<Map<String, dynamic>>? Function({
   required String? Function(String? virtualPath) resolveHostForwardSlash,
   required SecretRedactor redactor,
 });
-
-/// Ring 1 service-contributed tool display descriptor mapped 1:1 into `AcpSyscallDescriptor` ([D-2010]).
-class ServiceSyscallDisplayDescriptor {
-  const ServiceSyscallDisplayDescriptor({
-    required this.name,
-    required this.kind,
-    required this.formatTitle,
-    this.isSubprocess = false,
-    this.buildResultContent,
-  });
-
-  final String name;
-  final String kind;
-  final ServiceToolTitleFormatter formatTitle;
-  final bool isSubprocess;
-  final ServiceToolResultContentBuilder? buildResultContent;
-}
 
 /// Session compilation context passed to [SystemService.contributeToSession]
 /// during both live `KernelBootstrap` creation/reload and offline `ContextInspectionService.inspect` ([D-2010]).
@@ -66,16 +49,14 @@ class ServiceSessionCompilationContext {
   final bool isOfflineInspection;
 }
 
-/// Bundle of capabilities, ACLs, catalog entries, runtime definitions, lifecycle policy,
-/// and prompt hints contributed by a [SystemService] to a Ring 2 session ([D-2010]).
+/// Bundle of capabilities, ACLs, lifecycle policy, and prompt hints
+/// contributed by a [SystemService] to a Ring 2 session ([D-2010], [D-2207]).
 class ServiceSessionContribution {
   const ServiceSessionContribution({
     this.lifecyclePolicy,
     this.extraServiceCapabilities = const <CapabilityEntry>[],
     this.extraBotHomeReadOnlySubpaths = const <String>[],
     this.extraBotHomeWritableExceptionSubpaths = const <String>[],
-    this.catalogEntries = const <SyscallCatalogEntry>[],
-    this.buildRuntimeSyscalls,
     this.customWorkingCopySyncForPcb,
     this.extraStage3ToolBullets = const <String>[],
     this.customPostWorkerHint,
@@ -89,13 +70,6 @@ class ServiceSessionContribution {
   final List<CapabilityEntry> extraServiceCapabilities;
   final List<String> extraBotHomeReadOnlySubpaths;
   final List<String> extraBotHomeWritableExceptionSubpaths;
-  final List<SyscallCatalogEntry> catalogEntries;
-
-  /// Invoked during `KernelBootstrap.create` immediately AFTER `KernelBootstrap._(...)`
-  /// construction completes (skipped when `isOfflineInspection == true`) to instantiate
-  /// live [SyscallDefinition]s bound to the session's [KernelBootstrap] ([D-2007], [D-2010], RV-003).
-  final List<SyscallDefinition> Function(KernelBootstrap bootstrap)?
-      buildRuntimeSyscalls;
 
   final CustomWorkingCopySyncHandler? customWorkingCopySyncForPcb;
 
@@ -243,20 +217,20 @@ abstract interface class SystemServiceHost {
   void registerTaskBoundRpcDelegate(TaskBoundRpcDelegate delegate);
 }
 
-/// Pluggable Ring 1 system service contract ([D-2010]).
+/// Pluggable Ring 1 system service contract ([D-2010], [D-2207]).
 abstract interface class SystemService {
-  /// Unique identifier (e.g. `'kanban'`, `'echo_test'`).
-  String get serviceId;
+  /// Single-source declarative manifest defining service metadata, commands,
+  /// exposure tiers, display formatters, owned prefixes, and RPC declarations.
+  ServiceManifest get manifest;
+
+  /// Unique identifier derived from [manifest] (e.g. `'kanban'`, `'notes'`).
+  String get serviceId => manifest.serviceId;
 
   /// Synchronously binds to [host] during `AcpServer` construction.
   void onMount(SystemServiceHost host);
 
   /// Synchronously registers extension JSON-RPC methods onto [registrar].
   void registerRpcRoutes(ServiceRpcRegistrar registrar);
-
-  /// Tool display descriptors merged with core `kAcpSyscallCatalog` inside `AcpEventMapper`.
-  List<ServiceSyscallDisplayDescriptor> get syscallDisplayDescriptors =>
-      const <ServiceSyscallDisplayDescriptor>[];
 
   /// Resolves [SessionLifecyclePolicy] for [sessionKey] (used on both fresh creation and snapshot reload).
   SessionLifecyclePolicy? resolveSessionPolicy(

@@ -40,7 +40,7 @@ ProcessControlBlock _buildTestPcb({
 
 void main() {
   group('SyscallCatalog single source of truth ([D-1916])', () {
-    test('defaultSyscallRequiredRights matches core 43 syscalls 1:1', () {
+    test('defaultSyscallRequiredRights matches core 46 syscalls 1:1', () {
       const expected = <String, CapRight>{
         'sys_read_lines': CapRight.read,
         'sys_glob': CapRight.read,
@@ -85,6 +85,9 @@ void main() {
         'sys_shared_board_list': CapRight.read,
         'sys_shared_board_read': CapRight.read,
         'sys_shared_board_write': CapRight.writeCow,
+        'sys_service_list': CapRight.llmInfer,
+        'sys_service_describe': CapRight.llmInfer,
+        'sys_service_call': CapRight.llmInfer,
       };
 
       expect(defaultSyscallRequiredRights, equals(expected));
@@ -217,6 +220,9 @@ void main() {
           'sys_tx_rollback',
           'sys_exec',
           'sys_mem_pagein',
+          'sys_service_list',
+          'sys_service_describe',
+          'sys_service_call',
         ]),
       );
     });

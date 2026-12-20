@@ -35,7 +35,7 @@ required_capabilities: [read, vcsRead]
 2. **ゴール不変（基準緩和の禁止）**: 検証手段の差し替えはあっても、合意済みの受入条件・証跡区分（`E1`〜`E3`/`E4`/`EX`）・完了条件（**全対象 REQ が独立 `pass` または承認済み `EX`、かつ本流統合確定済み**）を緩めません。自己確認の緑で `Acceptance: pass` にしません。
 3. **実行依存ゲートは `dependsOnCardIds` ＋ 自動 `ready` 昇格 ＋ 未着手ルート最新本流追従（`parentTaskId` をゲートにしない）**:
    - `parentTaskId` は Stacked Changes の VCS 系譜情報であり、実行順序ゲートではありません。
-   - 実行順序の依存関係は **`dependsOnCardIds`** で指定します（`sys_dispatch_card(dependsOnCardIds: [...])` やボードのカード起票操作）。
+   - 実行順序の依存関係は **`dependsOnCardIds`** で指定します（`kanban_dispatch_card(dependsOnCardIds: [...])` やボードのカード起票操作）。
    - 要件確定後、リーダ（または人間）は `Kind: plan`（初期 `ready`）に加えて、`dependsOnCardIds` を設定した `Kind: wp`（`backlog`）および `Kind: acceptance`（全 WP ID を `dependsOnCardIds` に指定、`backlog`）を **最初から一括起票** できます。
    - 先行カードが **「カード `done` かつ 本流統合済み（`Kind: acceptance` は Finalizer 完了まで）」** を満たした瞬間、ランタイムが待機中の `backlog` カードを自動的に `backlog -> ready` へ昇格させ、未着手ルートカード（`parentTaskId == null` かつ初回着手）の作業チェンジを **その時点の最新確定本流ベースへ自動 `rebase` + `jj workspace update-stale`** してから起動します（人間や Bot が 1 枚ずつ `sys_jj_log` を目視確認して手動 `ready` 昇格する必要はありません）。
 4. **仮想パスと保護領域**: すべてのパスは `/workspace/...` を使用し、`.jj` / `.git` / `.agent_os` / `.env*` は読み書きしません。生 `git` / `jj` コマンドは禁止（`sys_jj_*` を使用）。未実行・未検証の項目は伏せず「未実行 / 未検証（理由）」と明記します。
@@ -135,7 +135,7 @@ Read skills: ao-dev-kanban
    - `41_work_packages.md`（Light は `plan.md` WP 表）における各 WP の **保持 / 差分修正 / 追加 / 取り下げ・置換 / 再確認** の仕分け反映
    - Full の `60_review_packet.md`（範囲・制約・判断事項の最新化）および `env_manifest.md` §6（変更履歴）の更新
 3. **例外コンパイル**: `90_status.md` へ `RP-xxx`・新採用計画版（`r1 → r2`）・WP 実行順テーブル・反復累積カウント（`RP` / `REQ`）・影響 REQ の `Acceptance: unverified` 戻し（旧判定は履歴へ保持）を反映し、`/workspace/docs/plan_index.md` の `notes` を同期します。`progress/` の既存 receipt は削除しません。
-4. **既存 `backlog` / 後続カードの盤面整理**: `sys_board_list` で同一プランの未着手カードを確認します（カード本文・受入条件・最近の議論ログは `sys_board_get(cardId)` で確認できます）。差分修正・追加 WP カードを `dependsOnCardIds: ["<replanCardId>"]`（および `| Repeat: <n>/3`）付きで `backlog` 起票するとともに、待機中の後続 WP および `Kind: acceptance` カードの `dependsOnCardIds`（と必要に応じた AC/説明）を **`sys_board_update` で最新構成へ張り替え**、取り下げた旧未着手カードは `sys_board_transition(toState: "paused", comment: "...")` 等で停止して誤起動を防ぎます。
+4. **既存 `backlog` / 後続カードの盤面整理**: `kanban_board_list` で同一プランの未着手カードを確認します（カード本文・受入条件・最近の議論ログは `kanban_board_get(cardId)` で確認できます）。差分修正・追加 WP カードを `dependsOnCardIds: ["<replanCardId>"]`（および `| Repeat: <n>/3`）付きで `backlog` 起票するとともに、待機中の後続 WP および `Kind: acceptance` カードの `dependsOnCardIds`（と必要に応じた AC/説明）を **`kanban_board_update` で最新構成へ張り替え**、取り下げた旧未着手カードは `kanban_board_transition(toState: "paused", comment: "...")` 等で停止して誤起動を防ぎます。
 5. **プラン中止時（`state: abandoned`）**: 利用者合意によりプラン自体を中止する場合は、未着手カードを同様に停止整理したうえで、`90_status.md` と `docs/plan_index.md` を `state: abandoned`（`completed: —`、中止理由を記録）へ更新して閉じます。
 
 ---
@@ -160,7 +160,7 @@ Read skills: ao-dev-kanban
 レビューまたは独立受け入れで `Critical` / `Must-fix` / `fail` が検出された場合、以下の二段階で対処します（任意改善 `Suggest` のみでは差し戻しません）。
 
 #### 一次ループ：同一カードの `review → in_progress` 差し戻し
-- **手順**: `reviewer` は **具体的な不一致箇所・再現手順または根拠アンカー・解消条件を含むコメントを必須** で添え、`sys_board_transition(cardId, toState: "in_progress", comment: "...")` で差し戻します。
+- **手順**: `reviewer` は **具体的な不一致箇所・再現手順または根拠アンカー・解消条件を含むコメントを必須** で添え、`kanban_board_transition(cardId, toState: "in_progress", comment: "...")` で差し戻します。
 - **上限**: カード設定の `maxReworks`（既定 3）の範囲内で修正→再確認→再度 `review` へ上げます。
 - **receipt 更新**: `Kind: wp` の差し戻し再修正時は、同一 `docs/plan_*/progress/<cardId>.md` を最新の結果・`recordedAtUtc` で上書き更新し、`notes` に差し戻し対応の要約（デバッグ 4 行証跡等）を追記します。
 
@@ -168,7 +168,7 @@ Read skills: ao-dev-kanban
 - **切り替え判断基準**: ① `maxReworks` 上限到達または同一原因の修正に 2 回連続失敗、② スコープ・仕様・設計・確認コマンドの変更（→ `Kind: replan`）、③ 元カードが既にカード `done` かつ本流統合済みで後から不具合・`acceptance` `fail` を発見、④ 独立性・権限分離が必要。
 - **リピート回数（`Repeat: <n>/<max>`）の付与（必須）**: 新規起票する修正 `Kind: wp`・再検証 `Kind: acceptance`・`Kind: replan` カードには、ヘッダ 1 行目末尾に **`| Repeat: <n>/3`**（`replan` は **`| Repeat: <m>/2`**）を付与し、本文にも対象 REQ の累積差し戻し回数（または累積 `RP` 回数）と引き継ぎ元カード ID を必ず記載します。
 - **カードを跨ぐ累積上限ゲート（自動起票の停止線）**: 新規カード起票でカード単体の `maxReworks` がリセットされても、**同一 REQ の二次修正リピートは累積 3 回（`Repeat: 3/3`）まで**、**ゴール全体の `RP` は累積 2 回（`Repeat: 2/2`）まで** とし、`90_status.md` の `反復累積カウント` で追跡します。上限（`3/3` または `2/2`）到達後も `fail` / 未解決が残る場合は **さらなる修正・再計画カードの起票を禁止** し、失敗原因・試行履歴・選択肢を整理して `sys_request_input` / `sys_report_blocked` で人間判断へエスカレーションします。
-- **起票と盤面依存の張り替え手順**: `templates_plan.md` §4 のテンプレートを用い、`dependsOnCardIds` に元カード ID（および先行 `Kind: replan` ID）を指定して `backlog` 起票します。あわせて `sys_board_list` で待機中の後続 WP や `Kind: acceptance` カード（すでに完了済みの場合は新規再検証 `Kind: acceptance` カードを `Repeat: <n>/3` 付きで起票）を確認し、`sys_board_update` で `dependsOnCardIds` に新カード ID を組み込みます。依存元の本流統合完了により自動で `ready` 昇格・最新本流追従起動します。
+- **起票と盤面依存の張り替え手順**: `templates_plan.md` §4 のテンプレートを用い、`dependsOnCardIds` に元カード ID（および先行 `Kind: replan` ID）を指定して `backlog` 起票します。あわせて `kanban_board_list` で待機中の後続 WP や `Kind: acceptance` カード（すでに完了済みの場合は新規再検証 `Kind: acceptance` カードを `Repeat: <n>/3` 付きで起票）を確認し、`kanban_board_update` で `dependsOnCardIds` に新カード ID を組み込みます。依存元の本流統合完了により自動で `ready` 昇格・最新本流追従起動します。
 
 ### 5.2 本流マージ競合・障害時のコンフリクト解消導線（`conflict` / `needs_input`）
 

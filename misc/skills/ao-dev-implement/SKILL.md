@@ -1,6 +1,6 @@
 ---
 name: ao-dev-implement
-description: Execute Ring 2 implementation delivery in FM Agent OS using isolated workspace_worker instances, sys_task_stack, Jujutsu conflict resolution, attenuated ao-dev-acceptance verification, and sys_tx_squash.
+description: Execute Ring 2 implementation delivery in FM Agent OS using isolated workspace_worker instances, kanban_task_stack, Jujutsu conflict resolution, attenuated ao-dev-acceptance verification, and sys_tx_squash.
 required_capabilities: [read, writeCow, vcsTx, procSpawn]
 ---
 # ao-dev-implement — Ring 2 実装・統合・独立受け入れ・完了モード
@@ -18,7 +18,7 @@ required_capabilities: [read, writeCow, vcsTx, procSpawn]
 
 1. `sys_jj_status` と対象プランの `90_status.md`・計画文書・`env_manifest.md` を読み、採用計画版（`commitId`/`opId`）、未了 WP、累積反復カウント（既定 `REQ=3, RP=2`）を確認する（未処理 `RP-xxx` があれば実装せず `replan_required` を返す）。
 2. **改訂計画（`返却済み・未取り込み`）がある場合**: `replan_and_rollback.md` §4 に従い、保持 / 差分修正 / 追加 / 取り下げ / 再確認を仕分け、影響 REQ の旧 `pass` を `unverified` に戻して採用版を更新（`取り込み済み`）してから着手する。
-3. 依存関係のある複数 WP 列がある場合は `sys_task_stack(action: "create", title: "...", parentTaskId: ...)` で積層タスクを構築する。
+3. 依存関係のある複数 WP 列がある場合は `kanban_task_stack(action: "create", title: "...", parentTaskId: ...)` で積層タスクを構築する。
 4. ワーカー起動前に `90_status.md` を `state: implementing` に更新する（**以降、稼働中 `workspace_worker` の統合が終わるまで親 `@` のファイルを編集しないこと**）。
 
 ## 3. Step I-2: WP の隔離実行と Heartbeat 監視（Ring 3 `ao-dev-worker`）
@@ -34,7 +34,7 @@ required_capabilities: [read, writeCow, vcsTx, procSpawn]
 
 1. **ワーカー変更の統合**:
    - **単一ワーカー（親 `@` 未変更）**: `sys_jj_diff(rev: workerChangeId)` で依頼外編集がないか確認し、`sys_jj_integrate(sourceRev: workerChangeId)` で親 `@` に統合する。
-   - **2 体以上の並列ワーカー**: `sys_jj_merge(changeIds: [w1, w2, ...])`（積層タスク時は `sys_task_stack(action: "integrate_worker", taskId: ..., workerChangeIds: [...])`）を実行する。※ 親 `@` が進んでいた単一ワーカーも `[anchorChangeId, workerChangeId]` で 2 親マージする。
+   - **2 体以上の並列ワーカー**: `sys_jj_merge(changeIds: [w1, w2, ...])`（積層タスク時は `kanban_task_stack(action: "integrate_worker", taskId: ..., workerChangeIds: [...])`）を実行する。※ 親 `@` が進んでいた単一ワーカーも `[anchorChangeId, workerChangeId]` で 2 親マージする。
 2. **First-Class Conflicts 解消（`hasConflicts: true` 時）**:
    - 軽微なら Ring 2 が `sys_read_lines` + `sys_edit_block` で解消。複雑なら `sys_spawn(profile: "conflict_resolver", baseChangeId: mergeChangeId, taskPrompt: "...")` → `sys_wait` で解消させる。
    - `sys_jj_conflicts` で `hasConflicts: false` を確認後、`sys_jj_integrate(sourceRev: ...)` で単一親の `@` へ平坦化する。

@@ -1,10 +1,11 @@
 import '../core_deps.dart';
 import '../ledger/board_coordinator.dart';
+import '../ledger/stacked_task_manager.dart';
 import 'board_syscall_descriptors.dart';
 
 export 'board_syscall_descriptors.dart'
     show
-        buildExtendedBoardToolSchemas,
+        buildBoardCommandSpecs,
         sysBoardGetName,
         sysBoardListName,
         sysBoardReorderName,
@@ -26,84 +27,44 @@ export '../core_deps.dart'
         resolveChatTargetPersona,
         resolveExistingPersonaIdInBotHome;
 
-/// Complete set of Mode B/C inter-persona and board collaboration syscall names ([D-909], [D-1403]).
-const Set<String> personaBoardSyscallNames = <String>{
-  sysAskPersonaName,
-  sysDispatchCardName,
-  sysBoardTransitionName,
-  sysBoardListName,
-  sysBoardGetName,
-  sysBoardUpdateName,
-  sysBoardReorderName,
+/// Complete set of canonical Kanban command names declared in
+/// `KanbanSystemService.manifest` ([D-2214]).
+const Set<String> kanbanCommandNames = <String>{
+  'board_get',
+  'board_list',
+  'board_transition',
+  'board_update',
+  'dispatch_card',
+  'board_reorder',
+  'task_stack',
 };
 
-/// Canonical tool schemas for the 3 core Mode B/C inter-persona collaboration syscalls
-/// (`sys_ask_persona`, `sys_dispatch_card`, `sys_board_transition`), optionally including
-/// the 3 extended board syscalls (`sys_board_list`, `sys_board_update`, `sys_board_reorder`)
-/// when [includeExtendedBoardTools] is `true` ([D-909] §1.2, [D-1403], [D-1915]).
-List<SyscallToolSchema> buildPersonaBoardToolSchemas({
-  bool includeExtendedBoardTools = false,
-}) {
-  return <SyscallToolSchema>[
-    PersonaConsultRunner.buildToolSchema(),
-    ...buildCoreBoardToolSchemas(),
-    if (includeExtendedBoardTools) ...buildExtendedBoardToolSchemas(),
-  ];
-}
-
-/// Builds the 6 [SyscallDefinition]s (`sys_ask_persona`, `sys_dispatch_card`,
-/// `sys_board_transition`, `sys_board_list`, `sys_board_update`, `sys_board_reorder`)
-/// ([D-908], [D-909], [D-1312], [D-1314], [D-1403], [D-1915]).
-List<SyscallDefinition> buildPersonaBoardSyscallDefinitions({
-  required ExecutionRoots executionRoots,
-  required SessionRunPhase Function() runPhaseProvider,
-  required String Function() workspaceHostRootProvider,
-  required bool isConsultSession,
-  String? Function()? sessionContextIdProvider,
-  PersonaConsultBudget consultBudget = const PersonaConsultBudget(),
-  BoardCoordinator? Function()? boardCoordinatorProvider,
+/// Single-source builder assembling all 7 `ServiceCommandSpec`s for
+/// `KanbanSystemService.manifest` (6 `direct` `kanban_*` + 1 `discoverable`
+/// `board_reorder`, each with its legacy flat alias) ([D-2207], [D-2214]).
+List<ServiceCommandSpec> buildKanbanCommandSpecs({
+  required BoardCoordinator? Function(
+    ServiceCommandBindingContext sessionContext,
+  ) boardCoordinatorProvider,
+  StackedTaskManager? Function(
+    ServiceCommandBindingContext sessionContext,
+  )? stackedTaskManagerProvider,
+  String? Function(ServiceCommandBindingContext sessionContext)?
+      sessionContextIdProvider,
   void Function(TeamEvent event)? onTeamEvent,
-  ModelPolicy? modelPolicy,
-  KernelBootstrap Function(KernelBootstrapConfig config)?
-      consultBootstrapFactory,
-  KernelBootstrapConfig Function(KernelBootstrapConfig baseConfig)?
-      consultConfigCustomizer,
   DateTime Function()? clock,
 }) {
-  // NOTE(WP-2A transitional): core `PersonaConsultRunner` still expects the
-  // old runtime `BoardCoordinator` provider (used only to call
-  // `emitTeamEvent`). Forward team events to the kanban coordinator through
-  // `onTeamEvent` instead, preserving the original emit semantics
-  // (`onTeamEvent` first, then coordinator `emitTeamEvent`) without passing
-  // the kanban coordinator where the runtime type is expected. The kanban
-  // `boardCoordinatorProvider` is still passed unchanged to
-  // `buildBoardSyscallDefinitions` below.
-  final consultRunner = PersonaConsultRunner(
-    executionRoots: executionRoots,
-    runPhaseProvider: runPhaseProvider,
-    workspaceHostRootProvider: workspaceHostRootProvider,
-    isConsultSession: isConsultSession,
-    consultBudget: consultBudget,
-    onTeamEvent: (event) {
-      onTeamEvent?.call(event);
-      boardCoordinatorProvider?.call()?.emitTeamEvent(event);
-    },
-    consultBootstrapFactory: consultBootstrapFactory,
-    consultConfigCustomizer: consultConfigCustomizer,
-    clock: clock,
-  );
-  return <SyscallDefinition>[
-    consultRunner.buildSyscallDefinition(),
-    ...buildBoardSyscallDefinitions(
-      executionRoots: executionRoots,
-      runPhaseProvider: runPhaseProvider,
-      workspaceHostRootProvider: workspaceHostRootProvider,
-      isConsultSession: isConsultSession,
-      sessionContextIdProvider: sessionContextIdProvider,
+  return <ServiceCommandSpec>[
+    ...buildBoardCommandSpecs(
       boardCoordinatorProvider: boardCoordinatorProvider,
+      sessionContextIdProvider: sessionContextIdProvider,
       onTeamEvent: onTeamEvent,
-      modelPolicy: modelPolicy,
       clock: clock,
+    ),
+    StackedTaskManager.buildCommandSpec(
+      managerProvider: (sessionContext) =>
+          stackedTaskManagerProvider?.call(sessionContext) ??
+          boardCoordinatorProvider(sessionContext)?.stackedTaskManager,
     ),
   ];
 }

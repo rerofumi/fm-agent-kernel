@@ -455,4 +455,29 @@ final List<AcpSyscallDescriptor> _acpSyscallDescriptors =
       return 'Write shared board ($modeLabel)';
     },
   ),
+
+  // ---------------------------------------------------------------------------
+  // 10. Fixed Ring 1 Service IPC Core Syscalls ([D-2202], [D-2215])
+  // ---------------------------------------------------------------------------
+  AcpSyscallDescriptor(
+    name: kSysServiceListName,
+    kind: 'read',
+    formatTitle: (_) => 'List mounted services',
+  ),
+  AcpSyscallDescriptor(
+    name: kSysServiceDescribeName,
+    kind: 'read',
+    formatTitle: (args) {
+      final service = args['service'] ?? '';
+      final command = args['command'];
+      return 'Describe service $service${command != null ? '.$command' : ''}'
+          .trim();
+    },
+  ),
+  AcpSyscallDescriptor(
+    name: kSysServiceCallName,
+    kind: 'other',
+    formatTitle: (args) =>
+        'Service ${args['service'] ?? ''}.${args['command'] ?? ''}'.trim(),
+  ),
 ];

@@ -178,5 +178,58 @@ void main() {
         }
       },
     );
+
+    test(
+      'uses canonical kanban_* tool names and matches .agent_os/skills mirror across all 6 files',
+      () {
+        const relativePaths = <String>[
+          'README.md',
+          'ao-dev-plan/SKILL.md',
+          'ao-dev-implement/SKILL.md',
+          'ao-dev-kanban/SKILL.md',
+          'ao-dev-kanban/references/templates_plan.md',
+          'ao-dev-kanban/references/templates_receipt_90.md',
+        ];
+        final legacyToolPattern = RegExp(
+          r'\b(?:sys_dispatch_card|sys_board_(?:list|get|update|transition|reorder)|sys_task_stack)\b',
+        );
+        final mirrorRoot = Directory(
+          p.join(repoRoot.path, '.agent_os', 'skills'),
+        );
+        final hasMirror = mirrorRoot.existsSync();
+
+        for (final rel in relativePaths) {
+          final canonicalFile = File(p.join(skillsRoot, rel));
+          expect(
+            canonicalFile.existsSync(),
+            isTrue,
+            reason: 'Missing canonical skill file: ${canonicalFile.path}',
+          );
+          final canonicalBytes = canonicalFile.readAsBytesSync();
+          final canonicalText = canonicalFile.readAsStringSync();
+          expect(
+            legacyToolPattern.hasMatch(canonicalText),
+            isFalse,
+            reason:
+                '${canonicalFile.path} must not contain legacy Kanban tool names.',
+          );
+
+          if (hasMirror) {
+            final mirrorFile = File(p.join(mirrorRoot.path, rel));
+            expect(
+              mirrorFile.existsSync(),
+              isTrue,
+              reason: 'Missing mirror skill file: ${mirrorFile.path}',
+            );
+            expect(
+              mirrorFile.readAsBytesSync(),
+              equals(canonicalBytes),
+              reason:
+                  'Mirror file ${mirrorFile.path} must match canonical ${canonicalFile.path} byte-for-byte.',
+            );
+          }
+        }
+      },
+    );
   });
 }

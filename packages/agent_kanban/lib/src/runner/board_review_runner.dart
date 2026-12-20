@@ -287,7 +287,7 @@ class BoardReviewRunner {
       ];
       final combinedText = parts.isNotEmpty
           ? parts.join('\n\n')
-          : '自動レビューが遷移未確定で終了しました（理由: sys_board_transition 未呼出）。';
+          : '自動レビューが遷移未確定で終了しました（理由: kanban_board_transition 未呼出）。';
 
       if (reminderErr != null ||
           (reminderTurn != null && !reminderTurn.ok)) {

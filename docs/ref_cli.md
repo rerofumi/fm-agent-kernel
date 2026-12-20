@@ -70,7 +70,18 @@ build\acp_cli_client.exe context inspect `
   --json
 ```
 
-`context inspect` で利用できるオプション: `--mode`（既定 `auto`）, `--cwd` (`-c`), `--bot-home`, `--persona`, `--model` (`-m`), `--default-model`, `--reasoning-effort`, `--skills-dir`（複数指定可）, `--json`, `--no-kanban`, `--help` (`-h`)。`--no-kanban` 指定時は Ring 1 `agent_kanban` 非マウント状態（コア 45 syscall）の診断結果を返します。
+`context inspect` で利用できるオプション: `--mode`（既定 `auto`）, `--cwd` (`-c`), `--bot-home`, `--persona`, `--model` (`-m`), `--default-model`, `--reasoning-effort`, `--skills-dir`（複数指定可）, `--json`, `--no-kanban`, `--help` (`-h`)。`--no-kanban` 指定時は Ring 1 `agent_kanban` 非マウント状態（コア 48 syscall）の診断結果を返します（CLI `--profile` / `--enable-service` / `--disable-service` は Step 2 予定）。
+
+マウント済みサービス一覧（`mountedServices`）のテキスト出力例（`id`, `version`, Tier 別件数, `'svc:*'` スコープ・権限を表示）：
+
+```text
+# 既定起動時
+--- Mounted Services (1) ---
+  * kanban v1.0.0 (direct=6, discoverable=1, hidden=0) scopes=[svc:kanban] rights=[read, writeCow]
+
+# --no-kanban 指定時
+Mounted Services: none
+```
 
 ---
 
@@ -93,7 +104,7 @@ build\acp_cli_client.exe context inspect `
 | `--ollama-url <url>` | | 環境変数 | Local Ollama ベース URL 上書き |
 | `--max-steps <n>` | | `64` | 1 ターンあたりの最大 ReAct ステップ数（正の整数） |
 | `--kanban-max-steps <n>` | | なし | カンバンカード 1 ターンあたりの最大自律 ReAct ステップ数（`1..1000`、子デーモンへ転送） |
-| `--no-kanban` | | 無効 | 子デーモンを Ring 1 `agent_kanban` 非マウントで起動（コア 45 syscall・コア常設 RPC のみ）。`/kanban`・`/stack` は Fail-Closed 表示、`/diff <rev>` は `jj` revset へ自動フォールバック |
+| `--no-kanban` | | 無効 | 子デーモンを Ring 1 `agent_kanban` 非マウントで起動（コア 48 syscall・コア常設 RPC のみ、`mountedServices: []`）。`/kanban`・`/stack` は Fail-Closed 表示、`/diff <rev>` は `jj` revset へ自動フォールバック |
 | `--max-syscalls <n>` | | 自動算出 | 1 ターンあたりの最大システムコール数（正の整数、既定 `max(256, maxSteps * 8)`） |
 | `--skills-dir <path>` | | なし | 外部 `<skill>/SKILL.md` ディレクトリ（複数指定可、先指定優先、`splitCommas: false`） |
 | `--max-context-tokens <n>` | | 自動解決 | セッション共通の実効コンテキスト窓上限（正の整数） |

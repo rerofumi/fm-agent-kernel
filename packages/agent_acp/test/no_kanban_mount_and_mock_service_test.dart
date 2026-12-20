@@ -228,6 +228,14 @@ class _RecordingSystemService implements SystemService {
   bool mounted = false;
 
   @override
+  ServiceManifest get manifest => ServiceManifest(
+        serviceId: _id,
+        version: '1.0.0',
+        description: 'Recording mock service ($_id).',
+        whenToUse: 'Recording lifecycle order in tests.',
+      );
+
+  @override
   String get serviceId => _id;
 
   @override
@@ -237,10 +245,6 @@ class _RecordingSystemService implements SystemService {
 
   @override
   void registerRpcRoutes(ServiceRpcRegistrar registrar) {}
-
-  @override
-  List<ServiceSyscallDisplayDescriptor> get syscallDisplayDescriptors =>
-      const <ServiceSyscallDisplayDescriptor>[];
 
   @override
   SessionLifecyclePolicy? resolveSessionPolicy(
@@ -298,6 +302,43 @@ class EchoTestSystemService implements SystemService {
   SystemServiceHost? host;
 
   @override
+  ServiceManifest get manifest => ServiceManifest(
+        serviceId: kServiceId,
+        version: '1.0.0',
+        description: 'Echoes the supplied message (mock Ring 1 service).',
+        whenToUse: 'Echoing test messages.',
+        rpcMethods: const <String>{kRpcMethod},
+        commands: <ServiceCommandSpec>[
+          ServiceCommandSpec(
+            name: 'echo',
+            description: 'Echoes the supplied message (mock Ring 1 service).',
+            inputSchema: const <String, dynamic>{
+              'type': 'object',
+              'properties': <String, dynamic>{
+                'message': <String, dynamic>{'type': 'string'},
+              },
+              'required': <String>['message'],
+            },
+            example: const <String, dynamic>{'message': 'hello'},
+            effect: ServiceCommandEffect.read,
+            requiredRight: CapRight.read,
+            exposureTier: ServiceExposureTier.direct,
+            exposurePolicy: const SyscallExposurePolicy(),
+            legacyAliases: const <String>[kSyscallName],
+            displayKind: 'other',
+            formatDisplayTitle: (_) => 'Echo test',
+            handler: (_, execContext) async =>
+                SyscallResult<Map<String, dynamic>>.success(
+              <String, dynamic>{
+                'echo': execContext.args['message'] ?? '',
+                'serviceId': kServiceId,
+              },
+            ),
+          ),
+        ],
+      );
+
+  @override
   String get serviceId => kServiceId;
 
   @override
@@ -318,16 +359,6 @@ class EchoTestSystemService implements SystemService {
   }
 
   @override
-  List<ServiceSyscallDisplayDescriptor> get syscallDisplayDescriptors =>
-      <ServiceSyscallDisplayDescriptor>[
-        ServiceSyscallDisplayDescriptor(
-          name: kSyscallName,
-          kind: 'other',
-          formatTitle: (_) => 'Echo test',
-        ),
-      ];
-
-  @override
   SessionLifecyclePolicy? resolveSessionPolicy(
     SessionKey sessionKey,
     ExecutionRoots roots,
@@ -344,40 +375,6 @@ class EchoTestSystemService implements SystemService {
           handle: const CapHandle('cap_svc_echo_test'),
           resourceScope: kRequiredScope,
           rights: const <CapRight>{CapRight.read},
-        ),
-      ],
-      catalogEntries: <SyscallCatalogEntry>[
-        SyscallCatalogEntry(
-          name: kSyscallName,
-          requiredRight: CapRight.read,
-          requiredScope: kRequiredScope,
-          exposure: const SyscallExposurePolicy(),
-          schemaBuilder: (_) => SyscallToolSchema(
-            name: kSyscallName,
-            description: 'Echoes the supplied message (mock Ring 1 service).',
-            parametersJsonSchema: const <String, dynamic>{
-              'type': 'object',
-              'properties': <String, dynamic>{
-                'message': <String, dynamic>{'type': 'string'},
-              },
-              'required': <String>['message'],
-            },
-          ),
-        ),
-      ],
-      buildRuntimeSyscalls: (_) => <SyscallDefinition>[
-        SyscallDefinition(
-          name: kSyscallName,
-          requiredRight: CapRight.read,
-          requiredScope: kRequiredScope,
-          kind: 'read',
-          handler: (execContext) async =>
-              SyscallResult<Map<String, dynamic>>.success(
-                <String, dynamic>{
-                  'echo': execContext.args['message'] ?? '',
-                  'serviceId': kServiceId,
-                },
-              ),
         ),
       ],
     );
@@ -775,19 +772,25 @@ void main() {
           isNull,
           reason: 'explicit services:[...] must override enableKanban',
         );
-        expect(echo.syscallDisplayDescriptors, hasLength(1));
+        expect(echo.manifest.commands, hasLength(1));
         expect(
-          echo.syscallDisplayDescriptors.single.name,
-          equals(EchoTestSystemService.kSyscallName),
+          echo.manifest.commands.single.directToolNameFor(
+            EchoTestSystemService.kServiceId,
+          ),
+          equals('echo_test_echo'),
         );
 
-        // The scoped syscall is exposed in Segment 0 through the service
-        // contribution (capability + catalog entry + runtime builder).
-        expect(harness.leadToolNames, contains(EchoTestSystemService.kSyscallName));
+        // The scoped command is exposed in Segment 0 as its canonical direct
+        // tool name (`echo_test_echo`) and callable via legacyAlias or envelope.
+        expect(harness.leadToolNames, contains('echo_test_echo'));
         final echoRes = await _invokeSyscall(
           harness,
-          EchoTestSystemService.kSyscallName,
-          const <String, dynamic>{'message': 'hello echo'},
+          kSysServiceCallName,
+          const <String, dynamic>{
+            'service': EchoTestSystemService.kServiceId,
+            'command': 'echo',
+            'args': <String, dynamic>{'message': 'hello echo'},
+          },
         );
         expect(echoRes.ok, isTrue, reason: '${echoRes.error}');
         expect(

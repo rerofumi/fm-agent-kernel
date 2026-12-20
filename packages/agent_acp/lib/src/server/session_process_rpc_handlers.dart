@@ -38,6 +38,7 @@ class SessionProcessRpcHandlers {
         'activeSessionCount': host.actorManager.activeSessionCount,
         'evictedSessionCount': host.actorManager.evictedSessionCount,
         'providerQueue': queueStatus,
+        'mountedServices': host.serviceRegistry.buildMountedServicesReport(),
         ...serviceStatus,
         'runtimeSettings': host.getRuntimeSettingsJson(),
         'backgroundJobs': <String, int>{
@@ -95,6 +96,9 @@ class SessionProcessRpcHandlers {
         session.bootstrap.pcb.memory,
       ),
       'providerQueue': queueStatus,
+      'mountedServices': host.serviceRegistry.buildMountedServicesReport(
+        cspace: session.bootstrap.pcb.cspace,
+      ),
       ...<String, dynamic>{
         for (final service in host.mountedServices)
           ...service.contributeStatus(session: session.managed),

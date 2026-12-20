@@ -55,7 +55,7 @@ void main() {
       expect(rework, contains('Address all rework feedback thoroughly'));
     });
 
-    test('buildCardReviewPrompt includes implementers, diff summary, and mandatory sys_board_transition', () {
+    test('buildCardReviewPrompt includes implementers, diff summary, and mandatory kanban_board_transition', () {
       final card = _sampleCard();
       final prompt = KanbanPrompts.buildCardReviewPrompt(
         card: card,
@@ -65,7 +65,7 @@ void main() {
       expect(prompt, contains('Implemented by: implementer'));
       expect(prompt, contains('## Workspace Diff Summary'));
       expect(prompt, contains('lib/main.dart'));
-      expect(prompt, contains('sys_board_transition'));
+      expect(prompt, contains('kanban_board_transition'));
       expect(prompt, contains('toState: "done"'));
       expect(prompt, contains('toState: "in_progress"'));
 
@@ -75,12 +75,12 @@ void main() {
       expect(anonymous, contains('Implemented by: none recorded'));
     });
 
-    test('buildCardReviewDecisionReminderPrompt names the card and sys_board_transition', () {
+    test('buildCardReviewDecisionReminderPrompt names the card and kanban_board_transition', () {
       final prompt = KanbanPrompts.buildCardReviewDecisionReminderPrompt(
         cardId: 'card_42',
       );
       expect(prompt, contains('card_42'));
-      expect(prompt, contains('sys_board_transition'));
+      expect(prompt, contains('kanban_board_transition'));
       expect(prompt, contains('review'));
     });
 

@@ -5,6 +5,7 @@ import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 
 import '../memory_turn_recorder.dart';
+import '../services/tool_call_normalizer.dart';
 import '../sub_agent_worker.dart';
 import 'child_attempt_launcher.dart';
 import 'supervised_task_runner.dart';
@@ -34,6 +35,7 @@ class IsolateWorkerHost {
     this.jjDriver,
     this.backend = const IsolateChildWorkerBackend(),
     this.turnRecorder = const MemoryTurnRecorder(),
+    this.toolCallNormalizer,
     List<String> additionalExecRuleSummaries = const <String>[],
     Set<ProcessProfileId> subprocessApprovalProfiles =
         const <ProcessProfileId>{},
@@ -49,6 +51,7 @@ class IsolateWorkerHost {
       onHeartbeatTimeout: _onChildHeartbeatTimeout,
       onWorkerDone: _handleWorkerDone,
       onKillAndComplete: _killAndCompleteChild,
+      toolCallNormalizer: toolCallNormalizer,
     );
     _launcher = ChildAttemptLauncher(
       processTable: processTable,
@@ -104,6 +107,7 @@ class IsolateWorkerHost {
   final JjDriver? jjDriver;
   final ChildWorkerBackend backend;
   final MemoryTurnRecorder turnRecorder;
+  final ToolCallNormalizer? toolCallNormalizer;
   final List<String> additionalExecRuleSummaries;
   final Set<ProcessProfileId> subprocessApprovalProfiles;
 

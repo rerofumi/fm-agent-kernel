@@ -7,28 +7,17 @@ import 'package:agent_runtime/agent_runtime.dart';
 import 'package:agent_wire/agent_wire.dart';
 import 'package:test/test.dart';
 
-/// Synthesizes Kanban display descriptors exactly as `AcpServer` does when
-/// mounting a service ([D-2010]): each `syscallDisplayDescriptors` entry is
-/// copied 1:1 into an [AcpSyscallDescriptor] keyed by name.
-Map<String, AcpSyscallDescriptor> _kanbanExtraSyscallDescriptors() {
-  return <String, AcpSyscallDescriptor>{
-    for (final descriptor
-        in kanban.KanbanSystemService().syscallDisplayDescriptors)
-      descriptor.name: AcpSyscallDescriptor(
-        name: descriptor.name,
-        kind: descriptor.kind,
-        formatTitle: descriptor.formatTitle,
-        isSubprocess: descriptor.isSubprocess,
-        buildResultContent: descriptor.buildResultContent,
-      ),
-  };
+/// Builds a [ToolCallNormalizer] backed by a [ServiceRegistry] containing the
+/// mounted Kanban service ([D-2215]).
+ToolCallNormalizer _kanbanToolCallNormalizer() {
+  final registry = ServiceRegistry(<SystemService>[kanban.KanbanSystemService()]);
+  return ToolCallNormalizer.fromRegistry(registry);
 }
 
 /// Builds a display-only [AcpEventMapper] (`mapToolKind`/`formatToolTitle`
 /// never emit), reusing the broadcast-controller peer pattern used above.
 AcpEventMapper _buildTestMapper({
-  Map<String, AcpSyscallDescriptor> extraSyscallDescriptors =
-      const <String, AcpSyscallDescriptor>{},
+  ToolCallNormalizer? toolCallNormalizer,
 }) {
   final inbound = StreamController<List<int>>.broadcast();
   final outbound = StreamController<List<int>>.broadcast();
@@ -43,7 +32,7 @@ AcpEventMapper _buildTestMapper({
     peer: peer,
     namespace: const VfsNamespace.empty(),
     jjContext: JjTxContext(),
-    extraSyscallDescriptors: extraSyscallDescriptors,
+    toolCallNormalizer: toolCallNormalizer,
   );
 }
 
@@ -222,7 +211,7 @@ void main() {
         'sys_task_stack',
       };
 
-      expect(SyscallCatalog.coreEntries, hasLength(45));
+      expect(SyscallCatalog.coreEntries, hasLength(48));
       final coreNames =
           SyscallCatalog.coreEntries.map((entry) => entry.name).toSet();
       expect(
@@ -231,7 +220,7 @@ void main() {
         reason: 'Kanban six must not be in SyscallCatalog.coreEntries: '
             '${coreNames.intersection(kanbanNames)}',
       );
-      expect(kAcpSyscallCatalog, hasLength(44));
+      expect(kAcpSyscallCatalog, hasLength(47));
       expect(
         kAcpSyscallCatalog.keys.toSet().intersection(kanbanNames),
         isEmpty,
@@ -276,42 +265,76 @@ void main() {
         );
       }
 
-      // Mounted-service display descriptors: exactly the Kanban seven, none
-      // of them core, and resolvable once synthesized the AcpServer way.
-      final kanbanDescriptors =
-          kanban.KanbanSystemService().syscallDisplayDescriptors;
-      expect(kanbanDescriptors, hasLength(7));
-      expect(
-        kanbanDescriptors.map((descriptor) => descriptor.name).toSet(),
-        equals(kanbanNames),
+      // Mounted-service commands: exactly the Kanban seven in ServiceManifest
+      // (6 direct + 1 discoverable + 7 legacyAliases), resolved identically
+      // across direct, legacyAlias, and sys_service_call paths ([D-2215]).
+      final kanbanManifest = kanban.KanbanSystemService().manifest;
+      expect(kanbanManifest.commands, hasLength(7));
+      final mountedMapper = _buildTestMapper(
+        toolCallNormalizer: _kanbanToolCallNormalizer(),
       );
-      for (final descriptor in kanbanDescriptors) {
+      for (final cmd in kanbanManifest.commands) {
         expect(
           validKinds,
-          contains(descriptor.kind),
-          reason: 'Invalid ACP tool kind for ${descriptor.name}: '
-              '${descriptor.kind}',
+          contains(cmd.displayKind),
+          reason: 'Invalid ACP tool kind for ${cmd.name}: ${cmd.displayKind}',
+        );
+        final envelopeArgs = <String, dynamic>{
+          'service': 'kanban',
+          'command': cmd.name,
+          'args': cmd.example ?? const <String, dynamic>{},
+        };
+        final expectedTitle = cmd.formatDisplayTitle(
+          cmd.example ?? const <String, dynamic>{},
         );
         expect(
-          descriptor.isSubprocess,
-          isFalse,
-          reason: 'Unexpected isSubprocess flag for ${descriptor.name}',
+          mountedMapper.mapToolKind(kSysServiceCallName, envelopeArgs),
+          equals(cmd.displayKind),
+          reason: 'Envelope must resolve kind for kanban.${cmd.name}',
         );
-      }
-      final mountedMapper = _buildTestMapper(
-        extraSyscallDescriptors: _kanbanExtraSyscallDescriptors(),
-      );
-      for (final descriptor in kanbanDescriptors) {
         expect(
-          mountedMapper.mapToolKind(descriptor.name),
-          equals(descriptor.kind),
-          reason: 'Mounted mapper must resolve ${descriptor.name}',
+          mountedMapper.formatToolTitle(kSysServiceCallName, envelopeArgs),
+          equals(expectedTitle),
+          reason: 'Envelope must resolve title for kanban.${cmd.name}',
         );
+        final directName = cmd.directToolNameFor('kanban');
+        if (directName != null) {
+          expect(
+            mountedMapper.mapToolKind(
+              directName,
+              cmd.example ?? const <String, dynamic>{},
+            ),
+            equals(cmd.displayKind),
+          );
+          expect(
+            mountedMapper.formatToolTitle(
+              directName,
+              cmd.example ?? const <String, dynamic>{},
+            ),
+            equals(expectedTitle),
+          );
+        }
+        for (final alias in cmd.legacyAliases) {
+          expect(
+            mountedMapper.mapToolKind(
+              alias,
+              cmd.example ?? const <String, dynamic>{},
+            ),
+            equals(cmd.displayKind),
+          );
+          expect(
+            mountedMapper.formatToolTitle(
+              alias,
+              cmd.example ?? const <String, dynamic>{},
+            ),
+            equals(expectedTitle),
+          );
+        }
       }
-      expect(mountedMapper.mapToolKind('sys_board_list'), equals('read'));
+      expect(mountedMapper.mapToolKind('kanban_board_list'), equals('read'));
       expect(
         mountedMapper.formatToolTitle(
-          'sys_board_list',
+          'kanban_board_list',
           const <String, dynamic>{},
         ),
         equals('List board cards'),

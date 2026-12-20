@@ -10,7 +10,7 @@
 | --- | --- | --- | --- |
 | `ao-dev-framework` | Ring 2 `LeadAgent` | `[read, writeCow, vcsTx, procSpawn]` | 全体入口。Patch 高速フロー、Light/Full 工程切替、ターン予算管理、共通 `references/` 同梱元 |
 | `ao-dev-plan` | Ring 2 `LeadAgent` | `[read, writeCow, vcsTx, procSpawn]` | 計画・範囲限定再計画（並列 `explorer`/`web_researcher`、`exec_policy` 確認、計画執筆、独立レビュー） |
-| `ao-dev-implement` | Ring 2 `LeadAgent` | `[read, writeCow, vcsTx, procSpawn]` | 実装・統合・独立受け入れ・完了確定（`workspace_worker`、`sys_task_stack`、`conflict_resolver`、`sys_tx_squash`） |
+| `ao-dev-implement` | Ring 2 `LeadAgent` | `[read, writeCow, vcsTx, procSpawn]` | 実装・統合・独立受け入れ・完了確定（`workspace_worker`、`kanban_task_stack`、`conflict_resolver`、`sys_tx_squash`） |
 | `ao-dev-explorer` | Ring 3 `explorer` | `[read, vcsRead]` | 並列 Read-Only コード・仕様・既存 `cheatsheet`・`jj` 履歴調査（自己完結） |
 | `ao-dev-reviewer` | Ring 3 `explorer` | `[read, vcsRead]` | 独立計画レビュー（Read-Only 強制、`Critical / Must-fix / Suggest` 判定、自己完結） |
 | `ao-dev-worker` | Ring 3 `workspace_worker` | `[read, writeCow, exec, vcsRead]` | 隔離実装・テスト作成・API smoke（内側デバッグループ、4行証跡、早期 help、自己完結） |

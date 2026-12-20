@@ -24,6 +24,9 @@ abstract interface class AcpRuntimeServicesHost {
   /// Ring 1 services mounted on this server, in mount order ([D-2010]).
   List<SystemService> get mountedServices;
 
+  /// Registry owning all mounted Ring 1 services ([D-2208]).
+  ServiceRegistry get serviceRegistry;
+
   /// The single `taskId`-bound delegate registered by a mounted service,
   /// or `null` when no task-capable service is mounted ([D-2010] §6.3).
   TaskBoundRpcDelegate? get taskBoundRpcDelegate;

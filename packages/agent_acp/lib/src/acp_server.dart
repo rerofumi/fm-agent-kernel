@@ -7,7 +7,6 @@ import 'package:agent_kanban/agent_kanban.dart' show KanbanSystemService;
 import 'package:agent_runtime/agent_runtime.dart';
 import 'package:agent_wire/agent_wire.dart' show AcpMetaKeys, AcpNotifications;
 
-import 'acp_syscall_catalog.dart';
 import 'json_rpc_peer.dart';
 import 'server/acp_bootstrap_wiring.dart';
 import 'server/acp_notification_broadcaster.dart';
@@ -69,15 +68,9 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
           _wiring.defaultCustomizeBootstrapConfig(base),
       onSessionMaterialized: (managed, {required restored}) =>
           _wiring.onSessionMaterialized(managed, restored: restored),
-      sessionPolicyResolver: (sessionKey, roots) {
-        for (final service in _mountedServices) {
-          final policy = service.resolveSessionPolicy(sessionKey, roots);
-          if (policy != null) {
-            return policy;
-          }
-        }
-        return SessionLifecyclePolicy.interactiveDefault;
-      },
+      sessionPolicyResolver: (sessionKey, roots) =>
+          _serviceRegistry.resolveSessionPolicy(sessionKey, roots) ??
+          SessionLifecyclePolicy.interactiveDefault,
     );
     _wiring = AcpBootstrapWiring(
       peer: _peer,
@@ -86,8 +79,7 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
       scopeState: _scopeState,
       broadcaster: _broadcaster,
       defaultModelCatalog: defaultModelCatalog,
-      mountedServicesProvider: () => _mountedServices,
-      extraSyscallDescriptorsProvider: () => _extraSyscallDescriptors,
+      serviceRegistryProvider: () => _serviceRegistry,
     );
     _scopeState.attach(
       container: _container,
@@ -107,9 +99,9 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
       _router.registerModule(module);
     }
 
-    // Synchronous Ring 1 mount ([D-2010] §6.1(3), [D-2011] §6.4): explicit
-    // `config.services` overrides `enableKanban` completely; otherwise the
-    // Kanban service is mounted first, followed by `extraServices`.
+    // Synchronous Ring 1 mount via ServiceRegistry ([D-2010], [D-2208]):
+    // explicit `config.services` overrides `enableKanban` completely; otherwise
+    // the Kanban service is mounted first, followed by `extraServices`.
     final resolvedServices = config.services ??
         <SystemService>[
           if (config.enableKanban)
@@ -119,34 +111,20 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
             ),
           ...config.extraServices,
         ];
-    final registrar = _AcpServiceRpcRegistrar(_router);
-    final seenServiceIds = <String>{};
-    for (final service in resolvedServices) {
-      final serviceId = service.serviceId;
-      if (!seenServiceIds.add(serviceId)) {
-        throw StateError(
-          'Duplicate SystemService serviceId: "$serviceId".',
-        );
-      }
+    _serviceRegistry = ServiceRegistry(
+      resolvedServices,
+      reservedCoreRpcMethods: _router.registeredRequestMethods.toSet(),
+      reservedCoreRpcNotifications: _router.registeredNotificationMethods.toSet(),
+    );
+    for (final service in _serviceRegistry.mountOrderServices) {
       service.onMount(this);
+      final registrar = _AcpServiceRpcRegistrar(
+        _router,
+        serviceId: service.serviceId,
+        declaredMethods: service.manifest.rpcMethods,
+        declaredNotifications: service.manifest.rpcNotifications,
+      );
       service.registerRpcRoutes(registrar);
-      for (final descriptor in service.syscallDisplayDescriptors) {
-        if (kAcpSyscallCatalog.containsKey(descriptor.name) ||
-            _extraSyscallDescriptors.containsKey(descriptor.name)) {
-          throw StateError(
-            'Duplicate ACP syscall display descriptor: "${descriptor.name}" '
-            '(service "$serviceId").',
-          );
-        }
-        _extraSyscallDescriptors[descriptor.name] = AcpSyscallDescriptor(
-          name: descriptor.name,
-          kind: descriptor.kind,
-          formatTitle: descriptor.formatTitle,
-          isSubprocess: descriptor.isSubprocess,
-          buildResultContent: descriptor.buildResultContent,
-        );
-      }
-      _mountedServices.add(service);
     }
 
     _peer.onRequest = _router.dispatchRequest;
@@ -196,9 +174,7 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
   late final AcpRuntimeContainer _container;
   late final AcpBootstrapWiring _wiring;
 
-  final List<SystemService> _mountedServices = <SystemService>[];
-  final Map<String, AcpSyscallDescriptor> _extraSyscallDescriptors =
-      <String, AcpSyscallDescriptor>{};
+  late final ServiceRegistry _serviceRegistry;
   TaskBoundRpcDelegate? _taskBoundRpcDelegate;
 
   bool _disposed = false;
@@ -209,10 +185,14 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
   @override
   final AcpServerConfig config;
 
+  /// Registry owning all mounted Ring 1 services ([D-2208]).
+  @override
+  ServiceRegistry get serviceRegistry => _serviceRegistry;
+
   /// Ring 1 services mounted on this server, in mount order ([D-2010]).
   @override
   List<SystemService> get mountedServices =>
-      List<SystemService>.unmodifiable(_mountedServices);
+      _serviceRegistry.mountOrderServices;
 
   /// The registered `taskId`-bound delegate, if any ([D-2010] §6.3).
   @override
@@ -221,7 +201,7 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
   /// Typed accessor for a mounted [SystemService] (e.g.
   /// `findService<KanbanSystemService>()`; [D-2010]).
   T? findService<T>() {
-    for (final service in _mountedServices) {
+    for (final service in _serviceRegistry.mountOrderServices) {
       if (service is T) {
         return service as T;
       }
@@ -329,14 +309,10 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
     }
     _disposed = true;
     cancelActiveTurns('AcpServer.dispose');
-    for (final service in _mountedServices.reversed.toList(growable: false)) {
-      try {
-        await service.dispose();
-      } catch (e) {
-        stderr.writeln(
-          '[system_service:${service.serviceId}] dispose error: $e',
-        );
-      }
+    try {
+      await _serviceRegistry.disposeAll();
+    } catch (e) {
+      stderr.writeln('[service_registry] disposeAll error: $e');
     }
     await _container.dispose(
       disposeSessions: _wiring.disposeSessions,
@@ -588,20 +564,44 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
       _wiring.requireSession(params);
 }
 
-/// [ServiceRpcRegistrar] adapter over [AcpRpcRouter] ([D-2010]).
+/// [ServiceRpcRegistrar] adapter over [AcpRpcRouter] enforcing manifest RPC declarations ([D-2010], [D-2208]).
 final class _AcpServiceRpcRegistrar implements ServiceRpcRegistrar {
-  const _AcpServiceRpcRegistrar(this._router);
+  const _AcpServiceRpcRegistrar(
+    this._router, {
+    required this.serviceId,
+    required this.declaredMethods,
+    required this.declaredNotifications,
+  });
 
   final AcpRpcRouter _router;
+  final String serviceId;
+  final Set<String> declaredMethods;
+  final Set<String> declaredNotifications;
 
   @override
-  void registerRequest(String method, ServiceRpcRequestHandler handler) =>
-      _router.registerRequest(method, handler);
+  void registerRequest(String method, ServiceRpcRequestHandler handler) {
+    if (!declaredMethods.contains(method)) {
+      throw ServiceRegistrationError(
+        reason: 'RPC_METHOD_COLLISION',
+        message:
+            'Service "$serviceId" attempted to register undeclared RPC request method "$method".',
+      );
+    }
+    _router.registerRequest(method, handler);
+  }
 
   @override
   void registerNotification(
     String method,
     ServiceRpcNotificationHandler handler,
-  ) =>
-      _router.registerNotification(method, handler);
+  ) {
+    if (!declaredNotifications.contains(method)) {
+      throw ServiceRegistrationError(
+        reason: 'RPC_METHOD_COLLISION',
+        message:
+            'Service "$serviceId" attempted to register undeclared RPC notification "$method".',
+      );
+    }
+    _router.registerNotification(method, handler);
+  }
 }

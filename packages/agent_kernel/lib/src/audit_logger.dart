@@ -129,7 +129,10 @@ class SyscallAuditRecord {
     this.errorCode,
     this.errorReason,
     required this.truncated,
-    required this.durationMs,
+    this.durationMs = 0,
+    this.serviceId,
+    this.serviceCommand,
+    this.invokedViaAlias,
     this.jjChangeId,
     this.jjOpId,
     this.resultSummary,
@@ -153,6 +156,9 @@ class SyscallAuditRecord {
   final String? errorReason;
   final bool truncated;
   final int durationMs;
+  final String? serviceId;
+  final String? serviceCommand;
+  final String? invokedViaAlias;
   final String? jjChangeId;
   final String? jjOpId;
   final Map<String, dynamic>? resultSummary;
@@ -177,12 +183,58 @@ class SyscallAuditRecord {
       'errorReason': errorReason,
       'truncated': truncated,
       'durationMs': durationMs,
+      if (serviceId != null) 'serviceId': serviceId,
+      if (serviceCommand != null) 'serviceCommand': serviceCommand,
+      if (invokedViaAlias != null) 'invokedViaAlias': invokedViaAlias,
       'jjChangeId': jjChangeId,
       'jjOpId': jjOpId,
       if (resultSummary != null) 'resultSummary': resultSummary,
       if (personaId != null) 'personaId': personaId,
       if (targetWorkspaceDir != null) 'targetWorkspaceDir': targetWorkspaceDir,
     };
+  }
+
+  factory SyscallAuditRecord.fromJson(Map<String, dynamic> json) {
+    final ringName = json['ring'] as String?;
+    final ring = ProtectionRing.values.firstWhere(
+      (r) => r.name == ringName,
+      orElse: () => ProtectionRing.ring2,
+    );
+    final decisionWire = json['decision'] as String?;
+    final decision = AuditDecision.values.firstWhere(
+      (d) => d.wireValue == decisionWire,
+      orElse: () => AuditDecision.deniedByPolicy,
+    );
+    return SyscallAuditRecord(
+      seq: json['seq'] as int,
+      timestamp: DateTime.parse(json['timestamp'] as String).toUtc(),
+      sessionId: json['sessionId'] as String,
+      pid: json['pid'] as Pid,
+      parentPid: json['parentPid'] as Pid?,
+      processName: json['processName'] as String?,
+      ring: ring,
+      syscallName: json['syscallName'] as String,
+      argsSummary: Map<String, dynamic>.from(
+        (json['argsSummary'] as Map?) ?? const <String, dynamic>{},
+      ),
+      approvalRequired: (json['approvalRequired'] as bool?) ?? false,
+      decision: decision,
+      ok: (json['ok'] as bool?) ?? false,
+      errorCode: json['errorCode'] as String?,
+      errorReason: json['errorReason'] as String?,
+      truncated: (json['truncated'] as bool?) ?? false,
+      durationMs: (json['durationMs'] as int?) ?? 0,
+      serviceId: json['serviceId'] as String?,
+      serviceCommand: json['serviceCommand'] as String?,
+      invokedViaAlias: json['invokedViaAlias'] as String?,
+      jjChangeId: json['jjChangeId'] as String?,
+      jjOpId: json['jjOpId'] as String?,
+      resultSummary: json['resultSummary'] is Map
+          ? Map<String, dynamic>.from(json['resultSummary'] as Map)
+          : null,
+      personaId: json['personaId'] as String?,
+      targetWorkspaceDir: json['targetWorkspaceDir'] as String?,
+    );
   }
 }
 
@@ -220,6 +272,7 @@ class LlmIoAuditRecord {
     this.swappedDirtyPagesInStep = 0,
     this.swappedDirtyPagesTotal = 0,
     this.swappedTurnGroupsInStep = 0,
+    this.dirtySwapSkippedReason,
     this.requestDebug,
     this.responseDebug,
     this.personaId,
@@ -261,6 +314,7 @@ class LlmIoAuditRecord {
   final int swappedDirtyPagesInStep;
   final int swappedDirtyPagesTotal;
   final int swappedTurnGroupsInStep;
+  final String? dirtySwapSkippedReason;
   final Map<String, dynamic>? requestDebug;
   final Map<String, dynamic>? responseDebug;
   final String? personaId;
@@ -303,6 +357,8 @@ class LlmIoAuditRecord {
       'swappedDirtyPagesInStep': swappedDirtyPagesInStep,
       'swappedDirtyPagesTotal': swappedDirtyPagesTotal,
       'swappedTurnGroupsInStep': swappedTurnGroupsInStep,
+      if (dirtySwapSkippedReason != null)
+        'dirtySwapSkippedReason': dirtySwapSkippedReason,
       if (requestDebug != null) 'requestDebug': requestDebug,
       if (responseDebug != null) 'responseDebug': responseDebug,
       if (personaId != null) 'personaId': personaId,

@@ -226,8 +226,10 @@ void main() {
             isNull,
           );
 
-          final schema = StackedTaskManager.buildToolSchema();
-          final props = schema.parametersJsonSchema['properties'] as Map;
+          final spec = StackedTaskManager.buildCommandSpec(
+            managerProvider: (_) => coordinator.stackedTaskManager,
+          );
+          final props = spec.inputSchema['properties'] as Map;
           expect(props.containsKey('reasoningEffort'), isTrue);
         },
       );
@@ -489,9 +491,9 @@ void main() {
 
           final bad = await bootstrap.syscallGate.invoke(
             ctx,
-            SyscallRequest(
-              name: sysDispatchCardName,
-              args: const <String, dynamic>{
+            bootstrap.toolCallNormalizer!.normalize(
+              'kanban_dispatch_card',
+              const <String, dynamic>{
                 'title': 'Bad effort card',
                 'description': 'desc',
                 'acceptanceCriteria': 'ac',
@@ -507,9 +509,9 @@ void main() {
 
           final good = await bootstrap.syscallGate.invoke(
             ctx,
-            SyscallRequest(
-              name: sysDispatchCardName,
-              args: const <String, dynamic>{
+            bootstrap.toolCallNormalizer!.normalize(
+              'kanban_dispatch_card',
+              const <String, dynamic>{
                 'cardId': 'disp_eff_1',
                 'title': 'Good effort card',
                 'description': 'desc',

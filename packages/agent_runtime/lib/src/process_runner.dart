@@ -10,6 +10,7 @@ import 'prompts/agent_prompts.dart';
 import 'runner/agent_loop_events.dart';
 import 'runner/leading_pass_stream_gate.dart';
 import 'runner/turn_usage_aggregator.dart';
+import 'services/tool_call_normalizer.dart';
 import 'structured_stop_syscalls.dart';
 
 export 'model_resolver.dart';
@@ -34,10 +35,13 @@ class LeadAgent {
     this.dynamicContextNoticeProvider,
     this.onTurnCompleted,
     Set<String>? passGateOpeningTools,
+    PassGateOpeningPredicate? opensPassGatePredicate,
+    this.toolCallNormalizer,
   })  : reasoningEffortResolver =
             reasoningEffortResolver ?? ReasoningEffortResolver(),
         _passGate = LeadingPassStreamGate(
           passGateOpeningTools: passGateOpeningTools,
+          opensPassGatePredicate: opensPassGatePredicate,
         ),
         sessionUuid = sessionUuid ?? _generateUuidV4();
 
@@ -75,6 +79,10 @@ class LeadAgent {
 
   /// Optional callback notified after a turn completes (used to update `lastTurnEndedAt`; [D-805]).
   final void Function(AgentTurnResult result)? onTurnCompleted;
+
+  /// Optional host-side single-pass normalizer converting `direct` and `legacyAliases`
+  /// tool calls into `sys_service_call` envelopes right before `SyscallGate.invoke` ([D-2210]).
+  final ToolCallNormalizer? toolCallNormalizer;
 
   final StreamController<AgentLoopEvent> _eventController =
       StreamController<AgentLoopEvent>.broadcast(sync: true);
@@ -553,8 +561,8 @@ class LeadAgent {
           return turnResult;
         }
 
-        _passGate.noteCanonicalToolCalls(
-          canonicalCalls.map((tc) => tc.name),
+        _passGate.noteCanonicalToolCallEntries(
+          canonicalCalls.map((tc) => (name: tc.name, arguments: tc.arguments)),
           _dispatchLlmStreamEvent,
         );
 
@@ -605,12 +613,15 @@ class LeadAgent {
             ),
           );
 
+          final syscallReq = toolCallNormalizer != null
+              ? toolCallNormalizer!.normalize(tc.name, tc.arguments)
+              : SyscallRequest(
+                  name: tc.name,
+                  args: tc.arguments,
+                );
           final toolRes = await syscallGate.invoke(
             syscallContext,
-            SyscallRequest(
-              name: tc.name,
-              args: tc.arguments,
-            ),
+            syscallReq,
           );
           toolCallsExecuted += 1;
 

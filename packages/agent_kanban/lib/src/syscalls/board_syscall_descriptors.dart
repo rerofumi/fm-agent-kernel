@@ -2,342 +2,56 @@ import '../core_deps.dart';
 import '../domain/board_card.dart';
 import '../ledger/board_coordinator.dart';
 
-/// Syscall name for asynchronous Kanban card dispatch ([D-909]).
+/// Legacy flat syscall alias for asynchronous Kanban card dispatch ([D-909], [D-2214]).
 const String sysDispatchCardName = 'sys_dispatch_card';
 
-/// Syscall name for Segregation-of-Duties guarded board transitions ([D-906], [D-909]).
+/// Legacy flat syscall alias for Segregation-of-Duties guarded board transitions ([D-906], [D-2214]).
 const String sysBoardTransitionName = 'sys_board_transition';
 
-/// Syscall name for listing Kanban board cards in priority order ([D-1403]).
+/// Legacy flat syscall alias for listing Kanban board cards ([D-1403], [D-2214]).
 const String sysBoardListName = 'sys_board_list';
 
-/// Syscall name for reading one Kanban board card including description,
-/// acceptance criteria, and recent discussion log ([D-2109]).
+/// Legacy flat syscall alias for reading one Kanban board card ([D-2109], [D-2214]).
 const String sysBoardGetName = 'sys_board_get';
 
-/// Syscall name for updating Kanban board card metadata ([D-1403]).
+/// Legacy flat syscall alias for updating Kanban board card metadata ([D-1403], [D-2214]).
 const String sysBoardUpdateName = 'sys_board_update';
 
-/// Syscall name for reordering Kanban board cards ([D-1403]).
+/// Legacy flat syscall alias for reordering Kanban board cards ([D-1403], [D-2214]).
 const String sysBoardReorderName = 'sys_board_reorder';
 
-/// Canonical tool schemas for the 2 core Kanban board syscalls
-/// (`sys_dispatch_card`, `sys_board_transition`) ([D-909] §1.2, [D-1915]).
-List<SyscallToolSchema> buildCoreBoardToolSchemas() {
-  return <SyscallToolSchema>[
-    SyscallToolSchema(
-      name: sysDispatchCardName,
-      description:
-          'Create a persistent Kanban board card with an isolated Jujutsu workspace and optionally dispatch it asynchronously to the assigned persona via BoardEventBus without blocking the current turn.',
-      parametersJsonSchema: const <String, dynamic>{
-        'type': 'object',
-        'properties': <String, dynamic>{
-          'title': <String, dynamic>{
-            'type': 'string',
-            'description': 'Non-empty concise card title.',
-          },
-          'description': <String, dynamic>{
-            'type': 'string',
-            'description': 'Detailed background and implementation specification.',
-          },
-          'acceptanceCriteria': <String, dynamic>{
-            'type': 'string',
-            'description': 'Non-empty verification and completion criteria.',
-          },
-          'assigneePersonaId': <String, dynamic>{
-            'type': 'string',
-            'description': 'Existing persona ID assigned to implement the card.',
-          },
-          'reviewerPersonaId': <String, dynamic>{
-            'type': 'string',
-            'description':
-                'Optional existing independent reviewer persona ID (must differ from assigneePersonaId).',
-          },
-          'cardId': <String, dynamic>{
-            'type': 'string',
-            'description':
-                'Optional explicit card ID matching [a-zA-Z0-9_-]{1,48} (auto-generated when omitted).',
-          },
-          'targetWorkspaceDir': <String, dynamic>{
-            'type': 'string',
-            'description':
-                'Optional target Jujutsu repository directory (defaults to Bot Home / current workspace).',
-          },
-          'parentTaskId': <String, dynamic>{
-            'type': 'string',
-            'description': 'Optional Stacked Changes parent card ID.',
-          },
-          'dependsOnCardIds': <String, dynamic>{
-            'type': 'array',
-            'items': <String, dynamic>{'type': 'string'},
-            'description':
-                'Optional upstream card IDs that must reach "done" and mainline integration before this card leaves "backlog".',
-          },
-          'assignedModel': <String, dynamic>{
-            'type': 'string',
-            'description':
-                'Optional "<provider>/<model>" override dedicated to this card.',
-          },
-          'assignedReasoningEffort': <String, dynamic>{
-            'type': 'string',
-            'enum': <String>[
-              'default',
-              'off',
-              'minimal',
-              'low',
-              'medium',
-              'high',
-              'xhigh',
-              'max',
-            ],
-            'description':
-                'Optional reasoning effort override dedicated to this card ("default" clears to unspecified).',
-          },
-          'autoStart': <String, dynamic>{
-            'type': 'boolean',
-            'description':
-                'When true (default), sets state to "ready" and dispatches asynchronously via BoardEventBus, returning immediately. When false, saves in "backlog".',
-          },
-          'position': <String, dynamic>{
-            'type': 'string',
-            'enum': <String>['top', 'bottom'],
-            'description':
-                'Optional initial priority placement ("top" places before existing cards, "bottom" appends at end).',
-          },
-          'maxReworks': <String, dynamic>{
-            'type': 'integer',
-            'description':
-                'Maximum rework iterations before auto-escalating to needs_input (default 3).',
-          },
-          'maxReplans': <String, dynamic>{
-            'type': 'integer',
-            'description':
-                'Maximum replan blockers before auto-escalating to needs_input (default 2).',
-          },
-          'budget': <String, dynamic>{
-            'type': 'object',
-            'description':
-                'Optional card-scoped execution budget limits (each non-null limit must be > 0).',
-            'properties': <String, dynamic>{
-              'maxTotalTokens': <String, dynamic>{'type': 'integer'},
-              'maxUncachedPromptTokens': <String, dynamic>{'type': 'integer'},
-              'maxCostMicroUsd': <String, dynamic>{'type': 'integer'},
-            },
-          },
-        },
-        'required': <String>[
-          'title',
-          'description',
-          'acceptanceCriteria',
-          'assigneePersonaId',
-        ],
-      },
-    ),
-    SyscallToolSchema(
-      name: sysBoardTransitionName,
-      description:
-          'Transition a Kanban board card state through the kernel Segregation-of-Duties gate as your current Bot persona.',
-      parametersJsonSchema: const <String, dynamic>{
-        'type': 'object',
-        'properties': <String, dynamic>{
-          'cardId': <String, dynamic>{
-            'type': 'string',
-            'description': 'Target card identifier.',
-          },
-          'toState': <String, dynamic>{
-            'type': 'string',
-            'description':
-                'Target BoardCardState wire value (e.g., "ready", "in_progress", "review", "done", "paused", "blocked").',
-          },
-          'comment': <String, dynamic>{
-            'type': 'string',
-            'description':
-                'Optional explanation or review note (required non-empty when requesting rework to "in_progress").',
-          },
-        },
-        'required': <String>['cardId', 'toState'],
-      },
-    ),
-  ];
-}
-
-/// Canonical tool schemas for the 3 extended Kanban board syscalls
-/// (`sys_board_list`, `sys_board_update`, `sys_board_reorder`) ([D-1403]).
-List<SyscallToolSchema> buildExtendedBoardToolSchemas() {
-  return <SyscallToolSchema>[
-    SyscallToolSchema(
-      name: sysBoardListName,
-      description:
-          'List Kanban board cards ordered by priority (sortOrder, createdAtUtc, cardId) with optional filters and available persona IDs.',
-      parametersJsonSchema: const <String, dynamic>{
-        'type': 'object',
-        'properties': <String, dynamic>{
-          'column': <String, dynamic>{
-            'type': 'string',
-            'enum': <String>[
-              'backlog',
-              'ready',
-              'in_progress',
-              'blocked',
-              'review',
-              'done',
-            ],
-            'description': 'Optional 6-column lane filter.',
-          },
-          'state': <String, dynamic>{
-            'type': 'string',
-            'description': 'Optional canonical BoardCardState wire value filter.',
-          },
-          'assigneePersonaId': <String, dynamic>{
-            'type': 'string',
-            'description': 'Optional assignee persona ID filter.',
-          },
-          'onlyCurrentWorkspace': <String, dynamic>{
-            'type': 'boolean',
-            'description':
-                'When true, only include cards targeting the current workspace repository (default false).',
-          },
-        },
-      },
-    ),
-    SyscallToolSchema(
-      name: sysBoardUpdateName,
-      description:
-          'Update an existing Kanban board card metadata (title, description, acceptanceCriteria, assignee, reviewer, parentTaskId, model, reasoning effort, limits, budget).',
-      parametersJsonSchema: const <String, dynamic>{
-        'type': 'object',
-        'properties': <String, dynamic>{
-          'cardId': <String, dynamic>{
-            'type': 'string',
-            'description': 'Target card identifier.',
-          },
-          'title': <String, dynamic>{'type': 'string'},
-          'description': <String, dynamic>{'type': 'string'},
-          'acceptanceCriteria': <String, dynamic>{'type': 'string'},
-          'assigneePersonaId': <String, dynamic>{
-            'type': <String>['string', 'null'],
-          },
-          'reviewerPersonaId': <String, dynamic>{
-            'type': <String>['string', 'null'],
-          },
-          'parentTaskId': <String, dynamic>{
-            'type': <String>['string', 'null'],
-          },
-          'dependsOnCardIds': <String, dynamic>{
-            'type': <String>['array', 'null'],
-            'items': <String, dynamic>{'type': 'string'},
-            'description':
-                'Optional replacement list of upstream card IDs ([] or null clears dependencies; omit to leave unchanged).',
-          },
-          'assignedModel': <String, dynamic>{
-            'type': <String>['string', 'null'],
-          },
-          'assignedReasoningEffort': <String, dynamic>{
-            'type': <String>['string', 'null'],
-          },
-          'maxReworks': <String, dynamic>{'type': 'integer'},
-          'maxReplans': <String, dynamic>{'type': 'integer'},
-          'budget': <String, dynamic>{
-            'type': 'object',
-            'properties': <String, dynamic>{
-              'maxTotalTokens': <String, dynamic>{'type': 'integer'},
-              'maxUncachedPromptTokens': <String, dynamic>{'type': 'integer'},
-              'maxCostMicroUsd': <String, dynamic>{'type': 'integer'},
-            },
-          },
-        },
-        'required': <String>['cardId'],
-      },
-    ),
-    SyscallToolSchema(
-      name: sysBoardReorderName,
-      description:
-          'Reorder Kanban board cards either by explicit orderedCardIds or by moving a single card (top/bottom/up/down/targetIndex).',
-      parametersJsonSchema: const <String, dynamic>{
-        'type': 'object',
-        'properties': <String, dynamic>{
-          'orderedCardIds': <String, dynamic>{
-            'type': 'array',
-            'items': <String, dynamic>{'type': 'string'},
-            'description': 'Explicit ordered list of card IDs to place first.',
-          },
-          'cardId': <String, dynamic>{
-            'type': 'string',
-            'description': 'Single card ID to move within its column.',
-          },
-          'position': <String, dynamic>{
-            'type': 'string',
-            'enum': <String>['top', 'bottom', 'up', 'down'],
-            'description': 'Relative move direction for single cardId.',
-          },
-          'targetIndex': <String, dynamic>{
-            'type': 'integer',
-            'description': 'Zero-based target index within the column.',
-          },
-          'scopeColumn': <String, dynamic>{
-            'type': 'string',
-            'enum': <String>[
-              'backlog',
-              'ready',
-              'in_progress',
-              'blocked',
-              'review',
-              'done',
-            ],
-          },
-        },
-      },
-    ),
-    SyscallToolSchema(
-      name: sysBoardGetName,
-      description:
-          'Read one Kanban board card including description, acceptance criteria, and recent discussionLog entries (Read-Only).',
-      parametersJsonSchema: const <String, dynamic>{
-        'type': 'object',
-        'properties': <String, dynamic>{
-          'cardId': <String, dynamic>{
-            'type': 'string',
-            'description': 'Target card identifier.',
-          },
-          'discussionLimit': <String, dynamic>{
-            'type': 'integer',
-            'description':
-                'Maximum number of recent discussionLog entries to return (default 20, range 1..100).',
-          },
-        },
-        'required': <String>['cardId'],
-      },
-    ),
-  ];
-}
-
-/// Builds the 6 Kanban board [SyscallDefinition]s (`sys_dispatch_card`,
-/// `sys_board_transition`, `sys_board_list`, `sys_board_get`, `sys_board_update`,
-/// `sys_board_reorder`)
-/// using [CardMutationValidator] for shared persona/SoD/model/budget validation ([D-1914], [D-1915]).
-List<SyscallDefinition> buildBoardSyscallDefinitions({
-  required ExecutionRoots executionRoots,
-  required SessionRunPhase Function() runPhaseProvider,
-  required String Function() workspaceHostRootProvider,
-  required bool isConsultSession,
-  String? Function()? sessionContextIdProvider,
-  BoardCoordinator? Function()? boardCoordinatorProvider,
+/// Canonical single-source [ServiceCommandSpec] builders for the 6 Kanban board
+/// commands (`dispatch_card`, `board_transition`, `board_list`, `board_get`,
+/// `board_update`, `board_reorder`) ([D-2207], [D-2214]).
+///
+/// Uses normalized permissions (`CapRight.read` / `CapRight.writeCow`) with
+/// automatic Ring 0 `'svc:kanban'` scoping — no manual name-branching patches
+/// or provisional `CapRight.vcsTx` / `CapRight.llmInfer` rights.
+List<ServiceCommandSpec> buildBoardCommandSpecs({
+  required BoardCoordinator? Function(
+    ServiceCommandBindingContext sessionContext,
+  ) boardCoordinatorProvider,
+  String? Function(ServiceCommandBindingContext sessionContext)?
+      sessionContextIdProvider,
   void Function(TeamEvent event)? onTeamEvent,
-  ModelPolicy? modelPolicy,
   DateTime Function()? clock,
 }) {
   final effectiveClock = clock ?? DateTime.now;
-  final callerPersonaId = executionRoots.isBotMode
-      ? (executionRoots.personaId ?? 'default')
-      : 'mode_a';
 
-  ({String? streamContextId, String? originPersonaId}) resolveOriginChat() {
-    final rawCtx = sessionContextIdProvider?.call()?.trim();
+  String callerPersonaIdFor(ExecutionRoots roots) =>
+      roots.isBotMode ? (roots.personaId ?? 'default') : 'mode_a';
+
+  ({String? streamContextId, String? originPersonaId}) resolveOriginChat(
+    ServiceCommandBindingContext sessionContext,
+  ) {
+    final rawCtx = sessionContextIdProvider?.call(sessionContext)?.trim();
     if (rawCtx == null || rawCtx.isEmpty) {
       return (streamContextId: null, originPersonaId: null);
     }
+    final roots = sessionContext.bootstrap.executionRoots;
+    final callerPersonaId = callerPersonaIdFor(roots);
     final resolved = ChatTimelineStore.resolveStreamContextId(
-      isBotMode: executionRoots.isBotMode,
+      isBotMode: roots.isBotMode,
       personaId: callerPersonaId,
       contextId: rawCtx,
     );
@@ -349,24 +63,27 @@ List<SyscallDefinition> buildBoardSyscallDefinitions({
     return (streamContextId: resolved, originPersonaId: originPersona);
   }
 
-  void emitTeam(TeamEvent event) {
+  void emitTeam(ServiceCommandBindingContext sessionContext, TeamEvent event) {
     onTeamEvent?.call(event);
-    boardCoordinatorProvider?.call()?.emitTeamEvent(event);
+    boardCoordinatorProvider(sessionContext)?.emitTeamEvent(event);
   }
 
-  SyscallAccessContext buildAccessContext({ProcessControlBlock? pcb}) =>
+  SyscallAccessContext buildAccessContext(
+    ServiceCommandBindingContext sessionContext,
+    ProcessControlBlock pcb,
+  ) =>
       SyscallAccessContext(
-        executionRoots: executionRoots,
-        runPhase: runPhaseProvider(),
-        isConsultSession: isConsultSession,
+        executionRoots: sessionContext.bootstrap.executionRoots,
+        runPhase: sessionContext.bootstrap.runPhase,
+        isConsultSession: sessionContext.bootstrap.isConsultSession,
         isGroupChatSession: false,
         pcb: pcb,
       );
 
-  SyscallAccessGuard buildLegacyBoardGuard(String syscallName) =>
+  SyscallAccessGuard buildLegacyBoardGuard(String displayToolName) =>
       SyscallAccessGuard.compose(<SyscallAccessGuard>[
         SyscallAccessGuard.denyRing3(
-          message: 'Ring 3 child workers cannot invoke $syscallName.',
+          message: 'Ring 3 child workers cannot invoke $displayToolName.',
         ),
         SyscallAccessGuard.denyConsultSession(
           reason: 'CONSULT_SESSION_READ_ONLY',
@@ -401,6 +118,20 @@ List<SyscallDefinition> buildBoardSyscallDefinitions({
     ),
   ]);
 
+  SessionBoundPreconditionChecker guardPrecondition(SyscallAccessGuard guard) =>
+      (sessionContext, pcb, _) async => guard.evaluate(
+            buildAccessContext(sessionContext, pcb),
+          );
+
+  SyscallExposurePolicy boardExposure({required bool opensPassGate}) =>
+      SyscallExposurePolicy(
+        allowedInRing3: false,
+        allowedInConsultSession: false,
+        allowedInGroupChat: true,
+        requiresBotModeTaskPhase: true,
+        opensPassGateOnMutation: opensPassGate,
+      );
+
   const missingCoordinatorError = SyscallError(
     code: SyscallErrorCode.eio,
     reason: 'BOARD_COORDINATOR_UNAVAILABLE',
@@ -408,19 +139,34 @@ List<SyscallDefinition> buildBoardSyscallDefinitions({
     recoverable: false,
   );
 
-  return <SyscallDefinition>[
+  return <ServiceCommandSpec>[
     // -------------------------------------------------------------------------
-    // 1. sys_dispatch_card (asynchronous card creation & EventBus dispatch)
+    // 1. dispatch_card (direct -> kanban_dispatch_card)
     // -------------------------------------------------------------------------
-    buildLegacyBoardGuard(sysDispatchCardName).wrap(
-      SyscallDefinition(
-        name: sysDispatchCardName,
-        requiredRight: CapRight.vcsTx,
-        requiredScope: 'svc:kanban',
-        kind: 'edit',
-        applyIoCap: false,
-        validateArgs: (args) {
-          return SyscallArgsReader.validate(args, (reader) {
+    ServiceCommandSpec(
+      name: 'dispatch_card',
+      description:
+          'Create a persistent Kanban board card with an isolated Jujutsu workspace and optionally dispatch it asynchronously to the assigned persona via BoardEventBus without blocking the current turn.',
+      inputSchema: _dispatchCardInputSchema,
+      example: const <String, dynamic>{
+        'title': 'Implement feature',
+        'description': 'Implement the requested change.',
+        'acceptanceCriteria': 'All unit tests pass.',
+        'assigneePersonaId': 'coder',
+      },
+      effect: ServiceCommandEffect.write,
+      requiredRight: CapRight.writeCow,
+      exposureTier: ServiceExposureTier.direct,
+      exposurePolicy: boardExposure(opensPassGate: true),
+      opensPassGateOnMutation: true,
+      applyIoCap: false,
+      legacyAliases: const <String>[sysDispatchCardName],
+      displayKind: 'edit',
+      formatDisplayTitle: (args) => 'Dispatch card: ${args['title'] ?? ''}',
+      checkPreconditions:
+          guardPrecondition(buildLegacyBoardGuard('kanban_dispatch_card')),
+      validateArgs: (args) {
+        return SyscallArgsReader.validate(args, (reader) {
           reader.requireString(
             'title',
             reason: 'INVALID_CARD_TITLE',
@@ -503,7 +249,7 @@ List<SyscallDefinition> buildBoardSyscallDefinitions({
           }
         });
       },
-      evaluatePolicy: (_, _) async => RingDecision.allow,
+      evaluatePolicy: (_, _, _) async => RingDecision.allow,
       resultSummaryBuilder: (_, result) {
         if (!result.ok || result.value == null) {
           return null;
@@ -515,17 +261,21 @@ List<SyscallDefinition> buildBoardSyscallDefinitions({
           'autoStarted': result.value!['autoStarted'],
         };
       },
-      handler: (exec) => SyscallArgsReader.runHandler<Map<String, dynamic>>(
+      handler: (sessionContext, exec) =>
+          SyscallArgsReader.runHandler<Map<String, dynamic>>(
         exec.args,
         (reader) async {
-          final coordinator = boardCoordinatorProvider?.call();
+          final coordinator = boardCoordinatorProvider(sessionContext);
           if (coordinator == null) {
             return const SyscallResult<Map<String, dynamic>>.failure(
               missingCoordinatorError,
             );
           }
 
-          final agentHomeDir = executionRoots.agentHomeDir!;
+          final bootstrap = sessionContext.bootstrap;
+          final roots = bootstrap.executionRoots;
+          final callerPersonaId = callerPersonaIdFor(roots);
+          final agentHomeDir = roots.agentHomeDir!;
           final rawAssignee = reader.requireString(
             'assigneePersonaId',
             reason: 'INVALID_PERSONA_ID',
@@ -577,12 +327,11 @@ List<SyscallDefinition> buildBoardSyscallDefinitions({
           );
           final modelEffortRes =
               CardMutationValidator.validateModelAndEffortPatch(
-            rawModelOrUnset:
-                rawModel ?? CardMutationValidator.unset,
+            rawModelOrUnset: rawModel ?? CardMutationValidator.unset,
             rawEffortOrUnset: exec.args.containsKey('assignedReasoningEffort')
                 ? exec.args['assignedReasoningEffort']
                 : CardMutationValidator.unset,
-            modelPolicy: modelPolicy,
+            modelPolicy: bootstrap.modelPolicy,
           );
           if (!modelEffortRes.ok) {
             return SyscallResult<Map<String, dynamic>>.failure(
@@ -629,7 +378,8 @@ List<SyscallDefinition> buildBoardSyscallDefinitions({
             }
           }
 
-          final autoStart = reader.optionalBool('autoStart', defaultValue: true);
+          final autoStart =
+              reader.optionalBool('autoStart', defaultValue: true);
           final dependsOnCardIds = reader.optionalStringList(
                 'dependsOnCardIds',
                 trimItems: true,
@@ -659,8 +409,8 @@ List<SyscallDefinition> buildBoardSyscallDefinitions({
                 trim: true,
                 emptyAsNull: true,
               ) ??
-              workspaceHostRootProvider();
-          final originChat = resolveOriginChat();
+              bootstrap.workspaceHostRoot;
+          final originChat = resolveOriginChat(sessionContext);
 
           final unmetForAutoStart = <String>[];
           if (autoStart && dependsOnCardIds.isNotEmpty) {
@@ -735,6 +485,7 @@ List<SyscallDefinition> buildBoardSyscallDefinitions({
           final unmetAfterCreate =
               coordinator.ledger.unmetDependencyCardIds(card.cardId);
           emitTeam(
+            sessionContext,
             TeamEvent(
               kind: TeamEventKind.cardDispatched,
               personaId: callerPersonaId,
@@ -770,21 +521,34 @@ List<SyscallDefinition> buildBoardSyscallDefinitions({
         },
       ),
     ),
-      buildAccessContext,
-    ),
 
     // -------------------------------------------------------------------------
-    // 2. sys_board_transition (Segregation-of-Duties enforced bot transition)
+    // 2. board_transition (direct -> kanban_board_transition)
     // -------------------------------------------------------------------------
-    buildLegacyBoardGuard(sysBoardTransitionName).wrap(
-      SyscallDefinition(
-        name: sysBoardTransitionName,
-        requiredRight: CapRight.vcsTx,
-        requiredScope: 'svc:kanban',
-        kind: 'edit',
-        applyIoCap: false,
-        validateArgs: (args) {
-          return SyscallArgsReader.validate(args, (reader) {
+    ServiceCommandSpec(
+      name: 'board_transition',
+      description:
+          'Transition a Kanban board card state through the kernel Segregation-of-Duties gate as your current Bot persona.',
+      inputSchema: _boardTransitionInputSchema,
+      example: const <String, dynamic>{
+        'cardId': 'card-1',
+        'toState': 'review',
+        'comment': 'Ready for review.',
+      },
+      effect: ServiceCommandEffect.write,
+      requiredRight: CapRight.writeCow,
+      exposureTier: ServiceExposureTier.direct,
+      exposurePolicy: boardExposure(opensPassGate: true),
+      opensPassGateOnMutation: true,
+      applyIoCap: false,
+      legacyAliases: const <String>[sysBoardTransitionName],
+      displayKind: 'edit',
+      formatDisplayTitle: (args) =>
+          'Board ${args['cardId'] ?? ''} -> ${args['toState'] ?? ''}',
+      checkPreconditions:
+          guardPrecondition(buildLegacyBoardGuard('kanban_board_transition')),
+      validateArgs: (args) {
+        return SyscallArgsReader.validate(args, (reader) {
           reader.requireString(
             'cardId',
             reason: 'INVALID_CARD_ID',
@@ -804,7 +568,7 @@ List<SyscallDefinition> buildBoardSyscallDefinitions({
           );
         });
       },
-      evaluatePolicy: (_, _) async => RingDecision.allow,
+      evaluatePolicy: (_, _, _) async => RingDecision.allow,
       resultSummaryBuilder: (_, result) {
         if (!result.ok || result.value == null) {
           return null;
@@ -818,16 +582,19 @@ List<SyscallDefinition> buildBoardSyscallDefinitions({
           'wasEscalatedToNeedsInput': v['wasEscalatedToNeedsInput'],
         };
       },
-      handler: (exec) => SyscallArgsReader.runHandler<Map<String, dynamic>>(
+      handler: (sessionContext, exec) =>
+          SyscallArgsReader.runHandler<Map<String, dynamic>>(
         exec.args,
         (reader) async {
-          final coordinator = boardCoordinatorProvider?.call();
+          final coordinator = boardCoordinatorProvider(sessionContext);
           if (coordinator == null) {
             return const SyscallResult<Map<String, dynamic>>.failure(
               missingCoordinatorError,
             );
           }
 
+          final callerPersonaId =
+              callerPersonaIdFor(sessionContext.bootstrap.executionRoots);
           final cardId = reader.requireString(
             'cardId',
             reason: 'INVALID_CARD_ID',
@@ -841,7 +608,7 @@ List<SyscallDefinition> buildBoardSyscallDefinitions({
           final comment = reader.optionalString('comment', trim: false);
 
           // Automatically bind originating chat stream when starting an unlinked card from chat ([D-1403]).
-          final originChat = resolveOriginChat();
+          final originChat = resolveOriginChat(sessionContext);
           if (originChat.streamContextId != null &&
               (toState == BoardCardState.ready ||
                   toState == BoardCardState.inProgress)) {
@@ -886,21 +653,28 @@ List<SyscallDefinition> buildBoardSyscallDefinitions({
         },
       ),
     ),
-      buildAccessContext,
-    ),
 
     // -------------------------------------------------------------------------
-    // 3. sys_board_list (CapRight.llmInfer, read) ([D-1403])
+    // 3. board_list (direct -> kanban_board_list, read)
     // -------------------------------------------------------------------------
-    extendedBoardGuard.wrap(
-      SyscallDefinition(
-        name: sysBoardListName,
-        requiredRight: CapRight.llmInfer,
-        requiredScope: 'svc:kanban',
-        kind: 'read',
-        applyIoCap: false,
-        validateArgs: (args) {
-          return SyscallArgsReader.validate(args, (reader) {
+    ServiceCommandSpec(
+      name: 'board_list',
+      description:
+          'List Kanban board cards ordered by priority (sortOrder, createdAtUtc, cardId) with optional filters and available persona IDs.',
+      inputSchema: _boardListInputSchema,
+      example: const <String, dynamic>{'column': 'in_progress'},
+      effect: ServiceCommandEffect.read,
+      requiredRight: CapRight.read,
+      exposureTier: ServiceExposureTier.direct,
+      exposurePolicy: boardExposure(opensPassGate: false),
+      opensPassGateOnMutation: false,
+      applyIoCap: false,
+      legacyAliases: const <String>[sysBoardListName],
+      displayKind: 'read',
+      formatDisplayTitle: (_) => 'List board cards',
+      checkPreconditions: guardPrecondition(extendedBoardGuard),
+      validateArgs: (args) {
+        return SyscallArgsReader.validate(args, (reader) {
           final col = reader.optionalString(
             'column',
             trim: true,
@@ -935,7 +709,7 @@ List<SyscallDefinition> buildBoardSyscallDefinitions({
           reader.optionalBool('onlyCurrentWorkspace', defaultValue: false);
         });
       },
-      evaluatePolicy: (_, _) async => RingDecision.allow,
+      evaluatePolicy: (_, _, _) async => RingDecision.allow,
       resultSummaryBuilder: (_, result) {
         if (!result.ok || result.value == null) {
           return null;
@@ -945,16 +719,18 @@ List<SyscallDefinition> buildBoardSyscallDefinitions({
           'count': cards is List ? cards.length : 0,
         };
       },
-      handler: (exec) => SyscallArgsReader.runHandler<Map<String, dynamic>>(
+      handler: (sessionContext, exec) =>
+          SyscallArgsReader.runHandler<Map<String, dynamic>>(
         exec.args,
         (reader) async {
-          final coordinator = boardCoordinatorProvider?.call();
+          final coordinator = boardCoordinatorProvider(sessionContext);
           if (coordinator == null) {
             return const SyscallResult<Map<String, dynamic>>.failure(
               missingCoordinatorError,
             );
           }
 
+          final bootstrap = sessionContext.bootstrap;
           final colStr = reader.optionalString(
             'column',
             trim: true,
@@ -978,7 +754,7 @@ List<SyscallDefinition> buildBoardSyscallDefinitions({
             'onlyCurrentWorkspace',
             defaultValue: false,
           );
-          final currentWs = workspaceHostRootProvider();
+          final currentWs = bootstrap.workspaceHostRoot;
 
           final filtered = coordinator.cards.where((c) {
             if (colFilter != null && c.resolveColumn() != colFilter) {
@@ -1036,173 +812,197 @@ List<SyscallDefinition> buildBoardSyscallDefinitions({
 
           return SyscallResult<Map<String, dynamic>>.success(<String, dynamic>{
             'cards': summaries,
-            'availablePersonas':
-                listPersonaIdsInBotHome(executionRoots.agentHomeDir!),
+            'availablePersonas': listPersonaIdsInBotHome(
+              bootstrap.executionRoots.agentHomeDir!,
+            ),
           });
         },
       ),
     ),
-      buildAccessContext,
-    ),
 
     // -------------------------------------------------------------------------
-    // 4. sys_board_get (CapRight.llmInfer, read) ([D-2109]〜[D-2111])
+    // 4. board_get (direct -> kanban_board_get, read)
     // -------------------------------------------------------------------------
-    extendedBoardGuard.wrap(
-      SyscallDefinition(
-        name: sysBoardGetName,
-        requiredRight: CapRight.llmInfer,
-        requiredScope: 'svc:kanban',
-        kind: 'read',
-        applyIoCap: true,
-        cappedTextFields: const <String>[
-          'description',
-          'acceptanceCriteria',
-          'discussionLog',
-        ],
-        validateArgs: (args) {
-          return SyscallArgsReader.validate(args, (reader) {
-            reader.requireString(
-              'cardId',
-              reason: 'INVALID_CARD_ID',
-              message: 'Argument "cardId" must be a non-empty string.',
-            );
-            final rawLimit = args['discussionLimit'];
-            if (rawLimit != null) {
-              if (rawLimit is! int || rawLimit < 1 || rawLimit > 100) {
-                throw const SyscallArgValidationException(
-                  SyscallError(
-                    code: SyscallErrorCode.einval,
-                    reason: 'INVALID_DISCUSSION_LIMIT',
-                    message:
-                        'Argument "discussionLimit" must be an integer between 1 and 100.',
-                    recoverable: true,
-                  ),
-                );
-              }
-            }
-          });
-        },
-        evaluatePolicy: (_, _) async => RingDecision.allow,
-        resultSummaryBuilder: (_, result) {
-          if (!result.ok || result.value == null) {
-            return null;
-          }
-          final v = result.value!;
-          final log = v['discussionLog'];
-          return <String, dynamic>{
-            'cardId': v['cardId'],
-            'discussionCount': log is List ? log.length : 0,
-            'discussionTruncated': v['discussionTruncated'],
-          };
-        },
-        handler: (exec) => SyscallArgsReader.runHandler<Map<String, dynamic>>(
-          exec.args,
-          (reader) async {
-            final coordinator = boardCoordinatorProvider?.call();
-            if (coordinator == null) {
-              return const SyscallResult<Map<String, dynamic>>.failure(
-                missingCoordinatorError,
-              );
-            }
-            final cardId = reader.requireString(
-              'cardId',
-              reason: 'INVALID_CARD_ID',
-            );
-            final card = coordinator.getCard(cardId);
-            if (card == null) {
-              return SyscallResult<Map<String, dynamic>>.failure(
+    ServiceCommandSpec(
+      name: 'board_get',
+      description:
+          'Read one Kanban board card including description, acceptance criteria, and recent discussionLog entries (Read-Only).',
+      inputSchema: _boardGetInputSchema,
+      example: const <String, dynamic>{
+        'cardId': 'card-1',
+        'discussionLimit': 20,
+      },
+      effect: ServiceCommandEffect.read,
+      requiredRight: CapRight.read,
+      exposureTier: ServiceExposureTier.direct,
+      exposurePolicy: boardExposure(opensPassGate: false),
+      opensPassGateOnMutation: false,
+      applyIoCap: true,
+      cappedTextFields: const <String>[
+        'description',
+        'acceptanceCriteria',
+        'discussionLog',
+      ],
+      legacyAliases: const <String>[sysBoardGetName],
+      displayKind: 'read',
+      formatDisplayTitle: (args) =>
+          'Get board card ${args['cardId'] ?? ''}'.trim(),
+      checkPreconditions: guardPrecondition(extendedBoardGuard),
+      validateArgs: (args) {
+        return SyscallArgsReader.validate(args, (reader) {
+          reader.requireString(
+            'cardId',
+            reason: 'INVALID_CARD_ID',
+            message: 'Argument "cardId" must be a non-empty string.',
+          );
+          final rawLimit = args['discussionLimit'];
+          if (rawLimit != null) {
+            if (rawLimit is! int || rawLimit < 1 || rawLimit > 100) {
+              throw const SyscallArgValidationException(
                 SyscallError(
-                  code: SyscallErrorCode.enoent,
-                  reason: 'CARD_NOT_FOUND',
-                  message: 'Board card "$cardId" was not found.',
+                  code: SyscallErrorCode.einval,
+                  reason: 'INVALID_DISCUSSION_LIMIT',
+                  message:
+                      'Argument "discussionLimit" must be an integer between 1 and 100.',
                   recoverable: true,
                 ),
               );
             }
-            final limit = reader.optionalInt(
-                  'discussionLimit',
-                  min: 1,
-                  max: 100,
-                  reason: 'INVALID_DISCUSSION_LIMIT',
-                ) ??
-                20;
-            final totalCount = card.discussionLog.length;
-            final start = totalCount > limit ? totalCount - limit : 0;
-            final sliced = card.discussionLog.sublist(start);
-            final redactor = coordinator.store.redactor;
-            String safe(String raw) => redactor.redactString(raw);
-            final discussionJson = sliced.map((entry) {
-              final json = entry.toJson();
-              final message = json['message'];
-              if (message is String) {
-                json['message'] = redactor.redactString(message);
-              }
-              final actorId = json['actorId'];
-              if (actorId is String) {
-                json['actorId'] = redactor.redactString(actorId);
-              }
-              return json;
-            }).toList(growable: false);
-
-            return SyscallResult<Map<String, dynamic>>.success(
-              <String, dynamic>{
-                'cardId': card.cardId,
-                'title': safe(card.title),
-                'state': card.state.wireValue,
-                'column': card.resolveColumn().wireValue,
-                'sortOrder': card.sortOrder,
-                'assigneePersonaId': card.assigneePersonaId,
-                'reviewerPersonaId': card.reviewerPersonaId,
-                'targetWorkspaceDir': card.targetWorkspaceDir,
-                'parentTaskId': card.parentTaskId,
-                'hasConflicts': card.hasConflicts,
-                'conflictedFiles': List<String>.from(card.conflictedFiles),
-                'diagnosticReason': card.diagnosticReason == null
-                    ? null
-                    : safe(card.diagnosticReason!),
-                'dependsOnCardIds': List<String>.from(card.dependsOnCardIds),
-                'unmetDependencyCardIds':
-                    coordinator.ledger.unmetDependencyCardIds(card.cardId),
-                'integrationStatus': card.integrationStatus.wireValue,
-                'integratedCommitId': card.integratedCommitId,
-                'integrationMergeChangeId': card.integrationMergeChangeId,
-                'finalizerCommitId': card.finalizerCommitId,
-                'squashedChangeId': card.squashedChangeId,
-                'squashedCommitId': card.squashedCommitId,
-                'workspaceArchived': card.workspaceArchived,
-                'description': safe(card.description),
-                'acceptanceCriteria': safe(card.acceptanceCriteria),
-                'discussionLog': discussionJson,
-                'discussionTotalCount': totalCount,
-                'discussionTruncated': totalCount > limit,
-                'pendingInput': card.pendingInput?.toJson(),
-                'originChatContextId': card.originChatContextId == null
-                    ? null
-                    : safe(card.originChatContextId!),
-                'originPersonaId': card.originPersonaId == null
-                    ? null
-                    : safe(card.originPersonaId!),
-              },
+          }
+        });
+      },
+      evaluatePolicy: (_, _, _) async => RingDecision.allow,
+      resultSummaryBuilder: (_, result) {
+        if (!result.ok || result.value == null) {
+          return null;
+        }
+        final v = result.value!;
+        final log = v['discussionLog'];
+        return <String, dynamic>{
+          'cardId': v['cardId'],
+          'discussionCount': log is List ? log.length : 0,
+          'discussionTruncated': v['discussionTruncated'],
+        };
+      },
+      handler: (sessionContext, exec) =>
+          SyscallArgsReader.runHandler<Map<String, dynamic>>(
+        exec.args,
+        (reader) async {
+          final coordinator = boardCoordinatorProvider(sessionContext);
+          if (coordinator == null) {
+            return const SyscallResult<Map<String, dynamic>>.failure(
+              missingCoordinatorError,
             );
-          },
-        ),
+          }
+          final cardId = reader.requireString(
+            'cardId',
+            reason: 'INVALID_CARD_ID',
+          );
+          final card = coordinator.getCard(cardId);
+          if (card == null) {
+            return SyscallResult<Map<String, dynamic>>.failure(
+              SyscallError(
+                code: SyscallErrorCode.enoent,
+                reason: 'CARD_NOT_FOUND',
+                message: 'Board card "$cardId" was not found.',
+                recoverable: true,
+              ),
+            );
+          }
+          final limit = reader.optionalInt(
+                'discussionLimit',
+                min: 1,
+                max: 100,
+                reason: 'INVALID_DISCUSSION_LIMIT',
+              ) ??
+              20;
+          final totalCount = card.discussionLog.length;
+          final start = totalCount > limit ? totalCount - limit : 0;
+          final sliced = card.discussionLog.sublist(start);
+          final redactor = coordinator.store.redactor;
+          String safe(String raw) => redactor.redactString(raw);
+          final discussionJson = sliced.map((entry) {
+            final json = entry.toJson();
+            final message = json['message'];
+            if (message is String) {
+              json['message'] = redactor.redactString(message);
+            }
+            final actorId = json['actorId'];
+            if (actorId is String) {
+              json['actorId'] = redactor.redactString(actorId);
+            }
+            return json;
+          }).toList(growable: false);
+
+          return SyscallResult<Map<String, dynamic>>.success(
+            <String, dynamic>{
+              'cardId': card.cardId,
+              'title': safe(card.title),
+              'state': card.state.wireValue,
+              'column': card.resolveColumn().wireValue,
+              'sortOrder': card.sortOrder,
+              'assigneePersonaId': card.assigneePersonaId,
+              'reviewerPersonaId': card.reviewerPersonaId,
+              'targetWorkspaceDir': card.targetWorkspaceDir,
+              'parentTaskId': card.parentTaskId,
+              'hasConflicts': card.hasConflicts,
+              'conflictedFiles': List<String>.from(card.conflictedFiles),
+              'diagnosticReason': card.diagnosticReason == null
+                  ? null
+                  : safe(card.diagnosticReason!),
+              'dependsOnCardIds': List<String>.from(card.dependsOnCardIds),
+              'unmetDependencyCardIds':
+                  coordinator.ledger.unmetDependencyCardIds(card.cardId),
+              'integrationStatus': card.integrationStatus.wireValue,
+              'integratedCommitId': card.integratedCommitId,
+              'integrationMergeChangeId': card.integrationMergeChangeId,
+              'finalizerCommitId': card.finalizerCommitId,
+              'squashedChangeId': card.squashedChangeId,
+              'squashedCommitId': card.squashedCommitId,
+              'workspaceArchived': card.workspaceArchived,
+              'description': safe(card.description),
+              'acceptanceCriteria': safe(card.acceptanceCriteria),
+              'discussionLog': discussionJson,
+              'discussionTotalCount': totalCount,
+              'discussionTruncated': totalCount > limit,
+              'pendingInput': card.pendingInput?.toJson(),
+              'originChatContextId': card.originChatContextId == null
+                  ? null
+                  : safe(card.originChatContextId!),
+              'originPersonaId': card.originPersonaId == null
+                  ? null
+                  : safe(card.originPersonaId!),
+            },
+          );
+        },
       ),
-      buildAccessContext,
     ),
 
     // -------------------------------------------------------------------------
-    // 5. sys_board_update (CapRight.vcsTx, edit) ([D-1403])
+    // 5. board_update (direct -> kanban_board_update, write)
     // -------------------------------------------------------------------------
-    extendedBoardGuard.wrap(
-      SyscallDefinition(
-        name: sysBoardUpdateName,
-        requiredRight: CapRight.vcsTx,
-        requiredScope: 'svc:kanban',
-        kind: 'edit',
-        applyIoCap: false,
-        validateArgs: (args) {
-          return SyscallArgsReader.validate(args, (reader) {
+    ServiceCommandSpec(
+      name: 'board_update',
+      description:
+          'Update an existing Kanban board card metadata (title, description, acceptanceCriteria, assignee, reviewer, parentTaskId, model, reasoning effort, limits, budget).',
+      inputSchema: _boardUpdateInputSchema,
+      example: const <String, dynamic>{
+        'cardId': 'card-1',
+        'title': 'Updated title',
+      },
+      effect: ServiceCommandEffect.write,
+      requiredRight: CapRight.writeCow,
+      exposureTier: ServiceExposureTier.direct,
+      exposurePolicy: boardExposure(opensPassGate: true),
+      opensPassGateOnMutation: true,
+      applyIoCap: false,
+      legacyAliases: const <String>[sysBoardUpdateName],
+      displayKind: 'edit',
+      formatDisplayTitle: (args) =>
+          'Update card ${args['cardId'] ?? ''}'.trim(),
+      checkPreconditions: guardPrecondition(extendedBoardGuard),
+      validateArgs: (args) {
+        return SyscallArgsReader.validate(args, (reader) {
           reader.requireString(
             'cardId',
             reason: 'INVALID_CARD_ID',
@@ -1232,7 +1032,7 @@ List<SyscallDefinition> buildBoardSyscallDefinitions({
           );
         });
       },
-      evaluatePolicy: (_, _) async => RingDecision.allow,
+      evaluatePolicy: (_, _, _) async => RingDecision.allow,
       resultSummaryBuilder: (_, result) {
         if (!result.ok || result.value == null) {
           return null;
@@ -1243,17 +1043,21 @@ List<SyscallDefinition> buildBoardSyscallDefinitions({
           if (card is Map) 'state': card['state'],
         };
       },
-      handler: (exec) => SyscallArgsReader.runHandler<Map<String, dynamic>>(
+      handler: (sessionContext, exec) =>
+          SyscallArgsReader.runHandler<Map<String, dynamic>>(
         exec.args,
         (reader) async {
-          final coordinator = boardCoordinatorProvider?.call();
+          final coordinator = boardCoordinatorProvider(sessionContext);
           if (coordinator == null) {
             return const SyscallResult<Map<String, dynamic>>.failure(
               missingCoordinatorError,
             );
           }
 
-          final agentHomeDir = executionRoots.agentHomeDir!;
+          final bootstrap = sessionContext.bootstrap;
+          final roots = bootstrap.executionRoots;
+          final callerPersonaId = callerPersonaIdFor(roots);
+          final agentHomeDir = roots.agentHomeDir!;
           final cardId = reader.requireString(
             'cardId',
             reason: 'INVALID_CARD_ID',
@@ -1293,7 +1097,7 @@ List<SyscallDefinition> buildBoardSyscallDefinitions({
             rawEffortOrUnset: exec.args.containsKey('assignedReasoningEffort')
                 ? exec.args['assignedReasoningEffort']
                 : WorkspaceTaskLedger.unset,
-            modelPolicy: modelPolicy,
+            modelPolicy: bootstrap.modelPolicy,
             unsetSentinel: WorkspaceTaskLedger.unset,
           );
           if (!modelEffortRes.ok) {
@@ -1395,21 +1199,32 @@ List<SyscallDefinition> buildBoardSyscallDefinitions({
         },
       ),
     ),
-      buildAccessContext,
-    ),
 
     // -------------------------------------------------------------------------
-    // 5. sys_board_reorder (CapRight.vcsTx, edit) ([D-1403])
+    // 6. board_reorder (discoverable -> NOT emitted in Segment 0 tool schemas)
     // -------------------------------------------------------------------------
-    extendedBoardGuard.wrap(
-      SyscallDefinition(
-        name: sysBoardReorderName,
-        requiredRight: CapRight.vcsTx,
-        requiredScope: 'svc:kanban',
-        kind: 'edit',
-        applyIoCap: false,
-        validateArgs: (args) {
-          return SyscallArgsReader.validate(args, (reader) {
+    ServiceCommandSpec(
+      name: 'board_reorder',
+      description:
+          'Reorder Kanban board cards either by explicit orderedCardIds or by moving a single card (top/bottom/up/down/targetIndex).',
+      inputSchema: _boardReorderInputSchema,
+      example: const <String, dynamic>{
+        'cardId': 'card-1',
+        'position': 'top',
+        'scopeColumn': 'backlog',
+      },
+      effect: ServiceCommandEffect.write,
+      requiredRight: CapRight.writeCow,
+      exposureTier: ServiceExposureTier.discoverable,
+      exposurePolicy: boardExposure(opensPassGate: true),
+      opensPassGateOnMutation: true,
+      applyIoCap: false,
+      legacyAliases: const <String>[sysBoardReorderName],
+      displayKind: 'edit',
+      formatDisplayTitle: (_) => 'Reorder board cards',
+      checkPreconditions: guardPrecondition(extendedBoardGuard),
+      validateArgs: (args) {
+        return SyscallArgsReader.validate(args, (reader) {
           final rawIds = args['orderedCardIds'];
           if (rawIds != null &&
               (rawIds is! List || rawIds.any((e) => e is! String))) {
@@ -1443,7 +1258,7 @@ List<SyscallDefinition> buildBoardSyscallDefinitions({
           }
         });
       },
-      evaluatePolicy: (_, _) async => RingDecision.allow,
+      evaluatePolicy: (_, _, _) async => RingDecision.allow,
       resultSummaryBuilder: (_, result) {
         if (!result.ok || result.value == null) {
           return null;
@@ -1453,10 +1268,11 @@ List<SyscallDefinition> buildBoardSyscallDefinitions({
           'count': cards is List ? cards.length : 0,
         };
       },
-      handler: (exec) => SyscallArgsReader.runHandler<Map<String, dynamic>>(
+      handler: (sessionContext, exec) =>
+          SyscallArgsReader.runHandler<Map<String, dynamic>>(
         exec.args,
         (reader) async {
-          final coordinator = boardCoordinatorProvider?.call();
+          final coordinator = boardCoordinatorProvider(sessionContext);
           if (coordinator == null) {
             return const SyscallResult<Map<String, dynamic>>.failure(
               missingCoordinatorError,
@@ -1507,10 +1323,260 @@ List<SyscallDefinition> buildBoardSyscallDefinitions({
         },
       ),
     ),
-      buildAccessContext,
-    ),
   ];
 }
+
+const Map<String, dynamic> _dispatchCardInputSchema = <String, dynamic>{
+  'type': 'object',
+  'properties': <String, dynamic>{
+    'title': <String, dynamic>{
+      'type': 'string',
+      'description': 'Non-empty concise card title.',
+    },
+    'description': <String, dynamic>{
+      'type': 'string',
+      'description': 'Detailed background and implementation specification.',
+    },
+    'acceptanceCriteria': <String, dynamic>{
+      'type': 'string',
+      'description': 'Non-empty verification and completion criteria.',
+    },
+    'assigneePersonaId': <String, dynamic>{
+      'type': 'string',
+      'description': 'Existing persona ID assigned to implement the card.',
+    },
+    'reviewerPersonaId': <String, dynamic>{
+      'type': 'string',
+      'description':
+          'Optional existing independent reviewer persona ID (must differ from assigneePersonaId).',
+    },
+    'cardId': <String, dynamic>{
+      'type': 'string',
+      'description':
+          'Optional explicit card ID matching [a-zA-Z0-9_-]{1,48} (auto-generated when omitted).',
+    },
+    'targetWorkspaceDir': <String, dynamic>{
+      'type': 'string',
+      'description':
+          'Optional target Jujutsu repository directory (defaults to Bot Home / current workspace).',
+    },
+    'parentTaskId': <String, dynamic>{
+      'type': 'string',
+      'description': 'Optional Stacked Changes parent card ID.',
+    },
+    'dependsOnCardIds': <String, dynamic>{
+      'type': 'array',
+      'items': <String, dynamic>{'type': 'string'},
+      'description':
+          'Optional upstream card IDs that must reach "done" and mainline integration before this card leaves "backlog".',
+    },
+    'assignedModel': <String, dynamic>{
+      'type': 'string',
+      'description':
+          'Optional "<provider>/<model>" override dedicated to this card.',
+    },
+    'assignedReasoningEffort': <String, dynamic>{
+      'type': 'string',
+      'enum': <String>[
+        'default',
+        'off',
+        'minimal',
+        'low',
+        'medium',
+        'high',
+        'xhigh',
+        'max',
+      ],
+      'description':
+          'Optional reasoning effort override dedicated to this card ("default" clears to unspecified).',
+    },
+    'autoStart': <String, dynamic>{
+      'type': 'boolean',
+      'description':
+          'When true (default), sets state to "ready" and dispatches asynchronously via BoardEventBus, returning immediately. When false, saves in "backlog".',
+    },
+    'position': <String, dynamic>{
+      'type': 'string',
+      'enum': <String>['top', 'bottom'],
+      'description':
+          'Optional initial priority placement ("top" places before existing cards, "bottom" appends at end).',
+    },
+    'maxReworks': <String, dynamic>{
+      'type': 'integer',
+      'description':
+          'Maximum rework iterations before auto-escalating to needs_input (default 3).',
+    },
+    'maxReplans': <String, dynamic>{
+      'type': 'integer',
+      'description':
+          'Maximum replan blockers before auto-escalating to needs_input (default 2).',
+    },
+    'budget': <String, dynamic>{
+      'type': 'object',
+      'description':
+          'Optional card-scoped execution budget limits (each non-null limit must be > 0).',
+      'properties': <String, dynamic>{
+        'maxTotalTokens': <String, dynamic>{'type': 'integer'},
+        'maxUncachedPromptTokens': <String, dynamic>{'type': 'integer'},
+        'maxCostMicroUsd': <String, dynamic>{'type': 'integer'},
+      },
+    },
+  },
+  'required': <String>[
+    'title',
+    'description',
+    'acceptanceCriteria',
+    'assigneePersonaId',
+  ],
+};
+
+const Map<String, dynamic> _boardTransitionInputSchema = <String, dynamic>{
+  'type': 'object',
+  'properties': <String, dynamic>{
+    'cardId': <String, dynamic>{
+      'type': 'string',
+      'description': 'Target card identifier.',
+    },
+    'toState': <String, dynamic>{
+      'type': 'string',
+      'description':
+          'Target BoardCardState wire value (e.g., "ready", "in_progress", "review", "done", "paused", "blocked").',
+    },
+    'comment': <String, dynamic>{
+      'type': 'string',
+      'description':
+          'Optional explanation or review note (required non-empty when requesting rework to "in_progress").',
+    },
+  },
+  'required': <String>['cardId', 'toState'],
+};
+
+const Map<String, dynamic> _boardListInputSchema = <String, dynamic>{
+  'type': 'object',
+  'properties': <String, dynamic>{
+    'column': <String, dynamic>{
+      'type': 'string',
+      'enum': <String>[
+        'backlog',
+        'ready',
+        'in_progress',
+        'blocked',
+        'review',
+        'done',
+      ],
+      'description': 'Optional 6-column lane filter.',
+    },
+    'state': <String, dynamic>{
+      'type': 'string',
+      'description': 'Optional canonical BoardCardState wire value filter.',
+    },
+    'assigneePersonaId': <String, dynamic>{
+      'type': 'string',
+      'description': 'Optional assignee persona ID filter.',
+    },
+    'onlyCurrentWorkspace': <String, dynamic>{
+      'type': 'boolean',
+      'description':
+          'When true, only include cards targeting the current workspace repository (default false).',
+    },
+  },
+};
+
+const Map<String, dynamic> _boardUpdateInputSchema = <String, dynamic>{
+  'type': 'object',
+  'properties': <String, dynamic>{
+    'cardId': <String, dynamic>{
+      'type': 'string',
+      'description': 'Target card identifier.',
+    },
+    'title': <String, dynamic>{'type': 'string'},
+    'description': <String, dynamic>{'type': 'string'},
+    'acceptanceCriteria': <String, dynamic>{'type': 'string'},
+    'assigneePersonaId': <String, dynamic>{
+      'type': <String>['string', 'null'],
+    },
+    'reviewerPersonaId': <String, dynamic>{
+      'type': <String>['string', 'null'],
+    },
+    'parentTaskId': <String, dynamic>{
+      'type': <String>['string', 'null'],
+    },
+    'dependsOnCardIds': <String, dynamic>{
+      'type': <String>['array', 'null'],
+      'items': <String, dynamic>{'type': 'string'},
+      'description':
+          'Optional replacement list of upstream card IDs ([] or null clears dependencies; omit to leave unchanged).',
+    },
+    'assignedModel': <String, dynamic>{
+      'type': <String>['string', 'null'],
+    },
+    'assignedReasoningEffort': <String, dynamic>{
+      'type': <String>['string', 'null'],
+    },
+    'maxReworks': <String, dynamic>{'type': 'integer'},
+    'maxReplans': <String, dynamic>{'type': 'integer'},
+    'budget': <String, dynamic>{
+      'type': 'object',
+      'properties': <String, dynamic>{
+        'maxTotalTokens': <String, dynamic>{'type': 'integer'},
+        'maxUncachedPromptTokens': <String, dynamic>{'type': 'integer'},
+        'maxCostMicroUsd': <String, dynamic>{'type': 'integer'},
+      },
+    },
+  },
+  'required': <String>['cardId'],
+};
+
+const Map<String, dynamic> _boardReorderInputSchema = <String, dynamic>{
+  'type': 'object',
+  'properties': <String, dynamic>{
+    'orderedCardIds': <String, dynamic>{
+      'type': 'array',
+      'items': <String, dynamic>{'type': 'string'},
+      'description': 'Explicit ordered list of card IDs to place first.',
+    },
+    'cardId': <String, dynamic>{
+      'type': 'string',
+      'description': 'Single card ID to move within its column.',
+    },
+    'position': <String, dynamic>{
+      'type': 'string',
+      'enum': <String>['top', 'bottom', 'up', 'down'],
+      'description': 'Relative move direction for single cardId.',
+    },
+    'targetIndex': <String, dynamic>{
+      'type': 'integer',
+      'description': 'Zero-based target index within the column.',
+    },
+    'scopeColumn': <String, dynamic>{
+      'type': 'string',
+      'enum': <String>[
+        'backlog',
+        'ready',
+        'in_progress',
+        'blocked',
+        'review',
+        'done',
+      ],
+    },
+  },
+};
+
+const Map<String, dynamic> _boardGetInputSchema = <String, dynamic>{
+  'type': 'object',
+  'properties': <String, dynamic>{
+    'cardId': <String, dynamic>{
+      'type': 'string',
+      'description': 'Target card identifier.',
+    },
+    'discussionLimit': <String, dynamic>{
+      'type': 'integer',
+      'description':
+          'Maximum number of recent discussionLog entries to return (default 20, range 1..100).',
+    },
+  },
+  'required': <String>['cardId'],
+};
 
 SyscallResult<Object?> _parseOptionalPersonaPatch({
   required Map<String, dynamic> args,

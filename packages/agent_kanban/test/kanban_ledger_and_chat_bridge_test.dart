@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kanban/agent_kanban.dart';
 import 'package:agent_kernel/agent_kernel.dart';
+import 'package:agent_runtime/agent_runtime.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -604,33 +605,43 @@ void main() {
       );
       addTearDown(coordinator.dispose);
 
-      final roots = ExecutionRootsResolver.resolve(
-        cwd: repoA,
-        agentHomeDir: botHome,
-        personaId: 'architect',
-      ).value!;
-
-      final defs = buildPersonaBoardSyscallDefinitions(
-        executionRoots: roots,
-        runPhaseProvider: () => SessionRunPhase.task,
-        workspaceHostRootProvider: () => repoA,
-        isConsultSession: false,
-        sessionContextIdProvider: () => 'chat:direct:architect',
+      final config = KanbanSystemService.applyContributionToConfig(
+        KernelBootstrapConfig(
+          workspaceHostRoot: repoA,
+          agentHomeDir: botHome,
+          personaId: 'architect',
+          sessionId: 'sess_board_ext',
+          sessionContextIdProvider: () => 'chat:direct:architect',
+        ),
         boardCoordinatorProvider: () => coordinator,
       );
-      final byName = <String, SyscallDefinition>{
-        for (final d in defs) d.name: d,
+      final bootstrap = KernelBootstrap.create(config);
+      addTearDown(bootstrap.dispose);
+      final ctx = ServiceCommandBindingContext(
+        bootstrap: bootstrap,
+        sessionId: 'sess_board_ext',
+      );
+
+      final specs = buildKanbanCommandSpecs(
+        boardCoordinatorProvider: (_) => coordinator,
+        sessionContextIdProvider: (_) => 'chat:direct:architect',
+      );
+      final byName = <String, ServiceCommandSpec>{
+        for (final s in specs) s.name: s,
       };
 
-      expect(byName.keys, containsAll(personaBoardSyscallNames));
-      expect(byName[sysBoardListName]!.requiredRight, CapRight.llmInfer);
-      expect(byName[sysBoardUpdateName]!.requiredRight, CapRight.vcsTx);
-      expect(byName[sysBoardReorderName]!.requiredRight, CapRight.vcsTx);
+      expect(byName.keys, containsAll(kanbanCommandNames));
+      expect(byName['board_list']!.requiredRight, CapRight.read);
+      expect(byName['board_get']!.requiredRight, CapRight.read);
+      expect(byName['board_update']!.requiredRight, CapRight.writeCow);
+      expect(byName['board_reorder']!.requiredRight, CapRight.writeCow);
+      expect(byName['board_reorder']!.exposureTier, ServiceExposureTier.discoverable);
 
-      // 1. sys_dispatch_card records originChatContextId & position: 'top'.
-      final d1 = await byName[sysDispatchCardName]!.handler(
+      // 1. dispatch_card records originChatContextId & position: 'top'.
+      final d1 = await byName['dispatch_card']!.handler(
+        ctx,
         _makeExec(
-          name: sysDispatchCardName,
+          name: 'dispatch_card',
           args: <String, dynamic>{
             'title': 'First Card',
             'description': 'Spec',
@@ -649,9 +660,10 @@ void main() {
       );
       expect(coordinator.getCard(c1Id)!.originPersonaId, 'architect');
 
-      final d2 = await byName[sysDispatchCardName]!.handler(
+      final d2 = await byName['dispatch_card']!.handler(
+        ctx,
         _makeExec(
-          name: sysDispatchCardName,
+          name: 'dispatch_card',
           args: <String, dynamic>{
             'title': 'Top Priority Card',
             'description': 'Urgent',
@@ -665,9 +677,10 @@ void main() {
       expect(d2.ok, isTrue);
       final c2Id = (d2.value!['card'] as Map<String, dynamic>)['cardId'] as String;
 
-      // 2. sys_board_list returns cards in priority order + availablePersonas.
-      final listRes = await byName[sysBoardListName]!.handler(
-        _makeExec(name: sysBoardListName, args: const <String, dynamic>{}),
+      // 2. board_list returns cards in priority order + availablePersonas.
+      final listRes = await byName['board_list']!.handler(
+        ctx,
+        _makeExec(name: 'board_list', args: const <String, dynamic>{}),
       );
       expect(listRes.ok, isTrue);
       final listedCards = (listRes.value!['cards'] as List<dynamic>)
@@ -678,11 +691,12 @@ void main() {
         containsAll(<String>['default', 'architect', 'implementer', 'reviewer']),
       );
 
-      // 3. sys_board_update blocks implementedByPersonaIds tampering and updates title.
+      // 3. board_update blocks implementedByPersonaIds tampering and updates title.
       await coordinator.recordImplementer(c1Id, 'implementer');
-      final badUpd = await byName[sysBoardUpdateName]!.handler(
+      final badUpd = await byName['board_update']!.handler(
+        ctx,
         _makeExec(
-          name: sysBoardUpdateName,
+          name: 'board_update',
           args: <String, dynamic>{
             'cardId': c1Id,
             'implementedByPersonaIds': <String>[],
@@ -692,9 +706,10 @@ void main() {
       expect(badUpd.ok, isFalse);
       expect(badUpd.error!.reason, 'IMMUTABLE_GOVERNANCE_FIELD');
 
-      final okUpd = await byName[sysBoardUpdateName]!.handler(
+      final okUpd = await byName['board_update']!.handler(
+        ctx,
         _makeExec(
-          name: sysBoardUpdateName,
+          name: 'board_update',
           args: <String, dynamic>{
             'cardId': c1Id,
             'title': 'Updated via Syscall',
@@ -704,10 +719,11 @@ void main() {
       expect(okUpd.ok, isTrue);
       expect(coordinator.getCard(c1Id)!.title, 'Updated via Syscall');
 
-      // 4. sys_board_reorder reorders cards.
-      final reorderRes = await byName[sysBoardReorderName]!.handler(
+      // 4. board_reorder reorders cards.
+      final reorderRes = await byName['board_reorder']!.handler(
+        ctx,
         _makeExec(
-          name: sysBoardReorderName,
+          name: 'board_reorder',
           args: <String, dynamic>{
             'orderedCardIds': <String>[c1Id, c2Id],
           },
@@ -718,16 +734,17 @@ void main() {
           .cast<Map<String, dynamic>>();
       expect(reordered.map((c) => c['cardId']).toList(), <String>[c1Id, c2Id]);
 
-      // 5. sys_board_transition from chat binds originChatContextId onto unlinked card.
+      // 5. board_transition from chat binds originChatContextId onto unlinked card.
       final manualCard = (await coordinator.createCard(
         title: 'Manual Backlog Card',
         assigneePersonaId: 'implementer',
       ))
           .value!;
       expect(manualCard.originChatContextId, isNull);
-      final trRes = await byName[sysBoardTransitionName]!.handler(
+      final trRes = await byName['board_transition']!.handler(
+        ctx,
         _makeExec(
-          name: sysBoardTransitionName,
+          name: 'board_transition',
           args: <String, dynamic>{
             'cardId': manualCard.cardId,
             'toState': 'ready',
@@ -740,43 +757,49 @@ void main() {
         'chat:direct:architect',
       );
 
-      // 6. Ring 3 child denied on new board syscalls.
+      // 6. Ring 3 child denied on board commands via precondition check.
       final ring3Pcb = _makePcb(ring: ProtectionRing.ring3);
       for (final name in <String>[
-        sysBoardListName,
-        sysBoardUpdateName,
-        sysBoardReorderName,
+        'board_list',
+        'board_update',
+        'board_reorder',
       ]) {
-        final r3Res = await byName[name]!.handler(
-          _makeExec(name: name, args: <String, dynamic>{'cardId': c1Id}, pcb: ring3Pcb),
+        final r3Err = await byName[name]!.checkPreconditions!(
+          ctx,
+          ring3Pcb,
+          <String, dynamic>{'cardId': c1Id},
         );
-        expect(r3Res.ok, isFalse);
-        expect(r3Res.error!.code, SyscallErrorCode.eperm);
-        expect(r3Res.error!.reason, 'RING3_SYSCALL_DENIED');
+        expect(r3Err, isNotNull);
+        expect(r3Err!.code, SyscallErrorCode.eperm);
+        expect(r3Err.reason, 'RING3_SYSCALL_DENIED');
       }
 
-      // 7. Consult session denied on new board syscalls.
-      final consultDefs = buildPersonaBoardSyscallDefinitions(
-        executionRoots: roots,
-        runPhaseProvider: () => SessionRunPhase.task,
-        workspaceHostRootProvider: () => repoA,
-        isConsultSession: true,
-        boardCoordinatorProvider: () => coordinator,
+      // 7. Consult session denied on board commands via precondition check.
+      final consultBootstrap = KernelBootstrap.create(
+        KernelBootstrapConfig(
+          workspaceHostRoot: repoA,
+          agentHomeDir: botHome,
+          personaId: 'architect',
+          isConsultSession: true,
+        ),
       );
-      final consultByName = <String, SyscallDefinition>{
-        for (final d in consultDefs) d.name: d,
-      };
+      addTearDown(consultBootstrap.dispose);
+      final consultCtx = ServiceCommandBindingContext(
+        bootstrap: consultBootstrap,
+      );
       for (final name in <String>[
-        sysBoardListName,
-        sysBoardUpdateName,
-        sysBoardReorderName,
+        'board_list',
+        'board_update',
+        'board_reorder',
       ]) {
-        final cRes = await consultByName[name]!.handler(
-          _makeExec(name: name, args: <String, dynamic>{'cardId': c1Id}),
+        final cErr = await byName[name]!.checkPreconditions!(
+          consultCtx,
+          _makePcb(),
+          <String, dynamic>{'cardId': c1Id},
         );
-        expect(cRes.ok, isFalse);
-        expect(cRes.error!.code, SyscallErrorCode.eperm);
-        expect(cRes.error!.reason, 'CONSULT_MUTATION_DENIED');
+        expect(cErr, isNotNull);
+        expect(cErr!.code, SyscallErrorCode.eperm);
+        expect(cErr.reason, 'CONSULT_MUTATION_DENIED');
       }
     });
   });

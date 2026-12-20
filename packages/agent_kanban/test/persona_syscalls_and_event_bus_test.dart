@@ -299,9 +299,9 @@ void main() {
           );
           final badAssignee = await rootSession.bootstrap.syscallGate.invoke(
             ctx,
-            SyscallRequest(
-              name: sysDispatchCardName,
-              args: const <String, dynamic>{
+            rootSession.bootstrap.toolCallNormalizer!.normalize(
+              'kanban_dispatch_card',
+              const <String, dynamic>{
                 'title': 'Bad assignee',
                 'description': 'd',
                 'acceptanceCriteria': 'ac',
@@ -315,9 +315,9 @@ void main() {
 
           final sameRev = await rootSession.bootstrap.syscallGate.invoke(
             ctx,
-            SyscallRequest(
-              name: sysDispatchCardName,
-              args: const <String, dynamic>{
+            rootSession.bootstrap.toolCallNormalizer!.normalize(
+              'kanban_dispatch_card',
+              const <String, dynamic>{
                 'title': 'Same reviewer',
                 'description': 'd',
                 'acceptanceCriteria': 'ac',
@@ -333,9 +333,9 @@ void main() {
           final nonJj = Directory(p.join(tempRoot.path, 'plain_dir'))..createSync();
           final badRepo = await rootSession.bootstrap.syscallGate.invoke(
             ctx,
-            SyscallRequest(
-              name: sysDispatchCardName,
-              args: <String, dynamic>{
+            rootSession.bootstrap.toolCallNormalizer!.normalize(
+              'kanban_dispatch_card',
+              <String, dynamic>{
                 'title': 'Non jj',
                 'description': 'd',
                 'acceptanceCriteria': 'ac',

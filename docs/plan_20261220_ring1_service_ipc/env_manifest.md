@@ -23,6 +23,13 @@
      - `50_review_notes.md` (`58,498` bytes): `9AA2ABD9679B47495320AA63180D9F7C8ABD71D4ABA3F056ABAC910A37AA1C8F`
      - `60_review_packet.md` (`11,369` bytes): `2386349E209924C27586C90F268DC96025666C8C336121B9B932DE16629A8D0D`
      - `90_status.md`: 進捗管理正本（工程進行に伴い随時更新）のため固定 SHA-256 一覧から除外。
+   - **受け入れ対象版（実装完了時点：`WP-1`〜`WP-4B` 完了後）**:
+     - Git `HEAD`: `83581205ac21b117cf74eb6b1861a79ccfa8628e`（`53b2e3ae`＋計画コミット）上の作業ツリー（Step 1 実装差分＋開始前から存在する別件 `dirty_swap_skipped_reason` の staged 変更 8 ファイルを全保持）
+     - 実測ファイル件数: `packages/*/lib/**/*.dart` **`342` 件**（計画時 337 ＋新規 5 件）、`packages/*/test/**/*_test.dart` **`201` 件**（計画時 195 ＋既存 staged 2 件＋Step 1 新規 4 件）
+   - **受け入れ対象 AOT 3 バイナリ（`WP-4A` `mise run build` 完了後）**:
+     - `build/agent_os_daemon.exe`: `13,520,384` bytes / `SHA256 = 75F6A60097ECDB5673F6EA72E454B4BC67287C0827CBCBB8C3182D2092A6BD5A`
+     - `build/acp_cli_client.exe`: `8,256,000` bytes / `SHA256 = DF070F79BFB19F0948B64C010CFC0CE35F6AB23C1EE082809BD959F4054E0C88`
+     - `build/acp_kanban_app.exe`: `8,108,032` bytes / `SHA256 = 75EB11DA9222DDBBCB598039A2BA713F91DD8DE0347BD5CA9FB0FC11AD1E83ED`（sources up-to-date）
    - **計画開始時点の既存 AOT 3 バイナリ（参考基準値：`WP-4A` の `mise run build` 実行前）**:
      - `build/agent_os_daemon.exe`: `13,457,408` bytes / `SHA256 = 0997E4B7FA3ADB394CEAB35DC127BB0EE4E2DCC6771FF7B8912554EE9E1C34DD`
      - `build/acp_cli_client.exe`: `8,210,944` bytes / `SHA256 = 94252CB1167C9AF7D54A3E4383CFEB1DA6D38824358B35501B16078B0370A018`
@@ -55,3 +62,4 @@
    - `2026-12-20`（計画中 `PT-03`）: 初版（`r1`）作成。基準版 `53b2e3ae…`、`lib` 337 件 / `test` 195 件、計画文書 `10`〜`42_*` 8 本および既存 `build/*.exe` 3 本のバイト数・SHA-256、`.planworks/` 残留ファイル 0 件を採取・記録。
    - `2026-12-20`（計画改訂 `PT-03b` / `r2`）: `PT-04` 所見 `RV-001`〜`RV-006` 対応に伴う `40`・`41`・`42_*` 3 本・`60` の最新バイト数・SHA-256 を再採取して反映。
    - `2026-12-20`（計画確定 `r2 ready`）: `PT-04b` 独立差分再レビュー `ready` 通過に伴い、`50_review_notes.md`（`58,498` bytes / `9AA2ABD9679B47495320AA63180D9F7C8ABD71D4ABA3F056ABAC910A37AA1C8F`）を含む全 10 計画文書の確定ハッシュを照合・固定。
+   - `2026-12-20`（実装完了 `WP-1`〜`WP-4B` / 受け入れ引渡し）: 全 7 WP 完了に伴い、受け入れ対象版（Git `HEAD` `83581205…`＋作業ツリー差分、`lib` 342 件 / `test` 201 件、`WP-4A` 再生成 `build/*.exe` 3 本のバイト数・SHA-256、現行 5 文書 As-Built 同期、`.planworks/` 残留 0 件）を反映。独立 `fm-dev-acceptance` による read-only 再採取・突合対象として固定。

@@ -116,7 +116,7 @@ environment:
     tearDown(() => safeDeleteDir(repoDir));
 
     test(
-        'KernelBootstrap registers all 13 Step 1-1/1-2 tool schemas sorted by name and wires AntiGitHabitGuardHook',
+        'KernelBootstrap registers all 17 Stage 1 tool schemas sorted by name and wires AntiGitHabitGuardHook',
         () {
       final bootstrap = KernelBootstrap.create(
         KernelBootstrapConfig(workspaceHostRoot: repoDir.path),
@@ -136,6 +136,9 @@ environment:
         'sys_jj_status',
         'sys_mem_pagein',
         'sys_read_lines',
+        'sys_service_call',
+        'sys_service_describe',
+        'sys_service_list',
         'sys_tx_begin',
         'sys_tx_describe',
         'sys_tx_rollback',

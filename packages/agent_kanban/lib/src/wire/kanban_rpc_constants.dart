@@ -29,6 +29,31 @@ abstract final class KanbanRpcMethods {
   static const String stackUpdate = '_fm_agent_os/stack_update';
   static const String stackEdit = '_fm_agent_os/stack_edit';
   static const String stackSync = '_fm_agent_os/stack_sync';
+
+  /// All 20 request method names registered by `KanbanSystemService`
+  /// (`board_*` 15 + `stack_*` 5) ([D-2214]).
+  static const Set<String> allRequestMethods = <String>{
+    boardList,
+    boardCreate,
+    boardUpdate,
+    boardReorder,
+    boardDecomposePreview,
+    boardBatchCreate,
+    boardTransition,
+    boardAnswerInput,
+    boardRunReview,
+    boardRetryIntegrate,
+    boardArchive,
+    boardDelete,
+    boardBatchDelete,
+    boardPlanSquash,
+    boardDispatch,
+    stackList,
+    stackCreate,
+    stackUpdate,
+    stackEdit,
+    stackSync,
+  };
 }
 
 /// Kanban RPC notification names ([D-2012], [D-2014]).

@@ -46,7 +46,7 @@ required_capabilities: [read, writeCow, vcsTx, procSpawn]
    - **必須記載事項**:
      - 各 `REQ-xx` の根拠、確認可能な受入条件、具体的確認コマンド/操作、証跡区分（`E1`〜`EX`）、`状態`（`今回実装 / 後続移管 / 対象外`、`未確定` を残さない）。
      - 設計項目ごとの一意不変な安定 ID（行頭 `D-001: <項目名>`、本文参照 `[D-001]`）、優先順位規則と副作用許容境界の一箇所定義、失敗時・状態失効後の振る舞い。
-     - 各 WP の **`agent_os` 実行属性**: 並列 `workspace_worker` か積層 `sys_task_stack`（`parentTaskId`）か、編集対象パス、`allowedSubpaths` 指定可否（ルート `sys_exec` 要なら省略）、自己確認コマンド。
+     - 各 WP の **`agent_os` 実行属性**: 並列 `workspace_worker` か積層 `kanban_task_stack`（`parentTaskId`）か、編集対象パス、`allowedSubpaths` 指定可否（ルート `sys_exec` 要なら省略）、自己確認コマンド。
      - 後続へ残す調査 WP がある場合は「問い・観測対象・成功/不成立条件・依存 WP 開始条件・代替案」を明記する。
 
 ## 5. Step P-4: 独立計画レビュー（Ring 3 `ao-dev-reviewer`）と Gate 1 確定

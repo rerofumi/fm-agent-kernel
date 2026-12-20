@@ -1365,7 +1365,7 @@ void main() {
           expect(turnCount, equals(2));
           expect(
             calls[1].lastUserMessage,
-            contains('sys_board_transition'),
+            contains('kanban_board_transition'),
           );
 
           final pendingCard = coordinator.getCard('card_rev_fallback')!;

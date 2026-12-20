@@ -76,6 +76,7 @@ class AcpEventMapper {
     AcpActorDescriptor? actor,
     this.actorProvider,
     this.extraSyscallDescriptors = const <String, AcpSyscallDescriptor>{},
+    this.toolCallNormalizer,
   })  : _peer = peer,
         _namespace = namespace,
         _jjContext = jjContext,
@@ -100,13 +101,28 @@ class AcpEventMapper {
   AcpActorDescriptor Function()? actorProvider;
 
   /// Service-contributed display descriptors merged over the core catalog
-  /// ([D-2010] §6.2; e.g. the six Kanban descriptors when mounted).
+  /// ([D-2010] §6.2; retained as an optional override alongside [toolCallNormalizer]).
   final Map<String, AcpSyscallDescriptor> extraSyscallDescriptors;
+
+  /// Normalizer resolving `direct`, `legacyAliases`, and `sys_service_call`
+  /// into `(serviceId, command, innerArgs)` across all 3 paths ([D-2215]).
+  final ToolCallNormalizer? toolCallNormalizer;
 
   /// Resolves display metadata for [toolName]: core catalog first, then
   /// service-contributed [extraSyscallDescriptors] ([D-2010] §6.2).
   AcpSyscallDescriptor? _lookupDescriptor(String toolName) =>
       kAcpSyscallCatalog[toolName] ?? extraSyscallDescriptors[toolName];
+
+  /// Resolves a Ring 1 service command target across all 3 invocation forms
+  /// (`direct`, `legacyAliases`, `sys_service_call`) ([D-2215]).
+  ({
+    String serviceId,
+    String command,
+    ServiceCommandSpec spec,
+    Map<String, dynamic> innerArgs,
+    String? invokedViaAlias,
+  })? _inspectServiceTarget(String toolName, Map<String, dynamic> args) =>
+      toolCallNormalizer?.inspectServiceTarget(toolName, args);
 
   /// Current actor descriptor injected into `session/update._meta["fm_agent_os/actor"]` ([D-914]).
   AcpActorDescriptor get currentActor => actorProvider?.call() ?? _actor;
@@ -148,6 +164,8 @@ class AcpEventMapper {
       'swappedDirtyPagesInStep': report.swappedDirtyPagesInStep,
       'swappedDirtyPagesTotal': report.swappedDirtyPagesTotal,
       'swappedTurnGroupsInStep': report.swappedTurnGroupsInStep,
+      if (report.dirtySwapSkippedReason != null)
+        'dirtySwapSkippedReason': report.dirtySwapSkippedReason,
     };
   }
 
@@ -165,6 +183,8 @@ class AcpEventMapper {
         'lastEvictedPagesInStep': _lastPagingReport!.evictedPagesInStep,
         'swappedDirtyPagesInStep': _lastPagingReport!.swappedDirtyPagesInStep,
         'swappedTurnGroupsInStep': _lastPagingReport!.swappedTurnGroupsInStep,
+        if (_lastPagingReport!.dirtySwapSkippedReason != null)
+          'dirtySwapSkippedReason': _lastPagingReport!.dirtySwapSkippedReason,
       },
     };
   }
@@ -182,6 +202,7 @@ class AcpEventMapper {
 
   ModelIdentifier? _currentTurnModel;
   String? _activeCallId;
+  String? _activeToolName;
   Map<String, dynamic> _activeToolArgs = const <String, dynamic>{};
   bool _beforeHookReached = false;
   SyscallResult<Map<String, dynamic>>? _afterSyscallResult;
@@ -192,9 +213,16 @@ class AcpEventMapper {
   String? get activeToolCallId => _activeCallId;
 
   /// Records Stage 3 entry for non-LLM syscalls.
+  ///
+  /// Preserves normalized `serviceInnerArgs` when the active flat tool call
+  /// (`direct` or `legacyAliases`) was desugared into `sys_service_call`
+  /// ([D-2215] §2.2).
   void recordBeforeSyscall(SyscallHookContext context) {
     _beforeHookReached = true;
-    _activeToolArgs = context.args;
+    _activeToolArgs = context.serviceId != null &&
+            _activeToolName != kSysServiceCallName
+        ? (context.serviceInnerArgs ?? context.args)
+        : context.args;
   }
 
   /// Records Stage 6 syscall result for `tool_call_update` enrichment.
@@ -202,7 +230,10 @@ class AcpEventMapper {
     SyscallHookContext context,
     SyscallResult<Map<String, dynamic>> result,
   ) {
-    _activeToolArgs = context.args;
+    _activeToolArgs = context.serviceId != null &&
+            _activeToolName != kSysServiceCallName
+        ? (context.serviceInnerArgs ?? context.args)
+        : context.args;
     _afterSyscallResult = result;
   }
 
@@ -290,16 +321,17 @@ class AcpEventMapper {
         ):
         _resetActiveCall();
         _activeCallId = callId;
+        _activeToolName = toolName;
         _activeToolArgs = arguments;
 
         _sendUpdate(<String, dynamic>{
           'sessionUpdate': 'tool_call',
           'toolCallId': callId,
           'title': formatToolTitle(toolName, arguments),
-          'kind': mapToolKind(toolName),
+          'kind': mapToolKind(toolName, arguments),
           'status': 'in_progress',
           '_meta': <String, dynamic>{
-            AcpMetaKeys.tool: _buildToolMeta(toolName),
+            AcpMetaKeys.tool: _buildToolMeta(toolName, arguments),
           },
         });
       case AgentToolCallCompletedEvent(
@@ -334,7 +366,7 @@ class AcpEventMapper {
               'jjOpId': _jjContext.currentOpId,
               'decision': decision,
             },
-            AcpMetaKeys.tool: _buildToolMeta(toolName),
+            AcpMetaKeys.tool: _buildToolMeta(toolName, _activeToolArgs),
           },
         });
         _resetActiveCall();
@@ -352,20 +384,38 @@ class AcpEventMapper {
     }
   }
 
-  Map<String, dynamic> _buildToolMeta(String toolName) {
-    final descriptor = _lookupDescriptor(toolName);
+  Map<String, dynamic> _buildToolMeta(
+    String toolName, [
+    Map<String, dynamic> args = const <String, dynamic>{},
+  ]) {
+    final target = _inspectServiceTarget(toolName, args);
+    final descriptor = target == null ? _lookupDescriptor(toolName) : null;
     return <String, dynamic>{
       'syscallName': toolName,
       'isSubprocess': descriptor?.isSubprocess ?? false,
+      if (target != null) 'serviceId': target.serviceId,
+      if (target != null) 'serviceCommand': target.command,
     };
   }
 
-  /// Maps syscall names to ACP standard `tool_call.kind` enumeration values ([D-019], [D-202], [D-1921]).
-  String mapToolKind(String toolName) =>
-      _lookupDescriptor(toolName)?.kind ?? 'other';
+  /// Maps syscall names to ACP standard `tool_call.kind` enumeration values ([D-019], [D-202], [D-1921], [D-2215]).
+  String mapToolKind(
+    String toolName, [
+    Map<String, dynamic> args = const <String, dynamic>{},
+  ]) {
+    final target = _inspectServiceTarget(toolName, args);
+    if (target != null) {
+      return target.spec.displayKind;
+    }
+    return _lookupDescriptor(toolName)?.kind ?? 'other';
+  }
 
-  /// Formats a human-readable ACP `tool_call.title` ([D-1921]).
+  /// Formats a human-readable ACP `tool_call.title` ([D-1921], [D-2215]).
   String formatToolTitle(String toolName, Map<String, dynamic> args) {
+    final target = _inspectServiceTarget(toolName, args);
+    if (target != null) {
+      return target.spec.formatDisplayTitle(target.innerArgs);
+    }
     final descriptor = _lookupDescriptor(toolName);
     if (descriptor != null) {
       return descriptor.formatTitle(args);
@@ -399,6 +449,9 @@ class AcpEventMapper {
             'swappedDirtyPagesInStep':
                 _lastPagingReport!.swappedDirtyPagesInStep,
             'swappedDirtyPagesTotal': _lastPagingReport!.swappedDirtyPagesTotal,
+            if (_lastPagingReport!.dirtySwapSkippedReason != null)
+              'dirtySwapSkippedReason':
+                  _lastPagingReport!.dirtySwapSkippedReason,
           },
           if (_lastPagingSummary != null) 'paging': _lastPagingSummary,
           if (usage.cacheMissWarning != null)
@@ -424,6 +477,12 @@ class AcpEventMapper {
 
     if (ok) {
       return AuditDecision.allowed.wireValue;
+    }
+
+    final errReason = _afterSyscallResult?.error?.reason;
+    if (errReason == 'HOOK_BLOCKED' ||
+        errReason == 'HOOK_TARGET_MUTATION_FORBIDDEN') {
+      return AuditDecision.hookBlocked.wireValue;
     }
 
     if (!_beforeHookReached &&
@@ -465,14 +524,22 @@ class AcpEventMapper {
     }
 
     final value = result?.value;
-    final descriptor = _lookupDescriptor(toolName);
-    final customContent = descriptor?.buildResultContent?.call(
-      args: args,
-      resultValue: value,
-      approvalContent: approvalContent,
-      resolveHostForwardSlash: _resolveHostForwardSlash,
-      redactor: _redactor,
-    );
+    final target = _inspectServiceTarget(toolName, args);
+    final customContent = target != null
+        ? target.spec.buildDisplayResultContent?.call(
+            args: target.innerArgs,
+            resultValue: value,
+            approvalContent: approvalContent,
+            resolveHostForwardSlash: _resolveHostForwardSlash,
+            redactor: _redactor,
+          )
+        : _lookupDescriptor(toolName)?.buildResultContent?.call(
+            args: args,
+            resultValue: value,
+            approvalContent: approvalContent,
+            resolveHostForwardSlash: _resolveHostForwardSlash,
+            redactor: _redactor,
+          );
     if (customContent != null) {
       return customContent;
     }
@@ -518,6 +585,7 @@ class AcpEventMapper {
 
   void _resetActiveCall() {
     _activeCallId = null;
+    _activeToolName = null;
     _activeToolArgs = const <String, dynamic>{};
     _beforeHookReached = false;
     _afterSyscallResult = null;

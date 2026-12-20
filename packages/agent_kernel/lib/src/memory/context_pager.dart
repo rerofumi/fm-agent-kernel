@@ -40,6 +40,7 @@ class ContextPagingReport {
     this.swappedDirtyPagesInStep = 0,
     this.swappedDirtyPagesTotal = 0,
     this.swappedTurnGroupsInStep = 0,
+    this.dirtySwapSkippedReason,
   }) : evictedPageIds = List<String>.unmodifiable(evictedPageIds);
 
   final int effectiveWindowTokens;
@@ -55,8 +56,54 @@ class ContextPagingReport {
   final int swappedDirtyPagesTotal;
   final int swappedTurnGroupsInStep;
 
+  /// Reason why Pass 2 Dirty Page Turn Group Swap did not swap in this step:
+  /// `not_required` / `no_backend` / `single_group` / `no_eligible_groups`,
+  /// or `null` when the swap succeeded.
+  final String? dirtySwapSkippedReason;
+
   bool get didEvict => evictedPagesInStep > 0;
   bool get didSwapDirty => swappedDirtyPagesInStep > 0;
+}
+
+/// Keeps the final paging report available to observers when inference is blocked.
+final class ContextFrameExceededError extends SyscallError {
+  ContextFrameExceededError(ModelIdentifier model, this.report)
+    : super(
+        code: SyscallErrorCode.edquot,
+        reason: 'CONTEXT_FRAME_EXCEEDED',
+        message:
+            'Non-evictable context (${report.estimatedTokensAfter} tokens) exceeds effective input budget '
+            '(${report.effectiveInputBudget} tokens) for ${model.canonicalId}.',
+        recoverable: true,
+        hint:
+            'Target model input budget (${report.effectiveInputBudget} tokens) is smaller than '
+            'non-evictable conversation history (${report.estimatedTokensAfter} tokens). '
+            'Switch to a larger-context model via /model or start a new session.',
+        details: <String, dynamic>{
+          'model': model.canonicalId,
+          'contextWindow': report.effectiveWindowTokens,
+          'effectiveInputBudget': report.effectiveInputBudget,
+          'estimatedTokens': report.estimatedTokensAfter,
+          'evictedCleanPages': report.evictedCleanPages,
+          'swappedDirtyPagesInStep': report.swappedDirtyPagesInStep,
+          'swappedDirtyPagesTotal': report.swappedDirtyPagesTotal,
+          'swappedTurnGroupsInStep': report.swappedTurnGroupsInStep,
+          if (report.dirtySwapSkippedReason != null)
+            'dirtySwapSkippedReason': report.dirtySwapSkippedReason,
+        },
+      );
+
+  final ContextPagingReport report;
+}
+
+enum _DirtySwapSkipReason {
+  notRequired('not_required'),
+  noBackend('no_backend'),
+  singleGroup('single_group'),
+  noEligibleGroups('no_eligible_groups');
+
+  const _DirtySwapSkipReason(this.wireValue);
+  final String wireValue;
 }
 
 /// Batch Clean Page eviction and Dirty Page Turn Group Swap engine ([D-207], [D-208], [D-209], [D-316], [D-317], [D-1309], [D-1315]).
@@ -222,6 +269,7 @@ class ContextPager {
           swappedDirtyPagesInStep: 0,
           swappedDirtyPagesTotal: memory.pageTable.swappedDirtyPagesTotal,
           swappedTurnGroupsInStep: 0,
+          dirtySwapSkippedReason: _DirtySwapSkipReason.notRequired.wireValue,
         ),
       );
     }
@@ -308,11 +356,16 @@ class ContextPager {
 
     var swappedDirtyPagesInStep = 0;
     var swappedTurnGroupsInStep = 0;
+    _DirtySwapSkipReason? dirtySwapSkippedReason;
 
     // Pass 2: Dirty Page Turn Group Swap (only if still exceeding watermark/budget after Pass 1).
-    if (dirtySwapBackend != null &&
-        (estimatedAfter > highWatermark ||
-            estimatedAfter > effectiveInputBudget)) {
+    final needsDirtySwap =
+        estimatedAfter > highWatermark || estimatedAfter > effectiveInputBudget;
+    if (!needsDirtySwap) {
+      dirtySwapSkippedReason = _DirtySwapSkipReason.notRequired;
+    } else if (dirtySwapBackend == null) {
+      dirtySwapSkippedReason = _DirtySwapSkipReason.noBackend;
+    } else {
       final swapOutcome = await _runDirtySwapPass(
         memory: memory,
         targetModel: targetModel,
@@ -330,50 +383,31 @@ class ContextPager {
       swappedDirtyPagesInStep = swapStats.swappedDirtyPages;
       swappedTurnGroupsInStep = swapStats.swappedTurnGroups;
       estimatedAfter = swapStats.estimatedTokensAfter;
+      dirtySwapSkippedReason = swapStats.dirtySwapSkippedReason;
     }
 
-    // Pass 3: Final frame boundary check.
+    // Pass 3: Report this step even when the protected tail exceeds budget.
+    final report = ContextPagingReport(
+      effectiveWindowTokens: windowSpec.contextWindowTokens,
+      effectiveInputBudget: effectiveInputBudget,
+      estimatedTokensBefore: estimatedBefore,
+      estimatedTokensAfter: estimatedAfter,
+      evictedPagesInStep: evictedIds.length,
+      evictedPageIds: evictedIds,
+      residentCleanPages: memory.pageTable.residentCleanPagesCount,
+      evictedCleanPages: memory.pageTable.evictedCleanPagesCount,
+      stalePagesCount: memory.pageTable.stalePagesCount,
+      swappedDirtyPagesInStep: swappedDirtyPagesInStep,
+      swappedDirtyPagesTotal: memory.pageTable.swappedDirtyPagesTotal,
+      swappedTurnGroupsInStep: swappedTurnGroupsInStep,
+      dirtySwapSkippedReason: dirtySwapSkippedReason?.wireValue,
+    );
     if (estimatedAfter > effectiveInputBudget) {
       return SyscallResult<ContextPagingReport>.failure(
-        SyscallError(
-          code: SyscallErrorCode.edquot,
-          reason: 'CONTEXT_FRAME_EXCEEDED',
-          message:
-              'Non-evictable context ($estimatedAfter tokens) exceeds effective input budget '
-              '($effectiveInputBudget tokens) for ${targetModel.canonicalId}.',
-          recoverable: true,
-          hint:
-              'Target model input budget ($effectiveInputBudget tokens) is smaller than '
-              'non-evictable conversation history ($estimatedAfter tokens). '
-              'Switch to a larger-context model via /model or start a new session.',
-          details: <String, dynamic>{
-            'model': targetModel.canonicalId,
-            'contextWindow': windowSpec.contextWindowTokens,
-            'effectiveInputBudget': effectiveInputBudget,
-            'estimatedTokens': estimatedAfter,
-            'evictedCleanPages': memory.pageTable.evictedCleanPagesCount,
-            'swappedDirtyPagesTotal': memory.pageTable.swappedDirtyPagesTotal,
-          },
-        ),
+        ContextFrameExceededError(targetModel, report),
       );
     }
-
-    return SyscallResult<ContextPagingReport>.success(
-      ContextPagingReport(
-        effectiveWindowTokens: windowSpec.contextWindowTokens,
-        effectiveInputBudget: effectiveInputBudget,
-        estimatedTokensBefore: estimatedBefore,
-        estimatedTokensAfter: estimatedAfter,
-        evictedPagesInStep: evictedIds.length,
-        evictedPageIds: evictedIds,
-        residentCleanPages: memory.pageTable.residentCleanPagesCount,
-        evictedCleanPages: memory.pageTable.evictedCleanPagesCount,
-        stalePagesCount: memory.pageTable.stalePagesCount,
-        swappedDirtyPagesInStep: swappedDirtyPagesInStep,
-        swappedDirtyPagesTotal: memory.pageTable.swappedDirtyPagesTotal,
-        swappedTurnGroupsInStep: swappedTurnGroupsInStep,
-      ),
-    );
+    return SyscallResult<ContextPagingReport>.success(report);
   }
 
   Future<
@@ -382,6 +416,7 @@ class ContextPager {
         int swappedDirtyPages,
         int swappedTurnGroups,
         int estimatedTokensAfter,
+        _DirtySwapSkipReason? dirtySwapSkippedReason,
       })
     >
   >
@@ -402,6 +437,7 @@ class ContextPager {
         swappedDirtyPages: 0,
         swappedTurnGroups: 0,
         estimatedTokensAfter: estimatedAfterCleanPass,
+        dirtySwapSkippedReason: _DirtySwapSkipReason.singleGroup,
       ));
     }
 
@@ -428,6 +464,7 @@ class ContextPager {
         swappedDirtyPages: 0,
         swappedTurnGroups: 0,
         estimatedTokensAfter: estimatedAfterCleanPass,
+        dirtySwapSkippedReason: _DirtySwapSkipReason.noEligibleGroups,
       ));
     }
 
@@ -449,11 +486,15 @@ class ContextPager {
       projectedTokens -= math.max(0, groupTokens - 120);
     }
 
+    // Defensive/unreachable: when [eligibleGroups] is non-empty the loop above
+    // always selects at least the first group, so this branch cannot be hit.
+    // Reuses `no_eligible_groups` to keep the 4-value reason contract total.
     if (selectedGroups.isEmpty) {
       return SyscallResult.success((
         swappedDirtyPages: 0,
         swappedTurnGroups: 0,
         estimatedTokensAfter: estimatedAfterCleanPass,
+        dirtySwapSkippedReason: _DirtySwapSkipReason.noEligibleGroups,
       ));
     }
 
@@ -547,6 +588,7 @@ class ContextPager {
       swappedDirtyPages: records.length,
       swappedTurnGroups: selectedGroups.length,
       estimatedTokensAfter: estimatedAfter,
+      dirtySwapSkippedReason: null,
     ));
   }
 

@@ -178,7 +178,7 @@ class BoardLearningHooks {
           effectiveFrictions.add(
             TrajectoryFrictionEvent(
               kind: 'syscall_error',
-              syscallName: 'sys_board_transition',
+              syscallName: 'kanban_board_transition',
               errorReason: 'CARD_REWORK_REQUESTED',
               detail:
                   '${suspectPrefix}Reviewer requested rework for card "${card.cardId}": '
@@ -334,18 +334,29 @@ class CardImplementationTrackerHook extends BaseSyscallHook {
         if (!isCardArtifactsVirtualPath(rawPath)) {
           await coordinator.recordImplementer(cardId, personaId);
         }
-      case 'sys_task_stack':
-        final action = (context.args['action'] as String?)?.trim();
-        if (action == 'integrate_worker' || action == 'edit') {
-          final targetTaskId = (context.args['taskId'] as String?)?.trim();
-          final effectiveCardId =
-              (targetTaskId != null && targetTaskId.isNotEmpty)
-                  ? targetTaskId
-                  : cardId;
-          await coordinator.recordImplementer(effectiveCardId, personaId);
+      case kSysServiceCallName:
+        if (context.serviceId == 'kanban' &&
+            context.serviceCommand == 'task_stack') {
+          await _recordTaskStackImplementer(
+            context.serviceInnerArgs ?? context.args,
+          );
         }
+      case 'kanban_task_stack':
+      case 'sys_task_stack':
+        await _recordTaskStackImplementer(context.args);
       case 'sys_jj_integrate':
         await coordinator.recordImplementer(cardId, personaId);
+    }
+  }
+
+  Future<void> _recordTaskStackImplementer(Map<String, dynamic> args) async {
+    final action = (args['action'] as String?)?.trim();
+    if (action == 'integrate_worker' || action == 'edit') {
+      final targetTaskId = (args['taskId'] as String?)?.trim();
+      final effectiveCardId = (targetTaskId != null && targetTaskId.isNotEmpty)
+          ? targetTaskId
+          : cardId;
+      await coordinator.recordImplementer(effectiveCardId, personaId);
     }
   }
 
@@ -455,7 +466,7 @@ class ReviewSessionSourceWriteGuardHook extends BaseSyscallHook {
           reason: 'REVIEW_SESSION_READ_ONLY',
           message:
               'Reviewers cannot directly modify workspace source files during automated review. '
-              'Report findings and call sys_board_transition(toState: "in_progress", comment: "...") to request rework.',
+              'Report findings and call kanban_board_transition(toState: "in_progress", comment: "...") to request rework.',
         );
       }
     }

@@ -350,9 +350,9 @@ void main() {
           );
           final intRes = await bootInt.syscallGate.invoke(
             intCtx,
-            SyscallRequest(
-              name: 'sys_task_stack',
-              args: <String, dynamic>{
+            bootInt.toolCallNormalizer!.normalize(
+              'kanban_task_stack',
+              <String, dynamic>{
                 'action': 'integrate_worker',
                 'taskId': cardIntegrate.cardId,
                 'workerChangeIds': <String>[cleanup.finalChangeId!],

@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
+import 'package:agent_kanban/agent_kanban.dart';
+import 'package:agent_kernel/agent_kernel.dart';
 import 'package:agent_runtime/agent_runtime.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
@@ -698,7 +700,7 @@ void main() {
           r'\b(allocateCardWorkspace|reattachCardWorkspace|removeCardWorkspace|allocateTaskWorkspace|removeTaskWorkspace|syncTaskWorkspaceAndCascade|integrateWorkerChangesIntoTask|diffForTask|cardWorkspaceName|cardWorkspaceRoot|taskWorkspaceName|taskWorkspaceRoot)\b',
         ),
         'wire': RegExp(
-          r'''['"](_fm_agent_os/board_|_fm_agent_os/stack_|sys_board_|sys_dispatch_card|sys_task_stack|svc:kanban|cap_svc_kanban|--kanban-max-steps|ws-card-|ws-task-)''',
+          r'''['"](_fm_agent_os/board_|_fm_agent_os/stack_|sys_board_|sys_dispatch_card|sys_task_stack|kanban_board_|kanban_dispatch_card|kanban_task_stack|svc:kanban|cap_svc_kanban|--kanban-max-steps|ws-card-|ws-task-)''',
         ),
         'kanban-word': RegExp(r'kanban', caseSensitive: false),
       };
@@ -718,6 +720,217 @@ void main() {
         }
       }
       expect(violations, isEmpty, reason: 'E3-6 violations: $violations');
+    });
+
+    test(
+        'E3-7 [D-2219], [REQ-08.2]: ServiceManifest contract & JSON round-trip checks pass for KanbanSystemService and test services',
+        () async {
+      final serviceIdRe = RegExp(r'^[a-z][a-z0-9_]{1,31}$');
+
+      void assertJsonRoundTrip(Object? value, String label) {
+        final encoded = jsonEncode(value);
+        final decoded = jsonDecode(encoded);
+        expect(
+          decoded,
+          equals(value),
+          reason: '$label must round-trip cleanly through jsonDecode(jsonEncode(x))',
+        );
+      }
+
+      void verifyManifestContract(ServiceManifest manifest) {
+        // (a) serviceId regex, non-empty metadata, unique command names.
+        expect(
+          serviceIdRe.hasMatch(manifest.serviceId),
+          isTrue,
+          reason: 'Invalid serviceId: "${manifest.serviceId}"',
+        );
+        expect(
+          manifest.serviceId,
+          isNot(equals('sys')),
+          reason: 'serviceId must not be reserved "sys"',
+        );
+        expect(manifest.version.trim(), isNotEmpty);
+        expect(manifest.description.trim(), isNotEmpty);
+        expect(manifest.whenToUse.trim(), isNotEmpty);
+
+        final seenNames = <String>{};
+        for (final cmd in manifest.commands) {
+          expect(
+            seenNames.add(cmd.name),
+            isTrue,
+            reason: 'Duplicate command name "${cmd.name}" in ${manifest.serviceId}',
+          );
+
+          // (b) effect == read must not open pass gate or require mutating rights.
+          if (cmd.effect == ServiceCommandEffect.read) {
+            expect(
+              cmd.opensPassGateOnMutation,
+              isFalse,
+              reason: '${manifest.serviceId}.${cmd.name}: read command must not open pass gate on mutation',
+            );
+            expect(
+              cmd.requiredRight,
+              isNot(equals(CapRight.writeCow)),
+              reason: '${manifest.serviceId}.${cmd.name}: read command must not require CapRight.writeCow',
+            );
+            expect(
+              cmd.requiredRight,
+              isNot(equals(CapRight.vcsTx)),
+              reason: '${manifest.serviceId}.${cmd.name}: read command must not require CapRight.vcsTx',
+            );
+          }
+
+          // (c) All non-hidden commands must have non-empty description, object inputSchema, non-null example.
+          if (cmd.exposureTier != ServiceExposureTier.hidden) {
+            expect(
+              cmd.description.trim(),
+              isNotEmpty,
+              reason: '${manifest.serviceId}.${cmd.name}: description required',
+            );
+            expect(
+              cmd.inputSchema['type'],
+              equals('object'),
+              reason: '${manifest.serviceId}.${cmd.name}: inputSchema.type must be "object"',
+            );
+            expect(
+              cmd.example,
+              isNotNull,
+              reason: '${manifest.serviceId}.${cmd.name}: non-hidden command requires non-null example',
+            );
+            // (d) example and inputSchema must be JSON-round-trippable.
+            assertJsonRoundTrip(
+              cmd.inputSchema,
+              '${manifest.serviceId}.${cmd.name}.inputSchema',
+            );
+            assertJsonRoundTrip(
+              cmd.example,
+              '${manifest.serviceId}.${cmd.name}.example',
+            );
+          }
+        }
+      }
+
+      // Production KanbanSystemService + lightweight test service manifest.
+      final tempDir = createTempTestDir('fm_wp4a_manifest_contract_');
+      addTearDown(() => safeDeleteDir(tempDir));
+      final boardStore = BoardCardStore(
+        targetWorkspaceDir: tempDir.path,
+      );
+      final coordinator = BoardCoordinator(
+        defaultTargetWorkspaceDir: tempDir.path,
+        store: boardStore,
+      );
+      final kanbanService = KanbanSystemService(
+        standaloneBoardCoordinatorProvider: () => coordinator,
+      );
+      final testEchoService = _ManifestContractEchoService();
+
+      verifyManifestContract(kanbanService.manifest);
+      verifyManifestContract(testEchoService.manifest);
+
+      final registry = ServiceRegistry(<SystemService>[
+        kanbanService,
+        testEchoService,
+      ]);
+
+      final cspace = CapabilityTable(
+        initialEntries: <CapabilityEntry>[
+          CapabilityEntry(
+            handle: const CapHandle('cap_svc_kanban'),
+            resourceScope: 'svc:kanban',
+            rights: const <CapRight>{CapRight.read, CapRight.writeCow},
+          ),
+          CapabilityEntry(
+            handle: const CapHandle('cap_svc_echo_check'),
+            resourceScope: 'svc:echo_check',
+            rights: const <CapRight>{CapRight.read, CapRight.writeCow},
+          ),
+        ],
+      );
+      final pcb = ProcessControlBlock(
+        pid: 1,
+        name: 'manifest_contract_probe',
+        ring: ProtectionRing.ring1,
+        cspace: cspace,
+        quota: const ResourceQuota(maxTotalSyscalls: 50),
+        namespace: VfsNamespace(workspaceHostRoot: tempDir.path),
+        memory: VirtualContextMemory(
+          sessionId: 'sess_manifest_contract',
+          systemInstruction: PinnedSystemInstruction(
+            instruction: 'System',
+            tools: const <SyscallToolSchema>[],
+          ),
+        ),
+      );
+      final serviceResolver = registry.bindSession(
+        () => throw StateError('Not used for list/describe'),
+      );
+
+      // (d) sys_service_list output round-trip.
+      final listedServices = serviceResolver.listVisibleServices(pcb);
+      final listPayload = <String, dynamic>{
+        'services': <Map<String, dynamic>>[
+          for (final s in listedServices) s.toJson(),
+        ],
+      };
+      assertJsonRoundTrip(listPayload, 'sys_service_list');
+      final listedIds = listedServices.map((s) => s.id).toList();
+      expect(listedIds, containsAll(<String>['echo_check', 'kanban']));
+
+      // (d) sys_service_describe (overview & single command detail) output round-trip.
+      for (final svc in <SystemService>[kanbanService, testEchoService]) {
+        final sid = svc.manifest.serviceId;
+        final overview = serviceResolver.describeVisibleService(
+          callerPcb: pcb,
+          serviceId: sid,
+        );
+        expect(overview, isNotNull, reason: 'Expected overview for $sid');
+        assertJsonRoundTrip(overview!.toJson(), 'sys_service_describe($sid)');
+
+        for (final cmd in svc.manifest.commands) {
+          if (cmd.exposureTier == ServiceExposureTier.hidden) {
+            expect(
+              serviceResolver.describeVisibleService(
+                callerPcb: pcb,
+                serviceId: sid,
+                command: cmd.name,
+              ),
+              isNull,
+              reason: 'Hidden command $sid.${cmd.name} must not be described',
+            );
+            continue;
+          }
+          final detail = serviceResolver.describeVisibleService(
+            callerPcb: pcb,
+            serviceId: sid,
+            command: cmd.name,
+          );
+          expect(detail, isNotNull, reason: 'Expected detail for $sid.${cmd.name}');
+          assertJsonRoundTrip(
+            detail!.toJson(),
+            'sys_service_describe($sid, ${cmd.name})',
+          );
+        }
+      }
+
+      // (d) Representative command response payloads round-trip cleanly.
+      assertJsonRoundTrip(
+        <String, dynamic>{
+          'cards': <Map<String, dynamic>>[
+            for (final c in await coordinator.store.loadAll()) c.toJson(),
+          ],
+        },
+        'kanban.board_list representative response',
+      );
+      assertJsonRoundTrip(
+        <String, dynamic>{
+          'service': 'echo_check',
+          'id': testEchoService.manifest.commands
+              .firstWhere((c) => c.name == 'item_get')
+              .example!['id'],
+        },
+        'echo_check.item_get representative response',
+      );
     });
 
   });
@@ -1207,12 +1420,17 @@ environment:
       final promptCompleter = Completer<Map<String, dynamic>>();
 
       // Monitor stdout incrementally for permission requests and prompt completion.
+      // Only decode complete lines terminated by `\n` (0x0A) so partial OS pipe chunks
+      // (e.g. 65,536-byte splits) are never passed to jsonDecode before completion.
       var parsedOffset = 0;
       Timer.periodic(const Duration(milliseconds: 30), (timer) {
-        if (rawStdoutBytes.length > parsedOffset) {
-          final text = utf8.decode(rawStdoutBytes, allowMalformed: true);
+        final lastNewline = rawStdoutBytes.lastIndexOf(0x0A);
+        if (lastNewline >= parsedOffset) {
+          final completeBytes =
+              rawStdoutBytes.sublist(parsedOffset, lastNewline + 1);
+          parsedOffset = lastNewline + 1;
+          final text = utf8.decode(completeBytes, allowMalformed: true);
           final lines = const LineSplitter().convert(text);
-          parsedOffset = rawStdoutBytes.length;
           for (final line in lines) {
             if (line.trim().isEmpty) continue;
             final frame = jsonDecode(line) as Map<String, dynamic>;
@@ -1348,4 +1566,122 @@ environment:
       expect(outBuf.toString(), isEmpty);
     });
   });
+}
+
+class _ManifestContractEchoService implements SystemService {
+  @override
+  ServiceManifest get manifest => ServiceManifest(
+        serviceId: 'echo_check',
+        version: '1.0.0',
+        displayName: 'Echo Contract Check',
+        description: 'Lightweight test service for ServiceManifest contract verification.',
+        whenToUse: 'Automated manifest contract and JSON round-trip checks.',
+        commands: <ServiceCommandSpec>[
+          ServiceCommandSpec(
+            name: 'item_get',
+            description: 'Reads an item by id.',
+            inputSchema: const <String, dynamic>{
+              'type': 'object',
+              'properties': <String, dynamic>{
+                'id': <String, dynamic>{'type': 'string'},
+              },
+              'required': <String>['id'],
+            },
+            example: const <String, dynamic>{'id': 'item-1'},
+            effect: ServiceCommandEffect.read,
+            requiredRight: CapRight.read,
+            exposureTier: ServiceExposureTier.direct,
+            exposurePolicy: const SyscallExposurePolicy(),
+            displayKind: 'read',
+            formatDisplayTitle: (args) => 'Get item ${args['id'] ?? ''}'.trim(),
+            handler: (_, ctx) async => SyscallResult<Map<String, dynamic>>.success(
+              <String, dynamic>{
+                'service': 'echo_check',
+                'id': ctx.args['id'] ?? '',
+              },
+            ),
+          ),
+          ServiceCommandSpec(
+            name: 'item_reorder',
+            description: 'Reorders items (discoverable write command).',
+            inputSchema: const <String, dynamic>{
+              'type': 'object',
+              'properties': <String, dynamic>{
+                'id': <String, dynamic>{'type': 'string'},
+                'position': <String, dynamic>{'type': 'string'},
+              },
+              'required': <String>['id', 'position'],
+            },
+            example: const <String, dynamic>{'id': 'item-1', 'position': 'top'},
+            effect: ServiceCommandEffect.write,
+            requiredRight: CapRight.writeCow,
+            exposureTier: ServiceExposureTier.discoverable,
+            exposurePolicy: const SyscallExposurePolicy(),
+            opensPassGateOnMutation: true,
+            displayKind: 'edit',
+            formatDisplayTitle: (args) => 'Reorder item ${args['id'] ?? ''}'.trim(),
+            handler: (_, ctx) async => SyscallResult<Map<String, dynamic>>.success(
+              <String, dynamic>{'reordered': ctx.args['id'] ?? ''},
+            ),
+          ),
+          ServiceCommandSpec(
+            name: 'internal_ping',
+            description: 'Hidden internal probe command.',
+            inputSchema: const <String, dynamic>{'type': 'object'},
+            effect: ServiceCommandEffect.read,
+            requiredRight: CapRight.read,
+            exposureTier: ServiceExposureTier.hidden,
+            exposurePolicy: const SyscallExposurePolicy(),
+            displayKind: 'other',
+            formatDisplayTitle: (_) => 'Internal ping',
+            handler: (_, _) async => SyscallResult<Map<String, dynamic>>.success(
+              const <String, dynamic>{'ok': true},
+            ),
+          ),
+        ],
+      );
+
+  @override
+  String get serviceId => manifest.serviceId;
+
+  @override
+  void onMount(SystemServiceHost host) {}
+
+  @override
+  void registerRpcRoutes(ServiceRpcRegistrar registrar) {}
+
+  @override
+  ServiceSessionContribution contributeToSession(
+    ServiceSessionCompilationContext ctx,
+  ) =>
+      ServiceSessionContribution.empty;
+
+  @override
+  SessionLifecyclePolicy? resolveSessionPolicy(
+    SessionKey sessionKey,
+    ExecutionRoots roots,
+  ) =>
+      null;
+
+  @override
+  Map<String, dynamic> contributeStatus({ManagedActorSession? session}) =>
+      const <String, dynamic>{};
+
+  @override
+  FutureOr<bool> hasActiveBotHomeJobs(
+    String previousAgentHomeDir, {
+    String? activeWorkspaceCwd,
+  }) =>
+      false;
+
+  @override
+  Future<SyscallError?> onBeforeWorkspaceSwitch({
+    required String newCwd,
+    required String? newAgentHomeDir,
+    required bool detachBotHome,
+  }) async =>
+      null;
+
+  @override
+  Future<void> dispose() async {}
 }

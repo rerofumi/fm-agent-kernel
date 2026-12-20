@@ -4,6 +4,7 @@ import 'audit_logger.dart';
 import 'capability.dart';
 import 'io_payload_capper.dart';
 import 'pcb.dart';
+import 'service_ipc_contracts.dart';
 import 'syscall_contracts.dart';
 import 'syscall_error.dart';
 import 'syscall_hook.dart';
@@ -25,6 +26,8 @@ class SyscallGate {
     List<TxHook> txHooks = const <TxHook>[],
     this.jjAuditInfoProvider,
     this.onAuditError,
+    this.serviceCommandResolver,
+    this.approvalTargetNormalizer,
     bool enableRequestApprovalSyscall = true,
   }) : redactor = redactor ?? auditLogger.redactor,
        _hooks = List<SyscallHook>.from(hooks),
@@ -36,6 +39,7 @@ class SyscallGate {
       definitions: _definitions,
       hooks: _hooks,
       txHooks: _txHooks,
+      serviceCommandResolver: serviceCommandResolver,
     );
     if (enableRequestApprovalSyscall) {
       _registerBuiltinRequestApprovalSyscall();
@@ -51,6 +55,8 @@ class SyscallGate {
   final SecretRedactor redactor;
   final JjAuditInfoProvider? jjAuditInfoProvider;
   final void Function(Object error, StackTrace stackTrace)? onAuditError;
+  final ServiceCommandResolver? serviceCommandResolver;
+  final ApprovalTargetNormalizer? approvalTargetNormalizer;
 
   final List<SyscallHook> _hooks;
   final List<TxHook> _txHooks;
@@ -125,6 +131,9 @@ class SyscallGate {
 
     final pcb = processTable.getProcess(context.pid);
     SyscallDefinition? definition;
+    String? serviceId;
+    String? serviceCommand;
+    ResolvedServiceCommand? resolvedServiceCommand;
     var currentArgs = Map<String, dynamic>.from(request.args);
     var approvalRequired = false;
     var decision = AuditDecision.deniedByPolicy;
@@ -174,6 +183,9 @@ class SyscallGate {
         checkQuotaAndRecord: true,
       );
       definition = precheck.definition;
+      serviceId = precheck.serviceId;
+      serviceCommand = precheck.serviceCommand;
+      resolvedServiceCommand = precheck.resolvedServiceCommand;
       if (precheck.normalizedArgs != null) {
         currentArgs = precheck.normalizedArgs!;
       }
@@ -197,6 +209,7 @@ class SyscallGate {
           approvalGate: approvalGate,
           cancelToken: context.cancelToken,
           buildArgsSummary: _pipeline.buildArgsSummary,
+          targetNormalizer: approvalTargetNormalizer,
           awaitApproval: (approvalReq) => _pipeline.awaitApprovalWithLifecycle(
             pcb: pcb,
             request: approvalReq,
@@ -223,6 +236,29 @@ class SyscallGate {
             }
             final targetDef = targetPrecheck.definition!;
             final normalizedTargetArgs = targetPrecheck.normalizedArgs!;
+            final targetResolved = targetPrecheck.resolvedServiceCommand;
+            if (targetResolved != null) {
+              final targetInnerArgs =
+                  SyscallPolicyPipeline.extractServiceInnerArgs(
+                    normalizedTargetArgs,
+                  );
+              return ApprovalTargetPrecheck.success(
+                targetKind: targetResolved.kind,
+                normalizedArgs: normalizedTargetArgs,
+                hookContext: targetPrecheck.hookContext!,
+                ringDecision: targetPrecheck.ringDecision!,
+                approvalSignature:
+                    SyscallPolicyPipeline.buildScopedServiceApprovalSignature(
+                      serviceId: targetPrecheck.serviceId!,
+                      command: targetPrecheck.serviceCommand!,
+                      innerArgs: targetInnerArgs,
+                      signatureBuilder: targetResolved.approvalSignatureBuilder,
+                    ),
+                approvalPreviewBuilder: targetResolved.approvalPreviewBuilder,
+                defaultTitle:
+                    'sys_service_call (${targetPrecheck.serviceId}.${targetPrecheck.serviceCommand})',
+              );
+            }
             return ApprovalTargetPrecheck.success(
               targetKind: targetDef.kind,
               normalizedArgs: normalizedTargetArgs,
@@ -301,23 +337,42 @@ class SyscallGate {
             decision = AuditDecision.approvedByUser;
           } else {
             ApprovalPreview? preview;
-            if (activeDefinition.approvalPreviewBuilder != null) {
-              preview = await activeDefinition.approvalPreviewBuilder!(
-                hookContext,
-              );
+            final previewBuilder =
+                resolvedServiceCommand?.approvalPreviewBuilder ??
+                activeDefinition.approvalPreviewBuilder;
+            if (previewBuilder != null) {
+              preview = await previewBuilder(hookContext);
             }
+
+            final effectiveSignature = resolvedServiceCommand != null
+                ? SyscallPolicyPipeline.buildScopedServiceApprovalSignature(
+                    serviceId: serviceId!,
+                    command: serviceCommand!,
+                    innerArgs: SyscallPolicyPipeline.extractServiceInnerArgs(
+                      currentArgs,
+                    ),
+                    signatureBuilder:
+                        resolvedServiceCommand.approvalSignatureBuilder,
+                  )
+                : activeDefinition.approvalSignatureBuilder?.call(currentArgs);
 
             final approvalReq = ApprovalRequest(
               requestId: 'apr_${context.sessionId}_$seq',
               sessionId: context.sessionId,
               pid: pcb.pid,
               syscallName: request.name,
-              title: preview?.title ?? 'Approve ${request.name}',
-              kind: preview?.kind ?? activeDefinition.kind,
+              title:
+                  preview?.title ??
+                  (resolvedServiceCommand != null
+                      ? 'sys_service_call ($serviceId.$serviceCommand)'
+                      : 'Approve ${request.name}'),
+              kind:
+                  preview?.kind ??
+                  resolvedServiceCommand?.kind ??
+                  activeDefinition.kind,
               argsSummary: _pipeline.buildArgsSummary(currentArgs),
               content: preview?.content ?? const <Map<String, dynamic>>[],
-              approvalSignature: activeDefinition.approvalSignatureBuilder
-                  ?.call(currentArgs),
+              approvalSignature: effectiveSignature,
               processName: pcb.name,
               profile: pcb.profile?.wireValue,
               ring: pcb.ring,
@@ -397,14 +452,21 @@ class SyscallGate {
         final prevState = pcb.state;
         pcb.state = ProcessState.waitingSyscall;
         try {
+          final execArgs = resolvedServiceCommand != null
+              ? Map<String, dynamic>.unmodifiable(
+                  SyscallPolicyPipeline.extractServiceInnerArgs(currentArgs),
+                )
+              : Map<String, dynamic>.unmodifiable(currentArgs);
           final execCtx = SyscallExecutionContext(
             syscallSeq: seq,
             context: context,
             pcb: pcb,
             syscallName: request.name,
-            args: Map<String, dynamic>.unmodifiable(currentArgs),
+            args: execArgs,
           );
-          result = await activeDefinition.handler(execCtx);
+          final activeHandler =
+              resolvedServiceCommand?.handler ?? activeDefinition.handler;
+          result = await activeHandler(execCtx);
         } catch (e) {
           result = SyscallResult<Map<String, dynamic>>.failure(
             SyscallError(
@@ -455,10 +517,15 @@ class SyscallGate {
       }
 
       // Stage 7: I/O payload output capper (always applied AFTER Stage 6 transformAfterSyscall).
-      if (result.ok && activeDefinition.applyIoCap && result.value != null) {
+      final shouldApplyIoCap =
+          resolvedServiceCommand?.applyIoCap ?? activeDefinition.applyIoCap;
+      final effectiveCappedTextFields =
+          resolvedServiceCommand?.cappedTextFields ??
+          activeDefinition.cappedTextFields;
+      if (result.ok && shouldApplyIoCap && result.value != null) {
         final capped = await ioCapper.capStructuredPayload(
           payload: result.value!,
-          textFields: activeDefinition.cappedTextFields,
+          textFields: effectiveCappedTextFields,
           sessionId: context.sessionId,
           syscallSeq: seq,
           syscallName: request.name,
@@ -498,10 +565,12 @@ class SyscallGate {
       }
       final jjChangeId = jjInfo?.jjChangeId ?? pcb?.jjContext.workingChangeId;
       final jjOpId = jjInfo?.jjOpId ?? pcb?.jjContext.currentOpId;
-      final rawSummary = definition?.resultSummaryBuilder?.call(
-        currentArgs,
-        result,
-      );
+      final rawSummary = resolvedServiceCommand?.resultSummaryBuilder != null
+          ? resolvedServiceCommand!.resultSummaryBuilder!(
+              SyscallPolicyPipeline.extractServiceInnerArgs(currentArgs),
+              result,
+            )
+          : definition?.resultSummaryBuilder?.call(currentArgs, result);
 
       try {
         await auditLogger.logSyscall(
@@ -522,6 +591,9 @@ class SyscallGate {
             errorReason: result.error?.reason,
             truncated: truncated,
             durationMs: stopwatch.elapsedMilliseconds,
+            serviceId: serviceId,
+            serviceCommand: serviceCommand,
+            invokedViaAlias: request.invokedViaAlias,
             jjChangeId: jjChangeId,
             jjOpId: jjOpId,
             resultSummary: rawSummary == null

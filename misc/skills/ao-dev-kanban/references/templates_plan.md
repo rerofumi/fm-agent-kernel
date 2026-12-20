@@ -90,7 +90,7 @@
 
 ### 2.1 一括起票と `dependsOnCardIds` 指定例
 
-要件確定後、`sys_dispatch_card`（またはボードの一括起票操作）で全カードを最初に一括起票できます:
+要件確定後、`kanban_dispatch_card`（またはボードの一括起票操作）で全カードを最初に一括起票できます:
 
 - **`Kind: plan` カード**: `dependsOnCardIds: []`、初期状態 `ready`（即時着手）
 - **`Kind: wp` カード（並列 WP-1 / WP-2）**: `dependsOnCardIds: ["<planCardId>"]`、初期状態 `backlog`（`plan` の本流統合完了時に両方とも自動で `ready` 昇格＆最新本流追従起動）
@@ -170,7 +170,7 @@ RP-001: <見直す論点の短い題名>
 理由: <期待と実際の観測結果・RV-xxx / Acceptance fail 根拠アンカー>
 保存した成果と無効資産: <保持可能な実装・既存 progress/ receipt / 無効化した旧再現コマンド・旧 Acceptance 判定>
 改訂内容と同期文書: <決め直した IF・振る舞い・確認方法 / 同期した 41_work_packages.md・60_review_packet.md・env_manifest.md §6・plan_index.md>
-WP 仕分けと盤面整理: <保持 / 差分修正 / 追加 / 取り下げ・置換 の一覧、sys_board_update による後続 WP・acceptance の dependsOnCardIds 張り替え、不要未着手カードの paused 停止結果>
+WP 仕分けと盤面整理: <保持 / 差分修正 / 追加 / 取り下げ・置換 の一覧、kanban_board_update による後続 WP・acceptance の dependsOnCardIds 張り替え、不要未着手カードの paused 停止結果>
 影響 REQ の扱い: <対象 REQ の Acceptance を unverified へ戻す一覧（旧判定は履歴保持）>
 再開条件: 差分修正 WP カードへ dependsOnCardIds: ["<replanCardId>"] を設定し、本 replan カードの done・本流統合完了後に自動 ready 昇格で起動する
 ```
@@ -202,7 +202,7 @@ Read skills: ao-dev-kanban
 
 ## 依存ゲートと盤面張り替え（`dependsOnCardIds` 指定・parentTaskId をゲートにしない）
 - `dependsOnCardIds`: `["<originCardId>"]`（先行 `Kind: replan` がある場合は `["<replanCardId>"]`）
-- 後続カードの依存張り替え: `sys_board_list` で待機中の後続 WP・`Kind: acceptance` カードを確認し、`sys_board_update` で `dependsOnCardIds` に本カード ID を追加・更新する（既存 `acceptance` が完了済みの場合は新規再検証 `Kind: acceptance` カードを `Repeat: <n>/3` 付きで `backlog` 起票）。
+- 後続カードの依存張り替え: `kanban_board_list` で待機中の後続 WP・`Kind: acceptance` カードを確認し、`kanban_board_update` で `dependsOnCardIds` に本カード ID を追加・更新する（既存 `acceptance` が完了済みの場合は新規再検証 `Kind: acceptance` カードを `Repeat: <n>/3` 付きで `backlog` 起票）。
 
 ## 修正内容・受入条件
 1) <維持する条件と今回の修正スコープ>

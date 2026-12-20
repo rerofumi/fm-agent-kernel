@@ -3,8 +3,8 @@ import 'package:agent_kernel/agent_kernel.dart';
 
 import 'kernel_bootstrap.dart';
 import 'model_resolver.dart';
+import 'services/service_registry.dart';
 import 'services/system_service.dart';
-import 'syscalls/syscall_catalog.dart';
 
 /// Input parameters for zero-HTTP offline context inspection ([D-807] §6.3, `TA-05`, [D-1302]).
 class ContextInspectionRequest {
@@ -87,13 +87,16 @@ class ContextInspectionReport {
     required this.providerMinCacheTokens,
     this.effectiveCspace,
     List<SyscallToolSchema> leadToolSchemas = const <SyscallToolSchema>[],
+    List<Map<String, dynamic>> mountedServices = const <Map<String, dynamic>>[],
   })  : skillSearchRoots = List<String>.unmodifiable(skillSearchRoots),
         accessibleSkills =
             List<Map<String, dynamic>>.unmodifiable(accessibleSkills),
         hiddenByCapabilities =
             List<Map<String, dynamic>>.unmodifiable(hiddenByCapabilities),
         skippedSkills = List<Map<String, dynamic>>.unmodifiable(skippedSkills),
-        leadToolSchemas = List<SyscallToolSchema>.unmodifiable(leadToolSchemas);
+        leadToolSchemas = List<SyscallToolSchema>.unmodifiable(leadToolSchemas),
+        mountedServices =
+            List<Map<String, dynamic>>.unmodifiable(mountedServices);
 
   final ExecutionRoots executionRoots;
   final SessionRunPhase runPhase;
@@ -120,6 +123,9 @@ class ContextInspectionReport {
 
   /// Effective filtered [SyscallToolSchema] list used to estimate [estimatedToolSchemaTokens] (diagnostic-only).
   final List<SyscallToolSchema> leadToolSchemas;
+
+  /// Mounted Ring 1 services summary sorted ascending by `id` ([D-2217]).
+  final List<Map<String, dynamic>> mountedServices;
 
   int get estimatedSegment0TotalTokens =>
       estimatedInstructionTokens + estimatedToolSchemaTokens;
@@ -169,6 +175,7 @@ class ContextInspectionReport {
           'providerMinCacheTokens': providerMinCacheTokens,
           'meetsMinCacheThreshold': meetsMinCacheThreshold,
         },
+        'mountedServices': mountedServices,
       };
 }
 
@@ -234,24 +241,22 @@ class ContextInspectionService {
       contextAssembler: contextAssembler,
       tokenEstimator: tokenEstimator,
     );
-    // Merge Ring 1 service contributions for offline parity ([D-2011]).
+    // Merge Ring 1 service contributions via ServiceRegistry ([D-2011], [D-2217]).
+    final serviceRegistry = ServiceRegistry(request.services);
     final serviceCapabilities = <CapabilityEntry>[];
-    final serviceCatalogEntries = <SyscallCatalogEntry>[];
     final serviceReadOnlySubpaths = <String>[];
     final serviceWritableExceptions = <String>[];
     final serviceStage3Bullets = <String>[];
-    for (final service in request.services) {
-      final contribution = service.contributeToSession(
-        ServiceSessionCompilationContext(
-          roots: roots,
-          stage: request.stage,
-          isGroupChatSession: false,
-          isConsultSession: false,
-          isOfflineInspection: true,
-        ),
-      );
+    final compilationContext = ServiceSessionCompilationContext(
+      roots: roots,
+      stage: request.stage,
+      isGroupChatSession: false,
+      isConsultSession: false,
+      isOfflineInspection: true,
+    );
+    for (final service in serviceRegistry.sortedServices) {
+      final contribution = service.contributeToSession(compilationContext);
       serviceCapabilities.addAll(contribution.extraServiceCapabilities);
-      serviceCatalogEntries.addAll(contribution.catalogEntries);
       serviceReadOnlySubpaths.addAll(contribution.extraBotHomeReadOnlySubpaths);
       serviceWritableExceptions
           .addAll(contribution.extraBotHomeWritableExceptionSubpaths);
@@ -268,10 +273,10 @@ class ContextInspectionService {
       hasMcpManager: request.stage >= 3,
       enableStructuredStopSyscalls: request.enableStructuredStopSyscalls,
       extraServiceCapabilities: serviceCapabilities,
-      extensionCatalogEntries: serviceCatalogEntries,
       extraBotHomeReadOnlySubpaths: serviceReadOnlySubpaths,
       extraBotHomeWritableExceptionSubpaths: serviceWritableExceptions,
       extraStage3ToolBullets: serviceStage3Bullets,
+      serviceRegistry: serviceRegistry.isEmpty ? null : serviceRegistry,
       generation: request.snapshotGeneration,
     );
     if (!compiledRes.ok) {
@@ -365,6 +370,11 @@ class ContextInspectionService {
         providerMinCacheTokens: providerMinCacheTokens(detail.model),
         effectiveCspace: compiled.cspace,
         leadToolSchemas: compiled.pinnedSystemInstruction.tools,
+        mountedServices: serviceRegistry.isEmpty
+            ? const <Map<String, dynamic>>[]
+            : serviceRegistry.buildMountedServicesReport(
+                cspace: compiled.cspace,
+              ),
       ),
     );
   }
@@ -444,6 +454,12 @@ class ContextInspectionService {
         providerMinCacheTokens: providerMinCacheTokens(detail.model),
         effectiveCspace: bootstrap.pcb.cspace,
         leadToolSchemas: pinned.tools,
+        mountedServices: bootstrap.serviceRegistry == null ||
+                bootstrap.serviceRegistry!.isEmpty
+            ? const <Map<String, dynamic>>[]
+            : bootstrap.serviceRegistry!.buildMountedServicesReport(
+                cspace: bootstrap.pcb.cspace,
+              ),
       ),
     );
   }

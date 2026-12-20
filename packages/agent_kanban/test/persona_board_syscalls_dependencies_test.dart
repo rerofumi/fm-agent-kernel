@@ -1,6 +1,5 @@
 import 'dart:io';
 
-import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kanban/agent_kanban.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:agent_runtime/agent_runtime.dart';
@@ -68,24 +67,22 @@ SyscallExecutionContext _makeExec({
 void main() {
   group('WP-3 [D-1817] Bot Board Syscalls Dependency & Mainline Metadata', () {
     test(
-      'schemas expose dependsOnCardIds on sys_dispatch_card/sys_board_update without adding board_plan_squash syscall',
+      'manifest exposes dependsOnCardIds on dispatch_card/board_update without adding board_plan_squash command',
       () {
-        final schemas = buildPersonaBoardToolSchemas(
-          includeExtendedBoardTools: true,
-        );
-        final byName = <String, SyscallToolSchema>{
-          for (final s in schemas) s.name: s,
+        final manifest = KanbanSystemService().manifest;
+        final byName = <String, ServiceCommandSpec>{
+          for (final c in manifest.commands) c.name: c,
         };
         expect(byName.containsKey('board_plan_squash'), isFalse);
         expect(byName.containsKey('sys_board_plan_squash'), isFalse);
 
         final dispatchProps =
-            byName[sysDispatchCardName]!.parametersJsonSchema['properties']
+            byName['dispatch_card']!.inputSchema['properties']
                 as Map<String, dynamic>;
         expect(dispatchProps.containsKey('dependsOnCardIds'), isTrue);
 
         final updateProps =
-            byName[sysBoardUpdateName]!.parametersJsonSchema['properties']
+            byName['board_update']!.inputSchema['properties']
                 as Map<String, dynamic>;
         expect(updateProps.containsKey('dependsOnCardIds'), isTrue);
 
@@ -120,28 +117,29 @@ void main() {
           await coordinator.dispose();
         });
 
-        final roots = ExecutionRootsResolver.resolve(
-          cwd: repo.path,
-          agentHomeDir: botHome.path,
-          personaId: 'architect',
-        ).value!;
+        final bootstrap = KernelBootstrap.create(
+          KernelBootstrapConfig(
+            workspaceHostRoot: repo.path,
+            agentHomeDir: botHome.path,
+            personaId: 'architect',
+            sessionContextIdProvider: () => 'chat:direct:architect',
+          ),
+        );
+        addTearDown(bootstrap.dispose);
+        final ctx = ServiceCommandBindingContext(bootstrap: bootstrap);
 
         final teamEvents = <TeamEvent>[];
-        final defs = buildPersonaBoardSyscallDefinitions(
-          executionRoots: roots,
-          runPhaseProvider: () => SessionRunPhase.task,
-          workspaceHostRootProvider: () => repo.path,
-          isConsultSession: false,
-          sessionContextIdProvider: () => 'chat:direct:architect',
-          boardCoordinatorProvider: () => coordinator,
+        final specs = buildKanbanCommandSpecs(
+          boardCoordinatorProvider: (_) => coordinator,
+          sessionContextIdProvider: (_) => 'chat:direct:architect',
           onTeamEvent: teamEvents.add,
         );
-        final byName = <String, SyscallDefinition>{
-          for (final d in defs) d.name: d,
+        final byName = <String, ServiceCommandSpec>{
+          for (final s in specs) s.name: s,
         };
 
         // 1. Non-string element in dependsOnCardIds -> EINVAL: INVALID_ARGS.
-        final badTypeErr = byName[sysDispatchCardName]!.validateArgs!(
+        final badTypeErr = byName['dispatch_card']!.validateArgs!(
           const <String, dynamic>{
             'title': 'Bad deps',
             'description': 'Spec',
@@ -155,9 +153,10 @@ void main() {
         expect(badTypeErr.reason, 'INVALID_ARGS');
 
         // 2. Unknown dependency card -> EINVAL: DEPENDENCY_CARD_NOT_FOUND.
-        final missingRes = await byName[sysDispatchCardName]!.handler(
+        final missingRes = await byName['dispatch_card']!.handler(
+          ctx,
           _makeExec(
-            name: sysDispatchCardName,
+            name: 'dispatch_card',
             args: const <String, dynamic>{
               'title': 'Missing dep',
               'description': 'Spec',
@@ -173,9 +172,10 @@ void main() {
         expect(missingRes.error!.reason, 'DEPENDENCY_CARD_NOT_FOUND');
 
         // 3. Create upstream card WP-1.
-        final wp1Res = await byName[sysDispatchCardName]!.handler(
+        final wp1Res = await byName['dispatch_card']!.handler(
+          ctx,
           _makeExec(
-            name: sysDispatchCardName,
+            name: 'dispatch_card',
             args: const <String, dynamic>{
               'cardId': 'wp_1',
               'title': 'Upstream WP-1',
@@ -193,9 +193,10 @@ void main() {
         expect(wp1CardJson['unmetDependencyCardIds'], isEmpty);
 
         // 4. Create WP-2 with autoStart: true & unmet dependency wp_1 -> forced to backlog with deferred flag!
-        final wp2Res = await byName[sysDispatchCardName]!.handler(
+        final wp2Res = await byName['dispatch_card']!.handler(
+          ctx,
           _makeExec(
-            name: sysDispatchCardName,
+            name: 'dispatch_card',
             args: const <String, dynamic>{
               'cardId': 'wp_2',
               'title': 'Downstream WP-2',
@@ -220,9 +221,10 @@ void main() {
         expect(wp2CardJson.containsKey('conflictedFiles'), isTrue);
 
         // 5. Direct sys_board_transition(toState: 'ready') on wp_2 fails with ECONFLICT: UNMET_CARD_DEPENDENCIES.
-        final blockedTransition = await byName[sysBoardTransitionName]!.handler(
+        final blockedTransition = await byName['board_transition']!.handler(
+          ctx,
           _makeExec(
-            name: sysBoardTransitionName,
+            name: 'board_transition',
             args: const <String, dynamic>{
               'cardId': 'wp_2',
               'toState': 'ready',
@@ -275,9 +277,10 @@ void main() {
         expect(coordinator.getCard('wp_2')!.state, BoardCardState.ready);
 
         // 7. Dispatching WP-3 with satisfied dependency wp_1 and autoStart: true starts immediately as ready.
-        final wp3Res = await byName[sysDispatchCardName]!.handler(
+        final wp3Res = await byName['dispatch_card']!.handler(
+          ctx,
           _makeExec(
-            name: sysDispatchCardName,
+            name: 'dispatch_card',
             args: const <String, dynamic>{
               'cardId': 'wp_3',
               'title': 'Ready WP-3',
@@ -300,8 +303,9 @@ void main() {
         expect(wp3CardJson['unmetDependencyCardIds'], isEmpty);
 
         // 8. sys_board_list returns full dependency, integration, archive, and conflict fields.
-        final listRes = await byName[sysBoardListName]!.handler(
-          _makeExec(name: sysBoardListName, args: const <String, dynamic>{}),
+        final listRes = await byName['board_list']!.handler(
+          ctx,
+          _makeExec(name: 'board_list', args: const <String, dynamic>{}),
         );
         expect(listRes.ok, isTrue);
         final listed = (listRes.value!['cards'] as List<dynamic>)
@@ -342,21 +346,21 @@ void main() {
           await coordinator.dispose();
         });
 
-        final roots = ExecutionRootsResolver.resolve(
-          cwd: repo.path,
-          agentHomeDir: botHome.path,
-          personaId: 'architect',
-        ).value!;
-
-        final defs = buildPersonaBoardSyscallDefinitions(
-          executionRoots: roots,
-          runPhaseProvider: () => SessionRunPhase.task,
-          workspaceHostRootProvider: () => repo.path,
-          isConsultSession: false,
-          boardCoordinatorProvider: () => coordinator,
+        final bootstrap = KernelBootstrap.create(
+          KernelBootstrapConfig(
+            workspaceHostRoot: repo.path,
+            agentHomeDir: botHome.path,
+            personaId: 'architect',
+          ),
         );
-        final byName = <String, SyscallDefinition>{
-          for (final d in defs) d.name: d,
+        addTearDown(bootstrap.dispose);
+        final ctx = ServiceCommandBindingContext(bootstrap: bootstrap);
+
+        final specs = buildKanbanCommandSpecs(
+          boardCoordinatorProvider: (_) => coordinator,
+        );
+        final byName = <String, ServiceCommandSpec>{
+          for (final s in specs) s.name: s,
         };
 
         await coordinator.createCard(
@@ -375,8 +379,8 @@ void main() {
           initialState: BoardCardState.backlog,
         );
 
-        // Non-string element in sys_board_update -> EINVAL: INVALID_ARGS.
-        final badUpdArgs = byName[sysBoardUpdateName]!.validateArgs!(
+        // Non-string element in board_update -> EINVAL: INVALID_ARGS.
+        final badUpdArgs = byName['board_update']!.validateArgs!(
           const <String, dynamic>{
             'cardId': 'card_u3',
             'dependsOnCardIds': <dynamic>[true],
@@ -387,9 +391,10 @@ void main() {
         expect(badUpdArgs.reason, 'INVALID_ARGS');
 
         // Ready card adding unmet dependency -> ECONFLICT: UNMET_CARD_DEPENDENCIES.
-        final readyUnmet = await byName[sysBoardUpdateName]!.handler(
+        final readyUnmet = await byName['board_update']!.handler(
+          ctx,
           _makeExec(
-            name: sysBoardUpdateName,
+            name: 'board_update',
             args: const <String, dynamic>{
               'cardId': 'card_u2',
               'dependsOnCardIds': <String>['card_u1'],
@@ -405,9 +410,10 @@ void main() {
         );
 
         // Backlog card sets dependency and clears with [].
-        final setDep = await byName[sysBoardUpdateName]!.handler(
+        final setDep = await byName['board_update']!.handler(
+          ctx,
           _makeExec(
-            name: sysBoardUpdateName,
+            name: 'board_update',
             args: const <String, dynamic>{
               'cardId': 'card_u3',
               'dependsOnCardIds': <String>['card_u1'],
@@ -420,9 +426,10 @@ void main() {
         expect(setCard['unmetDependencyCardIds'], equals(<String>['card_u1']));
 
         // Cycle U1 -> U3 rejected.
-        final cycleErr = await byName[sysBoardUpdateName]!.handler(
+        final cycleErr = await byName['board_update']!.handler(
+          ctx,
           _makeExec(
-            name: sysBoardUpdateName,
+            name: 'board_update',
             args: const <String, dynamic>{
               'cardId': 'card_u1',
               'dependsOnCardIds': <String>['card_u3'],
@@ -434,9 +441,10 @@ void main() {
         expect(cycleErr.error!.reason, 'DEPENDENCY_CYCLE_DETECTED');
 
         // Clear with [].
-        final clearDep = await byName[sysBoardUpdateName]!.handler(
+        final clearDep = await byName['board_update']!.handler(
+          ctx,
           _makeExec(
-            name: sysBoardUpdateName,
+            name: 'board_update',
             args: const <String, dynamic>{
               'cardId': 'card_u3',
               'dependsOnCardIds': <String>[],
@@ -448,7 +456,7 @@ void main() {
         expect(clearedCard['dependsOnCardIds'], isEmpty);
         expect(clearedCard['unmetDependencyCardIds'], isEmpty);
 
-        // Bot cannot rewind a done card via sys_board_transition.
+        // Bot cannot rewind a done card via board_transition.
         await coordinator.transitionCard(
           cardId: 'card_u1',
           toState: BoardCardState.ready,
@@ -474,9 +482,10 @@ void main() {
         );
         await coordinator.waitForIdle(timeout: const Duration(seconds: 20));
 
-        final rewindRes = await byName[sysBoardTransitionName]!.handler(
+        final rewindRes = await byName['board_transition']!.handler(
+          ctx,
           _makeExec(
-            name: sysBoardTransitionName,
+            name: 'board_transition',
             args: const <String, dynamic>{
               'cardId': 'card_u1',
               'toState': 'backlog',
@@ -487,46 +496,43 @@ void main() {
         expect(rewindRes.error!.code, SyscallErrorCode.econflict);
         expect(rewindRes.error!.reason, 'INVALID_BOARD_TRANSITION');
 
-        // Ring 3 & consult guards remain strictly enforced.
+        // Ring 3 & consult guards remain strictly enforced via checkPreconditions.
         final ring3Pcb = _makePcb(ring: ProtectionRing.ring3);
-        final r3Dispatch = await byName[sysDispatchCardName]!.handler(
-          _makeExec(
-            name: sysDispatchCardName,
-            args: const <String, dynamic>{
-              'title': 'Denied',
-              'description': 'Spec',
-              'acceptanceCriteria': 'Pass',
-              'assigneePersonaId': 'implementer',
-            },
-            pcb: ring3Pcb,
-          ),
+        final r3Err = await byName['dispatch_card']!.checkPreconditions!(
+          ctx,
+          ring3Pcb,
+          const <String, dynamic>{
+            'title': 'Denied',
+            'description': 'Spec',
+            'acceptanceCriteria': 'Pass',
+            'assigneePersonaId': 'implementer',
+          },
         );
-        expect(r3Dispatch.ok, isFalse);
-        expect(r3Dispatch.error!.code, SyscallErrorCode.eperm);
-        expect(r3Dispatch.error!.reason, 'RING3_SYSCALL_DENIED');
+        expect(r3Err, isNotNull);
+        expect(r3Err!.code, SyscallErrorCode.eperm);
+        expect(r3Err.reason, 'RING3_SYSCALL_DENIED');
 
-        final consultDefs = buildPersonaBoardSyscallDefinitions(
-          executionRoots: roots,
-          runPhaseProvider: () => SessionRunPhase.task,
-          workspaceHostRootProvider: () => repo.path,
-          isConsultSession: true,
-          boardCoordinatorProvider: () => coordinator,
-        );
-        final consultDispatch = consultDefs
-            .firstWhere((d) => d.name == sysDispatchCardName);
-        final consultRes = await consultDispatch.handler(
-          _makeExec(
-            name: sysDispatchCardName,
-            args: const <String, dynamic>{
-              'title': 'Denied',
-              'description': 'Spec',
-              'acceptanceCriteria': 'Pass',
-              'assigneePersonaId': 'implementer',
-            },
+        final consultBootstrap = KernelBootstrap.create(
+          KernelBootstrapConfig(
+            workspaceHostRoot: repo.path,
+            agentHomeDir: botHome.path,
+            personaId: 'architect',
+            isConsultSession: true,
           ),
         );
-        expect(consultRes.ok, isFalse);
-        expect(consultRes.error!.code, SyscallErrorCode.eperm);
+        addTearDown(consultBootstrap.dispose);
+        final consultErr = await byName['dispatch_card']!.checkPreconditions!(
+          ServiceCommandBindingContext(bootstrap: consultBootstrap),
+          _makePcb(),
+          const <String, dynamic>{
+            'title': 'Denied',
+            'description': 'Spec',
+            'acceptanceCriteria': 'Pass',
+            'assigneePersonaId': 'implementer',
+          },
+        );
+        expect(consultErr, isNotNull);
+        expect(consultErr!.code, SyscallErrorCode.eperm);
       },
     );
   });

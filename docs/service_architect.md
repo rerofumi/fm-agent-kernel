@@ -6,7 +6,8 @@
 
 > [!IMPORTANT]
 > **本書のステータス（Living Document）**:
-> 本書は現行の `agent_kanban` Ring 1 分離（v1 実装済み）を起点とし、これから段階的に施工する **Ring 1 Service 標準アーキテクチャの見通し（Target Architecture）** をまとめた基準文書です。各制作ステップ（§9 参照）の実装完了に伴い、本書の内容を順次確定仕様（As-Built）へ更新していきます。現行バイナリの確定仕様は [docs/architect.md](./architect.md) および [docs/ref_kernel.md](./ref_kernel.md) が正本となります。
+> **Step 1（Ring 0 汎用 IPC 基盤 ＋ `agent_kanban` 完全移行）は実装済み（As-Built）** です（コア 48 syscall 固定・`ServiceManifest` / `ServiceRegistry` / `ToolCallNormalizer`・3 段階 Exposure Tier・6 `direct` `kanban_*` ＋ 1 `discoverable` `board_reorder` ＋ 7 `legacyAliases`・`mountedServices` 診断）。
+> **Step 2〜4**（`SharedBoard` パッケージ分離、`SystemEventBus`、`SystemServiceHost` 全面ファサード分割、CLI `--profile` / `--enable-service` / `--disable-service`、`Observer` / `Growth`）は**未実装の後続予定（Target Architecture）**として明確に区別しています。全体の確定仕様は [docs/architect.md](./architect.md) および [docs/ref_kernel.md](./ref_kernel.md) も併せて参照してください。
 
 ---
 
@@ -130,7 +131,7 @@ graph TD
 
 ### 4.1 単一ソース宣言（`ServiceManifest` / `ServiceCommandSpec`）
 
-コマンドを 1 つ追加するためにカタログ・権限判定・スキーマ・ACP 表示・プロンプトを別々に編集する二重管理を排し、各 Ring 1 サービスは自身の仕様を **単一の `ServiceManifest`** として宣言します（Step 1 導入予定）。
+コマンドを 1 つ追加するためにカタログ・権限判定・スキーマ・ACP 表示・プロンプトを別々に編集する二重管理を排し、各 Ring 1 サービスは自身の仕様を **単一の `ServiceManifest`** として宣言します（**Step 1 実装済み**）。
 
 | 階層 | 主な宣言項目 |
 | :--- | :--- |
@@ -143,7 +144,7 @@ graph TD
 
 ### 4.2 役割別 Host ファサード（`SystemServiceHost` の最小権限化）
 
-すべての Ring 1 サービスにランタイム内部の全オブジェクトを渡すのではなく、サービスの性質に応じて必要なホスト機能だけを参照できる狭小ファサード構成へ段階的に整理します（Step 1〜2）。
+すべての Ring 1 サービスにランタイム内部の全オブジェクトを渡すのではなく、サービスの性質に応じて必要なホスト機能だけを参照できる狭小ファサード構成へ段階的に整理します（**Step 2 以降で分割予定**。Step 1 では `KernelBootstrapConfig.appliedServiceIds` 冪等ガード、`resolveSessionPolicy` 競合 Fail-Closed、`ownedWorkspacePrefixes` によるステップ上限解決を実装済み）。
 
 - **`ServiceHostCore`**: 時計（`clock`）、破棄状態、アクティブスコープ参照、ACP 通知送信、`SystemEventBus`（全サービス共通）
 - **`ServiceHostWorkspace`**: `JjRepositoryLockRegistry`、`jj` 実行パス、ワークスペース／Bot ホームパス解決（VCS・ファイル連携サービス向け）
@@ -156,7 +157,7 @@ graph TD
 
 ### 5.1 固定する 3 種類のコアシステムコール
 
-Ring 1 サービス向けの汎用システムコールは以下の **3 種類のみ** を Ring 0 / コア側に固定します。これにより、Ring 1 サービスやコマンドが今後どれだけ増えてもコアのシステムコール体系は変化しません（Step 1 導入予定）。
+Ring 1 サービス向けの汎用システムコールは以下の **3 種類のみ** を Ring 0 / コア側に固定します。これにより、Ring 1 サービスやコマンドが今後どれだけ増えてもコアのシステムコール体系（現在 48 種）は変化しません（**Step 1 実装済み**）。
 
 | システムコール | 役割 |
 | :--- | :--- |
@@ -227,7 +228,7 @@ FM Agent OS はクラウド大規模モデルだけでなく、`local-ollama/gem
 
 単一の `agent_os_daemon.exe` に標準 Ring 1 サービス群を同梱し、起動時のオプションで構成を選択します。
 
-- **現行（実装済み）**: 既定で `agent_kanban` をマウントし、`--no-kanban` 指定時は非マウント（コア syscall のみ公開、未マウント RPC は Fail-Closed）。テスト・埋め込み用途では `AcpServerConfig(services: [...])` で 0〜N 件を明示指定可能。
+- **現行（Step 1 実装済み）**: 既定で `agent_kanban` をマウントし、`--no-kanban` 指定時は非マウント（コア 48 syscall のみ公開、`mountedServices: []`、未マウント RPC は Fail-Closed）。テスト・埋め込み用途では `AcpServerConfig(services: [...])` で 0〜N 件を明示指定可能。
 - **Step 2 以降の標準 CLI（予定）**: サービス増加に伴う否定フラグ乱立を防ぐため、`--profile <full|coding|core>` によるプリセット選択と、`--enable-service <id>` / `--disable-service <id>` による個別増減を導入します（`--no-kanban` は `--disable-service kanban` の互換エイリアスとして維持）。
 
 ### 7.2 永続データ配置と VFS 保護規約
@@ -244,8 +245,8 @@ FM Agent OS はクラウド大規模モデルだけでなく、`local-ollama/gem
 
 ### 7.3 可観測性と 1-exe 内の障害隔離
 
-- **オフライン・オンライン診断**:
-  - `acp_cli_client context inspect` および `_fm_agent_os/status` にて、マウント済みサービス一覧（ID・バージョン）、Tier 別コマンド数（`direct` / `discoverable` / `hidden`）、およびサービス由来の Segment 0 推定トークン消費量を確認できるようにします。
+- **オフライン・オンライン診断（Step 1 実装済み）**:
+  - `acp_cli_client context inspect` および `_fm_agent_os/status` にて、マウント済みサービス一覧（`id`, `version`, Tier 別コマンド数 `direct` / `discoverable` / `hidden`, `grantedScopes`, `grantedRights`, `directTools`, `discoverableCommands`）を `mountedServices` として確認できます（`--no-kanban` 時は空一覧）。
 - **障害隔離の 4 原則**:
   1. **起動時**: ID・コマンド名・RPC・排他プレフィックスの衝突や不正なサービス指定は **Fail-Fast** で起動拒否する。
   2. **コマンド実行時**: サービスハンドラ内の未捕捉例外は `SyscallGate` Stage 5 が捕捉・秘密マスク・監査記録して `EIO` エラー結果へ変換し、デーモンプロセス自体はクラッシュさせない。
@@ -258,7 +259,7 @@ FM Agent OS はクラウド大規模モデルだけでなく、`local-ollama/gem
 
 | サービス ID | パッケージ | 主な責務 | 主な公開形態 | 状態 |
 | :--- | :--- | :--- | :--- | :--- |
-| **`kanban`** | `packages/agent_kanban` | 6 カラムカンバン、職務分掌レビュー、`BoardMainlineIntegrator` 本流自動統合、Plan Squash、`StackedTaskManager` | `direct` (`kanban_*`) + `discoverable` + RPC (`board_*`, `stack_*`) | **v1 分離済み**（Step 1 で新 Manifest / 汎用 IPC へ完全移行） |
+| **`kanban`** | `packages/agent_kanban` | 6 カラムカンバン、職務分掌レビュー、`BoardMainlineIntegrator` 本流自動統合、Plan Squash、`StackedTaskManager` | 6 `direct` (`kanban_*`) + 1 `discoverable` (`board_reorder`) + 7 `legacyAliases` + RPC (`board_*`, `stack_*`) | **Step 1 移行完了（実装済み）** |
 | **`shared_board`** | `packages/agent_shared_board`（予定） | マルチペルソナ共有 Markdown ボードの直列化読み書き・更新通知 | `direct` (`shared_board_*`) + RPC (`shared_board_*`) | コア内蔵（**Step 2 で Ring 1 分離**） |
 | **`observer`** | 新規 Ring 1（予定） | セッション・ペルソナ・サービス別のトークン／KV キャッシュ／エラー率／反復兆候のリアルタイム集計 | `hidden`（LLM ツール 0 件）+ EventBus 購読 + 診断 RPC | **Step 3 で新規実装** |
 | **`growth`** | `packages/agent_growth`（予定） | 軌跡蒸留、隔離 `ws-retro-*` 事後内省、スキル自動生成・統合、`growth_revert` | EventBus 購読 + 汎用 Job Port + RPC (`growth_*`, `reflect`) | コア内蔵（**Step 4 で Ring 1 分離**） |
@@ -272,15 +273,15 @@ FM Agent OS はクラウド大規模モデルだけでなく、`local-ollama/gem
 
 本アーキテクチャは以下のステップに分割し、各ステップごとに `fm-dev-plan` による詳細設計・実装・AOT 検証・本書および `docs/architect.md` の As-Built 更新を行います。各ステップの詳細な In Scope / Out of Scope は [04_ring1_development_steps.md](./plan_20261220_ring1_service_architect/04_ring1_development_steps.md) を参照してください。
 
-1. **Step 1（Ring 1 汎用 IPC 基盤 ＋ `agent_kanban` 完全移行）**:
-   - Ring 0 の固定 3 syscall（`sys_service_list/describe/call`）＋5 不変条件、`ServiceManifest` / `ServiceRegistry` / `ToolCallNormalizer`、`agent_kanban` 7 操作の Manifest 一本化と正規名 `kanban_*` 切替（旧 `sys_*` は `legacyAliases` 互換）、モック複数サービスによる共存証明。
-2. **Step 2（`SharedBoard` の Ring 1 分離 ＋ CLI プロファイル運用）**:
+1. **Step 1（✅ 実装済み：Ring 1 汎用 IPC 基盤 ＋ `agent_kanban` 完全移行）**:
+   - Ring 0 の固定 3 syscall（`sys_service_list` / `sys_service_describe` / `sys_service_call`、コア 48 種固定・`kAcpSyscallCatalog` 47 記述子）＋5 不変条件、`ServiceManifest` / `ServiceRegistry` / `ToolCallNormalizer`、`agent_kanban` 7 操作の Manifest 一本化と正規名 `kanban_*` 切替（`board_reorder` は `discoverable`、旧 `sys_*` 7 種は `legacyAliases` 互換）、モック複数サービスによる共存証明、`mountedServices` 診断、`E3-6` 拡張と JSON ラウンドトリップ検査。
+2. **Step 2（予定・未実装：`SharedBoard` の Ring 1 分離 ＋ CLI プロファイル運用）**:
    - `packages/agent_shared_board` 分離（Ring 0 無変更の実証・コア固定 45 syscall 確定）、`SystemServiceHost` 狭小ファサード整理、`--profile` / `--enable-service` / `--disable-service` 導入、Ring 1 相互 import 禁止検査の自動化。
-3. **Step 3（`SystemEventBus` 導入 ＋ `Observer` 実装 ＆ LLM 露出計測）**:
+3. **Step 3（予定・未実装：`SystemEventBus` 導入 ＋ `Observer` 実装 ＆ LLM 露出計測）**:
    - Plane 3 インプロセスイベントバス実装、LLM ツール 0 件の `observer` サービス追加、ローカル／クラウド LLM 実測に基づく `direct` / `discoverable` 既定バランスの確定。
-4. **Step 4（`Growth` の Ring 1 分離 ＋ バックグラウンド Job 汎用化）**:
+4. **Step 4（予定・未実装：`Growth` の Ring 1 分離 ＋ バックグラウンド Job 汎用化）**:
    - 自律成長・内省機能の `packages/agent_growth` 分離（Kanban との直接結合を EventBus 購読へ置換）と永続バックグラウンドジョブ実行ポートの汎用化。
-5. **Step 5 以降（任意の機能拡張サービス）**:
+5. **Step 5 以降（予定・候補：任意の機能拡張サービス）**:
    - `tool_assist`、`conference`、`verification` 等を必要に応じて 1 テーマ 1 プランで追加。
 
 ---

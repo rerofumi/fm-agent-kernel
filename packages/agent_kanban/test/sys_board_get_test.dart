@@ -1,8 +1,8 @@
 import 'dart:io';
 
-import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kanban/agent_kanban.dart';
 import 'package:agent_kernel/agent_kernel.dart';
+import 'package:agent_runtime/agent_runtime.dart';
 import 'package:test/test.dart';
 
 import 'support/runtime_test_support.dart';
@@ -19,10 +19,15 @@ ProcessControlBlock _makePcb({
           CapRight.read,
           CapRight.writeCow,
           CapRight.vcsRead,
-          CapRight.vcsTx,
-          CapRight.llmInfer,
           CapRight.memManage,
         },
+      ),
+    )
+    ..grant(
+      CapabilityEntry(
+        handle: KanbanSystemService.kCapabilityHandle,
+        resourceScope: KanbanSystemService.kCapabilityScope,
+        rights: const <CapRight>{CapRight.read, CapRight.writeCow},
       ),
     );
   return ProcessControlBlock(
@@ -62,7 +67,7 @@ SyscallExecutionContext _makeExec({
 }
 
 void main() {
-  group('WP-1B sys_board_get [D-2109][D-2110][D-2111]', () {
+  group('WP-1B kanban_board_get / sys_board_get [D-2109][D-2214]', () {
     test(
       'returns description/acceptanceCriteria/discussionLog with limits, redaction, guards, and IO cap metadata',
       () async {
@@ -97,25 +102,35 @@ void main() {
           );
         }
 
-        final roots = ExecutionRootsResolver.resolve(
-          cwd: repo.path,
-          agentHomeDir: botHome,
-          personaId: 'implementer',
-        ).value!;
-        final defs = buildPersonaBoardSyscallDefinitions(
-          executionRoots: roots,
-          runPhaseProvider: () => SessionRunPhase.task,
-          workspaceHostRootProvider: () => repo.path,
-          isConsultSession: false,
+        final config = KanbanSystemService.applyContributionToConfig(
+          KernelBootstrapConfig(
+            workspaceHostRoot: repo.path,
+            agentHomeDir: botHome,
+            personaId: 'implementer',
+            sessionId: 'sess_board_get',
+          ),
           boardCoordinatorProvider: () => coordinator,
         );
-        final def = defs.firstWhere((d) => d.name == sysBoardGetName);
-        expect(def.requiredRight, CapRight.llmInfer);
-        expect(def.requiredScope, 'svc:kanban');
-        expect(def.kind, 'read');
-        expect(def.applyIoCap, isTrue);
+        final bootstrap = KernelBootstrap.create(config);
+        addTearDown(bootstrap.dispose);
+        final ctx = ServiceCommandBindingContext(
+          bootstrap: bootstrap,
+          sessionId: 'sess_board_get',
+        );
+
+        final specs = buildKanbanCommandSpecs(
+          boardCoordinatorProvider: (_) => coordinator,
+        );
+        final spec = specs.firstWhere((s) => s.name == 'board_get');
+        expect(spec.directToolNameFor('kanban'), 'kanban_board_get');
+        expect(spec.legacyAliases, contains(sysBoardGetName));
+        expect(spec.effect, ServiceCommandEffect.read);
+        expect(spec.requiredRight, CapRight.read);
+        expect(spec.opensPassGateOnMutation, isFalse);
+        expect(spec.displayKind, 'read');
+        expect(spec.applyIoCap, isTrue);
         expect(
-          def.cappedTextFields,
+          spec.cappedTextFields,
           containsAll(<String>[
             'description',
             'acceptanceCriteria',
@@ -123,28 +138,36 @@ void main() {
           ]),
         );
 
-        final res = await def.handler(
-          _makeExec(
-            name: sysBoardGetName,
-            args: const <String, dynamic>{
+        // Execute via both canonical direct name and legacy alias through ToolCallNormalizer + SyscallGate
+        final leadCtx = SyscallContext(
+          pid: bootstrap.pcb.pid,
+          capHandle: bootstrap.pcb.cspace.entries.first.handle,
+          sessionId: 'sess_board_get',
+        );
+        for (final toolName in <String>['kanban_board_get', sysBoardGetName]) {
+          final req = bootstrap.toolCallNormalizer!.normalize(
+            toolName,
+            const <String, dynamic>{
               'cardId': 'card_get',
               'discussionLimit': 5,
             },
-          ),
-        );
-        expect(res.ok, isTrue, reason: '${res.error}');
-        final v = res.value!;
-        expect(v['cardId'], 'card_get');
-        expect(v['acceptanceCriteria'], 'AC1');
-        expect(v['description'], contains('<REDACTED>'));
-        expect((v['discussionLog'] as List<dynamic>).length, 5);
-        expect(v['discussionTotalCount'], greaterThanOrEqualTo(12));
-        expect(v['discussionTruncated'], isTrue);
-        expect(v['unmetDependencyCardIds'], isEmpty);
+          );
+          final res = await bootstrap.syscallGate.invoke(leadCtx, req);
+          expect(res.ok, isTrue, reason: '$toolName: ${res.error}');
+          final v = res.value!;
+          expect(v['cardId'], 'card_get');
+          expect(v['acceptanceCriteria'], 'AC1');
+          expect(v['description'], contains('<REDACTED>'));
+          expect((v['discussionLog'] as List<dynamic>).length, 5);
+          expect(v['discussionTotalCount'], greaterThanOrEqualTo(12));
+          expect(v['discussionTruncated'], isTrue);
+          expect(v['unmetDependencyCardIds'], isEmpty);
+        }
 
-        final missing = await def.handler(
+        final missing = await spec.handler(
+          ctx,
           _makeExec(
-            name: sysBoardGetName,
+            name: 'board_get',
             args: const <String, dynamic>{'cardId': 'missing'},
           ),
         );
@@ -152,39 +175,36 @@ void main() {
         expect(missing.error!.code, SyscallErrorCode.enoent);
         expect(missing.error!.reason, 'CARD_NOT_FOUND');
 
-        final badLimit = def.validateArgs!(
+        final badLimit = spec.validateArgs!(
           const <String, dynamic>{'cardId': 'card_get', 'discussionLimit': 0},
         );
         expect(badLimit?.code, SyscallErrorCode.einval);
         expect(badLimit?.reason, 'INVALID_DISCUSSION_LIMIT');
 
-        final ring3 = await def.handler(
-          _makeExec(
-            name: sysBoardGetName,
-            args: const <String, dynamic>{'cardId': 'card_get'},
-            pcb: _makePcb(ring: ProtectionRing.ring3),
-          ),
+        final ring3Err = await spec.checkPreconditions!(
+          ctx,
+          _makePcb(ring: ProtectionRing.ring3),
+          const <String, dynamic>{'cardId': 'card_get'},
         );
-        expect(ring3.ok, isFalse);
-        expect(ring3.error!.reason, 'RING3_SYSCALL_DENIED');
+        expect(ring3Err, isNotNull);
+        expect(ring3Err!.reason, 'RING3_SYSCALL_DENIED');
 
-        final consultDefs = buildPersonaBoardSyscallDefinitions(
-          executionRoots: roots,
-          runPhaseProvider: () => SessionRunPhase.task,
-          workspaceHostRootProvider: () => repo.path,
-          isConsultSession: true,
-          boardCoordinatorProvider: () => coordinator,
-        );
-        final consultDef =
-            consultDefs.firstWhere((d) => d.name == sysBoardGetName);
-        final consult = await consultDef.handler(
-          _makeExec(
-            name: sysBoardGetName,
-            args: const <String, dynamic>{'cardId': 'card_get'},
+        final consultBootstrap = KernelBootstrap.create(
+          KernelBootstrapConfig(
+            workspaceHostRoot: repo.path,
+            agentHomeDir: botHome,
+            personaId: 'implementer',
+            isConsultSession: true,
           ),
         );
-        expect(consult.ok, isFalse);
-        expect(consult.error!.reason, 'CONSULT_MUTATION_DENIED');
+        addTearDown(consultBootstrap.dispose);
+        final consultErr = await spec.checkPreconditions!(
+          ServiceCommandBindingContext(bootstrap: consultBootstrap),
+          _makePcb(),
+          const <String, dynamic>{'cardId': 'card_get'},
+        );
+        expect(consultErr, isNotNull);
+        expect(consultErr!.reason, 'CONSULT_MUTATION_DENIED');
       },
     );
   });

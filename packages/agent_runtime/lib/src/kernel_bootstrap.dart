@@ -16,9 +16,13 @@ import 'bootstrap/session_context_compiler.dart';
 import 'process_runner.dart';
 import 'process_syscalls.dart';
 import 'prompts/agent_prompts.dart';
+import 'services/service_manifest.dart';
+import 'services/service_registry.dart';
+import 'services/tool_call_normalizer.dart';
 import 'skill_usage_tracker_hook.dart';
 import 'structured_stop_syscalls.dart';
 import 'sub_agent_worker.dart';
+import 'syscalls/service_ipc_syscall_descriptors.dart';
 import 'syscalls/syscall_catalog.dart';
 import 'worker/isolate_worker_host.dart';
 
@@ -91,6 +95,8 @@ class KernelBootstrap {
     this.dirtySwapBackend,
     this.mcpServerManager,
     this.sharedBoardCoordinator,
+    ServiceRegistry? serviceRegistry,
+    this.toolCallNormalizer,
     bool isConsultSession = false,
     bool isGroupChatSession = false,
     bool hasExplicitCustomLeadCspace = false,
@@ -117,6 +123,7 @@ class KernelBootstrap {
         _rawEnableStructuredStopSyscalls = rawEnableStructuredStopSyscalls,
         _effectiveEnableStructuredStop = effectiveEnableStructuredStop,
         _isConsultSession = isConsultSession,
+        _serviceRegistry = serviceRegistry,
         _isGroupChatSession = isGroupChatSession,
         _hasExplicitCustomLeadCspace = hasExplicitCustomLeadCspace,
         _extraServiceCapabilities =
@@ -188,6 +195,11 @@ class KernelBootstrap {
   final DirtySwapBackend? dirtySwapBackend;
   final McpServerManager? mcpServerManager;
   final SharedBoardCoordinator? sharedBoardCoordinator;
+  final ServiceRegistry? _serviceRegistry;
+  final ToolCallNormalizer? toolCallNormalizer;
+
+  /// Active [ServiceRegistry] mounted on this session, if any ([D-2212]).
+  ServiceRegistry? get serviceRegistry => _serviceRegistry;
 
   final int _stage;
   final List<String> _skillsDirs;
@@ -364,6 +376,11 @@ class KernelBootstrap {
         isStage3Team ||
         config.mcpServers.isNotEmpty;
 
+    final effectiveServiceRegistry = config.serviceRegistry;
+    final effectiveToolCallNormalizer = effectiveServiceRegistry != null
+        ? ToolCallNormalizer.fromRegistry(effectiveServiceRegistry)
+        : null;
+
     // 3. Compile offline Segment 0, 5-tier skills, VFS ACL, Lead CSpace, and tool schemas ([D-1302]).
     const contextCompiler = SessionContextCompiler();
     final compiledRes = contextCompiler.compile(
@@ -388,6 +405,7 @@ class KernelBootstrap {
       extraStage3ToolBullets: config.extraStage3ToolBullets,
       customPostWorkerHint: config.customPostWorkerHint,
       extraGroupChatActionHints: config.extraGroupChatActionHints,
+      serviceRegistry: effectiveServiceRegistry,
       generation: 1,
       onSkillWarning: (msg) => stderr.writeln('[agent_os_skills] $msg'),
     );
@@ -491,6 +509,14 @@ class KernelBootstrap {
       ...config.hooks,
     ];
 
+    late final KernelBootstrap bootstrap;
+    final boundServiceResolver = effectiveServiceRegistry?.bindSession(
+      () => ServiceCommandBindingContext(
+        bootstrap: bootstrap,
+        sessionId: effectiveSessionId,
+      ),
+    );
+
     final syscallGate = SyscallGate(
       processTable: processTable,
       approvalGate: drivers.approvalGate,
@@ -501,6 +527,8 @@ class KernelBootstrap {
       txHooks: config.txHooks,
       jjAuditInfoProvider: ({pcb}) =>
           drivers.jjDriver.getAuditInfoForProcess(pcb),
+      serviceCommandResolver: boundServiceResolver,
+      approvalTargetNormalizer: effectiveToolCallNormalizer?.normalize,
     );
 
     // 7. 7-stage ModelResolver ([D-1501], [D-1503]) and ReasoningEffortResolver ([D-1007]).
@@ -517,7 +545,6 @@ class KernelBootstrap {
           personaBundle.manifest?.preferredReasoningEffort?.wireValue,
     );
 
-    late final KernelBootstrap bootstrap;
     late final LeadAgent leadAgent;
     IsolateWorkerHost? workerHost;
     if (isStage2Multiprocess) {
@@ -540,6 +567,7 @@ class KernelBootstrap {
           isGroupChatSession: config.isGroupChatSession,
           extraToolSchemas: config.extraToolSchemas,
           extensionCatalogEntries: config.extensionCatalogEntries,
+          serviceRegistry: effectiveServiceRegistry,
           pcb: childPcb,
         ),
         parentCurrentModelProvider: () =>
@@ -550,11 +578,14 @@ class KernelBootstrap {
             reasoningEffortResolver.resolveDetailed().value?.effort,
         jjDriver: drivers.jjDriver,
         backend: config.childWorkerBackend ?? const IsolateChildWorkerBackend(),
+        toolCallNormalizer: effectiveToolCallNormalizer,
         additionalExecRuleSummaries: execRuleSummaries,
         subprocessApprovalProfiles: subprocessApprovalProfiles,
       );
     }
 
+    final passGateOpeningTools =
+        SyscallCatalog.passGateOpeningToolNames(config.extensionCatalogEntries);
     leadAgent = LeadAgent(
       pcb: pcb,
       syscallGate: syscallGate,
@@ -575,8 +606,15 @@ class KernelBootstrap {
       onTurnCompleted: (_) {
         bootstrap._lastTurnEndedAt = effectiveClock();
       },
-      passGateOpeningTools:
-          SyscallCatalog.passGateOpeningToolNames(config.extensionCatalogEntries),
+      passGateOpeningTools: passGateOpeningTools,
+      opensPassGatePredicate: effectiveToolCallNormalizer == null
+          ? null
+          : (toolName, toolArgs) {
+              final target = effectiveToolCallNormalizer
+                  .inspectServiceTarget(toolName, toolArgs);
+              return target?.spec.opensPassGateOnMutation ?? false;
+            },
+      toolCallNormalizer: effectiveToolCallNormalizer,
     );
 
     // 8. Register all active syscalls via single-source SyscallCatalog ([D-1916], [D-1919]).
@@ -724,6 +762,11 @@ class KernelBootstrap {
         clock: effectiveClock,
       ),
     );
+    activeDefinitions.addAll(
+      buildServiceIpcSyscallDefinitions(
+        resolverProvider: () => boundServiceResolver,
+      ),
+    );
 
     final definitionsByName = <String, SyscallDefinition>{
       for (final def in activeDefinitions) def.name: def,
@@ -798,6 +841,8 @@ class KernelBootstrap {
       dirtySwapBackend: drivers.dirtySwapBackend,
       mcpServerManager: drivers.mcpServerManager,
       sharedBoardCoordinator: config.sharedBoardCoordinator,
+      serviceRegistry: effectiveServiceRegistry,
+      toolCallNormalizer: effectiveToolCallNormalizer,
       isConsultSession: config.isConsultSession,
       isGroupChatSession: config.isGroupChatSession,
       hasExplicitCustomLeadCspace: config.leadCspace != null,
@@ -890,6 +935,7 @@ class KernelBootstrap {
       extraGroupChatActionHints: _extraGroupChatActionHints,
       promoteServiceCapabilitiesOnCustomCspace:
           !_hasExplicitCustomLeadCspace,
+      serviceRegistry: _serviceRegistry,
       generation: _contextSnapshot.generation + 1,
       onSkillWarning: (msg) => stderr.writeln('[agent_os_skills] $msg'),
     );

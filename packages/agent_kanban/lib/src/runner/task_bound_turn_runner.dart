@@ -156,7 +156,7 @@ class TaskBoundTurnRunner {
         '(workspace="${boundTask.workspaceName}", workingChangeId="${boundTask.workingChangeId}"). '
         'Direct file edits apply inside this task workspace. '
         'If you spawn WorkspaceWorker children, integrate their completed Change IDs into this task '
-        'using sys_task_stack(action: "integrate_worker", taskId: "${boundTask.taskId}", workerChangeIds: [...]).',
+        'using kanban_task_stack(action: "integrate_worker", taskId: "${boundTask.taskId}", workerChangeIds: [...]).',
       );
     }
     if (executionMode == 'parallel_team') {
@@ -164,7 +164,7 @@ class TaskBoundTurnRunner {
         AgentPrompts.buildParallelTeamInstruction(
           customPostWorkerHint: boundTask == null
               ? null
-              : 'integrate their changes with sys_task_stack(action: "integrate_worker", taskId: "${boundTask.taskId}", workerChangeIds: [...])',
+              : 'integrate their changes with kanban_task_stack(action: "integrate_worker", taskId: "${boundTask.taskId}", workerChangeIds: [...])',
         ),
       );
     }

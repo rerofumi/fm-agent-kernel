@@ -4,6 +4,7 @@ import 'dart:isolate';
 import 'package:agent_kernel/agent_kernel.dart';
 
 import '../memory_turn_recorder.dart';
+import '../services/tool_call_normalizer.dart';
 import '../sub_agent_worker.dart';
 import 'child_ipc_protocol.dart';
 import 'retry_budget_policy.dart';
@@ -21,6 +22,7 @@ class WorkerIpcRouter {
     required this.onHeartbeatTimeout,
     required this.onWorkerDone,
     required this.onKillAndComplete,
+    this.toolCallNormalizer,
   });
 
   final SyscallGate syscallGate;
@@ -37,6 +39,7 @@ class WorkerIpcRouter {
     required int exitCode,
     required String summary,
   }) onKillAndComplete;
+  final ToolCallNormalizer? toolCallNormalizer;
 
   final Set<Future<void>> _inFlightSyscalls = <Future<void>>{};
 
@@ -244,9 +247,12 @@ class WorkerIpcRouter {
       }
     }
 
+    final syscallReq = (name != 'sys_llm_chat' && toolCallNormalizer != null)
+        ? toolCallNormalizer!.normalize(name, effectiveArgs)
+        : SyscallRequest(name: name, args: effectiveArgs);
     final res = await syscallGate.invoke(
       ctx,
-      SyscallRequest(name: name, args: effectiveArgs),
+      syscallReq,
     );
 
     if (!child.isCompleted || (name == 'sys_exit' && res.ok)) {

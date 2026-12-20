@@ -3,8 +3,15 @@ import 'audit_logger.dart';
 import 'cancellation.dart';
 import 'json_map_reader.dart';
 import 'pcb.dart';
+import 'syscall_contracts.dart';
 import 'syscall_error.dart';
 import 'syscall_hook.dart';
+
+/// Callback normalizing a `sys_request_approval` target before precheck and grant binding ([D-2205]).
+typedef ApprovalTargetNormalizer = SyscallRequest Function(
+  String targetSyscall,
+  Map<String, dynamic> targetArgs,
+);
 
 /// Built-in explicit approval request syscall name ([D-704], [D-1310]).
 const String requestApprovalSyscallName = 'sys_request_approval';
@@ -19,7 +26,8 @@ class ApprovalTargetPrecheck {
        hookContext = null,
        ringDecision = null,
        approvalSignature = null,
-       approvalPreviewBuilder = null;
+       approvalPreviewBuilder = null,
+       defaultTitle = null;
 
   const ApprovalTargetPrecheck.success({
     required this.targetKind,
@@ -28,6 +36,7 @@ class ApprovalTargetPrecheck {
     required this.ringDecision,
     this.approvalSignature,
     this.approvalPreviewBuilder,
+    this.defaultTitle,
   }) : error = null,
        errorDecision = null;
 
@@ -39,6 +48,7 @@ class ApprovalTargetPrecheck {
   final RingDecision? ringDecision;
   final String? approvalSignature;
   final ApprovalPreviewBuilder? approvalPreviewBuilder;
+  final String? defaultTitle;
 
   bool get ok => error == null;
 }
@@ -135,13 +145,20 @@ class ApprovalTicketSyscallHandler {
     required ApprovalRequestAwaiter awaitApproval,
     required Map<String, dynamic> Function(Map<String, dynamic> args)
     buildArgsSummary,
+    ApprovalTargetNormalizer? targetNormalizer,
     CancellationToken? cancelToken,
   }) async {
-    final targetSyscall = normalizedRequestArgs['syscall'] as String;
+    final rawTargetSyscall = normalizedRequestArgs['syscall'] as String;
     final rawTargetArgs =
         normalizedRequestArgs['args'] as Map<String, dynamic>? ??
         <String, dynamic>{};
     final reason = normalizedRequestArgs['reason'] as String?;
+
+    final normalizedReq = targetNormalizer != null
+        ? targetNormalizer(rawTargetSyscall, rawTargetArgs)
+        : SyscallRequest(name: rawTargetSyscall, args: rawTargetArgs);
+    final targetSyscall = normalizedReq.name;
+    final effectiveRawTargetArgs = normalizedReq.args;
 
     if (targetSyscall == requestApprovalSyscallName) {
       return const ApprovalTicketSyscallOutcome(
@@ -177,7 +194,7 @@ class ApprovalTicketSyscallHandler {
 
     final targetPrecheck = await precheckTarget(
       targetSyscall: targetSyscall,
-      rawTargetArgs: rawTargetArgs,
+      rawTargetArgs: effectiveRawTargetArgs,
     );
     if (!targetPrecheck.ok) {
       return ApprovalTicketSyscallOutcome(
@@ -272,7 +289,9 @@ class ApprovalTicketSyscallHandler {
       sessionId: sessionId,
       pid: pcb.pid,
       syscallName: targetSyscall,
-      title: preview?.title ?? 'Approve $targetSyscall',
+      title: preview?.title ??
+          targetPrecheck.defaultTitle ??
+          'Approve $targetSyscall',
       kind: preview?.kind ?? targetKind,
       argsSummary: buildArgsSummary(normalizedTargetArgs),
       content: preview?.content ?? const <Map<String, dynamic>>[],

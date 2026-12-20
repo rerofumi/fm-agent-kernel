@@ -5,6 +5,7 @@ import 'package:meta/meta.dart';
 
 import '../kernel_bootstrap.dart';
 import '../persona/persona_directory_router.dart';
+import '../services/service_registry.dart';
 import '../shared_board/shared_board_coordinator.dart';
 import '../sub_agent_worker.dart';
 import '../syscalls/syscall_catalog.dart';
@@ -357,6 +358,8 @@ class McpAndSkillsConfig {
     this.extraStage3ToolBullets = const <String>[],
     this.customPostWorkerHint,
     this.extraGroupChatActionHints = const <String>[],
+    this.serviceRegistry,
+    this.appliedServiceIds = const <String>{},
   });
 
   /// Repeatable `--skills-dir <path>` directories in priority order ([D-203], [D-219], [D-806]).
@@ -396,6 +399,14 @@ class McpAndSkillsConfig {
   /// Extra group-chat action hints contributed by a service ([D-2008]).
   final List<String> extraGroupChatActionHints;
 
+  /// Optional mounted Ring 1 [ServiceRegistry] governing `ServiceManifest`-based
+  /// discovery, execution, and exposure control ([D-2212]).
+  final ServiceRegistry? serviceRegistry;
+
+  /// Set of `serviceId`s whose contributions have already been applied to this config
+  /// (replaces marker heuristics; [D-2212]).
+  final Set<String> appliedServiceIds;
+
   /// Convenience alias matching `[D-1303]` naming.
   McpServerManager? get mcpManager => mcpServerManager;
 
@@ -419,6 +430,9 @@ class McpAndSkillsConfig {
     String? customPostWorkerHint,
     bool clearCustomPostWorkerHint = false,
     List<String>? extraGroupChatActionHints,
+    ServiceRegistry? serviceRegistry,
+    bool clearServiceRegistry = false,
+    Set<String>? appliedServiceIds,
   }) {
     return McpAndSkillsConfig(
       skillsDirs: skillsDirs ?? this.skillsDirs,
@@ -449,6 +463,10 @@ class McpAndSkillsConfig {
           : (customPostWorkerHint ?? this.customPostWorkerHint),
       extraGroupChatActionHints:
           extraGroupChatActionHints ?? this.extraGroupChatActionHints,
+      serviceRegistry: clearServiceRegistry
+          ? null
+          : (serviceRegistry ?? this.serviceRegistry),
+      appliedServiceIds: appliedServiceIds ?? this.appliedServiceIds,
     );
   }
 }
@@ -705,6 +723,8 @@ class KernelBootstrapConfig {
         runtimeSyscallBuilders =
         const <List<SyscallDefinition> Function(KernelBootstrap)>[],
     CustomWorkingCopySyncHandler? customWorkingCopySyncForPcb,
+    ServiceRegistry? serviceRegistry,
+    Set<String> appliedServiceIds = const <String>{},
   })  : workspaceRoots = WorkspaceRootsConfig(
           workspaceHostRoot: workspaceHostRoot,
           agentHomeDir: agentHomeDir,
@@ -782,6 +802,8 @@ class KernelBootstrapConfig {
           extraStage3ToolBullets: extraStage3ToolBullets,
           customPostWorkerHint: customPostWorkerHint,
           extraGroupChatActionHints: extraGroupChatActionHints,
+          serviceRegistry: serviceRegistry,
+          appliedServiceIds: appliedServiceIds,
         ),
         collaborators = RuntimeCollaboratorsConfig(
           repoLockRegistry: repoLockRegistry,
@@ -916,6 +938,8 @@ class KernelBootstrapConfig {
   String? get customPostWorkerHint => mcpAndSkills.customPostWorkerHint;
   List<String> get extraGroupChatActionHints =>
       mcpAndSkills.extraGroupChatActionHints;
+  ServiceRegistry? get serviceRegistry => mcpAndSkills.serviceRegistry;
+  Set<String> get appliedServiceIds => mcpAndSkills.appliedServiceIds;
 
   // --- RuntimeCollaboratorsConfig compatibility getters ---
   JjRepositoryLockRegistry? get repoLockRegistry =>
@@ -1033,6 +1057,9 @@ class KernelBootstrapConfig {
     String? customPostWorkerHint,
     bool clearCustomPostWorkerHint = false,
     List<String>? extraGroupChatActionHints,
+    ServiceRegistry? serviceRegistry,
+    bool clearServiceRegistry = false,
+    Set<String>? appliedServiceIds,
     // RuntimeCollaboratorsConfig fields
     JjRepositoryLockRegistry? repoLockRegistry,
     ProviderExecutionQueue? providerExecutionQueue,
@@ -1145,6 +1172,9 @@ class KernelBootstrapConfig {
         customPostWorkerHint: customPostWorkerHint,
         clearCustomPostWorkerHint: clearCustomPostWorkerHint,
         extraGroupChatActionHints: extraGroupChatActionHints,
+        serviceRegistry: serviceRegistry,
+        clearServiceRegistry: clearServiceRegistry,
+        appliedServiceIds: appliedServiceIds,
       ),
       collaborators: baseCollab.copyWith(
         repoLockRegistry: repoLockRegistry,
@@ -1321,6 +1351,11 @@ class KernelBootstrapConfig {
       extraGroupChatActionHints: inheritsServiceContributions
           ? mcpAndSkills.extraGroupChatActionHints
           : const <String>[],
+      serviceRegistry:
+          inheritsServiceContributions ? mcpAndSkills.serviceRegistry : null,
+      appliedServiceIds: inheritsServiceContributions
+          ? mcpAndSkills.appliedServiceIds
+          : const <String>{},
     );
 
     final derivedCollaborators = RuntimeCollaboratorsConfig(

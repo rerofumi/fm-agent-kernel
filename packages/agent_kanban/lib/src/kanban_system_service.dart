@@ -12,16 +12,16 @@ import 'rpc/board_rpc_handlers.dart';
 import 'rpc/stack_rpc_handlers.dart';
 import 'runner/task_bound_turn_runner.dart';
 import 'store/board_card_store.dart';
-import 'syscalls/board_syscall_descriptors.dart';
+import 'syscalls/persona_board_syscalls.dart';
 import 'wire/kanban_rpc_constants.dart';
 
-/// Ring 1 Kanban system service ([D-2014] §3).
+/// Ring 1 Kanban system service ([D-2014] §3, [D-2214]).
 ///
-/// Mounts the board / stacked-task domain as a pluggable `SystemService`:
-/// the `'svc:kanban'` capability and the six scoped syscalls are contributed
-/// to sessions at the minimum privilege, board RPC routes are registered on
-/// the host registrar, and `taskId`-bound prompt / diff / squash / signal
-/// operations are delegated to [TaskBoundTurnRunner] and the ledger.
+/// Mounts the board / stacked-task domain as a declarative manifest-driven
+/// [SystemService]: all 7 operations (6 `direct` `kanban_*` +
+/// `board_reorder` `discoverable` + 7 `legacyAliases`), VFS ACL subpaths,
+/// owned prefixes, and RPC declarations are consolidated into a single
+/// [ServiceManifest].
 class KanbanSystemService
     implements SystemService, TaskBoundRpcDelegate, KanbanRpcServiceHost {
   KanbanSystemService({
@@ -29,26 +29,42 @@ class KanbanSystemService
     BoardCardStore? customCardStore,
     String? jjExecutable,
     DateTime Function()? clock,
+    BoardCoordinator? Function()? standaloneBoardCoordinatorProvider,
+    StackedTaskManager? Function()? standaloneStackedTaskManagerProvider,
+    String? Function()? standaloneSessionContextIdProvider,
+    void Function(TeamEvent event)? standaloneOnTeamEvent,
   })  : _injectedRegistry = boardRegistry,
         _customCardStore = customCardStore,
         _jjExecutable = jjExecutable,
-        _clock = clock;
+        _clock = clock,
+        _standaloneBoardCoordinatorProvider = standaloneBoardCoordinatorProvider,
+        _standaloneStackedTaskManagerProvider =
+            standaloneStackedTaskManagerProvider,
+        _standaloneSessionContextIdProvider =
+            standaloneSessionContextIdProvider,
+        _standaloneOnTeamEvent = standaloneOnTeamEvent;
 
   static const String kServiceId = 'kanban';
+  static const String kVersion = '1.0.0';
+  static const String kDisplayName = 'Kanban Board & Stacked Tasks';
+  static const String kDescription =
+      'Kanban board card lifecycle, Segregation-of-Duties review transitions, and isolated Jujutsu stacked task workspaces.';
+  static const String kWhenToUse =
+      'Creating, inspecting, updating, transitioning, or reordering Kanban cards, or managing stacked Jujutsu task workspaces.';
   static const String kCapabilityScope = 'svc:kanban';
   static const CapHandle kCapabilityHandle = CapHandle('cap_svc_kanban');
 
-  /// Stage 3 tool bullet contributed for `sys_task_stack` ([D-2014] §3.2(3)).
+  /// Stage 3 tool bullet contributed for `kanban_task_stack` ([D-2014] §3.2(3), [D-2216]).
   static const String kStage3TaskStackBullet =
-      '- sys_task_stack: Create/list/switch/sync/integrate/diff/abandon stacked task workspaces.';
+      '- kanban_task_stack: Create/list/switch/sync/integrate/diff/abandon stacked task workspaces.';
 
-  /// Post-worker integration hint replacing the core default text ([D-2008]).
+  /// Post-worker integration hint replacing the core default text ([D-2008], [D-2216]).
   static const String kPostWorkerHint =
-      'integrate their changes with sys_task_stack(action: "integrate_worker", taskId: "<boundTaskId>", workerChangeIds: [...])';
+      'integrate their changes with kanban_task_stack(action: "integrate_worker", taskId: "<boundTaskId>", workerChangeIds: [...])';
 
-  /// Group-chat action hint contributed in Mode B/C `chat:group` ([D-2014] §3.2(3)).
+  /// Group-chat action hint contributed in Mode B/C `chat:group` ([D-2014] §3.2(3), [D-2216]).
   static const String kGroupChatHint =
-      'You may also manage Kanban cards via `sys_board_*` / `sys_dispatch_card`. Use `sys_board_get(cardId)` to read a card description, acceptanceCriteria, and recent discussionLog.';
+      'You may also manage Kanban cards via `kanban_board_*` / `kanban_dispatch_card` (for reordering, call `sys_service_describe(service: "kanban", command: "board_reorder")` then `sys_service_call`). Use `kanban_board_get(cardId)` to read a card description, acceptanceCriteria, and recent discussionLog.';
 
   /// Extra Bot Home read-only VFS subpath contributed in Bot Mode ([D-2008]).
   static const String kBotHomeReadOnlySubpath = '/workspace/board';
@@ -65,13 +81,59 @@ class KanbanSystemService
   final BoardCardStore? _customCardStore;
   final String? _jjExecutable;
   final DateTime Function()? _clock;
+  final BoardCoordinator? Function()? _standaloneBoardCoordinatorProvider;
+  final StackedTaskManager? Function()? _standaloneStackedTaskManagerProvider;
+  final String? Function()? _standaloneSessionContextIdProvider;
+  final void Function(TeamEvent event)? _standaloneOnTeamEvent;
   final Map<String, StreamSubscription<BoardEvent>> _boardEventSubs =
       <String, StreamSubscription<BoardEvent>>{};
   bool _mounted = false;
   bool _disposed = false;
+  late final ServiceManifest _manifest = _buildManifest();
 
   @override
-  String get serviceId => kServiceId;
+  ServiceManifest get manifest => _manifest;
+
+  @override
+  String get serviceId => _manifest.serviceId;
+
+  ServiceManifest _buildManifest() {
+    return ServiceManifest(
+      serviceId: kServiceId,
+      version: kVersion,
+      displayName: kDisplayName,
+      description: kDescription,
+      whenToUse: kWhenToUse,
+      ownedSessionKeyPrefixes: const <String>{'card:', 'task:'},
+      ownedWorkspacePrefixes: const <String>{'ws-card-'},
+      botHomeReadOnlySubpaths: const <String>['board'],
+      botHomeWritableExceptions: const <String>['board/cards/*/artifacts'],
+      usesServiceMaxStepsForOwnedWorkspaces: true,
+      rpcMethods: KanbanRpcMethods.allRequestMethods,
+      rpcNotifications: const <String>{KanbanRpcNotifications.boardEvent},
+      commands: buildKanbanCommandSpecs(
+        boardCoordinatorProvider: (sessionContext) =>
+            _standaloneBoardCoordinatorProvider?.call() ??
+            _coordinatorForRoots(
+              sessionContext.bootstrap.executionRoots,
+              createIfMissing: false,
+            ),
+        stackedTaskManagerProvider: (sessionContext) =>
+            _standaloneStackedTaskManagerProvider?.call() ??
+            _coordinatorForRoots(
+              sessionContext.bootstrap.executionRoots,
+              createIfMissing: false,
+            )?.stackedTaskManager,
+        sessionContextIdProvider: (sessionContext) =>
+            sessionContext.sessionKey?.contextId ??
+            _standaloneSessionContextIdProvider?.call(),
+        onTeamEvent: _mounted
+            ? (event) => _host.emitTeamEvent(event)
+            : _standaloneOnTeamEvent,
+        clock: _effectiveClock,
+      ),
+    );
+  }
 
   /// The board coordinator registry (injected at construction or created on mount).
   BoardCoordinatorRegistry get boardRegistry =>
@@ -445,158 +507,6 @@ class KanbanSystemService
         rights: const <CapRight>{CapRight.read, CapRight.writeCow},
       );
 
-  /// The six `'svc:kanban'`-scoped catalog entries ([D-2014] §3.2(2) table).
-  static List<SyscallCatalogEntry> buildCatalogEntries() {
-    final schemas = <String, SyscallToolSchema>{
-      for (final schema in <SyscallToolSchema>[
-        ...buildCoreBoardToolSchemas(),
-        ...buildExtendedBoardToolSchemas(),
-      ])
-        schema.name: schema,
-      'sys_task_stack': StackedTaskManager.buildToolSchema(),
-    };
-    SyscallCatalogEntry boardEntry({
-      required String name,
-      required CapRight right,
-      required bool opensPassGate,
-    }) {
-      return SyscallCatalogEntry(
-        name: name,
-        requiredRight: right,
-        requiredScope: kCapabilityScope,
-        exposure: SyscallExposurePolicy(
-          allowedInRing3: false,
-          allowedInConsultSession: false,
-          allowedInGroupChat: true,
-          requiresBotModeTaskPhase: true,
-          opensPassGateOnMutation: opensPassGate,
-        ),
-        schemaBuilder: (_) => schemas[name],
-      );
-    }
-
-    return <SyscallCatalogEntry>[
-      boardEntry(
-        name: sysBoardListName,
-        right: CapRight.read,
-        opensPassGate: false,
-      ),
-      boardEntry(
-        name: sysBoardGetName,
-        right: CapRight.read,
-        opensPassGate: false,
-      ),
-      boardEntry(
-        name: sysDispatchCardName,
-        right: CapRight.writeCow,
-        opensPassGate: true,
-      ),
-      boardEntry(
-        name: sysBoardTransitionName,
-        right: CapRight.writeCow,
-        opensPassGate: true,
-      ),
-      boardEntry(
-        name: sysBoardUpdateName,
-        right: CapRight.writeCow,
-        opensPassGate: true,
-      ),
-      boardEntry(
-        name: sysBoardReorderName,
-        right: CapRight.writeCow,
-        opensPassGate: true,
-      ),
-      SyscallCatalogEntry(
-        name: 'sys_task_stack',
-        requiredRight: CapRight.writeCow,
-        requiredScope: kCapabilityScope,
-        exposure: SyscallExposurePolicy(
-          minStage: 3,
-          allowedInRing3: false,
-          allowedInGroupChat: false,
-          requiresBotModeTaskPhase: false,
-          opensPassGateOnMutation: false,
-          customSchemaPredicate: (ctx) =>
-              ctx.isStage3Team || ctx.roots.isBotMode,
-        ),
-        schemaBuilder: (_) => schemas['sys_task_stack'],
-      ),
-    ];
-  }
-
-  /// Re-scopes a legacy board/stack definition to `'svc:kanban'` with the
-  /// table rights (`sys_board_list` / `sys_board_get` read, the other five
-  /// writeCow), copying every other field (handler, validators, summaries)
-  /// unchanged.
-  static SyscallDefinition _withKanbanScope(SyscallDefinition def) {
-    final right = (def.name == sysBoardListName ||
-            def.name == sysBoardGetName)
-        ? CapRight.read
-        : CapRight.writeCow;
-    if (def.requiredRight == right && def.requiredScope == kCapabilityScope) {
-      return def;
-    }
-    return SyscallDefinition(
-      name: def.name,
-      requiredRight: right,
-      requiredScope: kCapabilityScope,
-      kind: def.kind,
-      applyIoCap: def.applyIoCap,
-      cappedTextFields: def.cappedTextFields,
-      validateArgs: def.validateArgs,
-      normalizeArgs: def.normalizeArgs,
-      checkPreconditions: def.checkPreconditions,
-      evaluatePolicy: def.evaluatePolicy,
-      approvalPreviewBuilder: def.approvalPreviewBuilder,
-      approvalSignatureBuilder: def.approvalSignatureBuilder,
-      resultSummaryBuilder: def.resultSummaryBuilder,
-      handler: def.handler,
-    );
-  }
-
-  static List<SyscallDefinition> _buildRuntimeSyscalls(
-    KernelBootstrap bootstrap, {
-    required BoardCoordinator? Function() boardCoordinatorProvider,
-    StackedTaskManager? Function()? stackedTaskManagerProvider,
-    String? Function()? sessionContextIdProvider,
-    void Function(TeamEvent event)? onTeamEvent,
-    DateTime Function()? clock,
-  }) {
-    final definitions = buildBoardSyscallDefinitions(
-      executionRoots: bootstrap.executionRoots,
-      runPhaseProvider: () => bootstrap.runPhase,
-      workspaceHostRootProvider: () => bootstrap.workspaceHostRoot,
-      isConsultSession: bootstrap.isConsultSession,
-      sessionContextIdProvider: sessionContextIdProvider,
-      boardCoordinatorProvider: boardCoordinatorProvider,
-      onTeamEvent: onTeamEvent,
-      modelPolicy: bootstrap.modelPolicy,
-      clock: clock,
-    ).map(_withKanbanScope).toList(growable: true);
-
-    final roots = bootstrap.executionRoots;
-    final defaultActorPersonaId =
-        roots.isBotMode ? (roots.personaId ?? 'default') : null;
-    SyscallDefinition? stackDefinition;
-    final manager = stackedTaskManagerProvider?.call();
-    if (manager != null) {
-      stackDefinition = manager.buildSyscallDefinition(
-        defaultActorPersonaId: defaultActorPersonaId,
-      );
-    } else {
-      final coordinator = boardCoordinatorProvider();
-      if (coordinator != null) {
-        stackDefinition = coordinator.stackedTaskManager.buildSyscallDefinition(
-          defaultActorPersonaId: defaultActorPersonaId,
-        );
-      }
-    }
-    if (stackDefinition != null) {
-      definitions.add(_withKanbanScope(stackDefinition));
-    }
-    return definitions;
-  }
-
   @override
   ServiceSessionContribution contributeToSession(
     ServiceSessionCompilationContext ctx,
@@ -611,10 +521,11 @@ class KanbanSystemService
       // coordinator here subscribes its events + chat bridge once ([D-2014] §3.1).
       coordinator = _coordinatorForRoots(ctx.roots, createIfMissing: _mounted);
     }
-    coordinator ??= _registryOrNull?.getExisting(
-      agentHomeDir: ctx.roots.agentHomeDir,
-      targetWorkspaceDir: ctx.roots.targetWorkspaceDir,
-    );
+    coordinator ??= _standaloneBoardCoordinatorProvider?.call() ??
+        _registryOrNull?.getExisting(
+          agentHomeDir: ctx.roots.agentHomeDir,
+          targetWorkspaceDir: ctx.roots.targetWorkspaceDir,
+        );
 
     final sessionKey = ctx.sessionKey;
     return ServiceSessionContribution(
@@ -630,23 +541,6 @@ class KanbanSystemService
       extraBotHomeWritableExceptionSubpaths: isBotMode
           ? const <String>[kBotHomeWritableExceptionSubpath]
           : const <String>[],
-      catalogEntries: buildCatalogEntries(),
-      buildRuntimeSyscalls: grantCapability
-          ? (bootstrap) => _buildRuntimeSyscalls(
-                bootstrap,
-                boardCoordinatorProvider: () =>
-                    _coordinatorForRoots(
-                      bootstrap.executionRoots,
-                      createIfMissing: false,
-                    ) ??
-                    coordinator,
-                sessionContextIdProvider: () => ctx.sessionKey?.contextId,
-                onTeamEvent: _mounted
-                    ? (event) => _host.emitTeamEvent(event)
-                    : null,
-                clock: _effectiveClock,
-              )
-          : null,
       customWorkingCopySyncForPcb: coordinator?.ledger
           .syncWorkingCopyAndCascadeForPcb,
       extraStage3ToolBullets:
@@ -663,13 +557,16 @@ class KanbanSystemService
     );
   }
 
-  /// Idempotently merges the full Kanban contribution (capability, catalog
-  /// entries, runtime builders, VFS subpaths, hints, cascade sync) into a
-  /// standalone [KernelBootstrapConfig] ([D-2014] §3.2(4), RV-003). This is
-  /// the helper `BoardCardSessionBinder.attachCardRuntimeToConfig` applies
-  /// before `deriveChildSession`, and the standalone-test entry point that
-  /// bypasses `AcpServer` composition. Consult configs are returned
-  /// unchanged (never granted `'svc:kanban'`).
+  /// Idempotently applies the Kanban session contribution via [ServiceRegistry]
+  /// and `appliedServiceIds` ([D-2212] §7.1 two-mode contract):
+  /// - When `base.serviceRegistry == null` (standalone unit/integration tests):
+  ///   constructs a standalone [KanbanSystemService] bound to the supplied
+  ///   providers, wraps it in a [ServiceRegistry], and applies contributions.
+  /// - When `base.serviceRegistry != null` (server-mounted coexistence):
+  ///   preserves the existing [ServiceRegistry] untouched (never overwriting
+  ///   co-mounted services), runs idempotent `appliedServiceIds` application,
+  ///   and only supplements card-specific `customWorkingCopySyncForPcb`.
+  /// Consult configs are returned unchanged (never granted `'svc:kanban'`).
   static KernelBootstrapConfig applyContributionToConfig(
     KernelBootstrapConfig base, {
     required BoardCoordinator? Function() boardCoordinatorProvider,
@@ -680,94 +577,57 @@ class KanbanSystemService
       return base;
     }
     final coordinator = boardCoordinatorProvider();
-
-    final hadCapability = base.extraServiceCapabilities
-        .any((entry) => entry.resourceScope == kCapabilityScope);
-    final mergedCapabilities = <CapabilityEntry>[
-      ...base.extraServiceCapabilities,
-    ];
-    if (!hadCapability) {
-      mergedCapabilities.add(_kanbanCapability());
-    }
-
-    final kanbanEntries = buildCatalogEntries();
-    final existingNames =
-        base.extensionCatalogEntries.map((entry) => entry.name).toSet();
-    final hadAllCatalogEntries =
-        kanbanEntries.every((entry) => existingNames.contains(entry.name));
-    final mergedEntries = <SyscallCatalogEntry>[
-      ...base.extensionCatalogEntries,
-    ];
-    for (final entry in kanbanEntries) {
-      if (existingNames.add(entry.name)) {
-        mergedEntries.add(entry);
-      }
-    }
-
-    final mergedBuilders =
-        <List<SyscallDefinition> Function(KernelBootstrap)>[
-      ...base.runtimeSyscallBuilders,
-    ];
-    if (!(hadCapability && hadAllCatalogEntries)) {
-      mergedBuilders.add(
-        (bootstrap) => _buildRuntimeSyscalls(
-          bootstrap,
-          boardCoordinatorProvider: boardCoordinatorProvider,
-          stackedTaskManagerProvider: stackedTaskManagerProvider,
-          sessionContextIdProvider: base.sessionContextIdProvider,
-          onTeamEvent: base.onTeamEvent,
-          clock: base.clock,
-        ),
-      );
-    }
-
-    final isBotMode =
-        base.agentHomeDir != null || (base.executionRoots?.isBotMode ?? false);
-    List<String> mergeStrings(List<String> current, List<String> additions) {
-      final merged = <String>[...current];
-      final seen = merged.toSet();
-      for (final value in additions) {
-        if (seen.add(value)) {
-          merged.add(value);
-        }
-      }
-      return merged;
-    }
-
-    return base.copyWith(
-      extraServiceCapabilities: mergedCapabilities,
-      extensionCatalogEntries: mergedEntries,
-      extraBotHomeReadOnlySubpaths: isBotMode
-          ? mergeStrings(
-              base.extraBotHomeReadOnlySubpaths,
-              const <String>[kBotHomeReadOnlySubpath],
-            )
-          : base.extraBotHomeReadOnlySubpaths,
-      extraBotHomeWritableExceptionSubpaths: isBotMode
-          ? mergeStrings(
-              base.extraBotHomeWritableExceptionSubpaths,
-              const <String>[kBotHomeWritableExceptionSubpath],
-            )
-          : base.extraBotHomeWritableExceptionSubpaths,
-      extraStage3ToolBullets: base.enableStage3Team
-          ? mergeStrings(
-              base.extraStage3ToolBullets,
-              const <String>[kStage3TaskStackBullet],
-            )
-          : base.extraStage3ToolBullets,
-      customPostWorkerHint: base.customPostWorkerHint ?? kPostWorkerHint,
-      extraGroupChatActionHints:
-          (base.isGroupChatSession && isBotMode)
-              ? mergeStrings(
-                  base.extraGroupChatActionHints,
-                  const <String>[kGroupChatHint],
-                )
-              : base.extraGroupChatActionHints,
-      runtimeSyscallBuilders: mergedBuilders,
-      customWorkingCopySyncForPcb: coordinator?.ledger
-              .syncWorkingCopyAndCascadeForPcb ??
-          base.customWorkingCopySyncForPcb,
+    final roots = base.executionRoots ??
+        ExecutionRoots(
+          agentHomeDir: base.agentHomeDir,
+          personaId: base.personaId,
+          targetWorkspaceDir: base.workspaceHostRoot,
+          isTargetDerivedFromAgentHome: base.agentHomeDir != null &&
+              HostPathUtils.pathsEqual(
+                base.workspaceHostRoot,
+                base.agentHomeDir!,
+              ),
+        );
+    final rawContextId = base.sessionContextIdProvider?.call()?.trim();
+    final sessionKey = (rawContextId != null && rawContextId.isNotEmpty)
+        ? SessionKey(
+            personaId: roots.personaId ??
+                base.personaId ??
+                (roots.isBotMode ? 'default' : 'mode_a'),
+            contextId: rawContextId,
+          )
+        : null;
+    final ctx = ServiceSessionCompilationContext(
+      roots: roots,
+      stage: base.enableStage3Team ? 3 : 1,
+      isGroupChatSession: base.isGroupChatSession,
+      isConsultSession: false,
+      sessionId: base.sessionId,
+      sessionKey: sessionKey,
+      jjWorkspaceName: base.jjWorkspaceName,
     );
+
+    final existingRegistry = base.serviceRegistry;
+    if (existingRegistry != null) {
+      final applied = existingRegistry.applyContributionsToConfig(base, ctx);
+      final cardSync = coordinator?.ledger.syncWorkingCopyAndCascadeForPcb;
+      if (applied.customWorkingCopySyncForPcb == null && cardSync != null) {
+        return applied.copyWith(customWorkingCopySyncForPcb: cardSync);
+      }
+      return applied;
+    }
+
+    final standaloneService = KanbanSystemService(
+      clock: base.clock,
+      standaloneBoardCoordinatorProvider: boardCoordinatorProvider,
+      standaloneStackedTaskManagerProvider: stackedTaskManagerProvider,
+      standaloneSessionContextIdProvider: base.sessionContextIdProvider,
+      standaloneOnTeamEvent: base.onTeamEvent,
+    );
+    final standaloneRegistry = ServiceRegistry(<SystemService>[
+      standaloneService,
+    ]);
+    return standaloneRegistry.applyContributionsToConfig(base, ctx);
   }
 
   // ---------------------------------------------------------------------------
@@ -875,50 +735,6 @@ class KanbanSystemService
     BoardRpcHandlers(host: _host, service: this).register(registrar);
     StackRpcHandlers(host: _host, service: this).register(registrar);
   }
-
-  @override
-  List<ServiceSyscallDisplayDescriptor> get syscallDisplayDescriptors =>
-      <ServiceSyscallDisplayDescriptor>[
-        ServiceSyscallDisplayDescriptor(
-          name: 'sys_task_stack',
-          kind: 'edit',
-          formatTitle: (args) =>
-              'Task stack ${args['action'] ?? ''} ${args['taskId'] ?? ''}'
-                  .trim(),
-        ),
-        ServiceSyscallDisplayDescriptor(
-          name: sysDispatchCardName,
-          kind: 'edit',
-          formatTitle: (args) => 'Dispatch card: ${args['title'] ?? ''}',
-        ),
-        ServiceSyscallDisplayDescriptor(
-          name: sysBoardTransitionName,
-          kind: 'edit',
-          formatTitle: (args) =>
-              'Board ${args['cardId'] ?? ''} -> ${args['toState'] ?? ''}',
-        ),
-        ServiceSyscallDisplayDescriptor(
-          name: sysBoardListName,
-          kind: 'read',
-          formatTitle: (_) => 'List board cards',
-        ),
-        ServiceSyscallDisplayDescriptor(
-          name: sysBoardGetName,
-          kind: 'read',
-          formatTitle: (args) =>
-              'Get board card ${args['cardId'] ?? ''}'.trim(),
-        ),
-        ServiceSyscallDisplayDescriptor(
-          name: sysBoardUpdateName,
-          kind: 'edit',
-          formatTitle: (args) => 'Update card ${args['cardId'] ?? ''}'.trim(),
-        ),
-        ServiceSyscallDisplayDescriptor(
-          name: sysBoardReorderName,
-          kind: 'edit',
-          formatTitle: (_) => 'Reorder board cards',
-        ),
-      ];
 
   // ---------------------------------------------------------------------------
   // TaskBoundRpcDelegate ([D-2014] §3.4-3)

@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:agent_kanban/agent_kanban.dart';
 import 'package:agent_kernel/agent_kernel.dart';
+import 'package:agent_runtime/agent_runtime.dart';
 import 'package:test/test.dart';
 
 class _RecordingTransitionSubscriber implements BoardTransitionSubscriber {
@@ -532,23 +533,40 @@ void main() {
     });
   });
 
-  group('WP-3B Facade & export compatibility ([D-1915])', () {
-    test('buildPersonaBoardToolSchemas exposes core 3 and extended 6 schemas',
+  group('ServiceManifest command exposure ([D-2214])', () {
+    test('KanbanSystemService.manifest exposes 6 direct kanban_* and 1 discoverable board_reorder',
         () {
-      final core = buildPersonaBoardToolSchemas();
+      final service = KanbanSystemService();
+      final manifest = service.manifest;
+      expect(manifest.serviceId, equals('kanban'));
+      expect(manifest.version, equals('1.0.0'));
+      expect(manifest.commands, hasLength(7));
+
+      final directNames = manifest.commands
+          .where((c) => c.exposureTier == ServiceExposureTier.direct)
+          .map((c) => c.directToolNameFor(manifest.serviceId)!)
+          .toSet();
       expect(
-        core.map((s) => s.name).toList(),
-        equals(<String>[
-          sysAskPersonaName,
-          sysDispatchCardName,
-          sysBoardTransitionName,
-        ]),
+        directNames,
+        equals(<String>{
+          'kanban_board_get',
+          'kanban_board_list',
+          'kanban_board_transition',
+          'kanban_board_update',
+          'kanban_dispatch_card',
+          'kanban_task_stack',
+        }),
       );
 
-      final all = buildPersonaBoardToolSchemas(includeExtendedBoardTools: true);
+      final discoverableNames = manifest.commands
+          .where((c) => c.exposureTier == ServiceExposureTier.discoverable)
+          .map((c) => c.name)
+          .toSet();
+      expect(discoverableNames, equals(<String>{'board_reorder'}));
+
       expect(
-        all.map((s) => s.name).toSet(),
-        equals(personaBoardSyscallNames),
+        manifest.commands.map((c) => c.name).toSet(),
+        equals(kanbanCommandNames),
       );
     });
   });

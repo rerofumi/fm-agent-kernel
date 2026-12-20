@@ -41,14 +41,16 @@ Future<ProcessResult> _runCmd(
 }
 
 void main() {
-  group('StackedTaskManager & sys_task_stack 7 Actions ([D-311])', () {
+  group('StackedTaskManager & kanban_task_stack 7 Actions ([D-311], [D-2214])', () {
     late Directory tempDir;
     late String repoRoot;
     late JjDriver jjDriver;
     late StackedTaskManager manager;
+    late KernelBootstrap bootstrap;
     late SyscallGate gate;
     late SyscallContext leadCtx;
-    late ProcessControlBlock leadPcb;
+    late ServiceRegistry registry;
+    late ToolCallNormalizer normalizer;
 
     setUp(() async {
       tempDir = await Directory.systemTemp.createTemp('fm_wp5_stack_');
@@ -71,51 +73,42 @@ void main() {
       jjDriver = JjDriver.forWorkspace(repoRoot);
       manager = StackedTaskManager(jjDriver: jjDriver);
 
-      final processTable = KernelProcessTable.stage2();
-      final cspace = CapabilityTable.stage3LeadAgent();
-      leadPcb = ProcessControlBlock(
-        pid: 1,
-        name: 'lead',
-        ring: ProtectionRing.ring2,
-        cspace: cspace,
-        quota: ResourceQuota.stage2Default,
-        namespace: VfsNamespace(workspaceHostRoot: repoRoot),
-        memory: VirtualContextMemory(
+      final config = KanbanSystemService.applyContributionToConfig(
+        KernelBootstrapConfig(
+          workspaceHostRoot: repoRoot,
           sessionId: 'stack_7',
-          systemInstruction: PinnedSystemInstruction(
-            instruction: 'System',
-            tools: const <SyscallToolSchema>[],
-          ),
+          enableStage3Team: true,
+          approvalHandler: _AlwaysAllowApprovalHandler(),
         ),
+        boardCoordinatorProvider: () => null,
+        stackedTaskManagerProvider: () => manager,
       );
-      processTable.registerProcess(leadPcb);
+      bootstrap = KernelBootstrap.create(config);
+      registry = config.serviceRegistry!;
+      normalizer = bootstrap.toolCallNormalizer!;
+      gate = bootstrap.syscallGate;
       leadCtx = SyscallContext(
-        pid: 1,
-        capHandle: cspace.entries.first.handle,
+        pid: bootstrap.pcb.pid,
+        capHandle: bootstrap.pcb.cspace.entries.first.handle,
         sessionId: 'stack_7',
       );
-      gate = SyscallGate(
-        processTable: processTable,
-        approvalGate: ApprovalGate(
-          handler: _AlwaysAllowApprovalHandler(),
-        ),
-        ioCapper: IoPayloadCapper(),
-        auditLogger: AuditLogger(
-          sessionId: 'stack_7',
-          workspaceHostRoot: repoRoot,
-          redactor: SecretRedactor(),
-        ),
-      );
-      gate.registerSyscall(manager.buildSyscallDefinition());
     });
 
     tearDown(() async {
+      await bootstrap.dispose();
       await manager.dispose();
       await safeDeleteDir(tempDir);
     });
 
-    test('executes all 7 sys_task_stack actions and excludes sys_kill/sys_task_stack from Ring 3', () async {
-      // Ring 3 schema filtering check
+    Future<SyscallResult<Map<String, dynamic>>> invokeStack(
+      Map<String, dynamic> args, {
+      String toolName = 'kanban_task_stack',
+    }) {
+      return gate.invoke(leadCtx, normalizer.normalize(toolName, args));
+    }
+
+    test('executes all 7 task_stack actions via ServiceRegistry/sys_service_call and excludes from Ring 3', () async {
+      // Ring 3 exposure check via ServiceCommandSpec / ServiceRegistry
       final childPcb = ProcessControlBlock(
         pid: 2,
         parentPid: 1,
@@ -135,102 +128,89 @@ void main() {
           ),
         ),
       );
+      final taskStackSpec =
+          registry.lookupCommand('kanban', 'task_stack')!.spec;
+      expect(taskStackSpec.requiredRight, CapRight.writeCow);
+      expect(taskStackSpec.exposureTier, ServiceExposureTier.direct);
+      expect(taskStackSpec.legacyAliases, contains('sys_task_stack'));
+      expect(
+        registry.isCommandExecutableForPcb(
+          serviceId: 'kanban',
+          spec: taskStackSpec,
+          callerPcb: childPcb,
+        ),
+        isFalse,
+      );
+
       final filtered = filterToolSchemasForPcb(
         pcb: childPcb,
-        allSchemas: <SyscallToolSchema>[
-          ...buildProcessToolSchemas(),
-          StackedTaskManager.buildToolSchema(),
-        ],
-        extensionEntries: <SyscallCatalogEntry>[
-          SyscallCatalogEntry(
-            name: 'sys_task_stack',
-            requiredRight: CapRight.writeCow,
-            requiredScope: 'svc:kanban',
-            exposure: const SyscallExposurePolicy(
-              minStage: 3,
-              allowedInRing3: false,
-              allowedInGroupChat: false,
-            ),
-          ),
-        ],
+        allSchemas: buildProcessToolSchemas(),
       );
       expect(filtered.any((s) => s.name == 'sys_kill'), isFalse);
-      expect(filtered.any((s) => s.name == 'sys_task_stack'), isFalse);
 
       // 1. create c_A -> c_B -> c_C
-      final cARes = await gate.invoke(
-        leadCtx,
-        SyscallRequest(
-          name: 'sys_task_stack',
-          args: <String, dynamic>{
-            'action': 'create',
-            'taskId': 'card_a',
-            'title': 'Task A',
-          },
-        ),
-      );
+      final cARes = await invokeStack(<String, dynamic>{
+        'action': 'create',
+        'taskId': 'card_a',
+        'title': 'Task A',
+      });
       expect(cARes.ok, isTrue, reason: cARes.error?.message);
 
-      final cBRes = await gate.invoke(
-        leadCtx,
-        SyscallRequest(
-          name: 'sys_task_stack',
-          args: <String, dynamic>{
-            'action': 'create',
-            'taskId': 'card_b',
-            'title': 'Task B',
-            'parentTaskId': 'card_a',
-          },
-        ),
+      final cBRes = await invokeStack(
+        <String, dynamic>{
+          'action': 'create',
+          'taskId': 'card_b',
+          'title': 'Task B',
+          'parentTaskId': 'card_a',
+        },
+        toolName: 'sys_task_stack', // legacy alias compatibility check
       );
       expect(cBRes.ok, isTrue, reason: cBRes.error?.message);
 
       final cCRes = await gate.invoke(
         leadCtx,
         SyscallRequest(
-          name: 'sys_task_stack',
-          args: <String, dynamic>{
-            'action': 'create',
-            'taskId': 'card_c',
-            'title': 'Task C',
-            'parentTaskId': 'card_b',
+          name: kSysServiceCallName,
+          args: const <String, dynamic>{
+            'service': 'kanban',
+            'command': 'task_stack',
+            'args': <String, dynamic>{
+              'action': 'create',
+              'taskId': 'card_c',
+              'title': 'Task C',
+              'parentTaskId': 'card_b',
+            },
           },
         ),
       );
       expect(cCRes.ok, isTrue, reason: cCRes.error?.message);
 
       // 2. edit card_a -> cascades to card_b and card_c
-      final editARes = await gate.invoke(
-        leadCtx,
-        SyscallRequest(
-          name: 'sys_task_stack',
-          args: <String, dynamic>{
-            'action': 'edit',
-            'taskId': 'card_a',
-            'relativePath': 'a.dart',
-            'content': 'int a() => 42;\n',
-          },
-        ),
-      );
+      final editARes = await invokeStack(<String, dynamic>{
+        'action': 'edit',
+        'taskId': 'card_a',
+        'relativePath': 'a.dart',
+        'content': 'int a() => 42;\n',
+      });
       expect(editARes.ok, isTrue, reason: editARes.error?.message);
       expect((editARes.value!['cascadedTasks'] as List).length, 2);
       final wsBRoot = manager.getTask('card_b')!.workspaceRoot;
       final wsCRoot = manager.getTask('card_c')!.workspaceRoot;
-      expect(await File(p.join(wsBRoot, 'a.dart')).readAsString(), 'int a() => 42;\n');
-      expect(await File(p.join(wsCRoot, 'a.dart')).readAsString(), 'int a() => 42;\n');
+      expect(
+        await File(p.join(wsBRoot, 'a.dart')).readAsString(),
+        'int a() => 42;\n',
+      );
+      expect(
+        await File(p.join(wsCRoot, 'a.dart')).readAsString(),
+        'int a() => 42;\n',
+      );
 
       // 3. focus
-      final focusRes = await gate.invoke(
-        leadCtx,
-        SyscallRequest(
-          name: 'sys_task_stack',
-          args: <String, dynamic>{
-            'action': 'focus',
-            'taskId': 'card_a',
-            'state': 'review',
-          },
-        ),
-      );
+      final focusRes = await invokeStack(<String, dynamic>{
+        'action': 'focus',
+        'taskId': 'card_a',
+        'state': 'review',
+      });
       expect(focusRes.ok, isTrue);
       expect((focusRes.value!['task'] as Map)['state'], 'review');
       expect(focusRes.value!['diff'], contains('42'));
@@ -251,60 +231,39 @@ void main() {
       );
       expect(workerCleanup.cleanedUp, isTrue);
 
-      final intRes = await gate.invoke(
-        leadCtx,
-        SyscallRequest(
-          name: 'sys_task_stack',
-          args: <String, dynamic>{
-            'action': 'integrate_worker',
-            'taskId': 'card_a',
-            'workerChangeIds': <String>[wsWorker.value!.workingChangeId],
-          },
-        ),
-      );
+      final intRes = await invokeStack(<String, dynamic>{
+        'action': 'integrate_worker',
+        'taskId': 'card_a',
+        'workerChangeIds': <String>[wsWorker.value!.workingChangeId],
+      });
       expect(intRes.ok, isTrue, reason: intRes.error?.message);
       expect(intRes.value!['hasConflicts'], isFalse);
-      expect(await File(p.join(wsCRoot, 'w.dart')).readAsString(), 'int w() => 7;\n');
+      expect(
+        await File(p.join(wsCRoot, 'w.dart')).readAsString(),
+        'int w() => 7;\n',
+      );
 
       // 5. list & 6. sync
-      final listRes = await gate.invoke(
-        leadCtx,
-        SyscallRequest(
-          name: 'sys_task_stack',
-          args: <String, dynamic>{'action': 'list'},
-        ),
-      );
+      final listRes = await invokeStack(<String, dynamic>{'action': 'list'});
       expect(listRes.ok, isTrue);
       expect((listRes.value!['tasks'] as List).length, 3);
 
-      final syncRes = await gate.invoke(
-        leadCtx,
-        SyscallRequest(
-          name: 'sys_task_stack',
-          args: <String, dynamic>{'action': 'sync'},
-        ),
-      );
+      final syncRes = await invokeStack(<String, dynamic>{'action': 'sync'});
       expect(syncRes.ok, isTrue);
 
       // 7. remove (non-leaf rejected, leaf accepted)
-      final badRemove = await gate.invoke(
-        leadCtx,
-        SyscallRequest(
-          name: 'sys_task_stack',
-          args: <String, dynamic>{'action': 'remove', 'taskId': 'card_a'},
-        ),
-      );
+      final badRemove = await invokeStack(<String, dynamic>{
+        'action': 'remove',
+        'taskId': 'card_a',
+      });
       expect(badRemove.ok, isFalse);
       expect(badRemove.error!.code, SyscallErrorCode.econflict);
 
       for (final id in <String>['card_c', 'card_b', 'card_a']) {
-        final rem = await gate.invoke(
-          leadCtx,
-          SyscallRequest(
-            name: 'sys_task_stack',
-            args: <String, dynamic>{'action': 'remove', 'taskId': id},
-          ),
-        );
+        final rem = await invokeStack(<String, dynamic>{
+          'action': 'remove',
+          'taskId': id,
+        });
         expect(rem.ok, isTrue, reason: rem.error?.message);
         expect(rem.value!['workspaceCleanedUp'], isTrue);
       }

@@ -5,6 +5,7 @@ import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 
 import '../prompts/agent_prompts.dart';
+import '../services/service_registry.dart';
 import '../syscalls/syscall_catalog.dart';
 
 /// Phase-aware VFS ACL policy computed for a session's [ExecutionRoots] and [SessionRunPhase] ([D-804] §3.2, [D-904]).
@@ -450,23 +451,34 @@ class SessionContextCompiler {
     List<SyscallToolSchema> extraToolSchemas = const <SyscallToolSchema>[],
     List<SyscallCatalogEntry> extensionCatalogEntries =
         const <SyscallCatalogEntry>[],
+    ServiceRegistry? serviceRegistry,
+    CapabilityTable? cspace,
   }) {
-    return SyscallCatalog.buildSchemasForPhase(
-      SyscallSchemaBuildContext(
-        roots: roots,
-        phase: phase,
-        isStage2Multiprocess: isStage2Multiprocess,
-        isStage3Team: isStage3Team,
-        hasMcpManager: hasMcpManager,
-        execPolicy: execPolicy,
-        skillRegistry: skillRegistry,
-        enableStructuredStop: enableStructuredStop,
-        isConsultSession: isConsultSession,
-        isGroupChatSession: isGroupChatSession,
-        extraToolSchemas: extraToolSchemas,
-        extensionEntries: extensionCatalogEntries,
-      ),
+    final schemaCtx = SyscallSchemaBuildContext(
+      roots: roots,
+      phase: phase,
+      isStage2Multiprocess: isStage2Multiprocess,
+      isStage3Team: isStage3Team,
+      hasMcpManager: hasMcpManager,
+      execPolicy: execPolicy,
+      skillRegistry: skillRegistry,
+      enableStructuredStop: enableStructuredStop,
+      isConsultSession: isConsultSession,
+      isGroupChatSession: isGroupChatSession,
+      extraToolSchemas: extraToolSchemas,
+      extensionEntries: extensionCatalogEntries,
     );
+    final baseSchemas = SyscallCatalog.buildSchemasForPhase(schemaCtx);
+    if (serviceRegistry == null || serviceRegistry.isEmpty) {
+      return baseSchemas;
+    }
+    final directSchemas = serviceRegistry.buildDirectToolSchemas(
+      schemaContext: schemaCtx,
+      cspace: cspace,
+    );
+    final merged = <SyscallToolSchema>[...baseSchemas, ...directSchemas];
+    merged.sort((a, b) => a.name.compareTo(b.name));
+    return List<SyscallToolSchema>.unmodifiable(merged);
   }
 
   /// Builds the CSpace-filtered [SyscallToolSchema] list exposed to a LeadAgent or child PCB ([D-1302], [D-1407]).
@@ -485,6 +497,7 @@ class SessionContextCompiler {
     List<SyscallToolSchema> extraToolSchemas = const <SyscallToolSchema>[],
     List<SyscallCatalogEntry> extensionCatalogEntries =
         const <SyscallCatalogEntry>[],
+    ServiceRegistry? serviceRegistry,
     ProcessControlBlock? pcb,
   }) {
     final isStage2 = stage >= 2;
@@ -509,14 +522,19 @@ class SessionContextCompiler {
       isGroupChatSession: isGroupChatSession,
       extraToolSchemas: extraToolSchemas,
       extensionCatalogEntries: extensionCatalogEntries,
+      serviceRegistry: serviceRegistry,
+      cspace: pcb?.cspace ?? cspace,
     );
 
     if (extensionCatalogEntries.isEmpty &&
+        (serviceRegistry == null || serviceRegistry.isEmpty) &&
         !isStage2 &&
         phase != SessionRunPhase.bootstrap &&
         !isConsultSession &&
         !isGroupChatSession) {
-      return allSchemas;
+      final sorted = List<SyscallToolSchema>.from(allSchemas)
+        ..sort((a, b) => a.name.compareTo(b.name));
+      return List<SyscallToolSchema>.unmodifiable(sorted);
     }
 
     final effectivePcb = pcb ??
@@ -536,12 +554,80 @@ class SessionContextCompiler {
           ),
         );
 
+    final directServiceNames = <String>{
+      if (serviceRegistry != null)
+        for (final s in allSchemas)
+          if (serviceRegistry.lookupByDirectToolName(s.name) != null) s.name,
+    };
+    final coreSchemasToFilter = directServiceNames.isEmpty
+        ? allSchemas
+        : allSchemas
+            .where((s) => !directServiceNames.contains(s.name))
+            .toList(growable: false);
+
     final alwaysExposeSkills = roots.isBotMode && phase == SessionRunPhase.task;
-    return SyscallCatalog.filterSchemasForPcb(
+    final filteredCore = SyscallCatalog.filterSchemasForPcb(
       pcb: effectivePcb,
-      allSchemas: allSchemas,
+      allSchemas: coreSchemasToFilter,
       extensionEntries: extensionCatalogEntries,
       alwaysExposeSkillReadTools: alwaysExposeSkills,
+      isConsultSession: isConsultSession,
+      isGroupChatSession: isGroupChatSession,
+    );
+    if (serviceRegistry == null || serviceRegistry.isEmpty) {
+      return filteredCore;
+    }
+    final directSchemas = serviceRegistry.buildDirectToolSchemas(
+      schemaContext: SyscallSchemaBuildContext(
+        roots: roots,
+        phase: phase,
+        isStage2Multiprocess: isStage2,
+        isStage3Team: isStage3,
+        hasMcpManager: hasMcpManager,
+        execPolicy: execPolicy,
+        skillRegistry: skillRegistry,
+        enableStructuredStop: enableStructuredStop,
+        isConsultSession: isConsultSession,
+        isGroupChatSession: isGroupChatSession,
+        extraToolSchemas: extraToolSchemas,
+        extensionEntries: extensionCatalogEntries,
+      ),
+      cspace: effectivePcb.cspace,
+    );
+    final allowedDirect = <SyscallToolSchema>[
+      for (final schema in directSchemas)
+        if (_isDirectServiceSchemaAllowedForPcb(
+          serviceRegistry: serviceRegistry,
+          schema: schema,
+          pcb: effectivePcb,
+          isConsultSession: isConsultSession,
+          isGroupChatSession: isGroupChatSession,
+        ))
+          schema,
+    ];
+    if (allowedDirect.isEmpty) {
+      return filteredCore;
+    }
+    final merged = <SyscallToolSchema>[...filteredCore, ...allowedDirect];
+    merged.sort((a, b) => a.name.compareTo(b.name));
+    return List<SyscallToolSchema>.unmodifiable(merged);
+  }
+
+  static bool _isDirectServiceSchemaAllowedForPcb({
+    required ServiceRegistry serviceRegistry,
+    required SyscallToolSchema schema,
+    required ProcessControlBlock pcb,
+    required bool isConsultSession,
+    required bool isGroupChatSession,
+  }) {
+    final registered = serviceRegistry.lookupByDirectToolName(schema.name);
+    if (registered == null) {
+      return false;
+    }
+    return serviceRegistry.isCommandExecutableForPcb(
+      serviceId: registered.serviceId,
+      spec: registered.spec,
+      callerPcb: pcb,
       isConsultSession: isConsultSession,
       isGroupChatSession: isGroupChatSession,
     );
@@ -603,6 +689,7 @@ class SessionContextCompiler {
     String? customPostWorkerHint,
     List<String> extraGroupChatActionHints = const <String>[],
     bool promoteServiceCapabilitiesOnCustomCspace = false,
+    ServiceRegistry? serviceRegistry,
     int generation = 1,
     void Function(String message)? onSkillWarning,
   }) {
@@ -648,15 +735,24 @@ class SessionContextCompiler {
     );
 
     // 3. Build phase-specific VfsNamespace multi-layer ACL & Lead CSpace ([D-804], [D-904], [D-1302], [D-1407]).
+    final mergedReadOnlySubpaths = <String>[
+      ...extraBotHomeReadOnlySubpaths,
+      if (serviceRegistry != null)
+        ...serviceRegistry.synthesizeBotHomeReadOnlySubpaths(),
+    ];
+    final mergedWritableExceptions = <String>[
+      ...extraBotHomeWritableExceptionSubpaths,
+      if (serviceRegistry != null)
+        ...serviceRegistry.synthesizeBotHomeWritableExceptions(),
+    ];
     final aclPolicy = VfsAclPolicyBuilder.build(
       roots: roots,
       phase: runPhase,
       manifest: personaBundle.manifest,
       isConsultSession: isConsultSession,
       isGroupChatSession: isGroupChatSession,
-      extraBotHomeReadOnlySubpaths: extraBotHomeReadOnlySubpaths,
-      extraBotHomeWritableExceptionSubpaths:
-          extraBotHomeWritableExceptionSubpaths,
+      extraBotHomeReadOnlySubpaths: mergedReadOnlySubpaths,
+      extraBotHomeWritableExceptionSubpaths: mergedWritableExceptions,
     );
     final namespace = VfsNamespace(
       workspaceHostRoot: roots.targetWorkspaceDir,
@@ -693,6 +789,35 @@ class SessionContextCompiler {
         .toList(growable: false)
       ..sort();
 
+    final isStage2 = stage >= 2;
+    final isStage3 = stage >= 3;
+    final enableStructuredStop = shouldEnableStructuredStop(
+      roots: roots,
+      phase: runPhase,
+      enableStructuredStopSyscalls: enableStructuredStopSyscalls,
+      isConsultSession: isConsultSession,
+      isGroupChatSession: isGroupChatSession,
+    );
+    final serviceIndexBlock = (serviceRegistry != null && !serviceRegistry.isEmpty)
+        ? serviceRegistry.buildServiceIndexBlock(
+            schemaContext: SyscallSchemaBuildContext(
+              roots: roots,
+              phase: runPhase,
+              isStage2Multiprocess: isStage2,
+              isStage3Team: isStage3,
+              hasMcpManager: hasMcpManager,
+              execPolicy: execPolicy,
+              skillRegistry: skillRegistry,
+              enableStructuredStop: enableStructuredStop,
+              isConsultSession: isConsultSession,
+              isGroupChatSession: isGroupChatSession,
+              extraToolSchemas: extraToolSchemas,
+              extensionEntries: extensionCatalogEntries,
+            ),
+            cspace: cspace,
+          )
+        : '';
+
     final contextSnapshot = assembleContextSnapshot(
       phase: runPhase,
       stage: stage,
@@ -704,18 +829,10 @@ class SessionContextCompiler {
       accessibleSkills: accessibleSkills,
       generation: generation,
       extraStage3ToolBullets: extraStage3ToolBullets,
+      serviceIndexBlock: serviceIndexBlock,
     );
 
     // 5. Build & filter phase/stage-appropriate tool schemas ([D-1302]).
-    final isStage2 = stage >= 2;
-    final isStage3 = stage >= 3;
-    final enableStructuredStop = shouldEnableStructuredStop(
-      roots: roots,
-      phase: runPhase,
-      enableStructuredStopSyscalls: enableStructuredStopSyscalls,
-      isConsultSession: isConsultSession,
-      isGroupChatSession: isGroupChatSession,
-    );
     final allToolSchemas = buildAllToolSchemas(
       roots: roots,
       phase: runPhase,
@@ -729,6 +846,8 @@ class SessionContextCompiler {
       isGroupChatSession: isGroupChatSession,
       extraToolSchemas: extraToolSchemas,
       extensionCatalogEntries: extensionCatalogEntries,
+      serviceRegistry: serviceRegistry,
+      cspace: cspace,
     );
     final leadToolSchemas = buildLeadToolSchemas(
       roots: roots,
@@ -744,6 +863,7 @@ class SessionContextCompiler {
       isGroupChatSession: isGroupChatSession,
       extraToolSchemas: extraToolSchemas,
       extensionCatalogEntries: extensionCatalogEntries,
+      serviceRegistry: serviceRegistry,
     );
 
     final pinnedSystemInstruction = PinnedSystemInstruction(
@@ -785,6 +905,7 @@ class SessionContextCompiler {
     required List<SkillManifest> accessibleSkills,
     required int generation,
     List<String> extraStage3ToolBullets = const <String>[],
+    String serviceIndexBlock = '',
   }) {
     var kernelBaseInstruction = customSystemInstruction ??
         (phase == SessionRunPhase.bootstrap
@@ -802,6 +923,14 @@ class SessionContextCompiler {
         kernelBaseInstruction,
         ...extraStage3ToolBullets,
       ].join('\n');
+    }
+    if (serviceIndexBlock.isNotEmpty &&
+        phase != SessionRunPhase.bootstrap &&
+        customSystemInstruction == null) {
+      kernelBaseInstruction = <String>[
+        kernelBaseInstruction,
+        serviceIndexBlock,
+      ].join('\n\n');
     }
 
     if (phase == SessionRunPhase.bootstrap) {

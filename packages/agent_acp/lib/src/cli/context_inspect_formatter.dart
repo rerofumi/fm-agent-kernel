@@ -141,6 +141,34 @@ final class ContextInspectFormatter {
       '(eligible=${cache['meetsMinCacheThreshold'] ?? false})',
     );
 
+    final mountedServices = _asList(report['mountedServices']);
+    buf.writeln('');
+    if (mountedServices.isEmpty) {
+      buf.writeln('Mounted Services: none');
+    } else {
+      buf.writeln('--- Mounted Services (${mountedServices.length}) ---');
+      for (final rawService in mountedServices) {
+        final s = _asMap(rawService);
+        final counts = _asMap(s['commandCounts']);
+        final scopes = _asList(s['grantedScopes']);
+        final rights = _asList(s['grantedRights']);
+        final direct = counts['direct'] ?? 0;
+        final discoverable = counts['discoverable'] ?? 0;
+        final hidden = counts['hidden'] ?? 0;
+        final scopePart = scopes.isNotEmpty
+            ? ' scopes=[${scopes.join(', ')}]'
+            : '';
+        final rightsPart = rights.isNotEmpty
+            ? ' rights=[${rights.join(', ')}]'
+            : '';
+        buf.writeln(
+          '  * ${s['id']} v${s['version'] ?? '?'} '
+          '(direct=$direct, discoverable=$discoverable, hidden=$hidden)'
+          '$scopePart$rightsPart',
+        );
+      }
+    }
+
     return buf.toString().trimRight();
   }
 

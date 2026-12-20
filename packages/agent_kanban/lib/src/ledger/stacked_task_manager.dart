@@ -263,18 +263,41 @@ class StackedTaskManager {
     await ledger.disposeWorkspaces();
   }
 
-  /// Builds the Ring 2 `sys_task_stack` [SyscallDefinition] ([D-302], [D-311], [D-906]).
-  SyscallDefinition buildSyscallDefinition({
-    String? defaultActorPersonaId,
+  /// Legacy flat syscall alias retained for compatibility (`[D-2214]`).
+  static const String kLegacyTaskStackName = 'sys_task_stack';
+
+  /// Canonical single-source `ServiceCommandSpec` for `kanban.task_stack`
+  /// (`direct` -> `kanban_task_stack`, `legacyAliases: ['sys_task_stack']`)
+  /// ([D-2207], [D-2214]).
+  static ServiceCommandSpec buildCommandSpec({
+    required StackedTaskManager? Function(
+      ServiceCommandBindingContext sessionContext,
+    ) managerProvider,
   }) {
-    return SyscallDefinition(
-      name: 'sys_task_stack',
-      requiredRight: CapRight.vcsTx,
-      kind: 'other',
+    return ServiceCommandSpec(
+      name: 'task_stack',
+      description:
+          'Manage Stacked Changes task trees (create, list, focus, edit, integrate_worker, sync, remove) with automatic rebase and workspace update-stale cascading.',
+      inputSchema: _taskStackInputSchema,
+      example: const <String, dynamic>{'action': 'list'},
+      effect: ServiceCommandEffect.write,
+      requiredRight: CapRight.writeCow,
+      exposureTier: ServiceExposureTier.direct,
+      exposurePolicy: SyscallExposurePolicy(
+        minStage: 3,
+        allowedInRing3: false,
+        allowedInGroupChat: false,
+        requiresBotModeTaskPhase: false,
+        opensPassGateOnMutation: false,
+        customSchemaPredicate: (ctx) =>
+            ctx.isStage3Team || ctx.roots.isBotMode,
+      ),
+      opensPassGateOnMutation: false,
       applyIoCap: true,
       cappedTextFields: const <String>['diff'],
+      legacyAliases: const <String>[kLegacyTaskStackName],
       validateArgs: _validateTaskStackArgs,
-      evaluatePolicy: (_, _) async => RingDecision.allow,
+      evaluatePolicy: (_, _, _) async => RingDecision.allow,
       resultSummaryBuilder: (args, result) {
         if (!result.ok || result.value == null) {
           return null;
@@ -292,11 +315,28 @@ class StackedTaskManager {
           'cascadedCount': cascaded is List ? cascaded.length : 0,
         };
       },
-      handler: (exec) async {
+      displayKind: 'edit',
+      formatDisplayTitle: (args) =>
+          'Task stack ${args['action'] ?? ''} ${args['taskId'] ?? ''}'.trim(),
+      handler: (sessionContext, exec) async {
+        final manager = managerProvider(sessionContext);
+        if (manager == null) {
+          return const SyscallResult<Map<String, dynamic>>.failure(
+            SyscallError(
+              code: SyscallErrorCode.eio,
+              reason: 'STACKED_TASK_MANAGER_UNAVAILABLE',
+              message: 'No StackedTaskManager is attached to this session.',
+              recoverable: false,
+            ),
+          );
+        }
+        final roots = sessionContext.bootstrap.executionRoots;
+        final defaultActorPersonaId =
+            roots.isBotMode ? (roots.personaId ?? 'default') : null;
         final action = (exec.args['action'] as String).trim();
         switch (action) {
           case 'create':
-            return createTask(
+            return manager.createTask(
               taskId: exec.args['taskId'] as String?,
               title: exec.args['title'] as String,
               description: (exec.args['description'] as String?) ?? '',
@@ -306,9 +346,9 @@ class StackedTaskManager {
               reasoningEffort: exec.args['reasoningEffort'] as String?,
             );
           case 'list':
-            return listTasks();
+            return manager.listTasks();
           case 'focus':
-            return focusTask(
+            return manager.focusTask(
               taskId: (exec.args['taskId'] as String).trim(),
               state: exec.args['state'] as String?,
               model: exec.args['model'] as String?,
@@ -316,7 +356,7 @@ class StackedTaskManager {
               hasReasoningEffort: exec.args.containsKey('reasoningEffort'),
             );
           case 'edit':
-            return editTaskFile(
+            return manager.editTaskFile(
               taskId: (exec.args['taskId'] as String).trim(),
               relativePath: exec.args['relativePath'] as String,
               content: exec.args['content'] as String,
@@ -324,7 +364,7 @@ class StackedTaskManager {
               actorPersonaId: defaultActorPersonaId,
             );
           case 'integrate_worker':
-            return integrateWorker(
+            return manager.integrateWorker(
               taskId: (exec.args['taskId'] as String).trim(),
               workerChangeIds:
                   (exec.args['workerChangeIds'] as List<dynamic>).cast<String>(),
@@ -333,9 +373,9 @@ class StackedTaskManager {
               actorPersonaId: defaultActorPersonaId,
             );
           case 'sync':
-            return syncTasks(taskId: exec.args['taskId'] as String?);
+            return manager.syncTasks(taskId: exec.args['taskId'] as String?);
           case 'remove':
-            return removeTask(
+            return manager.removeTask(
               taskId: (exec.args['taskId'] as String).trim(),
               abandonChange: (exec.args['abandonChange'] as bool?) ?? false,
             );
@@ -344,7 +384,7 @@ class StackedTaskManager {
               SyscallError(
                 code: SyscallErrorCode.einval,
                 reason: 'INVALID_STACK_ACTION',
-                message: 'Unsupported sys_task_stack action "$action".',
+                message: 'Unsupported task_stack action "$action".',
                 recoverable: true,
               ),
             );
@@ -353,115 +393,107 @@ class StackedTaskManager {
     );
   }
 
-  /// Canonical tool schema for `sys_task_stack` ([D-311]).
-  static SyscallToolSchema buildToolSchema() {
-    return SyscallToolSchema(
-      name: 'sys_task_stack',
-      description:
-          'Manage Stacked Changes task trees (create, list, focus, edit, integrate_worker, sync, remove) with automatic rebase and workspace update-stale cascading.',
-      parametersJsonSchema: <String, dynamic>{
-        'type': 'object',
-        'properties': <String, dynamic>{
-          'action': <String, dynamic>{
-            'type': 'string',
-            'enum': <String>[
-              'create',
-              'list',
-              'focus',
-              'edit',
-              'integrate_worker',
-              'sync',
-              'remove',
-            ],
-            'description': 'Stacked Changes operation to perform.',
-          },
-          'taskId': <String, dynamic>{
-            'type': 'string',
-            'description': 'Task identifier ([a-zA-Z0-9_-]{1,48}).',
-          },
-          'title': <String, dynamic>{
-            'type': 'string',
-            'description': 'Task title (required for "create").',
-          },
-          'description': <String, dynamic>{
-            'type': 'string',
-            'description': 'Optional task description for "create".',
-          },
-          'parentTaskId': <String, dynamic>{
-            'type': 'string',
-            'description':
-                'Optional parent taskId whose workingChangeId becomes the base for "create".',
-          },
-          'baseChangeId': <String, dynamic>{
-            'type': 'string',
-            'description': 'Optional explicit base Change ID for "create".',
-          },
-          'model': <String, dynamic>{
-            'type': 'string',
-            'description':
-                'Optional "<providerId>/<modelName>" for "create" or "focus".',
-          },
-          'reasoningEffort': <String, dynamic>{
-            'type': 'string',
-            'enum': <String>[
-              'default',
-              'off',
-              'minimal',
-              'low',
-              'medium',
-              'high',
-              'xhigh',
-              'max',
-            ],
-            'description':
-                'Optional reasoning effort for "create" or "focus" ("default" clears to unspecified).',
-          },
-          'state': <String, dynamic>{
-            'type': 'string',
-            'enum': <String>[
-              'todo',
-              'running',
-              'paused',
-              'conflict',
-              'review',
-              'done',
-              'failed',
-            ],
-            'description': 'Optional StackedTaskState update for "focus".',
-          },
-          'relativePath': <String, dynamic>{
-            'type': 'string',
-            'description': 'Workspace-relative path to write for "edit".',
-          },
-          'content': <String, dynamic>{
-            'type': 'string',
-            'description': 'UTF-8 file content to write for "edit".',
-          },
-          'expectedSha256': <String, dynamic>{
-            'type': 'string',
-            'description': 'Optional CAS SHA-256 guard for "edit".',
-          },
-          'workerChangeIds': <String, dynamic>{
-            'type': 'array',
-            'items': <String, dynamic>{'type': 'string'},
-            'description':
-                'Worker Change IDs to integrate into taskId for "integrate_worker".',
-          },
-          'abandonWorkerChanges': <String, dynamic>{
-            'type': 'boolean',
-            'description':
-                'Whether to abandon integrated worker changes (default true).',
-          },
-          'abandonChange': <String, dynamic>{
-            'type': 'boolean',
-            'description':
-                'Whether to abandon the task change on "remove" (default false).',
-          },
-        },
-        'required': <String>['action'],
+  static const Map<String, dynamic> _taskStackInputSchema = <String, dynamic>{
+    'type': 'object',
+    'properties': <String, dynamic>{
+      'action': <String, dynamic>{
+        'type': 'string',
+        'enum': <String>[
+          'create',
+          'list',
+          'focus',
+          'edit',
+          'integrate_worker',
+          'sync',
+          'remove',
+        ],
+        'description': 'Stacked Changes operation to perform.',
       },
-    );
-  }
+      'taskId': <String, dynamic>{
+        'type': 'string',
+        'description': 'Task identifier ([a-zA-Z0-9_-]{1,48}).',
+      },
+      'title': <String, dynamic>{
+        'type': 'string',
+        'description': 'Task title (required for "create").',
+      },
+      'description': <String, dynamic>{
+        'type': 'string',
+        'description': 'Optional task description for "create".',
+      },
+      'parentTaskId': <String, dynamic>{
+        'type': 'string',
+        'description':
+            'Optional parent taskId whose workingChangeId becomes the base for "create".',
+      },
+      'baseChangeId': <String, dynamic>{
+        'type': 'string',
+        'description': 'Optional explicit base Change ID for "create".',
+      },
+      'model': <String, dynamic>{
+        'type': 'string',
+        'description':
+            'Optional "<providerId>/<modelName>" for "create" or "focus".',
+      },
+      'reasoningEffort': <String, dynamic>{
+        'type': 'string',
+        'enum': <String>[
+          'default',
+          'off',
+          'minimal',
+          'low',
+          'medium',
+          'high',
+          'xhigh',
+          'max',
+        ],
+        'description':
+            'Optional reasoning effort for "create" or "focus" ("default" clears to unspecified).',
+      },
+      'state': <String, dynamic>{
+        'type': 'string',
+        'enum': <String>[
+          'todo',
+          'running',
+          'paused',
+          'conflict',
+          'review',
+          'done',
+          'failed',
+        ],
+        'description': 'Optional StackedTaskState update for "focus".',
+      },
+      'relativePath': <String, dynamic>{
+        'type': 'string',
+        'description': 'Workspace-relative path to write for "edit".',
+      },
+      'content': <String, dynamic>{
+        'type': 'string',
+        'description': 'UTF-8 file content to write for "edit".',
+      },
+      'expectedSha256': <String, dynamic>{
+        'type': 'string',
+        'description': 'Optional CAS SHA-256 guard for "edit".',
+      },
+      'workerChangeIds': <String, dynamic>{
+        'type': 'array',
+        'items': <String, dynamic>{'type': 'string'},
+        'description':
+            'Worker Change IDs to integrate into taskId for "integrate_worker".',
+      },
+      'abandonWorkerChanges': <String, dynamic>{
+        'type': 'boolean',
+        'description':
+            'Whether to abandon integrated worker changes (default true).',
+      },
+      'abandonChange': <String, dynamic>{
+        'type': 'boolean',
+        'description':
+            'Whether to abandon the task change on "remove" (default false).',
+      },
+    },
+    'required': <String>['action'],
+  };
 
   static SyscallError? _validateTaskStackArgs(Map<String, dynamic> args) {
     final rawAction = args['action'];
@@ -488,7 +520,7 @@ class StackedTaskManager {
         code: SyscallErrorCode.einval,
         reason: 'INVALID_STACK_ACTION',
         message:
-            'Unknown sys_task_stack action "$action". Must be one of: ${validActions.join(', ')}.',
+            'Unknown task_stack action "$action". Must be one of: ${validActions.join(', ')}.',
         recoverable: true,
       );
     }

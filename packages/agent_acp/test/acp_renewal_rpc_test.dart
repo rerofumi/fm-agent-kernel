@@ -57,28 +57,17 @@ ModelPolicy _testAllowLocalPolicy() => ModelPolicy(
       envLoader: LlmEnvLoader(processEnvironment: const <String, String>{}),
     );
 
-/// Synthesizes Kanban display descriptors exactly as `AcpServer` does when
-/// mounting a service ([D-2010]): each `syscallDisplayDescriptors` entry is
-/// copied 1:1 into an [AcpSyscallDescriptor] keyed by name.
-Map<String, AcpSyscallDescriptor> _kanbanExtraSyscallDescriptors() {
-  return <String, AcpSyscallDescriptor>{
-    for (final descriptor
-        in kanban.KanbanSystemService().syscallDisplayDescriptors)
-      descriptor.name: AcpSyscallDescriptor(
-        name: descriptor.name,
-        kind: descriptor.kind,
-        formatTitle: descriptor.formatTitle,
-        isSubprocess: descriptor.isSubprocess,
-        buildResultContent: descriptor.buildResultContent,
-      ),
-  };
+/// Builds a [ToolCallNormalizer] backed by a [ServiceRegistry] containing the
+/// mounted Kanban service ([D-2215]).
+ToolCallNormalizer _kanbanToolCallNormalizer() {
+  final registry = ServiceRegistry(<SystemService>[kanban.KanbanSystemService()]);
+  return ToolCallNormalizer.fromRegistry(registry);
 }
 
 /// Builds a display-only [AcpEventMapper] (`mapToolKind`/`formatToolTitle`
 /// never emit), reusing the in-memory peer pair from `acp_test_support`.
 AcpEventMapper _buildTestMapper({
-  Map<String, AcpSyscallDescriptor> extraSyscallDescriptors =
-      const <String, AcpSyscallDescriptor>{},
+  ToolCallNormalizer? toolCallNormalizer,
 }) {
   final pair = InMemoryAcpStreamPair();
   addTearDown(pair.close);
@@ -87,7 +76,7 @@ AcpEventMapper _buildTestMapper({
     peer: JsonRpcPeer(input: pair.serverIn, output: pair.serverOut),
     namespace: const VfsNamespace.empty(),
     jjContext: JjTxContext(),
-    extraSyscallDescriptors: extraSyscallDescriptors,
+    toolCallNormalizer: toolCallNormalizer,
   );
 }
 
@@ -96,10 +85,10 @@ void main() {
       () {
     test('AcpEventMapper maps new board & shared board syscalls ([D-1403], [D-1404])',
         () {
-      // Kanban board syscalls are no longer in the core catalog ([D-2010]):
-      // they resolve only via the mounted Kanban service descriptors.
+      // Kanban board syscalls are resolved via ToolCallNormalizer across
+      // direct, legacyAliases, and sys_service_call ([D-2215]).
       final kanbanMapper = _buildTestMapper(
-        extraSyscallDescriptors: _kanbanExtraSyscallDescriptors(),
+        toolCallNormalizer: _kanbanToolCallNormalizer(),
       );
       // Shared-board syscalls remain core descriptors: no extra needed.
       final coreMapper = _buildTestMapper();

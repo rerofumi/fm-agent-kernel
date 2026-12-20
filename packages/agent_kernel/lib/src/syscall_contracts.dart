@@ -40,15 +40,21 @@ class SyscallContext {
   final ExecutionPriority? executionPriority;
 }
 
-/// Syscall invocation payload ([D-002]).
+/// Syscall invocation payload ([D-002], [D-2201]).
 class SyscallRequest {
   SyscallRequest({
     required this.name,
     Map<String, dynamic> args = const <String, dynamic>{},
+    this.invokedViaAlias,
   }) : args = Map<String, dynamic>.unmodifiable(args);
 
   final String name;
   final Map<String, dynamic> args;
+
+  /// Trusted legacy alias name populated exclusively by host-side `ToolCallNormalizer`
+  /// when an LLM invokes a `legacyAliases` tool name. Direct and explicit
+  /// `sys_service_call` invocations leave this `null` ([D-2201]).
+  final String? invokedViaAlias;
 }
 
 /// Execution context supplied to a syscall driver handler at Stage 5.

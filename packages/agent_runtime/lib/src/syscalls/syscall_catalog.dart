@@ -5,6 +5,7 @@ import '../persona/persona_consult_runner.dart';
 import '../shared_board/shared_board_syscalls.dart';
 import '../structured_stop_syscalls.dart';
 import 'process_syscall_descriptors.dart';
+import 'service_ipc_syscall_descriptors.dart';
 
 /// Immutable exposure policy flags governing phase, stage, ring, profile,
 /// session-kind visibility, and PassGate behavior for a single standard syscall ([D-1916]).
@@ -175,6 +176,8 @@ final class SyscallCatalog {
       PersonaConsultRunner.buildToolSchema();
   static final Map<String, SyscallToolSchema> _staticSharedBoardSchemas =
       _indexSchemas(buildSharedBoardToolSchemas());
+  static final Map<String, SyscallToolSchema> _staticServiceIpcSchemas =
+      _indexSchemas(buildServiceIpcToolSchemas());
 
   static Map<String, SyscallToolSchema> _indexSchemas(
     List<SyscallToolSchema> schemas,
@@ -569,7 +572,53 @@ final class SyscallCatalog {
     ),
 
     // -------------------------------------------------------------------------
-    // 10. Internal / Non-LLM-Schema Syscalls (LLM Inference & Skill Growth)
+    // 10. Fixed Ring 1 Service IPC Core Syscalls ([D-2202])
+    // -------------------------------------------------------------------------
+    _entry(
+      name: kSysServiceListName,
+      requiredRight: CapRight.llmInfer,
+      exposure: const SyscallExposurePolicy(
+        minStage: 1,
+        allowedInRing3: true,
+        allowedInWebResearcher: false,
+        allowedInConsultSession: true,
+        allowedInGroupChat: true,
+        allowedInBootstrapPhase: false,
+        opensPassGateOnMutation: false,
+      ),
+      schemaBuilder: (_) => _staticServiceIpcSchemas[kSysServiceListName],
+    ),
+    _entry(
+      name: kSysServiceDescribeName,
+      requiredRight: CapRight.llmInfer,
+      exposure: const SyscallExposurePolicy(
+        minStage: 1,
+        allowedInRing3: true,
+        allowedInWebResearcher: false,
+        allowedInConsultSession: true,
+        allowedInGroupChat: true,
+        allowedInBootstrapPhase: false,
+        opensPassGateOnMutation: false,
+      ),
+      schemaBuilder: (_) => _staticServiceIpcSchemas[kSysServiceDescribeName],
+    ),
+    _entry(
+      name: kSysServiceCallName,
+      requiredRight: CapRight.llmInfer,
+      exposure: const SyscallExposurePolicy(
+        minStage: 1,
+        allowedInRing3: true,
+        allowedInWebResearcher: false,
+        allowedInConsultSession: true,
+        allowedInGroupChat: true,
+        allowedInBootstrapPhase: false,
+        opensPassGateOnMutation: false,
+      ),
+      schemaBuilder: (_) => _staticServiceIpcSchemas[kSysServiceCallName],
+    ),
+
+    // -------------------------------------------------------------------------
+    // 11. Internal / Non-LLM-Schema Syscalls (LLM Inference & Skill Growth)
     // -------------------------------------------------------------------------
     _entry(
       name: 'sys_llm_chat',

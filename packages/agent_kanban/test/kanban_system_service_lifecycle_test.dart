@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:agent_drivers/agent_drivers.dart';
@@ -236,28 +237,21 @@ void main() {
         stage3.extraServiceCapabilities.single.rights,
         equals(<CapRight>{CapRight.read, CapRight.writeCow}),
       );
-      expect(stage3.catalogEntries, hasLength(7));
-      expect(
-        stage3.catalogEntries.every((e) => e.requiredScope == 'svc:kanban'),
-        isTrue,
-      );
-      const readEntries = <String>{sysBoardListName, sysBoardGetName};
+      final manifest = service.manifest;
+      expect(manifest.commands, hasLength(7));
+      const readEntries = <String>{'board_list', 'board_get'};
       for (final name in readEntries) {
-        expect(
-          stage3.catalogEntries
-              .singleWhere((e) => e.name == name)
-              .requiredRight,
-          CapRight.read,
-          reason: '$name must be read-only',
-        );
+        final cmd = manifest.commands.singleWhere((c) => c.name == name);
+        expect(cmd.effect, ServiceCommandEffect.read);
+        expect(cmd.requiredRight, CapRight.read, reason: '$name must be read-only');
+        expect(cmd.opensPassGateOnMutation, isFalse);
       }
       expect(
-        stage3.catalogEntries
-            .where((e) => !readEntries.contains(e.name))
-            .every((e) => e.requiredRight == CapRight.writeCow),
+        manifest.commands
+            .where((c) => !readEntries.contains(c.name))
+            .every((c) => c.requiredRight == CapRight.writeCow),
         isTrue,
       );
-      expect(stage3.buildRuntimeSyscalls, isNotNull);
       expect(stage3.extraStage3ToolBullets,
           equals(<String>[KanbanSystemService.kStage3TaskStackBullet]));
       expect(stage3.customPostWorkerHint,
@@ -269,7 +263,6 @@ void main() {
           _ctx(roots: modeARoots, stage: stage),
         );
         expect(early.extraServiceCapabilities, isEmpty, reason: 'stage $stage');
-        expect(early.buildRuntimeSyscalls, isNull);
         expect(early.customPostWorkerHint, isNull);
       }
 
@@ -285,7 +278,6 @@ void main() {
         _ctx(roots: modeARoots, stage: 3, isConsultSession: true),
       );
       expect(consult.extraServiceCapabilities, isEmpty);
-      expect(consult.buildRuntimeSyscalls, isNull);
       expect(consult.customPostWorkerHint, isNull);
 
       // Bot Mode group chat: granted via Bot Mode, with group hints and
@@ -309,28 +301,38 @@ void main() {
       );
     });
 
-    test('applyContributionToConfig merges svc:kanban once and consult configs are unchanged', () {
-      final base = KernelBootstrapConfig(workspaceHostRoot: tempDir.path);
+    test('applyContributionToConfig merges svc:kanban once via appliedServiceIds and consult configs are unchanged', () {
+      final base = KernelBootstrapConfig(
+        workspaceHostRoot: tempDir.path,
+        enableStage3Team: true,
+      );
       final merged = KanbanSystemService.applyContributionToConfig(
         base,
         boardCoordinatorProvider: () => null,
       );
+      expect(merged.serviceRegistry, isNotNull);
+      expect(merged.appliedServiceIds, contains('kanban'));
       expect(
         merged.extraServiceCapabilities
             .where((e) => e.resourceScope == 'svc:kanban'),
         hasLength(1),
       );
       expect(
-        merged.extensionCatalogEntries.map((e) => e.name),
-        containsAll(KanbanSystemService.buildCatalogEntries().map((e) => e.name)),
+        merged.serviceRegistry!.manifestFor('kanban')!.commands.map((c) => c.name),
+        containsAll(kanbanCommandNames),
       );
-      expect(merged.runtimeSyscallBuilders, isNotEmpty);
+      expect(
+        merged.extensionCatalogEntries,
+        isEmpty,
+        reason: 'Manifest commands are served via ServiceRegistry, not flat catalogEntries.',
+      );
 
-      // Idempotent: applying again does not duplicate the capability.
+      // Idempotent: applying again does not duplicate the capability or overwrite serviceRegistry.
       final remerged = KanbanSystemService.applyContributionToConfig(
         merged,
         boardCoordinatorProvider: () => null,
       );
+      expect(identical(remerged.serviceRegistry, merged.serviceRegistry), isTrue);
       expect(
         remerged.extraServiceCapabilities
             .where((e) => e.resourceScope == 'svc:kanban'),
@@ -567,5 +569,380 @@ void main() {
       );
       expect(switchErr, isNull);
     });
+
+    test(
+      'ServiceManifest exposes 6 direct + board_reorder discoverable + 7 legacyAliases, supports describe->call, and logs invokedViaAlias',
+      () async {
+        final botHome =
+            initTempBotHome(personas: const <String>['implementer']).path;
+        final repo = initTempJjRepo(
+          initialFiles: const <String, String>{'README.md': '# manifest\n'},
+          initialCommit: true,
+        );
+        final coordinator = BoardCoordinator(
+          agentHomeDir: botHome,
+          defaultTargetWorkspaceDir: repo.path,
+          autoIntegrateOnDone: false,
+          resolvePubOffline: false,
+        );
+        addTearDown(coordinator.dispose);
+
+        final c1 = (await coordinator.createCard(
+          cardId: 'card_1',
+          title: 'First',
+          assigneePersonaId: 'implementer',
+        ))
+            .value!;
+        final c2 = (await coordinator.createCard(
+          cardId: 'card_2',
+          title: 'Second',
+          assigneePersonaId: 'implementer',
+        ))
+            .value!;
+
+        final config = KanbanSystemService.applyContributionToConfig(
+          KernelBootstrapConfig(
+            workspaceHostRoot: repo.path,
+            agentHomeDir: botHome,
+            personaId: 'implementer',
+            sessionId: 'sess_manifest_7',
+            enableStage3Team: true,
+            runPhaseOverride: SessionRunPhase.task,
+          ),
+          boardCoordinatorProvider: () => coordinator,
+        );
+        final bootstrap = KernelBootstrap.create(config);
+        addTearDown(bootstrap.dispose);
+        final leadCtx = SyscallContext(
+          pid: bootstrap.pcb.pid,
+          capHandle: bootstrap.pcb.cspace.entries.first.handle,
+          sessionId: 'sess_manifest_7',
+        );
+
+        // Segment 0 promotes 6 direct tools and omits board_reorder & legacyAliases.
+        final toolNames = bootstrap.pcb.memory.systemSegment.pinned.tools
+            .map((t) => t.name)
+            .toSet();
+        expect(
+          toolNames,
+          containsAll(<String>[
+            'kanban_board_get',
+            'kanban_board_list',
+            'kanban_board_transition',
+            'kanban_board_update',
+            'kanban_dispatch_card',
+            'kanban_task_stack',
+          ]),
+        );
+        expect(toolNames.contains('kanban_board_reorder'), isFalse);
+        expect(toolNames.contains('sys_board_reorder'), isFalse);
+        expect(toolNames.contains('sys_board_get'), isFalse);
+
+        // Discover board_reorder via sys_service_describe and invoke via sys_service_call.
+        final describeRes = await bootstrap.syscallGate.invoke(
+          leadCtx,
+          SyscallRequest(
+            name: kSysServiceDescribeName,
+            args: const <String, dynamic>{
+              'service': 'kanban',
+              'command': 'board_reorder',
+            },
+          ),
+        );
+        expect(describeRes.ok, isTrue, reason: '${describeRes.error}');
+        final cmdDetail =
+            describeRes.value!['command'] as Map<String, dynamic>;
+        expect(cmdDetail['name'], 'board_reorder');
+        expect(cmdDetail['exposureTier'], 'discoverable');
+        expect(cmdDetail['example'], isA<Map<String, dynamic>>());
+
+        final reorderRes = await bootstrap.syscallGate.invoke(
+          leadCtx,
+          SyscallRequest(
+            name: kSysServiceCallName,
+            args: <String, dynamic>{
+              'service': 'kanban',
+              'command': 'board_reorder',
+              'args': <String, dynamic>{
+                'orderedCardIds': <String>[c2.cardId, c1.cardId],
+              },
+            },
+          ),
+        );
+        expect(reorderRes.ok, isTrue, reason: '${reorderRes.error}');
+        final reordered = (reorderRes.value!['cards'] as List<dynamic>)
+            .cast<Map<String, dynamic>>();
+        expect(
+          reordered.map((c) => c['cardId']).toList(),
+          equals(<String>[c2.cardId, c1.cardId]),
+        );
+
+        // Legacy alias sys_board_get works via ToolCallNormalizer and records invokedViaAlias in audit.
+        final aliasReq = bootstrap.toolCallNormalizer!.normalize(
+          sysBoardGetName,
+          <String, dynamic>{'cardId': c1.cardId},
+        );
+        expect(aliasReq.invokedViaAlias, sysBoardGetName);
+        final getRes = await bootstrap.syscallGate.invoke(leadCtx, aliasReq);
+        expect(getRes.ok, isTrue, reason: '${getRes.error}');
+
+        await bootstrap.auditLogger.flush();
+        final auditFile = File(bootstrap.auditLogger.syscallsLogPath);
+        final lines = auditFile
+            .readAsLinesSync()
+            .where((l) => l.trim().isNotEmpty)
+            .map((l) => jsonDecode(l) as Map<String, dynamic>)
+            .toList(growable: false);
+        expect(
+          lines.any(
+            (r) =>
+                r['syscallName'] == kSysServiceCallName &&
+                r['serviceId'] == 'kanban' &&
+                r['serviceCommand'] == 'board_get' &&
+                r['invokedViaAlias'] == sysBoardGetName &&
+                r['ok'] == true,
+          ),
+          isTrue,
+          reason: 'Expected structured audit record with invokedViaAlias',
+        );
+      },
+    );
+
+    test(
+      'applyContributionToConfig preserves existing co-mounted ServiceRegistry ([D-2212] §7.1)',
+      () {
+        final kanban = KanbanSystemService();
+        final other = _CoMountedNotesService();
+        final existingRegistry = ServiceRegistry(<SystemService>[other, kanban]);
+        final base = KernelBootstrapConfig(
+          workspaceHostRoot: tempDir.path,
+          serviceRegistry: existingRegistry,
+        );
+
+        final merged = KanbanSystemService.applyContributionToConfig(
+          base,
+          boardCoordinatorProvider: () => null,
+        );
+        expect(identical(merged.serviceRegistry, existingRegistry), isTrue);
+        expect(merged.appliedServiceIds, containsAll(<String>['kanban', 'notes']));
+      },
+    );
+
+    test(
+      'single-package extension: adding one command to derived Kanban ServiceManifest works end-to-end ([REQ-05.4])',
+      () async {
+        final baseService = KanbanSystemService();
+        final baseManifest = baseService.manifest;
+        final extendedService = _ExtendedKanbanService(
+          baseService,
+          ServiceManifest(
+            serviceId: baseManifest.serviceId,
+            version: baseManifest.version,
+            displayName: baseManifest.displayName,
+            description: baseManifest.description,
+            whenToUse: baseManifest.whenToUse,
+            rpcMethods: baseManifest.rpcMethods,
+            rpcNotifications: baseManifest.rpcNotifications,
+            ownedSessionKeyPrefixes: baseManifest.ownedSessionKeyPrefixes,
+            ownedWorkspacePrefixes: baseManifest.ownedWorkspacePrefixes,
+            botHomeReadOnlySubpaths: baseManifest.botHomeReadOnlySubpaths,
+            botHomeWritableExceptions: baseManifest.botHomeWritableExceptions,
+            usesServiceMaxStepsForOwnedWorkspaces:
+                baseManifest.usesServiceMaxStepsForOwnedWorkspaces,
+            commands: <ServiceCommandSpec>[
+              ...baseManifest.commands,
+              ServiceCommandSpec(
+                name: 'board_ping',
+                description: 'Read-only health probe added solely in package manifest.',
+                inputSchema: const <String, dynamic>{
+                  'type': 'object',
+                  'properties': <String, dynamic>{},
+                },
+                example: const <String, dynamic>{},
+                effect: ServiceCommandEffect.read,
+                requiredRight: CapRight.read,
+                exposureTier: ServiceExposureTier.discoverable,
+                exposurePolicy: const SyscallExposurePolicy(
+                  allowedInRing3: false,
+                  allowedInConsultSession: false,
+                  allowedInGroupChat: true,
+                ),
+                displayKind: 'read',
+                formatDisplayTitle: (_) => 'Ping kanban service',
+                handler: (_, _) async =>
+                    const SyscallResult<Map<String, dynamic>>.success(
+                  <String, dynamic>{'pong': true},
+                ),
+              ),
+            ],
+          ),
+        );
+        final registry = ServiceRegistry(<SystemService>[extendedService]);
+        final config = registry.applyContributionsToConfig(
+          KernelBootstrapConfig(
+            workspaceHostRoot: tempDir.path,
+            sessionId: 'sess_ext_ping',
+          ),
+          ServiceSessionCompilationContext(
+            roots: ExecutionRoots(
+              targetWorkspaceDir: tempDir.path,
+              isTargetDerivedFromAgentHome: false,
+            ),
+            stage: 3,
+            isGroupChatSession: false,
+            isConsultSession: false,
+          ),
+        );
+        final bootstrap = KernelBootstrap.create(config);
+        addTearDown(bootstrap.dispose);
+        final leadCtx = SyscallContext(
+          pid: bootstrap.pcb.pid,
+          capHandle: bootstrap.pcb.cspace.entries.first.handle,
+          sessionId: 'sess_ext_ping',
+        );
+
+        final describeRes = await bootstrap.syscallGate.invoke(
+          leadCtx,
+          SyscallRequest(
+            name: kSysServiceDescribeName,
+            args: const <String, dynamic>{
+              'service': 'kanban',
+              'command': 'board_ping',
+            },
+          ),
+        );
+        expect(describeRes.ok, isTrue, reason: '${describeRes.error}');
+
+        final callRes = await bootstrap.syscallGate.invoke(
+          leadCtx,
+          SyscallRequest(
+            name: kSysServiceCallName,
+            args: const <String, dynamic>{
+              'service': 'kanban',
+              'command': 'board_ping',
+              'args': <String, dynamic>{},
+            },
+          ),
+        );
+        expect(callRes.ok, isTrue, reason: '${callRes.error}');
+        expect(callRes.value!['pong'], isTrue);
+      },
+    );
   });
+}
+
+class _CoMountedNotesService implements SystemService {
+  @override
+  ServiceManifest get manifest => const ServiceManifest(
+        serviceId: 'notes',
+        version: '1.0.0',
+        description: 'Co-mounted notes mock service.',
+        whenToUse: 'Storing test notes.',
+      );
+
+  @override
+  String get serviceId => 'notes';
+
+  @override
+  void onMount(SystemServiceHost host) {}
+
+  @override
+  void registerRpcRoutes(ServiceRpcRegistrar registrar) {}
+
+  @override
+  SessionLifecyclePolicy? resolveSessionPolicy(
+    SessionKey sessionKey,
+    ExecutionRoots roots,
+  ) =>
+      null;
+
+  @override
+  ServiceSessionContribution contributeToSession(
+    ServiceSessionCompilationContext ctx,
+  ) =>
+      ServiceSessionContribution.empty;
+
+  @override
+  Map<String, dynamic> contributeStatus({ManagedActorSession? session}) =>
+      const <String, dynamic>{};
+
+  @override
+  bool hasActiveBotHomeJobs(
+    String previousAgentHomeDir, {
+    String? activeWorkspaceCwd,
+  }) =>
+      false;
+
+  @override
+  Future<SyscallError?> onBeforeWorkspaceSwitch({
+    required String newCwd,
+    required String? newAgentHomeDir,
+    required bool detachBotHome,
+  }) async =>
+      null;
+
+  @override
+  Future<void> dispose() async {}
+}
+
+class _ExtendedKanbanService implements SystemService {
+  const _ExtendedKanbanService(this._delegate, this._manifest);
+
+  final KanbanSystemService _delegate;
+  final ServiceManifest _manifest;
+
+  @override
+  ServiceManifest get manifest => _manifest;
+
+  @override
+  String get serviceId => _manifest.serviceId;
+
+  @override
+  void onMount(SystemServiceHost host) => _delegate.onMount(host);
+
+  @override
+  void registerRpcRoutes(ServiceRpcRegistrar registrar) =>
+      _delegate.registerRpcRoutes(registrar);
+
+  @override
+  SessionLifecyclePolicy? resolveSessionPolicy(
+    SessionKey sessionKey,
+    ExecutionRoots roots,
+  ) =>
+      _delegate.resolveSessionPolicy(sessionKey, roots);
+
+  @override
+  ServiceSessionContribution contributeToSession(
+    ServiceSessionCompilationContext ctx,
+  ) =>
+      _delegate.contributeToSession(ctx);
+
+  @override
+  Map<String, dynamic> contributeStatus({ManagedActorSession? session}) =>
+      _delegate.contributeStatus(session: session);
+
+  @override
+  Future<bool> hasActiveBotHomeJobs(
+    String previousAgentHomeDir, {
+    String? activeWorkspaceCwd,
+  }) async =>
+      await _delegate.hasActiveBotHomeJobs(
+        previousAgentHomeDir,
+        activeWorkspaceCwd: activeWorkspaceCwd,
+      );
+
+  @override
+  Future<SyscallError?> onBeforeWorkspaceSwitch({
+    required String newCwd,
+    required String? newAgentHomeDir,
+    required bool detachBotHome,
+  }) =>
+      _delegate.onBeforeWorkspaceSwitch(
+        newCwd: newCwd,
+        newAgentHomeDir: newAgentHomeDir,
+        detachBotHome: detachBotHome,
+      );
+
+  @override
+  Future<void> dispose() => _delegate.dispose();
 }

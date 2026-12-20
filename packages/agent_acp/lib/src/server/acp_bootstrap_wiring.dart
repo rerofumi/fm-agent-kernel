@@ -22,16 +22,13 @@ class AcpBootstrapWiring {
     required AcpWorkspaceScopeState scopeState,
     required AcpNotificationBroadcaster broadcaster,
     required List<AcpModelOption> defaultModelCatalog,
-    required List<SystemService> Function() mountedServicesProvider,
-    required Map<String, AcpSyscallDescriptor> Function()
-        extraSyscallDescriptorsProvider,
+    required ServiceRegistry Function() serviceRegistryProvider,
   })  : _peer = peer,
         _container = container,
         _scopeState = scopeState,
         _broadcaster = broadcaster,
         _defaultModelCatalog = defaultModelCatalog,
-        _mountedServicesProvider = mountedServicesProvider,
-        _extraSyscallDescriptorsProvider = extraSyscallDescriptorsProvider;
+        _serviceRegistryProvider = serviceRegistryProvider;
 
   final JsonRpcPeer _peer;
   final AcpServerConfig config;
@@ -39,9 +36,7 @@ class AcpBootstrapWiring {
   final AcpWorkspaceScopeState _scopeState;
   final AcpNotificationBroadcaster _broadcaster;
   final List<AcpModelOption> _defaultModelCatalog;
-  final List<SystemService> Function() _mountedServicesProvider;
-  final Map<String, AcpSyscallDescriptor> Function()
-      _extraSyscallDescriptorsProvider;
+  final ServiceRegistry Function() _serviceRegistryProvider;
 
   final Map<String, AcpSessionEntry> _sessions = <String, AcpSessionEntry>{};
   final Map<String, AcpEventBinding> _pendingBindingsBySessionId =
@@ -164,7 +159,7 @@ class AcpBootstrapWiring {
         namespace: bootstrap.namespace,
         jjContext: bootstrap.pcb.jjContext,
         redactor: bootstrap.redactor,
-        extraSyscallDescriptors: _extraSyscallDescriptorsProvider(),
+        toolCallNormalizer: bootstrap.toolCallNormalizer,
         contextWindowSize: cfg.maxContextTokens ??
             bootstrap.pcb.quota.maxTotalTokens ??
             32768,
@@ -253,9 +248,10 @@ class AcpBootstrapWiring {
         ? base.hooks
         : <SyscallHook>[...base.hooks, observerHook];
 
-    final isCardWorkspace = base.jjWorkspaceName != null &&
-        base.jjWorkspaceName!.startsWith('ws-card-');
-    final initialMaxSteps = isCardWorkspace
+    final serviceRegistry = _serviceRegistryProvider();
+    final isAutonomousWorkspace =
+        serviceRegistry.usesAutonomousMaxStepsForWorkspace(base.jjWorkspaceName);
+    final initialMaxSteps = isAutonomousWorkspace
         ? _scopeState.kanbanMaxStepsPerTurn
         : _scopeState.chatMaxStepsPerTurn;
     final effectiveMaxSyscalls =
@@ -269,10 +265,9 @@ class AcpBootstrapWiring {
             ? _scopeState.getOrCreateSharedBoardCoordinator(base.agentHomeDir!)
             : null);
 
-    // Ring 1 service contributions ([D-2010]): mounted services contribute
-    // `svc:*` capabilities, catalog extensions, runtime syscall builders,
-    // VFS subpaths, prompt hints and the PCB cascade-sync hook, merged
-    // idempotently over the base config.
+    // Ring 1 service contributions via ServiceRegistry ([D-2010], [D-2212]):
+    // synthesized deterministically in `serviceId` ascending order and guarded
+    // per service by `base.appliedServiceIds` (zero marker heuristics).
     final roots = base.executionRoots ??
         ExecutionRoots(
           agentHomeDir: base.agentHomeDir,
@@ -291,137 +286,7 @@ class AcpBootstrapWiring {
                 contextId: rawContextId.trim(),
               )
             : null;
-    final contributions = <ServiceSessionContribution>[
-      for (final service in _mountedServicesProvider())
-        service.contributeToSession(
-          ServiceSessionCompilationContext(
-            roots: roots,
-            // Daemon sessions are always customized to Stage 3 team below.
-            stage: 3,
-            isGroupChatSession: base.isGroupChatSession,
-            isConsultSession: base.isConsultSession,
-            sessionId: base.sessionId,
-            sessionKey: sessionKey,
-            jjWorkspaceName: base.jjWorkspaceName,
-          ),
-        ),
-    ];
-    // Idempotency guard against double application of the mounted-service
-    // contributions: ActorSessionManager invokes both its default customize
-    // config and the per-call customize config, so this method may run twice
-    // with the first result as the second call's `base`. The capability and
-    // catalog merges below are already idempotent, but `buildRuntimeSyscalls`
-    // was added unconditionally, so the second pass registered a duplicate
-    // builder and `KernelBootstrap.create` failed with e.g. `Duplicate
-    // runtime syscall registration: "sys_dispatch_card"`. If the pre-merge
-    // `base` already contains every contribution's catalog entries and
-    // capability scopes, the contributions are already applied and builders
-    // must not be added again (a whole-contributions guard, mirroring
-    // `KanbanSystemService.applyContributionToConfig`'s
-    // `hadCapability && hadAllCatalogEntries` check). On first application
-    // the markers are absent, so builders are added exactly once as before.
-    // A contribution with neither marker carries no already-applied signal,
-    // so it keeps the previous first-application behaviour (`every` on an
-    // empty marker set would otherwise vacuously suppress its builder).
-    final existingCatalogNames = <String>{
-      for (final entry in base.extensionCatalogEntries) entry.name,
-    };
-    final existingCapabilityScopes = <String>{
-      for (final entry in base.extraServiceCapabilities) entry.resourceScope,
-    };
-    final hasContributionMarkers = contributions.any(
-      (contribution) =>
-          contribution.catalogEntries.isNotEmpty ||
-          contribution.extraServiceCapabilities.isNotEmpty,
-    );
-    final hasAllCatalogEntries = contributions.every(
-      (contribution) => contribution.catalogEntries.every(
-        (entry) => existingCatalogNames.contains(entry.name),
-      ),
-    );
-    final hasAllCapabilityScopes = contributions.every(
-      (contribution) => contribution.extraServiceCapabilities.every(
-        (entry) => existingCapabilityScopes.contains(entry.resourceScope),
-      ),
-    );
-    final alreadyApplied = hasContributionMarkers &&
-        hasAllCatalogEntries &&
-        hasAllCapabilityScopes;
-    final mergedCapabilities = <CapabilityEntry>[
-      ...base.extraServiceCapabilities,
-    ];
-    final seenCapabilities = <String>{
-      for (final entry in mergedCapabilities)
-        '${entry.handle.id}::${entry.resourceScope}',
-    };
-    final mergedCatalogEntries = <SyscallCatalogEntry>[
-      ...base.extensionCatalogEntries,
-    ];
-    final seenCatalogNames = <String>{
-      for (final entry in mergedCatalogEntries) entry.name,
-    };
-    List<String> mergeStrings(
-      List<String> current,
-      Iterable<String> additions,
-    ) {
-      final merged = <String>[...current];
-      final seen = merged.toSet();
-      for (final value in additions) {
-        if (seen.add(value)) {
-          merged.add(value);
-        }
-      }
-      return merged;
-    }
-
-    final mergedReadOnlySubpaths = mergeStrings(
-      base.extraBotHomeReadOnlySubpaths,
-      contributions.expand((c) => c.extraBotHomeReadOnlySubpaths),
-    );
-    final mergedWritableExceptions = mergeStrings(
-      base.extraBotHomeWritableExceptionSubpaths,
-      contributions.expand((c) => c.extraBotHomeWritableExceptionSubpaths),
-    );
-    final mergedStage3Bullets = mergeStrings(
-      base.extraStage3ToolBullets,
-      contributions.expand((c) => c.extraStage3ToolBullets),
-    );
-    final mergedGroupChatHints = mergeStrings(
-      base.extraGroupChatActionHints,
-      contributions.expand((c) => c.extraGroupChatActionHints),
-    );
-    final mergedBuilders =
-        <List<SyscallDefinition> Function(KernelBootstrap)>[
-      ...base.runtimeSyscallBuilders,
-    ];
-    String? mergedPostWorkerHint = base.customPostWorkerHint;
-    CustomWorkingCopySyncHandler? mergedCascadeSync =
-        base.customWorkingCopySyncForPcb;
-    var suppressDefaultTeamEventForwarding = false;
-    for (final contribution in contributions) {
-      for (final entry in contribution.extraServiceCapabilities) {
-        final key = '${entry.handle.id}::${entry.resourceScope}';
-        if (seenCapabilities.add(key)) {
-          mergedCapabilities.add(entry);
-        }
-      }
-      for (final entry in contribution.catalogEntries) {
-        if (seenCatalogNames.add(entry.name)) {
-          mergedCatalogEntries.add(entry);
-        }
-      }
-      final builder = contribution.buildRuntimeSyscalls;
-      if (builder != null && !alreadyApplied) {
-        mergedBuilders.add(builder);
-      }
-      mergedPostWorkerHint ??= contribution.customPostWorkerHint;
-      mergedCascadeSync ??= contribution.customWorkingCopySyncForPcb;
-      if (contribution.suppressDefaultTeamEventForwarding) {
-        suppressDefaultTeamEventForwarding = true;
-      }
-    }
-
-    return base.copyWith(
+    final baseWithDefaults = base.copyWith(
       startupModel: config.startupModel ?? base.startupModel,
       startupFallbackModel:
           config.startupFallbackModel ?? base.startupFallbackModel,
@@ -447,19 +312,7 @@ class AcpBootstrapWiring {
       maxContextTokens: effectiveMaxContextTokens,
       mcpServers: mergedMcpServers,
       sharedBoardCoordinator: resolvedSharedBoard,
-      extraServiceCapabilities: mergedCapabilities,
-      extensionCatalogEntries: mergedCatalogEntries,
-      extraBotHomeReadOnlySubpaths: mergedReadOnlySubpaths,
-      extraBotHomeWritableExceptionSubpaths: mergedWritableExceptions,
-      extraStage3ToolBullets: mergedStage3Bullets,
-      extraGroupChatActionHints: mergedGroupChatHints,
-      customPostWorkerHint: mergedPostWorkerHint,
-      runtimeSyscallBuilders: mergedBuilders,
-      customWorkingCopySyncForPcb: mergedCascadeSync,
-      onTeamEvent: suppressDefaultTeamEventForwarding
-          ? null
-          : (base.onTeamEvent ?? _broadcaster.emitTeamEventNotification),
-      clearOnTeamEvent: suppressDefaultTeamEventForwarding,
+      onTeamEvent: base.onTeamEvent ?? _broadcaster.emitTeamEventNotification,
       maxStepsPerTurn: initialMaxSteps,
       jjExecutable: config.jjExecutable,
       skillsDirs: config.skillsDirs,
@@ -477,6 +330,19 @@ class AcpBootstrapWiring {
         effectiveBinding.mapper
             ?.onLlmStreamEvent(sid, turnIndex, event, pid: 1);
       },
+    );
+    return serviceRegistry.applyContributionsToConfig(
+      baseWithDefaults,
+      ServiceSessionCompilationContext(
+        roots: roots,
+        // Daemon sessions are always customized to Stage 3 team below.
+        stage: 3,
+        isGroupChatSession: base.isGroupChatSession,
+        isConsultSession: base.isConsultSession,
+        sessionId: base.sessionId,
+        sessionKey: sessionKey,
+        jjWorkspaceName: base.jjWorkspaceName,
+      ),
     );
   }
 
@@ -515,6 +381,7 @@ class AcpBootstrapWiring {
           namespace: bootstrap.namespace,
           jjContext: bootstrap.pcb.jjContext,
           redactor: bootstrap.redactor,
+          toolCallNormalizer: bootstrap.toolCallNormalizer,
           contextWindowSize: config.maxContextTokens ??
               bootstrap.pcb.quota.maxTotalTokens ??
               32768,

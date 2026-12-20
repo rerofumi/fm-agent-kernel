@@ -2,6 +2,7 @@ import 'context_memory.dart';
 import 'llm_driver.dart';
 import 'pcb.dart';
 import 'reasoning_effort.dart';
+import 'service_ipc_contracts.dart';
 import 'syscall_error.dart';
 import 'vfs_namespace.dart';
 
@@ -16,6 +17,8 @@ class SyscallHookContext {
     required this.jjContext,
     this.namespace,
     this.isApprovalPrecheck = false,
+    this.serviceId,
+    this.serviceCommand,
   }) : args = Map<String, dynamic>.unmodifiable(args);
 
   final Pid pid;
@@ -26,6 +29,17 @@ class SyscallHookContext {
   final JjTxContext jjContext;
   final VfsNamespace? namespace;
   final bool isApprovalPrecheck;
+
+  /// Non-null only when [syscallName] is `'sys_service_call'` and target was parsed ([D-2204]).
+  final String? serviceId;
+  final String? serviceCommand;
+
+  /// Normalized inner `args` map when [syscallName] is `'sys_service_call'`, else `null` ([D-2204]).
+  Map<String, dynamic>? get serviceInnerArgs {
+    if (syscallName != kSysServiceCallName) return null;
+    final inner = args['args'];
+    return inner is Map<String, dynamic> ? inner : null;
+  }
 }
 
 /// Decision returned by [SyscallHook.beforeSyscall] and [TxHook.onTxSquash] ([D-017], [D-220]).

@@ -11,7 +11,7 @@
 # 単体起動（stdin/stdout で JSON-RPC 2.0 NDJSON を送受信、診断ログは stderr へ出力）
 build\agent_os_daemon.exe --model local-ollama/gemma4:12b
 
-# Ring 1 カンバンサービスを非マウント（コア 45 syscall・コア常設 RPC のみ公開）
+# Ring 1 カンバンサービスを非マウント（コア 48 syscall・コア常設 RPC のみ公開）
 build\agent_os_daemon.exe --no-kanban
 
 # Bot ホーム（モード B/C）と推論強度・外部スキル・MCP サーバーを指定して起動
@@ -46,7 +46,7 @@ build\agent_os_daemon.exe `
 | `--system-file <path>` | | なし | Segment 0 システムプロンプト末尾へ追記する UTF-8 ファイル |
 | `--max-steps <n>` | | `64` | チャットセッション 1 ターンあたりの最大 ReAct ステップ数（`1..1000`） |
 | `--kanban-max-steps <n>` | | `max(200, maxSteps)` | カンバンタスク／レビュー 1 ターンあたりの最大 ReAct ステップ数（`1..1000`。Kanban マウント時のみ有効） |
-| `--no-kanban` | | 無効 | Ring 1 `agent_kanban` サービスをマウントしない（コア 45 syscall のみ公開）。未マウント時の `_fm_agent_os/board_*` / `stack_*` は `-32601 Method not found`、`taskId` 指定 `session/prompt` は `-32602 (EINVAL: TASK_SERVICE_NOT_MOUNTED)` を返す |
+| `--no-kanban` | | 無効 | Ring 1 `agent_kanban` サービスをマウントしない（コア 48 syscall のみ公開、`mountedServices: []`）。未マウント時の `_fm_agent_os/board_*` / `stack_*` は `-32601 Method not found`、`taskId` 指定 `session/prompt` は `-32602 (EINVAL: TASK_SERVICE_NOT_MOUNTED)` を返す |
 | `--max-syscalls <n>` | | `max(256, effectiveMaxSteps * 8)` | 1 ターンあたりの最大総システムコール数（正の整数、ループ上限に応じて自動連動） |
 | `--skills-dir <path>` | | なし | 外部 `<skill>/SKILL.md` ディレクトリ（複数指定可、先指定優先） |
 | `--max-context-tokens <n>` | | 自動解決 | セッション共通の実効コンテキスト窓上限（正の整数） |
@@ -75,7 +75,7 @@ build\agent_os_daemon.exe `
 | ドメイン | メソッド | 説明 |
 | :--- | :--- | :--- |
 | **セッション・プロセス制御** | `_fm_agent_os/session_resume` | 構造化停止・サスペンド済みセッションへの回答投入・再開 |
-| | `_fm_agent_os/status` | セッション ID・モデル・推論強度・`jjChange`/`jjOp`・トークン統計取得 |
+| | `_fm_agent_os/status` | セッション ID・モデル・推論強度・`jjChange`/`jjOp`・トークン統計・`mountedServices`（既存互換キー維持）取得 |
 | | `_fm_agent_os/runtime_settings_get` / `runtime_settings_set` | チャット／カンバン分離ループ上限（`chatMaxStepsPerTurn` / `kanbanMaxStepsPerTurn`、`1..1000`）の取得・無再起動更新 |
 | | `_fm_agent_os/signal` | ワーカーへの `SIGSTOP` / `SIGCONT`（制約注入可） / `SIGKILL` 送信 |
 | | `_fm_agent_os/processes` | 稼働プロセスツリーと Heartbeat 進捗（`step`/`idle`）取得 |
@@ -83,7 +83,7 @@ build\agent_os_daemon.exe `
 | | `_fm_agent_os/tx_squash` | トランザクションの `squash` 確定 |
 | | `_fm_agent_os/jj_diff` | 指定リビジョンまたはタスクの `jj diff` 取得 |
 | | `_fm_agent_os/stack_list` / `stack_create` / `stack_update` / `stack_edit` / `stack_sync` | **Ring 1 `agent_kanban` マウント時のみ**。Stacked Changes タスクの一覧・作成・更新・編集・自動リベース同期（未マウント時 `-32601`） |
-| **コンテキスト・ペルソナ・成長** | `_fm_agent_os/context_inspect` | 6 スロット・スキル・モデル・推論強度の診断情報取得 |
+| **コンテキスト・ペルソナ・成長** | `_fm_agent_os/context_inspect` | 6 スロット・スキル・モデル・推論強度・`mountedServices`（`id`, `version`, Tier 別件数, `grantedScopes`, `grantedRights`, `directTools`, `discoverableCommands`）の診断情報取得 |
 | | `_fm_agent_os/context_reload` | ペルソナ定義・5 階層スキルの再読込とコンテキスト世代更新 |
 | | `_fm_agent_os/skills_list` | 利用可能スキル一覧・成熟度・権限状態取得 |
 | | `_fm_agent_os/reflect` | バックグラウンド事後内省の手動起動（同期待機オプション対応） |
@@ -130,3 +130,53 @@ build\agent_os_daemon.exe `
 - **`BackgroundJobScheduler` / `ActorSessionManager`**: 永続ジョブ・並列アクターを統括。永続カンバンボード（`BoardCoordinatorRegistry` / `KanbanSystemService`）は Ring 1 `agent_kanban` がマウント時に所有し、`--no-kanban` 時は生成されません。
 
 `stdin` が閉じられる（EOF）と、実行中ターンのキャンセル・バックグラウンドジョブの安全な停止・アクターセッションのスナップショット永続化・監査ログのフラッシュを行ったうえで終了コード `0` でクリーン終了します（未完了カードのワークスペースは保持されます）。
+
+---
+
+## 6. Ring 1 汎用 Service IPC・5 不変条件・`mountedServices` 仕様（Step 1 確定）
+
+### 6.1 固定 3 システムコール（コア 48 種固定）
+
+`SyscallCatalog.coreEntries` は **48 種**（`defaultSyscallRequiredRights` 46 種、Stage 1 公開ツール 17 種、`kAcpSyscallCatalog` 47 記述子［内部 `sys_llm_chat` 除外］）に固定され、Ring 1 サービスの増減で変化しません。
+
+| システムコール | 引数 | 役割 |
+| :--- | :--- | :--- |
+| `sys_service_list` | なし | 呼び出し元 PCB から実行可能な非 `hidden` コマンドを 1 件以上持つサービス一覧（`id`, `version`, `description`, `whenToUse`, `visibleCommandCount`）を `id` 昇順で返却 |
+| `sys_service_describe` | `service`, `command?` | `command` 省略時は可視コマンド一覧（`name`, `description`, `effect`, `exposureTier`）、指定時は単一コマンド詳細（`inputSchema`, `example`, `effect`, `exposureTier`）を業務ハンドラ未起動で返却 |
+| `sys_service_call` | `service`, `command`, `args?` | `(service, command)` を解決し、Ring 0 `SyscallGate` Stage 1〜8 監視下で実行。不可視・未知時は非公開候補名を漏らさず `ENOENT: SERVICE_COMMAND_NOT_AVAILABLE` で Fail-Closed 拒否 |
+
+### 6.2 Ring 0 `SyscallGate` が強制する 5 不変条件と監査ログ拡張
+
+1. **`'svc:$serviceId'` スコープ自動強制**: Stage 1 宛先解決時に `requiredScope = 'svc:$serviceId'` を機械的に強制（権限不足時は Stage 2 で `EPERM: CAPABILITY_DENIED`）。
+2. **Stage 3 Hook Target Lock**: `HookModifyArgs` による `service` / `command` 改変は `EPERM: HOOK_TARGET_MUTATION_FORBIDDEN`（監査分類: `HOOK_BLOCKED`）で即時拒否。内側 `args` のみの変更時はロック済み同一 `ResolvedServiceCommand` で再検証。
+3. **`allow_always` 署名名前空間隔離**: 承認署名を `'svc:$serviceId:$command[:$rawSignature]'` へ自動正規化し、別サービス・別コマンドへの流用を防止。
+4. **`sys_request_approval` 共通正規化**: `sys_service_call`・`direct` ツール名・`legacyAliases` のいずれで要求されても `(pid, 'sys_service_call', canonicalArgsJson)` に束縛されたワンタイム `ApprovalGrant` を発行。
+5. **構造化監査ログ（`syscalls.jsonl`）帰属**: `SyscallAuditRecord` にオプショナルフィールド `serviceId`・`serviceCommand`・`invokedViaAlias`（別名経由時のみ）を追加し、全終了経路で `SecretRedactor` 適用済みのレコードを出力。
+
+### 6.3 `kanban` サービス構成と `mountedServices` 実出力例
+
+- `ServiceManifest(serviceId: 'kanban', version: '1.0.0')`:
+  - `direct`（6 種）: `kanban_board_get`, `kanban_board_list`, `kanban_board_transition`, `kanban_board_update`, `kanban_dispatch_card`, `kanban_task_stack`
+  - `discoverable`（1 種）: `board_reorder`（`sys_service_describe` → `sys_service_call`）
+  - `hidden`（0 種）
+  - `legacyAliases`（7 種・互換受理専用）: `sys_board_get`, `sys_board_list`, `sys_board_transition`, `sys_board_update`, `sys_board_reorder`, `sys_dispatch_card`, `sys_task_stack`
+- `_fm_agent_os/status` の `mountedServices` 出力例（既定起動時。`--no-kanban` 時は `[]`）:
+
+```json
+{
+  "id": "kanban",
+  "version": "1.0.0",
+  "description": "Kanban board card lifecycle, Segregation-of-Duties review transitions, and isolated Jujutsu stacked task workspaces.",
+  "whenToUse": "Creating, inspecting, updating, transitioning, or reordering Kanban cards, or managing stacked Jujutsu task workspaces.",
+  "commandCounts": { "direct": 6, "discoverable": 1, "hidden": 0 },
+  "directTools": [
+    "kanban_board_get",
+    "kanban_board_list",
+    "kanban_board_transition",
+    "kanban_board_update",
+    "kanban_dispatch_card",
+    "kanban_task_stack"
+  ],
+  "discoverableCommands": ["board_reorder"]
+}
+```
