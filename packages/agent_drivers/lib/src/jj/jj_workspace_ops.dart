@@ -210,23 +210,6 @@ final class JjWorkspaceOps {
     );
   }
 
-  /// Retrospective runner workspace name (`[D-811]`, `[D-813]`): `'ws-retro-<sanitizedJobId>'`.
-  static String retroWorkspaceName(String jobId) =>
-      'ws-retro-${sanitizeIdToken(jobId)}';
-
-  /// Retrospective runner workspace host directory (`[D-811]`, `[D-813]`).
-  static String retroWorkspaceRoot(String agentHomeDir, String jobId) =>
-      p.normalize(
-        p.absolute(
-          p.join(
-            agentHomeDir,
-            '.agent_os',
-            'ws',
-            'retro_${sanitizeIdToken(jobId)}',
-          ),
-        ),
-      );
-
   /// Ensures `<workspaceHostRoot>/.agent_os/.gitignore` (`*`) exists so internal
   /// agent files (Mode A Kanban JSONs, workspaces, logs) never pollute the target VCS ([D-903]).
   static void ensureAgentOsGitignoreSync(String workspaceHostRoot) {

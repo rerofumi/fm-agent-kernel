@@ -4,13 +4,13 @@ import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 
 import '../actor_session_manager.dart';
-import '../background_job_scheduler.dart';
 import '../persona/persona_directory_router.dart';
 import '../kernel_bootstrap.dart';
 import '../persona_inspection_service.dart';
 import '../persona_management_service.dart';
 import '../process_signal_dispatcher.dart';
 import '../session/session_lifecycle_policy.dart';
+import 'background_job_engine.dart';
 import 'service_manifest.dart';
 import 'system_event_bus.dart';
 
@@ -184,7 +184,7 @@ abstract interface class ServiceHostWorkspace {
 /// Optional runtime execution, session, and event capabilities for Ring 1 [SystemService]s ([D-2307]).
 abstract interface class ServiceHostRuntime {
   ActorSessionManager get actorManager;
-  BackgroundJobScheduler get jobScheduler;
+  BackgroundJobPort get backgroundJobs;
   ProviderExecutionQueue get providerQueue;
   ModelCatalogService get modelCatalogService;
   PersonaInspectionService get personaInspectionService;

@@ -1,4 +1,5 @@
 import 'package:agent_acp/agent_acp.dart';
+import 'package:agent_observer/agent_observer.dart' show ObserverRpcMethods;
 import 'package:agent_runtime/agent_runtime.dart';
 import 'package:agent_wire/agent_wire.dart';
 import 'package:test/test.dart';
@@ -73,7 +74,7 @@ Future<void> _expectMethodNotFound(
 }
 
 void main() {
-  group('4-config matrix & AcpServerConfig precedence [D-2309]', () {
+  group('Profile matrix & AcpServerConfig precedence [D-2309], [D-2512]', () {
     final matrix = <({
       String name,
       List<String> cliArgs,
@@ -81,45 +82,22 @@ void main() {
       List<String> expectedDirectTools,
       bool expectKanbanRpc,
       bool expectSharedBoardRpc,
+      bool expectObserverRpc,
+      bool expectGrowthRpc,
     })>[
       (
-        name: '① core (neither kanban nor shared_board)',
+        name: '① core (no Ring 1 services)',
         cliArgs: const <String>['--profile', 'core'],
         expectedMounted: const <String>[],
         expectedDirectTools: const <String>[],
         expectKanbanRpc: false,
         expectSharedBoardRpc: false,
+        expectObserverRpc: false,
+        expectGrowthRpc: false,
       ),
       (
-        name: '② kanban only (--profile core --enable-service kanban)',
-        cliArgs: const <String>['--profile', 'core', '--enable-service', 'kanban'],
-        expectedMounted: const <String>['kanban'],
-        expectedDirectTools: const <String>[
-          'kanban_board_get',
-          'kanban_board_list',
-          'kanban_board_transition',
-          'kanban_board_update',
-          'kanban_dispatch_card',
-          'kanban_task_stack',
-        ],
-        expectKanbanRpc: true,
-        expectSharedBoardRpc: false,
-      ),
-      (
-        name: '③ shared_board + observer (--no-kanban)',
-        cliArgs: const <String>['--no-kanban'],
-        expectedMounted: const <String>['observer', 'shared_board'],
-        expectedDirectTools: const <String>[
-          'shared_board_list',
-          'shared_board_read',
-          'shared_board_write',
-        ],
-        expectKanbanRpc: false,
-        expectSharedBoardRpc: true,
-      ),
-      (
-        name: '④ full (--profile full)',
-        cliArgs: const <String>['--profile', 'full'],
+        name: '② coding (--profile coding: kanban + observer + shared_board, no growth)',
+        cliArgs: const <String>['--profile', 'coding'],
         expectedMounted: const <String>['kanban', 'observer', 'shared_board'],
         expectedDirectTools: const <String>[
           'kanban_board_get',
@@ -134,6 +112,99 @@ void main() {
         ],
         expectKanbanRpc: true,
         expectSharedBoardRpc: true,
+        expectObserverRpc: true,
+        expectGrowthRpc: false,
+      ),
+      (
+        name: '③ kanban only (--profile core --enable-service kanban)',
+        cliArgs: const <String>['--profile', 'core', '--enable-service', 'kanban'],
+        expectedMounted: const <String>['kanban'],
+        expectedDirectTools: const <String>[
+          'kanban_board_get',
+          'kanban_board_list',
+          'kanban_board_transition',
+          'kanban_board_update',
+          'kanban_dispatch_card',
+          'kanban_task_stack',
+        ],
+        expectKanbanRpc: true,
+        expectSharedBoardRpc: false,
+        expectObserverRpc: false,
+        expectGrowthRpc: false,
+      ),
+      (
+        name: '④ growth only (--profile core --enable-service growth)',
+        cliArgs: const <String>['--profile', 'core', '--enable-service', 'growth'],
+        expectedMounted: const <String>['growth'],
+        expectedDirectTools: const <String>[],
+        expectKanbanRpc: false,
+        expectSharedBoardRpc: false,
+        expectObserverRpc: false,
+        expectGrowthRpc: true,
+      ),
+      (
+        name: '⑤ growth + observer + shared_board (--no-kanban)',
+        cliArgs: const <String>['--no-kanban'],
+        expectedMounted: const <String>['growth', 'observer', 'shared_board'],
+        expectedDirectTools: const <String>[
+          'shared_board_list',
+          'shared_board_read',
+          'shared_board_write',
+        ],
+        expectKanbanRpc: false,
+        expectSharedBoardRpc: true,
+        expectObserverRpc: true,
+        expectGrowthRpc: true,
+      ),
+      (
+        name: '⑥ full --disable-service growth (equivalent to coding)',
+        cliArgs: const <String>[
+          '--profile',
+          'full',
+          '--disable-service',
+          'growth',
+        ],
+        expectedMounted: const <String>['kanban', 'observer', 'shared_board'],
+        expectedDirectTools: const <String>[
+          'kanban_board_get',
+          'kanban_board_list',
+          'kanban_board_transition',
+          'kanban_board_update',
+          'kanban_dispatch_card',
+          'kanban_task_stack',
+          'shared_board_list',
+          'shared_board_read',
+          'shared_board_write',
+        ],
+        expectKanbanRpc: true,
+        expectSharedBoardRpc: true,
+        expectObserverRpc: true,
+        expectGrowthRpc: false,
+      ),
+      (
+        name: '⑦ full (--profile full: all 4 services)',
+        cliArgs: const <String>['--profile', 'full'],
+        expectedMounted: const <String>[
+          'growth',
+          'kanban',
+          'observer',
+          'shared_board',
+        ],
+        expectedDirectTools: const <String>[
+          'kanban_board_get',
+          'kanban_board_list',
+          'kanban_board_transition',
+          'kanban_board_update',
+          'kanban_dispatch_card',
+          'kanban_task_stack',
+          'shared_board_list',
+          'shared_board_read',
+          'shared_board_write',
+        ],
+        expectKanbanRpc: true,
+        expectSharedBoardRpc: true,
+        expectObserverRpc: true,
+        expectGrowthRpc: true,
       ),
     ];
 
@@ -158,6 +229,7 @@ void main() {
         );
 
         expect(SyscallCatalog.coreEntries.length, 45);
+        expect(kAcpSyscallCatalog.length, 44);
 
         final status = await started.client.sendRequest(
           AcpMethods.status,
@@ -180,6 +252,13 @@ void main() {
           'agentHomeDir': botHome.path,
           'cwd': botHome.path,
         };
+
+        // Core skills_list is always available regardless of mounted services.
+        final skillsRes = await started.client.sendRequest(
+          AcpMethods.skillsList,
+          scopeParams,
+        );
+        expect(skillsRes, isA<Map<String, dynamic>>());
 
         if (c.expectKanbanRpc) {
           final res = await started.client.sendRequest(
@@ -212,6 +291,42 @@ void main() {
             AcpMethods.sharedBoardList,
             scopeParams,
           );
+        }
+
+        if (c.expectObserverRpc) {
+          final res = await started.client.sendRequest(
+            ObserverRpcMethods.summary,
+            scopeParams,
+          );
+          expect(res, isA<Map<String, dynamic>>());
+        } else {
+          await _expectMethodNotFound(
+            started.client,
+            ObserverRpcMethods.summary,
+            scopeParams,
+          );
+        }
+
+        if (c.expectGrowthRpc) {
+          final res = await started.client.sendRequest(
+            AcpMethods.growthStatus,
+            scopeParams,
+          );
+          expect(res, isA<Map<String, dynamic>>());
+        } else {
+          for (final growthMethod in const <String>[
+            AcpMethods.reflect,
+            AcpMethods.growthStatus,
+            AcpMethods.growthTimeline,
+            AcpMethods.growthRevert,
+            AcpMethods.skillPromoteShared,
+          ]) {
+            await _expectMethodNotFound(
+              started.client,
+              growthMethod,
+              scopeParams,
+            );
+          }
         }
       });
     }

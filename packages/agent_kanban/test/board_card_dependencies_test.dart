@@ -297,14 +297,9 @@ void main() {
 
         final repoLocks = JjRepositoryLockRegistry();
         final providerQueue = ProviderExecutionQueue();
-        final jobScheduler = BackgroundJobScheduler(
-          providerQueue: providerQueue,
-          repoLockRegistry: repoLocks,
-        );
         final actorManager = ActorSessionManager(
           providerQueue: providerQueue,
           repoLockRegistry: repoLocks,
-          jobScheduler: jobScheduler,
           defaultCustomizeConfig: (base) =>
               KanbanSystemService.applyContributionToConfig(
             KernelBootstrapConfig(
@@ -334,7 +329,6 @@ void main() {
           defaultTargetWorkspaceDir: repo.path,
           repoLockRegistry: repoLocks,
           actorSessionManager: actorManager,
-          jobScheduler: jobScheduler,
           autoIntegrateOnDone: true,
           autoArchiveOnIntegrated: true,
           resolvePubOffline: false,
@@ -342,7 +336,6 @@ void main() {
         addTearDown(() async {
           await coordinator.dispose();
           await actorManager.dispose();
-          await jobScheduler.dispose();
         });
 
         // Submit step 2 BEFORE step 1 in the batch array to verify topological creation & autoStartFirst!

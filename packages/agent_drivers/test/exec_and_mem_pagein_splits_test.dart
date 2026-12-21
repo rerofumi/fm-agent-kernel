@@ -255,48 +255,7 @@ void main() {
     });
   });
 
-  group('SkillMutationValidator & SessionSnapshotRedactor splits ([D-1911])', () {
-    test('SkillMutationValidator rejects leading/trailing newlines and validates directory resources', () async {
-      final nlErr = SkillMutationValidator.validateDescription('hello\n');
-      expect(nlErr, isNotNull);
-      expect(nlErr!.reason, 'INVALID_SKILL_DESCRIPTION');
-
-      expect(
-        SkillMutationValidator.validateSkillBodyLines('', allowEmpty: true),
-        isNull,
-      );
-      expect(
-        SkillMutationValidator.validateSkillBodyLines('', allowEmpty: false),
-        isNotNull,
-      );
-
-      final tempRoot = createTempTestDir('fm_wp2b_skill_val_');
-      addTearDown(() {
-        if (tempRoot.existsSync()) {
-          tempRoot.deleteSync(recursive: true);
-        }
-      });
-      File(p.join(tempRoot.path, 'SKILL.md')).writeAsStringSync('# skill\n');
-      Directory(p.join(tempRoot.path, 'references')).createSync();
-      File(p.join(tempRoot.path, 'references', 'guide.md'))
-          .writeAsStringSync('guide text\n');
-
-      final okRes =
-          await SkillMutationValidator.collectAndValidateDirectoryResources(
-        tempRoot,
-      );
-      expect(okRes.ok, isTrue);
-      expect(okRes.value!.keys, equals(<String>['references/guide.md']));
-
-      File(p.join(tempRoot.path, 'unexpected.txt')).writeAsStringSync('bad');
-      final badRes =
-          await SkillMutationValidator.collectAndValidateDirectoryResources(
-        tempRoot,
-      );
-      expect(badRes.ok, isFalse);
-      expect(badRes.error!.reason, 'INVALID_SKILL_RESOURCE');
-    });
-
+  group('SessionSnapshotRedactor splits ([D-1911])', () {
     test('SessionSnapshotRedactor preserves cryptographic signatures while redacting plaintext secrets', () {
       const secret = 'sk-proj-1234567890abcdef1234567890abcdef';
       const sigValue = 'sig_sk-proj-1234567890abcdef1234567890abcdef_opaque';

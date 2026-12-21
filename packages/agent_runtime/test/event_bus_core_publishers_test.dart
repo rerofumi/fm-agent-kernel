@@ -1,8 +1,10 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:agent_runtime/agent_runtime.dart';
+import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 void main() {
@@ -259,6 +261,173 @@ void main() {
       expect(payload['stopReason'], StopReason.endTurn.wireName);
       expect(payload['suppressedPass'], isFalse);
       expect(payload['errorCode'], isNull);
+    });
+  });
+
+  group('ActorSessionManager kernel.* publishers & JSON round-trips ([D-2504], [D-2506])', () {
+    test('ActivatedSkillRecord and TrajectoryFrictionEvent round-trip via JSON', () {
+      const skill = ActivatedSkillRecord(
+        name: 'dart-tdd',
+        version: 2,
+        sha256: 'abc123',
+        maturity: SkillMaturity.tentative,
+        scope: SkillScope.persona,
+        activatedAtUtc: '2026-12-21T00:00:00.000Z',
+      );
+      final skillDecoded = ActivatedSkillRecord.fromJson(skill.toJson());
+      expect(skillDecoded.name, 'dart-tdd');
+      expect(skillDecoded.version, 2);
+      expect(skillDecoded.sha256, 'abc123');
+      expect(skillDecoded.maturity, SkillMaturity.tentative);
+      expect(skillDecoded.scope, SkillScope.persona);
+      expect(skillDecoded.activatedAtUtc, '2026-12-21T00:00:00.000Z');
+
+      const friction = TrajectoryFrictionEvent(
+        kind: 'exec_nonzero',
+        syscallName: 'sys_exec',
+        errorCode: 'EXIT_1',
+        errorReason: 'TEST_FAIL',
+        argsSummary: 'cmd=dart test',
+        detail: '1 test failed',
+      );
+      final frictionDecoded = TrajectoryFrictionEvent.fromJson(friction.toJson());
+      expect(frictionDecoded.kind, 'exec_nonzero');
+      expect(frictionDecoded.syscallName, 'sys_exec');
+      expect(frictionDecoded.errorCode, 'EXIT_1');
+      expect(frictionDecoded.errorReason, 'TEST_FAIL');
+      expect(frictionDecoded.argsSummary, 'cmd=dart test');
+      expect(frictionDecoded.detail, '1 test failed');
+    });
+
+    test('emits kernel.session.prompt_started, kernel.session.turn_settled, kernel.session.evicted and drains tracked tasks', () async {
+      final tempDir = Directory.systemTemp.createTempSync('eventbus_session_pub_');
+      addTearDown(() => tempDir.deleteSync(recursive: true));
+
+      final bus = SystemEventBus();
+      final engine = BackgroundJobEngine();
+      final port = engine.scopeFor('observer_mock');
+      addTearDown(engine.dispose);
+      addTearDown(bus.dispose);
+
+      final events = <SystemEvent>[];
+      var trackedReactionFinished = false;
+      bus.subscribe('kernel.*', (event) {
+        events.add(event);
+        if (event.topic == 'kernel.session.turn_settled') {
+          port.trackTask(
+            Future<void>.delayed(const Duration(milliseconds: 20))
+                .then((_) => trackedReactionFinished = true),
+          );
+        }
+      });
+
+      final manager = ActorSessionManager(
+        providerQueue: ProviderExecutionQueue(),
+        repoLockRegistry: JjRepositoryLockRegistry(),
+        eventBus: bus,
+        backgroundJobEngine: engine,
+        defaultCustomizeConfig: (base) => base.copyWith(
+          eventBus: bus,
+          startupModel: 'local-ollama/qwen3:8b',
+          llmDrivers: <LlmProviderId, LlmDriver>{
+            LlmProviderId.localOllama: _StaticLlmDriver('settled answer'),
+          },
+        ),
+      );
+      addTearDown(manager.dispose);
+
+      final openRes = await manager.openOrRestoreSession(
+        cwd: tempDir.path,
+        contextId: 'chat:test',
+      );
+      expect(openRes.ok, isTrue, reason: '${openRes.error}');
+      final session = openRes.value!.session;
+
+      final turnRes = await manager.runPrompt(
+        sessionId: session.sessionId,
+        userInput: 'run check',
+      );
+      expect(turnRes.ok, isTrue, reason: '${turnRes.error}');
+      // runPrompt awaits backgroundJobEngine.drainTrackedTasks() before returning.
+      expect(trackedReactionFinished, isTrue);
+
+      final topicsAfterTurn = events.map((e) => e.topic).toList();
+      expect(topicsAfterTurn, contains('kernel.session.prompt_started'));
+      expect(topicsAfterTurn, contains('kernel.turn.completed'));
+      expect(topicsAfterTurn, contains('kernel.session.turn_settled'));
+
+      final promptStarted = events.firstWhere((e) => e.topic == 'kernel.session.prompt_started');
+      expect(promptStarted.payload['sessionId'], session.sessionId);
+      expect(promptStarted.payload['contextId'], 'chat:test');
+
+      final turnSettled = events.firstWhere((e) => e.topic == 'kernel.session.turn_settled');
+      expect(turnSettled.payload['sessionId'], session.sessionId);
+      expect(turnSettled.payload['contextId'], 'chat:test');
+      expect(turnSettled.payload['userInput'], 'run check');
+      expect(turnSettled.payload['finalResponse'], 'settled answer');
+      expect(turnSettled.payload['succeeded'], isTrue);
+      expect(turnSettled.payload['suspended'], isFalse);
+      expect(turnSettled.payload['activatedSkills'], isA<List<dynamic>>());
+      expect(turnSettled.payload['frictionEvents'], isA<List<dynamic>>());
+      expect(turnSettled.payload['editedFiles'], isA<List<dynamic>>());
+      expect(turnSettled.payload['jjDiffStat'], isA<String>());
+
+      // Reset triggers kernel.session.evicted.
+      final resetRes = await manager.resetChatSessionBySessionId(
+        sessionId: session.sessionId,
+        stateRootDir: tempDir.path,
+      );
+      expect(resetRes.ok, isTrue);
+      final evicted = events.firstWhere((e) => e.topic == 'kernel.session.evicted');
+      expect(evicted.payload['sessionId'], session.sessionId);
+      expect(evicted.payload['reason'], 'chat_reset');
+    });
+
+    test('emits kernel.bot_home.attached after opening a Bot Home session', () async {
+      final tempDir = Directory.systemTemp.createTempSync('eventbus_bothome_pub_');
+      addTearDown(() => tempDir.deleteSync(recursive: true));
+
+      final botHome = p.join(tempDir.path, 'bot_home');
+      Directory(botHome).createSync(recursive: true);
+      final initRes = Process.runSync(
+        'jj',
+        const <String>['--no-pager', 'git', 'init', '--colocate', '.'],
+        workingDirectory: botHome,
+        runInShell: false,
+        environment: JjDriver.buildNonInteractiveEnvironment(),
+      );
+      expect(initRes.exitCode, 0, reason: '${initRes.stderr}');
+      File(p.join(botHome, 'SOUL.md')).writeAsStringSync('# Soul\n');
+      File(p.join(botHome, 'AGENTS.md')).writeAsStringSync('# Agents\n');
+      File(p.join(botHome, 'MEMORY.md')).writeAsStringSync('# Memory\n');
+
+      final bus = SystemEventBus();
+      final engine = BackgroundJobEngine();
+      addTearDown(engine.dispose);
+      addTearDown(bus.dispose);
+
+      final attachedEvents = <SystemEvent>[];
+      bus.subscribe('kernel.bot_home.attached', attachedEvents.add);
+
+      final manager = ActorSessionManager(
+        providerQueue: ProviderExecutionQueue(),
+        repoLockRegistry: JjRepositoryLockRegistry(),
+        eventBus: bus,
+        backgroundJobEngine: engine,
+      );
+      addTearDown(manager.dispose);
+
+      final openRes = await manager.openOrRestoreSession(
+        cwd: botHome,
+        agentHomeDir: botHome,
+        contextId: 'chat:bot',
+      );
+      expect(openRes.ok, isTrue, reason: '${openRes.error}');
+      expect(attachedEvents, hasLength(1));
+      expect(
+        p.normalize(attachedEvents.single.payload['agentHomeDir'] as String),
+        p.normalize(p.absolute(botHome)),
+      );
     });
   });
 }

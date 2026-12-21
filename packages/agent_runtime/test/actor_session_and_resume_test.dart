@@ -86,15 +86,9 @@ void main() {
           final providerQueue = ProviderExecutionQueue(
             configuredMaxConcurrency: const <String, int>{'local-ollama': 2},
           );
-          final scheduler = BackgroundJobScheduler(
-            repoLockRegistry: repoLocks,
-            providerQueue: providerQueue,
-            clock: () => now,
-          );
           final manager = ActorSessionManager(
             providerQueue: providerQueue,
             repoLockRegistry: repoLocks,
-            jobScheduler: scheduler,
             clock: () => now,
             sessionIdleEvictThreshold: const Duration(minutes: 30),
           );
@@ -201,7 +195,6 @@ void main() {
           );
 
           await manager.dispose();
-          await scheduler.dispose();
         },
       );
 
@@ -219,14 +212,9 @@ void main() {
           final providerQueue = ProviderExecutionQueue(
             configuredMaxConcurrency: const <String, int>{'local-ollama': 1},
           );
-          final scheduler = BackgroundJobScheduler(
-            repoLockRegistry: repoLocks,
-            providerQueue: providerQueue,
-          );
           final manager = ActorSessionManager(
             providerQueue: providerQueue,
             repoLockRegistry: repoLocks,
-            jobScheduler: scheduler,
             sessionPolicyResolver: (sessionKey, roots) =>
                 sessionKey.contextId.startsWith('task:')
                     ? const SessionLifecyclePolicy(
@@ -330,7 +318,6 @@ void main() {
           );
 
           await manager.dispose();
-          await scheduler.dispose();
         },
       );
 
@@ -350,14 +337,9 @@ void main() {
 
           final repoLocks1 = JjRepositoryLockRegistry();
           final queue1 = ProviderExecutionQueue();
-          final sched1 = BackgroundJobScheduler(
-            repoLockRegistry: repoLocks1,
-            providerQueue: queue1,
-          );
           final manager1 = ActorSessionManager(
             providerQueue: queue1,
             repoLockRegistry: repoLocks1,
-            jobScheduler: sched1,
           );
 
           // Turn 1 (Daemon Instance #1):
@@ -428,19 +410,13 @@ void main() {
 
           // Simulate Daemon #1 shutdown!
           await manager1.dispose();
-          await sched1.dispose();
 
           // Start Daemon Instance #2 (completely fresh in-memory state!).
           final repoLocks2 = JjRepositoryLockRegistry();
           final queue2 = ProviderExecutionQueue();
-          final sched2 = BackgroundJobScheduler(
-            repoLockRegistry: repoLocks2,
-            providerQueue: queue2,
-          );
           final manager2 = ActorSessionManager(
             providerQueue: queue2,
             repoLockRegistry: repoLocks2,
-            jobScheduler: sched2,
           );
           expect(manager2.activeSessionCount, 0);
 
@@ -533,7 +509,6 @@ void main() {
           expect(notSuspendedRes.error!.reason, 'SESSION_NOT_SUSPENDED');
 
           await manager2.dispose();
-          await sched2.dispose();
         },
       );
 
@@ -550,14 +525,9 @@ void main() {
 
           final repoLocks = JjRepositoryLockRegistry();
           final queue = ProviderExecutionQueue();
-          final sched = BackgroundJobScheduler(
-            repoLockRegistry: repoLocks,
-            providerQueue: queue,
-          );
           final manager = ActorSessionManager(
             providerQueue: queue,
             repoLockRegistry: repoLocks,
-            jobScheduler: sched,
           );
 
           // 1. EMPTY_RESUME_ANSWER
@@ -652,7 +622,6 @@ void main() {
           expect(goneWsRes.error!.reason, 'WORKSPACE_MISSING_ON_RESUME');
 
           await manager.dispose();
-          await sched.dispose();
         },
       );
 
@@ -677,14 +646,9 @@ void main() {
           // --- Instance 1: started with explicit CLI `--model` ---
           final repoLocks1 = JjRepositoryLockRegistry();
           final queue1 = ProviderExecutionQueue();
-          final sched1 = BackgroundJobScheduler(
-            repoLockRegistry: repoLocks1,
-            providerQueue: queue1,
-          );
           final manager1 = ActorSessionManager(
             providerQueue: queue1,
             repoLockRegistry: repoLocks1,
-            jobScheduler: sched1,
           );
 
           final driver1 = _callbackLlmDriver(
@@ -757,19 +721,13 @@ void main() {
           );
 
           await manager1.dispose();
-          await sched1.dispose();
 
           // --- Instance 2: restarted WITHOUT `--model`, WITH `--default-model` ---
           final repoLocks2 = JjRepositoryLockRegistry();
           final queue2 = ProviderExecutionQueue();
-          final sched2 = BackgroundJobScheduler(
-            repoLockRegistry: repoLocks2,
-            providerQueue: queue2,
-          );
           final manager2 = ActorSessionManager(
             providerQueue: queue2,
             repoLockRegistry: repoLocks2,
-            jobScheduler: sched2,
           );
 
           final observedModels = <String>[];
@@ -880,7 +838,6 @@ void main() {
           );
 
           await manager2.dispose();
-          await sched2.dispose();
         },
       );
     },

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:agent_drivers/agent_drivers.dart';
+import 'package:agent_growth/agent_growth.dart' show RetrospectiveJobExecutor;
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:agent_runtime/agent_runtime.dart';
 import 'package:agent_wire/agent_wire.dart';
@@ -70,6 +71,7 @@ class AcpServerConfig {
     this.snapshotIdleReloadThreshold = const Duration(minutes: 15),
     this.retrospectiveIdleDelay = const Duration(minutes: 3),
     this.retrospectiveExecutor,
+    this.backgroundJobEngine,
     this.providerExecutionQueue,
     this.repoLockRegistry,
     this.eventBus,
@@ -145,6 +147,10 @@ class AcpServerConfig {
 
   /// Optional custom [RetrospectiveJobExecutor] override (primarily for tests).
   final RetrospectiveJobExecutor? retrospectiveExecutor;
+
+  /// Optional shared generic [BackgroundJobEngine] (defaults to a single
+  /// daemon-wide instance owned and disposed by `AcpRuntimeContainer`; [D-2511]).
+  final BackgroundJobEngine? backgroundJobEngine;
 
   /// Optional shared [ProviderExecutionQueue] (defaults to a single daemon-wide instance, `TA-01`).
   final ProviderExecutionQueue? providerExecutionQueue;

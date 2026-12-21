@@ -361,7 +361,7 @@ void main() {
       );
       expect(
         resolved.enabledServiceIds,
-        equals(<String>['kanban', 'shared_board']),
+        equals(<String>['growth', 'kanban', 'shared_board']),
       );
 
       final started = await _startServer(

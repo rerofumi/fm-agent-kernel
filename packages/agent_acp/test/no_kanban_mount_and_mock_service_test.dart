@@ -465,9 +465,13 @@ void main() {
               enableKanban: false,
               startupModel: 'local-ollama/test-model',
             ),
-            // Step 3 ([REQ-04], [D-2409]): shared_board and observer are included
+            // Step 4 ([REQ-05], [D-2511]): shared_board, observer, and growth are included
             // in the default mount (mount order); enableKanban:false excludes only kanban.
-            expectedServiceIds: const <String>['shared_board', 'observer'],
+            expectedServiceIds: const <String>[
+              'shared_board',
+              'observer',
+              'growth',
+            ],
           ),
           'services:[]': (
             config: const AcpServerConfig(

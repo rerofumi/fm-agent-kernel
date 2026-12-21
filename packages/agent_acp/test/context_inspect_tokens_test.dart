@@ -102,10 +102,10 @@ void main() {
           .cast<Map<String, dynamic>>();
       expect(
         fullServices.map((e) => e['id']).toList(),
-        equals(<String>['kanban', 'observer', 'shared_board']),
+        equals(<String>['growth', 'kanban', 'observer', 'shared_board']),
       );
       for (final svc in fullServices) {
-        if (svc['id'] == 'observer') {
+        if (svc['id'] == 'observer' || svc['id'] == 'growth') {
           expect(svc['estimatedToolSchemaTokens'], 0);
           expect(svc['estimatedServiceIndexTokens'], 0);
           expect(svc['estimatedSegment0Tokens'], 0);
@@ -121,11 +121,36 @@ void main() {
         );
       }
 
+      // coding (JSON) -> kanban, observer, shared_board; Segment 0 total matches full (growth adds 0 tok)
+      final (codingCode, codingJsonStr, codingErr) =
+          await runInspect(<String>['--profile', 'coding', '--json']);
+      expect(codingCode, 0, reason: codingErr);
+      final codingJson = jsonDecode(codingJsonStr) as Map<String, dynamic>;
+      final codingServices = (codingJson['mountedServices'] as List<dynamic>)
+          .cast<Map<String, dynamic>>();
+      expect(
+        codingServices.map((e) => e['id']).toList(),
+        equals(<String>['kanban', 'observer', 'shared_board']),
+      );
+      final fullSeg0Total = fullServices.fold<int>(
+        0,
+        (sum, svc) => sum + (svc['estimatedSegment0Tokens'] as int),
+      );
+      final codingSeg0Total = codingServices.fold<int>(
+        0,
+        (sum, svc) => sum + (svc['estimatedSegment0Tokens'] as int),
+      );
+      expect(fullSeg0Total, equals(codingSeg0Total));
+
       // full (text) contains token breakdown
       final (textCode, textOut, textErr) =
           await runInspect(<String>['--profile', 'full']);
       expect(textCode, 0, reason: textErr);
-      expect(textOut, contains('--- Mounted Services (3) ---'));
+      expect(textOut, contains('--- Mounted Services (4) ---'));
+      expect(
+        textOut,
+        matches(RegExp(r'\* growth v1\.0\.0 .*~0 tok \[tools=0, index=0\]')),
+      );
       expect(textOut, matches(RegExp(r'\* kanban v1\.0\.0 .*~\d+ tok \[tools=\d+, index=\d+\]')));
       expect(
         textOut,
@@ -142,7 +167,7 @@ void main() {
       expect(coreCode, 0, reason: coreErr);
       expect(coreOut, contains('Mounted Services: none'));
 
-      // --disable-service shared_board -> kanban + observer
+      // --disable-service shared_board -> growth + kanban + observer
       final (noSbCode, noSbJsonStr, noSbErr) = await runInspect(<String>[
         '--profile',
         'full',
@@ -157,10 +182,10 @@ void main() {
             .cast<Map<String, dynamic>>()
             .map((e) => e['id'])
             .toList(),
-        equals(<String>['kanban', 'observer']),
+        equals(<String>['growth', 'kanban', 'observer']),
       );
 
-      // --no-kanban -> observer + shared_board
+      // --no-kanban -> growth + observer + shared_board
       final (noKCode, noKJsonStr, noKErr) =
           await runInspect(<String>['--no-kanban', '--json']);
       expect(noKCode, 0, reason: noKErr);
@@ -170,7 +195,7 @@ void main() {
             .cast<Map<String, dynamic>>()
             .map((e) => e['id'])
             .toList(),
-        equals(<String>['observer', 'shared_board']),
+        equals(<String>['growth', 'observer', 'shared_board']),
       );
 
       // unknown profile / service -> exitCode 64

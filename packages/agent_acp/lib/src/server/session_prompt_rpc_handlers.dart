@@ -186,20 +186,22 @@ class SessionPromptRpcHandlers {
       );
     }
 
-    // Notify clients immediately when a Bootstrap session completes genesis commit (`bootstrap -> task`).
+    // Notify subscribers via Plane 3 EventBus when a Bootstrap session completes genesis commit (`bootstrap -> task`).
     if (phaseBefore == SessionRunPhase.bootstrap &&
         effectiveSession.bootstrap.runPhase == SessionRunPhase.task &&
         effectiveSession.bootstrap.executionRoots.agentHomeDir != null &&
         !host.isDisposed) {
-      final bootEvent = GrowthEvent(
-        agentHomeDir: effectiveSession.bootstrap.executionRoots.agentHomeDir!,
-        personaId: effectiveSession.managed.sessionKey.personaId,
-        jobId: 'bootstrap_${effectiveSession.sessionId}',
-        kind: 'persona_bootstrapped',
-        contextId: effectiveSession.managed.sessionKey.contextId,
-        runPhase: SessionRunPhase.task.wireValue,
+      host.systemEventBus.publishKernel(
+        'kernel.session.persona_bootstrapped',
+        <String, dynamic>{
+          'agentHomeDir':
+              effectiveSession.bootstrap.executionRoots.agentHomeDir!,
+          'personaId': effectiveSession.managed.sessionKey.personaId,
+          'sessionId': effectiveSession.sessionId,
+          'contextId': effectiveSession.managed.sessionKey.contextId,
+          'runPhase': SessionRunPhase.task.wireValue,
+        },
       );
-      host.emitGrowthEventNotification(bootEvent);
     }
 
     return buildTurnRpcResponse(session: effectiveSession, result: result);

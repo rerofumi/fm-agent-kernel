@@ -6,8 +6,8 @@
 
 > [!IMPORTANT]
 > **本書のステータス（Living Document）**:
-> **Step 1（Ring 0 汎用 IPC 基盤 ＋ `agent_kanban` 完全移行）、Step 2（`agent_shared_board` 分離 ＋ 狭小ファサード ＋ マルチサービス CLI プロファイル ＋ トークン診断 ＋ `E3-6` 相互 import ゼロ検査）、および Step 3（`SystemEventBus` Plane 3 ＋ `packages/agent_observer` / `ObserverSystemService` ＋ 実 LLM `direct` vs `discoverable` 計測定着 ＋ 10 パッケージ `E3-1` / `E3-6` / `E3-7` 拡張）は実装済み（As-Built）** です（**10 パッケージ構成**・コア **45 syscall** 固定［`kAcpSyscallCatalog` 44］・AcpServer **60 RPC ルート**・4 狭小ファサード＋`ServiceHostContext`・`ScopedEventBus` トピック所有権強制・`EventBusAuditLogSink`・`onTurnCompleted`・`kanban.*` / `shared_board.*` 配信・`Observer` `hidden`／LLM ツール 0 件／Segment 0 トークン増分 0）。
-> **Step 4**（`Growth` の Ring 1 分離 `packages/agent_growth`、`BackgroundJobScheduler` 汎用化）は**未実装の後続予定（Target Architecture）**として明確に区別しています。全体の確定仕様は [docs/architect.md](./architect.md) および [docs/ref_kernel.md](./ref_kernel.md) も併せて参照してください。
+> **Step 1（Ring 0 汎用 IPC 基盤 ＋ `agent_kanban` 完全移行）、Step 2（`agent_shared_board` 分離 ＋ 狭小ファサード ＋ マルチサービス CLI プロファイル ＋ トークン診断 ＋ `E3-6` 相互 import ゼロ検査）、Step 3（`SystemEventBus` Plane 3 ＋ `packages/agent_observer` / `ObserverSystemService` ＋ 実 LLM `direct` vs `discoverable` 計測定着）、および Step 4（`packages/agent_growth` / `GrowthSystemService` 分離 ＋ 汎用 `BackgroundJobStore` v2 / `BackgroundJobEngine` ＋ `SystemEventBus` 疎結合化 ＋ 3 段階プロファイル確定 ＋ 11 パッケージ `E3-1` / `E3-6` / `E3-7` 拡張）は実装済み（As-Built）** です（**11 パッケージ構成**・コア **45 syscall** 固定［`kAcpSyscallCatalog` 44］・Ring 0 差分 0 行・AcpServer フル構成 **60 RPC ルート**・4 狭小ファサード＋`ServiceHostContext`・`ScopedEventBus` トピック所有権強制・`ScopedBackgroundJobPort` 汎用永続ジョブ基盤・`Observer` / `Growth` とも `hidden`／LLM ツール 0 件／Segment 0 トークン増分 0）。
+> **Step 5 以降**（`tool_assist`, `conference`, `verification` 等）は**未実装の任意拡張候補（Target Architecture）**として明確に区別しています。全体の確定仕様は [docs/architect.md](./architect.md) および [docs/ref_kernel.md](./ref_kernel.md) も併せて参照してください。
 
 ---
 
@@ -23,7 +23,7 @@ L4 マイクロカーネルの最小性原則と Framekernel（単一アドレ�
 | :--- | :--- | :--- |
 | **Ring 0 (Kernel / TCB)** | プロセス管理、単一システムコール検問（`SyscallGate`）、`svc:*` スコープ分離 Capability、Quota 会計、承認ゲート、VFS 境界、出力上限・秘密マスク、構造化監査 | `packages/agent_kernel` |
 | **Drivers & Core Runtime** | OS / VCS (`jj`) / LLM / Web / MCP ドライバ、基本 ReAct ループ、3 セグメントコンテキスト合成・ページング、Ring 1 ホスト契約 | `packages/agent_drivers`, `packages/agent_runtime` |
-| **Ring 1 (System Services)** | 特定ドメインの状態管理・業務ルール・ワークフロー制御・協調基盤・観測・自律成長（着脱可能なシステムサービス群） | `packages/agent_kanban`, `packages/agent_shared_board`, `packages/agent_observer`, 将来の `agent_growth` 等 |
+| **Ring 1 (System Services)** | 特定ドメインの状態管理・業務ルール・ワークフロー制御・協調基盤・観測・自律成長（着脱可能なシステムサービス群） | `packages/agent_kanban`, `packages/agent_shared_board`, `packages/agent_observer`, `packages/agent_growth` |
 | **Ring 2 / Ring 3 (Agents)** | 与えられた権限と公開ツールの範囲内で行う計画・探索・編集・サービス呼び出し（非信頼 LLM プロセス） | `LeadAgent` (Ring 2), `WorkspaceWorker` / `Explorer` / `WebResearcher` (Ring 3) |
 
 ### 1.2 単一実行ファイル（1-exe）内部区切り方針
@@ -65,6 +65,7 @@ graph TD
         kanban["agent_kanban<br/>(カンバン・積層タスク / 重量)"]
         sboard["agent_shared_board<br/>(共有ボード / 軽量)"]
         observer["agent_observer<br/>(観測・集計 / hidden・ツール 0 件)"]
+        growth["agent_growth<br/>(自律成長・内省 / hidden・ツール 0 件)"]
     end
 
     subgraph Root["Composition Root（1-exe 組み立て点）"]
@@ -85,18 +86,20 @@ graph TD
     kanban --> runtime
     sboard --> runtime
     observer --> runtime
+    growth --> runtime
 
     acp --> runtime
     acp --> kanban
     acp --> sboard
     acp --> observer
+    acp --> growth
     workbench --> wire
 ```
 
 ### 構造上の必須ルール（`mise run check` 自動検査対象）
 
 1. **コアから Ring 1 への逆依存禁止**: コア 5 パッケージ（`agent_wire`, `agent_kernel`, `agent_domain`, `agent_drivers`, `agent_runtime`）は、いかなる Ring 1 サービスパッケージも import してはなりません（`E3-6`）。
-2. **Ring 1 サービス間の相互依存禁止**: ある Ring 1 サービスが別の Ring 1 サービスを直接 import することを禁止します（`E3-6` Check 4 で `agent_kanban` ⇄ `agent_shared_board` ⇄ `agent_observer` の `pubspec.yaml` 依存・`lib/` 配下 `package:` import **0 件**を自動検証済み）。サービス間の連携は後述する Plane 3（`SystemEventBus`、Step 3 実装済み）を介して疎結合に行います。
+2. **Ring 1 サービス間の相互依存禁止**: ある Ring 1 サービスが別の Ring 1 サービスを直接 import することを禁止します（`E3-6` Check 4 で `agent_kanban` ⇄ `agent_shared_board` ⇄ `agent_observer` ⇄ `agent_growth` 全 4 サービス間の `pubspec.yaml` 依存・`lib/` 配下 `package:` import **0 件**を自動検証済み）。サービス間の連携は後述する Plane 3（`SystemEventBus`）を介して疎結合に行います。
 3. **Pure-Wire クライアント境界の維持**: `agent_workbench` は `agent_wire` のみに依存し、Ring 1 サービスパッケージへ直接依存しません（`E3-4`）。
 4. **単一 Composition Root**: どの Ring 1 サービスをバイナリに組み込み、起動時にマウントするかは `agent_acp`（`AcpServer`）のみが決定します。
 
@@ -122,8 +125,8 @@ graph TD
 | :--- | :--- | :--- |
 | **Plane 1: Agent IPC (`Service Call`)** | Ring 2/3 → `SyscallGate` → Ring 1 | **LLM からの要求・応答**。非信頼入力として扱い、必ず Ring 0 `SyscallGate` で宛先解決・`svc:<id>` 権限・Quota・Hook・承認・出力上限・秘密マスク・監査を通過させる。ペイロードは JSON 互換値のみ。 |
 | **Plane 2: External RPC** | CLI / Workbench / Zed → `AcpRpcRouter` → Ring 1 | **人間・外部クライアント向けの管理／UI 操作**。LLM のターン Quota を消費しない。新規サービスは `_fm_agent_os/<serviceId>/*` 名前空間を使用する（既存の `board_*` / `stack_*` 等はワイヤ互換を維持）。 |
-| **Plane 3: Service Event (`SystemEventBus`)** | Ring 0（`EventBusAuditLogSink`） / Runtime（`onTurnCompleted`） / Ring 1 → 購読サービス | **発生した事実の一方向通知（Pub/Sub・Step 3 実装済み）**。`ScopedEventBus` で `<serviceId>.*` 所有権を強制し（`kernel.*` はコア専用）、`kanban.*` / `shared_board.*` / `kernel.*` トピックを JSON 互換ペイロード（ディープコピー）・同期 FIFO 順で配信する。購読者ごとの例外は隔離して `stderr` へ記録する。 |
-| **Plane 4: Lifecycle & Signal / Job** | Host → Ring 1 | 起動時 `onMount`、セッションへの権限・VFS ACL 寄与、`workspace_switch` 事前検査、ペルソナ削除ガード、終了時の逆順 `dispose()`、および永続バックグラウンドジョブ実行（Step 4 汎用化予定）。 |
+| **Plane 3: Service Event (`SystemEventBus`)** | Ring 0（`EventBusAuditLogSink`） / Runtime・ACP / Ring 1 → 購読サービス | **発生した事実の一方向通知（Pub/Sub・Step 3〜4 実装済み）**。`ScopedEventBus` で `<serviceId>.*` 所有権を強制し（`kernel.*` はコア専用）、`kernel.syscall.audited` / `kernel.llm.io` / `kernel.turn.completed` / `kernel.bot_home.attached` / `kernel.session.{prompt_started,turn_settled,evicted,rollback_completed,persona_bootstrapped}` / `kanban.*`（`kanban.learning_confirmed` 含む） / `shared_board.*` トピックを JSON 互換ペイロード（ディープコピー）・同期 FIFO 順で配信する。購読者ごとの例外は隔離して `stderr` へ記録する。 |
+| **Plane 4: Lifecycle & Signal / Job** | Host → Ring 1 | 起動時 `onMount`、セッションへの権限・VFS ACL 寄与、`workspace_switch` 事前検査（`hasActiveBotHomeJobs` 等）、ペルソナ削除ガード、終了時の逆順 `dispose()`、および汎用永続バックグラウンドジョブ実行基盤（`BackgroundJobEngine` / `BackgroundJobPort` / `ScopedBackgroundJobPort`、`BackgroundJobStore` `schemaVersion: 2` + `schemaVersion: 1` ロスレス互換・Step 4 実装済み）。 |
 
 ---
 
@@ -142,17 +145,17 @@ graph TD
 - **起動時 Fail-Fast 衝突検査**: `serviceId`、同一サービス内の `command`、公開ツール名、`legacyAliases`、RPC メソッド名、排他所有プレフィックスの重複はすべてデーモン起動時に検出し、暗黙の先勝ち上書き（シャドーイング）を許さず即座にエラーとします。
 - **決定論的合成**: 複数サービスがセッションに寄与する VFS サブパス・プロンプトヒント・ツール定義は `serviceId` 昇順（ツールスキーマは最終辞書順）で合成し、マウント順に依存しない Prefix KV キャッシュ安定性を保証します。
 
-### 4.2 役割別 Host ファサード（`SystemServiceHost` の最小権限化・Step 2〜3 実装済み）
+### 4.2 役割別 Host ファサード（`SystemServiceHost` の最小権限化・Step 2〜4 実装済み）
 
 すべての Ring 1 サービスにランタイム内部の全オブジェクトを渡すのではなく、サービスの性質に応じて必要なホスト機能だけを参照できる **4 つの狭小ファサード＋`ServiceHostContext`** に分割しました（`SystemServiceHost` はこれら 4 ファサードを `implements` する後方互換構成）。
 
 - **`ServiceHostCore`（6 メンバー）**: `clock`, `isDisposed`, `activeWorkspaceCwd`, `activeAgentHomeDir`, `sendNotification`, `eventBus`（`SystemEventPort` — `ScopedEventBus` 注入）（全サービス必須）
 - **`ServiceHostWorkspace`（5 メンバー）**: `repoLockRegistry`, `jjExecutable`, `knownAgentHomeDirs`, `resolveOptionalAgentHomeDir`, `resolveActiveWorkspaceCwd`（VCS・ファイル連携サービス向け）
-- **`ServiceHostRuntime`（15 メンバー）**: `actorManager`, `jobScheduler`, `providerQueue`, `modelCatalogService`, `personaInspectionService`, `processSignalDispatcher`, `bootstrapFactory`, `chatMaxStepsPerTurn`, `autonomousMaxStepsPerTurn`, `requireActiveSession`, `requireOrReloadManagedSession`, `resolvePolicyForScope`, `customizeAuxiliaryBootstrapConfig`, `emitTeamEvent`, `emitChatTaskNotification`（自律実行・オーケストレーション系サービス向け）
+- **`ServiceHostRuntime`（15 メンバー）**: `actorManager`, `backgroundJobs`（`BackgroundJobPort` — `ScopedBackgroundJobPort` 注入）, `providerQueue`, `modelCatalogService`, `personaInspectionService`, `processSignalDispatcher`, `bootstrapFactory`, `chatMaxStepsPerTurn`, `autonomousMaxStepsPerTurn`, `requireActiveSession`, `requireOrReloadManagedSession`, `resolvePolicyForScope`, `customizeAuxiliaryBootstrapConfig`, `emitTeamEvent`, `emitChatTaskNotification`（自律実行・オーケストレーション系サービス向け）
 - **`ServiceHostExtensions`（2 メンバー）**: `registerPersonaUsageGuard`, `registerTaskBoundRpcDelegate`（ホスト拡張フック登録）
 - **`ServiceHostContext`**: `{required core, workspace?, runtime?, extensions?}`（`ServiceHostContext.fromHost(host)` 提供）
 
-> **実例（最小権限の適用）**: **`ObserverSystemService`** は **`ServiceHostCore` のみ**を `mountWith(core:)` で受領し、軽量な `SharedBoardSystemService` は **`ServiceHostCore` + `ServiceHostWorkspace` のみ**を `mountWith(...)` で受領して `ServiceHostRuntime` / `ServiceHostExtensions` を一切参照しません。重量な `KanbanSystemService` は 4 ファサードすべてを利用します。
+> **実例（最小権限の適用）**: **`ObserverSystemService`** は **`ServiceHostCore` のみ**を `mountWith(core:)` で受領し、軽量な `SharedBoardSystemService` は **`ServiceHostCore` + `ServiceHostWorkspace` のみ**を `mountWith(...)` で受領して `ServiceHostRuntime` / `ServiceHostExtensions` を一切参照しません。**`GrowthSystemService`** は **`ServiceHostCore` + `ServiceHostWorkspace` + `ServiceHostRuntime`** を `mountWith(...)` で受領し、`ServiceHostExtensions` を参照しません。重量な `KanbanSystemService` は 4 ファサードすべてを利用します。
 
 ---
 
@@ -198,7 +201,7 @@ FM Agent OS はクラウド大規模モデルだけでなく、`local-ollama/gem
 | :--- | :--- | :--- | :--- |
 | **`direct`**（昇格フラットツール） | Manifest から `<serviceId>_<command>`（例: `kanban_board_get`）の型付きフラット Tool Schema を生成して Segment 0 に常設 | LLM はフラット引数で直接呼出 → `ProcessRunner` 直前の `ToolCallNormalizer` が `sys_service_call` へ自動変換 | 利用頻度が高く、ネスト JSON での引数ミスを避けたい主要操作 |
 | **`discoverable`**（探索・汎用呼出） | 個別 Tool Schema は展開せず、Segment 0 のシステム指示に **1 行のサービス索引** のみ記載 | 必要時に `sys_service_describe` で仕様を確認し、`sys_service_call` で実行 | 低頻度操作・管理操作・将来追加される多数の拡張コマンド |
-| **`hidden`**（LLM 非公開） | Segment 0 に一切公開しない | 外部 RPC（Plane 2）や `SystemEventBus` 購読（Plane 3）のみで動作 | `observer` 等の監視サービス、UI 専用操作 |
+| **`hidden`**（LLM 非公開） | Segment 0 に一切公開しない | 外部 RPC（Plane 2）や `SystemEventBus` 購読（Plane 3）、汎用 Job Port（Plane 4）のみで動作 | `observer`, `growth` 等の監視・自律成長サービス、UI 専用操作 |
 
 ### 6.2 変換フローと KV キャッシュ・グループチャット規約
 
@@ -231,13 +234,16 @@ FM Agent OS はクラウド大規模モデルだけでなく、`local-ollama/gem
 
 単一の `agent_os_daemon.exe` に標準 Ring 1 サービス群を同梱し、起動時のオプションで構成を選択します。
 
-- **現行（Step 2〜3 実装済み）**: 既定で `--profile full`（`kanban` + `shared_board` + `observer`）をマウントします。`ServiceProfileResolver`（`agent_acp` から export）により、以下のフラグを `agent_os_daemon` と `acp_cli_client context inspect` の双方で共通利用できます：
-  - `--profile <full|coding|core>`（既定: `full`、`coding` / `core` は現在 0 件［`coding` は Step 4 以降の拡張余地として独立定義］）
-  - `--enable-service <id>` / `--disable-service <id>`（複数指定可、`splitCommas: false`、左から右への**後勝ち**増減。既知 ID: `kanban`, `shared_board`, `observer`）
+- **現行（Step 2〜4 実装済み）**: 既定で `--profile full`（`kanban` + `shared_board` + `observer` + `growth`）をマウントします。`ServiceProfileResolver`（`agent_acp` から export）により、以下のフラグを `agent_os_daemon` と `acp_cli_client context inspect` の双方で共通利用できます：
+  - `--profile <full|coding|core>`（既定: `full`）:
+    - `full`: `{'kanban', 'shared_board', 'observer', 'growth'}`（全 4 サービス・自律成長フル機能）
+    - `coding`: `{'kanban', 'shared_board', 'observer'}`（協調ボード＋観測あり・`growth` 非マウント・裏側 LLM 内省ゼロ）
+    - `core`: `{}`（Ring 1 サービス 0 件・コア 45 syscall のみ）
+  - `--enable-service <id>` / `--disable-service <id>`（複数指定可、`splitCommas: false`、左から右への**後勝ち**増減。既知 ID: `kanban`, `shared_board`, `observer`, `growth`）
   - `--no-kanban`（`--disable-service kanban` の後方互換エイリアス）
   - 未知のプロファイル名・サービス ID・欠落値は起動せず **`exitCode = 64`** で即終了します。
-  - **解決優先順位**: プログラム明示指定（`AcpServerConfig.services != null`）＞ CLI `--profile`＋増減（`enabledServiceIds`）＞ デフォルト互換。
-- 非マウント時はコア **45 syscall** のみ公開され、非マウント側サービスの RPC は `-32601`、ツール／`sys_service_call` はハンドラ未到達で Fail-Closed 拒否されます（`--disable-service observer` 時も `_fm_agent_os/observer/{summary,reset}` は `-32601` で Fail-Closed）。
+  - **解決優先順位**: プログラム明示指定（`AcpServerConfig.services != null`）＞ CLI `--profile`＋増減（`enabledServiceIds`、＋ `enableKanban: false` による `'kanban'` 除外）＞ デフォルト互換（4 ビルトイン＋`extraServices`）。
+- 非マウント時はコア **45 syscall** のみ公開され、非マウント側サービスの RPC は `-32601`、ツール／`sys_service_call` はハンドラ未到達で Fail-Closed 拒否されます（`--profile coding` / `--profile core` / `--disable-service growth` 時も成長 5 RPC は `-32601` で Fail-Closed かつ裏側 LLM 推論・`ws-retro-*` 作成・テレメトリ書込は 0 回、`--disable-service observer` 時も `_fm_agent_os/observer/{summary,reset}` は `-32601` で Fail-Closed）。
 
 ### 7.2 永続データ配置と VFS 保護規約
 
@@ -253,12 +259,10 @@ FM Agent OS はクラウド大規模モデルだけでなく、`local-ollama/gem
 
 ### 7.3 可観測性と 1-exe 内の障害隔離
 
-- **オフライン・オンライン診断（Step 1〜3 実装済み）**:
-  - `acp_cli_client context inspect` および `_fm_agent_os/status` にて、マウント済みサービス一覧（`id`, `version`, Tier 別コマンド数 `direct` / `discoverable` / `hidden`, `grantedScopes`, `grantedRights`, `directTools`, `discoverableCommands`）に加え、**Segment 0 推定トークン消費量**（`estimatedToolSchemaTokens`, `estimatedServiceIndexTokens`, `estimatedSegment0Tokens`）を `mountedServices` として確認できます（`TokenEstimator` の `ceil(utf8Bytes / 3.0) + 4` を再利用）。`observer` は LLM 公開コマンド 0 件のため、これらトークン増分はすべて **`0`** です。
-  - `_fm_agent_os/status` は各サービスが返す `serviceStatus` 名前空間をディープマージして返却し、`observer` マウント時は `serviceStatus.observer` にコンパクト集計を含めます。さらに `_fm_agent_os/observer/{summary,reset}` RPC および CLI `/observer [summary|reset]` から詳細集計・リセットを実行できます。
-  - 実測例（`acp_cli_client.exe context inspect --bot-home <botDir> --model local-ollama/test-model`, `phase=task`）:
-    - `--profile full`: `Segment 0 Est. : 12392 tok (instruction=2419, tools=9973)`（`kanban ~2681 tok [tools=2594, index=87]`, `shared_board ~582 tok [tools=582, index=0]`）
-    - `--profile core`: `Segment 0 Est. : 9015 tok (instruction=2218, tools=6797)`（`Mounted Services: none`）
+- **オフライン・オンライン診断（Step 1〜4 実装済み）**:
+  - `acp_cli_client context inspect` および `_fm_agent_os/status` にて、マウント済みサービス一覧（`id`, `version`, Tier 別コマンド数 `direct` / `discoverable` / `hidden`, `grantedScopes`, `grantedRights`, `directTools`, `discoverableCommands`）に加え、**Segment 0 推定トークン消費量**（`estimatedToolSchemaTokens`, `estimatedServiceIndexTokens`, `estimatedSegment0Tokens`）を `mountedServices` として確認できます（`TokenEstimator` の `ceil(utf8Bytes / 3.0) + 4` を再利用）。`observer` および `growth` はいずれも LLM 公開コマンド 0 件のため、トークン増分はすべて **`0`** です。
+  - `_fm_agent_os/status` は各サービスが返す `serviceStatus` 名前空間をディープマージして返却し、`observer` マウント時は `serviceStatus.observer`、`growth` マウント時は `serviceStatus.growth` にコンパクト集計を含めます。さらにデーモン全体スナップショットでは `backgroundJobs`（`pending`, `running`, `conflictPending`）を返却します。
+  - `WP-4A` 実測（`acp_cli_client.exe context inspect --bot-home <tmp> --model local-ollama/test-model`, クリーン `PATH`）において、`--profile full`（4 サービス）と `--profile coding`（3 サービス）で Segment 0 推定トークン合計が **`2038 tok` 完全一致**し、`growth` の増分が **`0 tok`** であることを確認済みです。
 - **障害隔離の 4 原則**:
   1. **起動時**: ID・コマンド名・RPC・排他プレフィックスの衝突や不正なサービス指定は **Fail-Fast** で起動拒否する。
   2. **コマンド実行時**: サービスハンドラ内の未捕捉例外は `SyscallGate` Stage 5 が捕捉・秘密マスク・監査記録して `EIO` エラー結果へ変換し、デーモンプロセス自体はクラッシュさせない。
@@ -274,7 +278,7 @@ FM Agent OS はクラウド大規模モデルだけでなく、`local-ollama/gem
 | **`kanban`** | `packages/agent_kanban` | 6 カラムカンバン、職務分掌レビュー、`BoardMainlineIntegrator` 本流自動統合、Plan Squash、`StackedTaskManager` | 6 `direct` (`kanban_*`) + 1 `discoverable` (`board_reorder`) + 7 `legacyAliases` + RPC (`board_*`, `stack_*`) | **Step 1 移行完了（実装済み）** |
 | **`shared_board`** | `packages/agent_shared_board` | マルチペルソナ共有 Markdown ボードの直列化読み書き・更新通知（`Core` + `Workspace` 最小権限） | 3 `direct` (`shared_board_*`) + 3 `legacyAliases` (`sys_shared_board_*`) + 5 RPC (`shared_board_*`) + `shared_board_event` | **Step 2 移行完了（実装済み）** |
 | **`observer`** | `packages/agent_observer` | セッション・ペルソナ・サービス別のトークン／KV キャッシュ／エラー率／反復呼び出し兆候／`kanban.*`・`shared_board.*` 件数のリアルタイム集計（`ServiceHostCore` 最小権限） | `hidden`（LLM ツール 0 件・Segment 0 増分 0）+ `SystemEventBus` 購読 + 2 RPC (`_fm_agent_os/observer/{summary,reset}`) + `serviceStatus.observer` + CLI `/observer` | **Step 3 実装完了（実装済み）** |
-| **`growth`** | `packages/agent_growth`（予定） | 軌跡蒸留、隔離 `ws-retro-*` 事後内省、スキル自動生成・統合、`growth_revert` | EventBus 購読 + 汎用 Job Port + RPC (`growth_*`, `reflect`) | コア内蔵（**Step 4 で Ring 1 分離**） |
+| **`growth`** | `packages/agent_growth` | 軌跡蒸留、隔離 `ws-retro-*` 事後内省、スキルテレメトリ・成熟度昇格、`growth_revert`、共有スキル昇格（`ServiceHostCore` + `Workspace` + `Runtime`、`Extensions` 非参照） | `hidden`（LLM ツール 0 件・Segment 0 増分 0）+ `SystemEventBus` 購読（6 トピック）+ 汎用 `BackgroundJobPort` + 5 RPC（`reflect`, `growth_status`, `growth_timeline`, `growth_revert`, `skill_promote_shared`）+ `_fm_agent_os/growth_event` + `serviceStatus.growth` | **Step 4 実装完了（実装済み）** |
 | **`tool_assist`** | 拡張候補 | ローカル／中規模 LLM のパッチ不一致・JSON 引数エラーに対する修正ヒント提示 | Gate Hook / Event 連携 | Step 5+ 候補 |
 | **`conference`** | 拡張候補 | グループチャットの進行プロトコル（Round Robin / Moderator / Design Review 等）の交換可能化 | オーケストレーション + RPC | Step 5+ 候補 |
 | **`verification`** | 拡張候補 | 隔離 `jj workspace` での独立ビルド・テスト・別モデル自動検証 | `discoverable` / Event 連携 | Step 5+ 候補 |
@@ -291,8 +295,10 @@ FM Agent OS はクラウド大規模モデルだけでなく、`local-ollama/gem
    - `packages/agent_shared_board` 分離（9 パッケージ化、**Ring 0 `packages/agent_kernel/` 差分 0 行**、コア固定 **45 syscall** / `kAcpSyscallCatalog` 44）、4 狭小ファサード＋`ServiceHostContext` 分割、`ServiceProfile` / `--profile` / `--enable-service` / `--disable-service` / `--no-kanban` 互換、`context inspect` サービス別推定トークン、`E3-1`（9 pkg）・`E3-6`（全 Ring 1 非依存＋相互 import ゼロ）・`E3-7`（`SharedBoardSystemService` 追加）。
 3. **Step 3（✅ 実装済み：`SystemEventBus` 導入 ＋ `Observer` 実装 ＆ LLM 露出計測）**:
    - Plane 3 インプロセス `SystemEventBus` / `ScopedEventBus`（トピック所有権強制・JSON 互換・FIFO・購読者例外隔離 `stderr`）、`EventBusAuditLogSink`（`kernel.syscall.audited` / `kernel.llm.io`）＋ `onTurnCompleted`（`kernel.turn.completed`）、`kanban.*` / `shared_board.*` 配信、10 パッケージ目 `packages/agent_observer`（`ObserverSystemService` `hidden`・ツール 0 件・最小権限 `mountWith(core:)`・RPC `_fm_agent_os/observer/{summary,reset}`・`serviceStatus.observer`・CLI `/observer`・`--disable-service observer` Fail-Closed `-32601`）、`E3-1`（10 pkg）/ `E3-6`（3 Ring 1 相互 import 0）/ `E3-7` 拡張、および `local-ollama/gemma4:12b` 実測に基づく `direct` / `discoverable` 既定 Tier 妥当性確認（[ring1_tool_exposure_benchmarks.md](./cheatsheet/ring1_tool_exposure_benchmarks.md)）。
-4. **Step 4（予定・未実装：`Growth` の Ring 1 分離 ＋ バックグラウンド Job 汎用化）**:
-   - 自律成長・内省機能の `packages/agent_growth` 分離（Kanban との直接結合を EventBus 購読へ置換）と永続バックグラウンドジョブ実行ポートの汎用化。
+4. **Step 4（✅ 実装済み：`Growth` の Ring 1 分離 ＋ バックグラウンド Job 汎用化）**:
+   - `BackgroundJobStore` の汎用化（`schemaVersion: 2` + 既存 `schemaVersion: 1` ロスレス互換）、`BackgroundJobEngine` / `BackgroundJobPort` / `ScopedBackgroundJobPort`（FIFO 直列化・Clock DI アイドル遅延・復旧フック委譲・未登録ジョブ非破壊保持・`dispose()` `pending` 原子復帰）、`ServiceHostRuntime.backgroundJobs` 置換。
+   - コア（`kernel.bot_home.attached` / `kernel.session.{prompt_started,turn_settled,evicted,rollback_completed,persona_bootstrapped}`）と `agent_kanban`（`BoardLearningHooks` → `kanban.learning_confirmed`）の `SystemEventBus`（Plane 3）疎結合化。
+   - 11 パッケージ目 `packages/agent_growth`（`GrowthSystemService` `hidden`・LLM 公開コマンド 0 件・`ownedWorkspacePrefixes: {'ws-retro-'}`・5 RPC・`_fm_agent_os/growth_event`・`serviceStatus.growth`）、`_fm_agent_os/skills_list` コア常設分離、確定 3 段階プロファイル（`core = {}`, `coding = {kanban, shared_board, observer}`, `full = {kanban, shared_board, observer, growth}`）、`E3-1`（11 pkg）/ `E3-6`（4 Ring 1 相互 import 0 件）/ `E3-7` 拡張、**Ring 0 差分 0 行・コア 45 syscall 不変・AcpServer フル構成 60 RPC 維持**、全 11 パッケージ 218 テストファイル 1,319 テスト全件合格・3 単体 AOT `.exe` 検証済み。
 5. **Step 5 以降（予定・候補：任意の機能拡張サービス）**:
    - `tool_assist`、`conference`、`verification` 等を必要に応じて 1 テーマ 1 プランで追加。
 

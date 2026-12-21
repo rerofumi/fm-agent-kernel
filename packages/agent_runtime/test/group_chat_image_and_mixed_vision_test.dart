@@ -211,10 +211,6 @@ ActorSessionManager _createActorManager(LlmDriver driver, {bool stage2 = false})
   return ActorSessionManager(
     providerQueue: queue,
     repoLockRegistry: locks,
-    jobScheduler: BackgroundJobScheduler(
-      providerQueue: queue,
-      repoLockRegistry: locks,
-    ),
     defaultCustomizeConfig: (base) => base.copyWith(
       enableStage2Multiprocess: stage2,
       envLoader: LlmEnvLoader(

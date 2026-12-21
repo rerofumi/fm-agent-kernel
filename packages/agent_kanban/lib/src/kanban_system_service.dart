@@ -305,6 +305,17 @@ class KanbanSystemService
     );
   }
 
+  Future<void> _publishLearningEvent(
+    String topic,
+    Map<String, dynamic> payload,
+  ) async {
+    if (_disposed || !_mounted || _host.isDisposed) {
+      return;
+    }
+    _host.eventBus.publish(topic, payload);
+    await _host.backgroundJobs.drainAllTrackedTasks();
+  }
+
   BoardCoordinator _getOrCreateCoordinator({
     required String? agentHomeDir,
     required String targetWorkspaceDir,
@@ -313,7 +324,7 @@ class KanbanSystemService
       agentHomeDir: agentHomeDir,
       targetWorkspaceDir: targetWorkspaceDir,
       actorSessionManager: _host.actorManager,
-      jobScheduler: _host.jobScheduler,
+      onLearningEvent: _publishLearningEvent,
       onTeamEvent: (event) => _host.emitTeamEvent(event),
       onChatNotification: _host.emitChatTaskNotification,
     );
@@ -463,7 +474,7 @@ class KanbanSystemService
     }
     coordinator.attachRuntime(
       actorSessionManager: _host.actorManager,
-      jobScheduler: _host.jobScheduler,
+      onLearningEvent: _publishLearningEvent,
       onTeamEvent: (event) => _host.emitTeamEvent(event),
       onChatNotification: _host.emitChatTaskNotification,
     );
@@ -679,10 +690,9 @@ class KanbanSystemService
       deferImmediateTurnLearning: true,
       onTurnTrajectoryCaptured: (trajectory) {
         // Review sessions never feed implementation learning ([D-911] §3.1);
-        // confirmed-transition telemetry / retrospective scheduling happens
-        // in BoardLearningHooks.handleConfirmedTransitionLearning via the
-        // coordinator's transition pipeline (recordSupervisedSkillOutcome /
-        // enqueueSupervisedRetrospective) ([D-2014] §3.3).
+        // confirmed-transition learning events are published by
+        // BoardLearningHooks.handleConfirmedTransitionLearning via the
+        // coordinator's transition pipeline (`kanban.learning_confirmed`) ([D-2505]).
         if (trajectory.sessionKey.contextId.endsWith(':review')) {
           return;
         }

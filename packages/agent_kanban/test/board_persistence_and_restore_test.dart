@@ -224,15 +224,9 @@ void main() {
           // Open a session via ActorSessionManager sharing coordA.stackedTaskManager,
           // then advance clock past 30 min and sweepIdleSessions() + dispose coordinator.
           final providerQueue = ProviderExecutionQueue();
-          final jobScheduler = BackgroundJobScheduler(
-            providerQueue: providerQueue,
-            repoLockRegistry: repoLockRegistry,
-            clock: () => now,
-          );
           final actorManager = ActorSessionManager(
             providerQueue: providerQueue,
             repoLockRegistry: repoLockRegistry,
-            jobScheduler: jobScheduler,
             clock: () => now,
           );
           final openRes = await actorManager.openOrRestoreSession(
@@ -267,7 +261,6 @@ void main() {
           await coordA.stackedTaskManager.dispose();
           await registry.disposeAll();
           await actorManager.dispose();
-          await jobScheduler.dispose();
 
           expect(Directory(botCard.workspaceRoot).existsSync(), isTrue);
           expect(Directory(extCard.workspaceRoot).existsSync(), isTrue);
@@ -915,10 +908,6 @@ void main() {
         () async {
           final repoLockRegistry = JjRepositoryLockRegistry();
           final providerQueue = ProviderExecutionQueue();
-          final jobScheduler = BackgroundJobScheduler(
-            providerQueue: providerQueue,
-            repoLockRegistry: repoLockRegistry,
-          );
 
           // Instance #1: card_ni stops with needs_input before any file write.
           final llm1 = _DeterministicLlmDriver(<LlmChatResponse>[
@@ -949,7 +938,6 @@ void main() {
           final actorManager1 = ActorSessionManager(
             providerQueue: providerQueue,
             repoLockRegistry: repoLockRegistry,
-            jobScheduler: jobScheduler,
             defaultCustomizeConfig: (base) =>
                 KanbanSystemService.applyContributionToConfig(
               KernelBootstrapConfig(
@@ -980,7 +968,6 @@ void main() {
             defaultTargetWorkspaceDir: botHome,
             repoLockRegistry: repoLockRegistry,
             actorSessionManager: actorManager1,
-            jobScheduler: jobScheduler,
           );
 
           // Seed an initial card and snapshot main `@` before creating `card_ni`
@@ -1105,7 +1092,6 @@ void main() {
           final actorManager2 = ActorSessionManager(
             providerQueue: providerQueue,
             repoLockRegistry: repoLockRegistry,
-            jobScheduler: jobScheduler,
             defaultCustomizeConfig: (base) =>
                 KanbanSystemService.applyContributionToConfig(
               KernelBootstrapConfig(
@@ -1136,7 +1122,6 @@ void main() {
             defaultTargetWorkspaceDir: botHome,
             repoLockRegistry: repoLockRegistry,
             actorSessionManager: actorManager2,
-            jobScheduler: jobScheduler,
           );
 
           await coord2.restoreAndReconcile();
@@ -1232,7 +1217,6 @@ void main() {
 
           await actorManager2.dispose();
           await coord2.dispose();
-          await jobScheduler.dispose();
         },
       );
     },

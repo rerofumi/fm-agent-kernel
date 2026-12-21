@@ -11,6 +11,9 @@
 # 単体起動（stdin/stdout で JSON-RPC 2.0 NDJSON を送受信、診断ログは stderr へ出力）
 build\agent_os_daemon.exe --model local-ollama/gemma4:12b
 
+# 協調ボード＋観測あり・自律成長（growth）非マウント（裏側 LLM 内省ゼロ）
+build\agent_os_daemon.exe --profile coding
+
 # Ring 1 サービス全非マウント（コア 45 syscall・コア常設 RPC のみ公開）
 build\agent_os_daemon.exe --profile core
 
@@ -19,6 +22,7 @@ build\agent_os_daemon.exe --no-kanban
 
 # 個別サービスの増減（後勝ち・複数指定可）
 build\agent_os_daemon.exe --profile core --enable-service shared_board
+build\agent_os_daemon.exe --profile full --disable-service growth
 
 # Observer テレメトリサービスのみ無効化（_fm_agent_os/observer/* は -32601）
 build\agent_os_daemon.exe --disable-service observer
@@ -55,9 +59,9 @@ build\agent_os_daemon.exe `
 | `--system-file <path>` | | なし | Segment 0 システムプロンプト末尾へ追記する UTF-8 ファイル |
 | `--max-steps <n>` | | `64` | チャットセッション 1 ターンあたりの最大 ReAct ステップ数（`1..1000`） |
 | `--kanban-max-steps <n>` | | `max(200, maxSteps)` | カンバンタスク／レビュー 1 ターンあたりの最大 ReAct ステップ数（`1..1000`。Kanban マウント時のみ有効） |
-| `--profile <full\|coding\|core>` | | `full` | 組み込み Ring 1 サービス起動プロファイル（`full`: `kanban` + `shared_board` + `observer`, `coding` / `core`: 0 件）。未知値は `exitCode = 64` |
-| `--enable-service <id>` | | なし | 組み込み Ring 1 サービス ID（`kanban`, `shared_board`, `observer`）を有効化（複数指定可、左から右の後勝ち増減）。未知値は `exitCode = 64` |
-| `--disable-service <id>` | | なし | 組み込み Ring 1 サービス ID（`kanban`, `shared_board`, `observer`）を無効化（複数指定可、左から右の後勝ち増減）。未知値は `exitCode = 64` |
+| `--profile <full\|coding\|core>` | | `full` | 組み込み Ring 1 サービス起動プロファイル（`full`: `kanban` + `shared_board` + `observer` + `growth`, `coding`: `kanban` + `shared_board` + `observer`［`growth` なし］, `core`: 0 件）。未知値は `exitCode = 64` |
+| `--enable-service <id>` | | なし | 組み込み Ring 1 サービス ID（`kanban`, `shared_board`, `observer`, `growth`）を有効化（複数指定可、左から右の後勝ち増減）。未知値は `exitCode = 64` |
+| `--disable-service <id>` | | なし | 組み込み Ring 1 サービス ID（`kanban`, `shared_board`, `observer`, `growth`）を無効化（複数指定可、左から右の後勝ち増減）。未知値は `exitCode = 64` |
 | `--no-kanban` | | 無効 | `--disable-service kanban` の後方互換エイリアス。未マウント時の `_fm_agent_os/board_*` / `stack_*` は `-32601 Method not found`、`taskId` 指定 `session/prompt` は `-32602 (EINVAL: TASK_SERVICE_NOT_MOUNTED)` を返す |
 | `--max-syscalls <n>` | | `max(256, effectiveMaxSteps * 8)` | 1 ターンあたりの最大総システムコール数（正の整数、ループ上限に応じて自動連動） |
 | `--skills-dir <path>` | | なし | 外部 `<skill>/SKILL.md` ディレクトリ（複数指定可、先指定優先） |
@@ -82,30 +86,30 @@ build\agent_os_daemon.exe `
 
 ### FM Agent OS 拡張 RPC メソッド（`_fm_agent_os/*`）
 
-下記のうち **`カンバンボード`** の `board_*` 15 種・**`VCS・Stacked Changes`** の `stack_*` 5 種は Ring 1 `KanbanSystemService` マウント時のみ有効で、非マウント時は `-32601 Method not found` を返します。**`shared_board_*`** の 5 種は Ring 1 `SharedBoardSystemService` マウント時のみ、**`observer/*`** の 2 種は Ring 1 `ObserverSystemService` マウント時のみ有効で、いずれも非マウント時は `-32601 Method not found` を返します（`AcpServer` 合計 **60 RPC ルート**）。`_meta["fm_agent_os/taskId"]` を指定した `session/prompt`、および `params["taskId"]` を指定した `jj_diff` / `tx_squash` / `signal` は、未マウント時に `-32602 (EINVAL: TASK_SERVICE_NOT_MOUNTED)` で Fail-Closed 応答します。
+下記のうち **`カンバンボード`** の `board_*` 15 種・**`VCS・Stacked Changes`** の `stack_*` 5 種は Ring 1 `KanbanSystemService` マウント時のみ有効で、非マウント時は `-32601 Method not found` を返します。**`shared_board_*`** の 5 種は Ring 1 `SharedBoardSystemService` マウント時のみ、**`observer/*`** の 2 種は Ring 1 `ObserverSystemService` マウント時のみ、**自律成長の 5 種**（`reflect`, `growth_status`, `growth_timeline`, `growth_revert`, `skill_promote_shared`）は Ring 1 `GrowthSystemService` マウント時のみ有効で、いずれも非マウント時は `-32601 Method not found` を返します（`growth` 非マウント時は裏側 LLM 推論・`ws-retro-*` 作成・テレメトリ書込も 0 回。一方 `_fm_agent_os/skills_list` はコア常設のため非マウント時も正常応答）。フル構成の `AcpServer` リクエスト登録総数は **60 RPC ルート** です（コア 28＋`kanban` 20＋`shared_board` 5＋`observer` 2＋`growth` 5、加えて通知 `session/cancel`）。`_meta["fm_agent_os/taskId"]` を指定した `session/prompt`、および `params["taskId"]` を指定した `jj_diff` / `tx_squash` / `signal` は、未マウント時に `-32602 (EINVAL: TASK_SERVICE_NOT_MOUNTED)` で Fail-Closed 応答します。
 
 | ドメイン | メソッド | 説明 |
 | :--- | :--- | :--- |
 | **セッション・プロセス制御** | `_fm_agent_os/session_resume` | 構造化停止・サスペンド済みセッションへの回答投入・再開 |
-| | `_fm_agent_os/status` | セッション ID・モデル・推論強度・`jjChange`/`jjOp`・トークン統計・`mountedServices`（既存互換キー維持）・`serviceStatus`（ディープマージ済み。`observer` マウント時は `serviceStatus.observer` を含む）取得 |
+| | `_fm_agent_os/status` | セッション ID・モデル・推論強度・`jjChange`/`jjOp`・トークン統計・`mountedServices`（既存互換キー維持）・`backgroundJobs`（デーモン全体時: `pending`/`running`/`conflictPending`）・`serviceStatus`（ディープマージ済み。`observer` / `growth` マウント時は `serviceStatus.observer` / `serviceStatus.growth` を含む）取得 |
 | | `_fm_agent_os/runtime_settings_get` / `runtime_settings_set` | チャット／カンバン分離ループ上限（`chatMaxStepsPerTurn` / `kanbanMaxStepsPerTurn`、`1..1000`）の取得・無再起動更新 |
 | | `_fm_agent_os/signal` | ワーカーへの `SIGSTOP` / `SIGCONT`（制約注入可） / `SIGKILL` 送信 |
 | | `_fm_agent_os/processes` | 稼働プロセスツリーと Heartbeat 進捗（`step`/`idle`）取得 |
-| **VCS・Stacked Changes** | `_fm_agent_os/tx_rollback` | 開始前または指定 `opId` へのトランザクション巻き戻し |
+| **VCS・Stacked Changes** | `_fm_agent_os/tx_rollback` | 開始前または指定 `opId` へのトランザクション巻き戻し（完了時に `kernel.session.rollback_completed` 配信） |
 | | `_fm_agent_os/tx_squash` | トランザクションの `squash` 確定 |
 | | `_fm_agent_os/jj_diff` | 指定リビジョンまたはタスクの `jj diff` 取得 |
 | | `_fm_agent_os/stack_list` / `stack_create` / `stack_update` / `stack_edit` / `stack_sync` | **Ring 1 `agent_kanban` マウント時のみ**。Stacked Changes タスクの一覧・作成・更新・編集・自動リベース同期（未マウント時 `-32601`） |
-| **コンテキスト・ペルソナ・成長** | `_fm_agent_os/context_inspect` | 6 スロット・スキル・モデル・推論強度・`mountedServices`（`id`, `version`, Tier 別件数, `grantedScopes`, `grantedRights`, `directTools`, `discoverableCommands`）の診断情報取得 |
+| **コンテキスト・ペルソナ（コア常設）** | `_fm_agent_os/context_inspect` | 6 スロット・スキル・モデル・推論強度・`mountedServices`（`id`, `version`, Tier 別件数, `grantedScopes`, `grantedRights`, `directTools`, `discoverableCommands`）の診断情報取得 |
 | | `_fm_agent_os/context_reload` | ペルソナ定義・5 階層スキルの再読込とコンテキスト世代更新 |
-| | `_fm_agent_os/skills_list` | 利用可能スキル一覧・成熟度・権限状態取得 |
-| | `_fm_agent_os/reflect` | バックグラウンド事後内省の手動起動（同期待機オプション対応） |
-| | `_fm_agent_os/growth_timeline` | 成長履歴（`[growth:*]` / `[genesis:*]`）と内省ジョブ状態取得 |
-| | `_fm_agent_os/growth_status` | 内省パイプラインのリアルタイム進行状態（未蒸留バッファ・タイマー・稼働ジョブ・`noopReason`）取得 |
-| | `_fm_agent_os/growth_revert` | `jj revert --onto` 2 段階ステージングによる `[growth:*]` 安全打ち消し |
-| | `_fm_agent_os/skill_promote_shared` | `verified` 個人スキルの `shared/skills/` 共有昇格 |
+| | `_fm_agent_os/skills_list` | 利用可能スキル一覧・成熟度・権限状態取得（**コア常設**: `growth` 非マウント時も成功） |
 | | `_fm_agent_os/persona_list` / `persona_inspect` | ペルソナ一覧（アクティブ `cwd` 連動の実効モデル・選出理由階層含む）および個別ペルソナ詳細の取得 |
 | | `_fm_agent_os/persona_create` / `persona_update` / `persona_delete` | プロファイルの作成・更新（自動 `context_reload` 込み）・削除 |
-| **カンバンボード（Ring 1 `agent_kanban` マウント時のみ、計 14 種）** | `_fm_agent_os/board_list` | カンバンカード一覧・6 カラム分類・順列状態・`unmetDependencyCardIds`・`integratingCardCount` 取得 |
+| **自律成長（Ring 1 `agent_growth` マウント時のみ、計 5 種）** | `_fm_agent_os/reflect` | バックグラウンド事後内省の手動起動（同期待機オプション対応、非マウント時 `-32601`） |
+| | `_fm_agent_os/growth_timeline` | 成長履歴（`[growth:*]` / `[genesis:*]`）と内省ジョブ状態取得（非マウント時 `-32601`） |
+| | `_fm_agent_os/growth_status` | 内省パイプラインのリアルタイム進行状態（未蒸留バッファ・タイマー・稼働ジョブ・`noopReason`）取得（非マウント時 `-32601`） |
+| | `_fm_agent_os/growth_revert` | `jj revert --onto` 2 段階ステージングによる `[growth:*]` 安全打ち消し（非マウント時 `-32601`） |
+| | `_fm_agent_os/skill_promote_shared` | `verified` 個人スキルの `shared/skills/` 共有昇格（非マウント時 `-32601`） |
+| **カンバンボード（Ring 1 `agent_kanban` マウント時のみ、計 15 種）** | `_fm_agent_os/board_list` | カンバンカード一覧・6 カラム分類・順列状態・`unmetDependencyCardIds`・`integratingCardCount` 取得 |
 | | `_fm_agent_os/board_create` | 新規カンバンカード作成（予算・推論強度・担当ペルソナ・`dependsOnCardIds` 指定可） |
 | | `_fm_agent_os/board_update` | 登録済みカンバンカードの常時編集（職務分掌履歴・不変フィールド保護・`dependsOnCardIds` 更新＋循環検証付き） |
 | | `_fm_agent_os/board_reorder` | カード順列（`sortOrder`）の更新・永続化 |
@@ -133,7 +137,8 @@ build\agent_os_daemon.exe `
 - **`_fm_agent_os/permission_cancelled`**: 待機中承認がキャンセル・タイムアウトされた際の保留表示クリア通知。
 - **`_fm_agent_os/board_event`**（Ring 1 `agent_kanban` マウント時のみ）: カンバン状態変化（`card_integration_started`, `card_integrated`, `card_integration_failed`, `card_workspace_archived`, `plan_squashed` 含む）。
 - **`_fm_agent_os/shared_board_event`**（Ring 1 `agent_shared_board` マウント時のみ）: 共有ボード更新通知（persistence-before-notification 保証）。
-- コア常設通知（`session/update`, `session/request_permission`, `_fm_agent_os/permission_cancelled`, `team_event`, `growth_event`, `workspace_event`, `persona_event`, `chat_event` 等）は `--profile core` でもすべて動作します。
+- **`_fm_agent_os/growth_event`**（Ring 1 `agent_growth` マウント時のみ）: 自律成長・内省・リバート・共有昇格・ペルソナ誕生通知。
+- コア常設通知（`session/update`, `session/request_permission`, `_fm_agent_os/permission_cancelled`, `team_event`, `workspace_event`, `persona_event`, `chat_event` 等）は `--profile core` でもすべて動作します。
 
 ---
 
@@ -143,14 +148,14 @@ build\agent_os_daemon.exe `
 
 - **`ProviderExecutionQueue`**: プロバイダ別の並列度セマフォ（既定: ローカル/互換 `1`、クラウド `4`）とステップ境界優先割り込み。
 - **`JjRepositoryLockRegistry`**: `.jj/repo` 実体単位の共有ロックで `jj op log` の競合を防止。
-- **`SystemEventBus`（Plane 3）**: `AcpRuntimeContainer` が単一インスタンスを所有・解放し、各 Ring 1 サービスには `_ScopedSystemServiceHost` 経由で `<serviceId>.*` 所有権を強制する `ScopedEventBus` を注入します。`EventBusAuditLogSink`（`kernel.syscall.audited` / `kernel.llm.io`）・`ProcessRunner.onTurnCompleted`（`kernel.turn.completed`）・`kanban.*`・`shared_board.*` が同一バスへ配信され、購読者例外は `stderr` へ隔離されます。
-- **`BackgroundJobScheduler` / `ActorSessionManager`**: 永続ジョブ・並列アクターを統括。永続カンバンボード（`BoardCoordinatorRegistry` / `KanbanSystemService`）は Ring 1 `agent_kanban` がマウント時に所有し、`--no-kanban` 時は生成されません。
+- **`SystemEventBus`（Plane 3）**: `AcpRuntimeContainer` が単一インスタンスを所有・解放し、各 Ring 1 サービスには `_ScopedSystemServiceHost` 経由で `<serviceId>.*` 所有権を強制する `ScopedEventBus` を注入します。`EventBusAuditLogSink`（`kernel.syscall.audited` / `kernel.llm.io`）・`ProcessRunner.onTurnCompleted`（`kernel.turn.completed`）・`ActorSessionManager` / `ChatWorkspaceRebindService` / `VcsRpcHandlers` / `SessionPromptRpcHandlers`（`kernel.bot_home.attached` / `kernel.session.{prompt_started,turn_settled,evicted,rollback_completed,persona_bootstrapped}`）・`kanban.*`（`kanban.learning_confirmed` 含む）・`shared_board.*` が同一バスへ配信され、購読者例外は `stderr` へ隔離されます。
+- **`BackgroundJobEngine` / `ActorSessionManager`**: `AcpRuntimeContainer` が単一の汎用 `BackgroundJobEngine` を所有し、各 Ring 1 サービスには `_ScopedSystemServiceHost` 経由でサービス分離された `ScopedBackgroundJobPort`（`ServiceHostRuntime.backgroundJobs`）を注入します。永続ストア `BackgroundJobStore`（`<agentHomeDir>/.agent_os/jobs/job_<jobId>.json`）は汎用 **`schemaVersion: 2`**（`serviceId`, `jobType`, `scopeKey`, `payload`, `result`）で原子書込しつつ既存 **`schemaVersion: 1`** をロスレス読込でき、ハンドラ未登録サービス所有ジョブは復旧時に非破壊で保持します。終了時は各サービスポートの `dispose()` が実行中ジョブを中断して `pending` へ原子復帰します。永続カンバンボード（`BoardCoordinatorRegistry` / `KanbanSystemService`）は Ring 1 `agent_kanban` が、自律成長コーディネータ（`GrowthCoordinator` / `GrowthSystemService`）は Ring 1 `agent_growth` がそれぞれマウント時に所有します。
 
 `stdin` が閉じられる（EOF）と、実行中ターンのキャンセル・バックグラウンドジョブの安全な停止・アクターセッションのスナップショット永続化・監査ログのフラッシュを行ったうえで終了コード `0` でクリーン終了します（未完了カードのワークスペースは保持されます）。
 
 ---
 
-## 6. Ring 1 汎用 Service IPC・5 不変条件・`mountedServices` 仕様（Step 1〜3 確定）
+## 6. Ring 1 汎用 Service IPC・5 不変条件・`mountedServices` 仕様（Step 1〜4 確定）
 
 ### 6.1 固定 3 システムコール（コア 45 種固定）
 
@@ -170,7 +175,7 @@ build\agent_os_daemon.exe `
 4. **`sys_request_approval` 共通正規化**: `sys_service_call`・`direct` ツール名・`legacyAliases` のいずれで要求されても `(pid, 'sys_service_call', canonicalArgsJson)` に束縛されたワンタイム `ApprovalGrant` を発行。
 5. **構造化監査ログ（`syscalls.jsonl`）帰属**: `SyscallAuditRecord` にオプショナルフィールド `serviceId`・`serviceCommand`・`invokedViaAlias`（別名経由時のみ）を追加し、全終了経路で `SecretRedactor` 適用済みのレコードを出力。
 
-### 6.3 3 本番サービス構成（`kanban` / `shared_board` / `observer`）と推定トークン消費量
+### 6.3 4 本番サービス構成（`kanban` / `shared_board` / `observer` / `growth`）と推定トークン消費量
 
 - **`kanban`**（`ServiceManifest(serviceId: 'kanban', version: '1.0.0')`・重量: 全 4 狭小ファサード利用）:
   - `direct`（6 種）: `kanban_board_get`, `kanban_board_list`, `kanban_board_transition`, `kanban_board_update`, `kanban_dispatch_card`, `kanban_task_stack`
@@ -186,11 +191,14 @@ build\agent_os_daemon.exe `
   - **LLM 公開コマンド 0 件**（`direct`: 0 / `discoverable`: 0 / `hidden`: 0、`legacyAliases`: 0 件 → Segment 0 トークン増分 **`0`**）
   - RPC 2 種（`_fm_agent_os/observer/summary`, `_fm_agent_os/observer/reset`）＋ `_fm_agent_os/status` `serviceStatus.observer`＋ CLI `/observer [summary|reset]`
   - `SystemEventBus` 購読のみでセッション／ペルソナ／サービス別のトークン・KV キャッシュ・ページング・`INVALID_ARGS` 率・反復呼び出し兆候・`kanban.*`/`shared_board.*` 件数を集計（`--disable-service observer` 時は `-32601` Fail-Closed）
+- **`growth`**（`ServiceManifest(serviceId: 'growth', version: '1.0.0')`・`ServiceHostCore` + `ServiceHostWorkspace` + `ServiceHostRuntime`、`ServiceHostExtensions` 非参照）:
+  - **LLM 公開コマンド 0 件**（`direct`: 0 / `discoverable`: 0 / `hidden`: 0、`legacyAliases`: 0 件 → Segment 0 トークン増分 **`0`**）
+  - `ownedSessionKeyPrefixes: {'retro:'}`・`ownedWorkspacePrefixes: {'ws-retro-'}`
+  - RPC 5 種（`reflect`, `growth_status`, `growth_timeline`, `growth_revert`, `skill_promote_shared`）＋通知 1 種（`_fm_agent_os/growth_event`）＋ `_fm_agent_os/status` `serviceStatus.growth`
+  - 6 EventBus トピック（`kernel.session.{prompt_started,turn_settled,evicted,rollback_completed,persona_bootstrapped}`, `kanban.learning_confirmed`）購読と汎用 `BackgroundJobPort` で動作（非マウント時は 5 RPC `-32601` Fail-Closed・裏側 LLM 推論 0 回）
 - **Segment 0 推定トークン消費量（`context inspect` / `_fm_agent_os/context_inspect`）**:
   - `buildMountedServicesReport` が `estimatedToolSchemaTokens`, `estimatedServiceIndexTokens`, `estimatedSegment0Tokens` を出力します（`TokenEstimator` 再利用）。
-  - 実測例（`acp_cli_client.exe context inspect --bot-home <botDir> --model local-ollama/test-model`, `phase=task`）:
-    - `--profile full`: `Segment 0 Est. : 12392 tok (instruction=2419, tools=9973)`（`kanban ~2681 tok [tools=2594, index=87]`, `shared_board ~582 tok [tools=582, index=0]`）
-    - `--profile core`: `Segment 0 Est. : 9015 tok (instruction=2218, tools=6797)`（`Mounted Services: none`）
+  - `WP-4A` 実測（`acp_cli_client.exe context inspect --bot-home <tmp> --model local-ollama/test-model`, クリーン `PATH`）において、`--profile full`（4 サービス）と `--profile coding`（3 サービス）の Segment 0 推定トークン合計は **`2038 tok` 完全一致**し、`growth` の増分は **`0 tok`** です。
 - `_fm_agent_os/status` の `mountedServices` 出力例（`--profile full` 時。`--profile core` 時は `[]`）:
 
 ```json

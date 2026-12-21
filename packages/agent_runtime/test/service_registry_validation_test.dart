@@ -799,5 +799,8 @@ class _FullStubSystemServiceHost
     extends _MinimalCoreWorkspaceHost
     implements SystemServiceHost {
   @override
+  final BackgroundJobPort backgroundJobs = BackgroundJobEngine().scopeFor('test');
+
+  @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:agent_drivers/agent_drivers.dart';
@@ -8,7 +9,8 @@ import 'package:test/test.dart';
 import 'support/driver_test_support.dart';
 
 void main() {
-  group('BackgroundJobStore atomic JSON persistence [D-808]', () {
+  group('BackgroundJobStore generic v2 & legacy v1 compatibility [D-808], [D-2501]',
+      () {
     late Directory tempRoot;
     late BackgroundJobStore store;
 
@@ -19,55 +21,114 @@ void main() {
 
     tearDown(() => safeDeleteDir(tempRoot));
 
-    test('saves, loads, lists chronologically, filters, and deletes records atomically',
+    test(
+        'saves, loads, lists chronologically, filters by serviceId/scopeKey/status, ignores .tmp.*, and deletes records atomically',
         () async {
       final job1 = BackgroundJobRecord(
         jobId: '20261129T070512Z_0001_a4c8',
-        kind: BackgroundJobKind.retrospective,
+        serviceId: 'growth',
+        jobType: 'retrospective',
+        scopeKey: 'persona:reviewer',
         status: BackgroundJobStatus.pending,
         agentHomeDir: tempRoot.path,
-        personaId: 'reviewer',
-        originSessionId: 'sess_01',
-        originTurnRange: const <int>[1, 3],
-        triggerReason: 'idle_after_task',
         createdAtUtc: '2026-11-29T07:05:12.104Z',
         updatedAtUtc: '2026-11-29T07:05:12.104Z',
-        trajectory: const <String, dynamic>{'goal': 'Fix bug'},
+        payload: const <String, dynamic>{
+          'personaId': 'reviewer',
+          'originSessionId': 'sess_01',
+          'originTurnRange': <int>[1, 3],
+          'triggerReason': 'idle_after_task',
+          'trajectory': <String, dynamic>{'goal': 'Fix bug'},
+        },
       );
       final job2 = BackgroundJobRecord(
         jobId: '20261129T070600Z_0002_b9d1',
-        kind: BackgroundJobKind.memoryConsolidate,
+        serviceId: 'growth',
+        jobType: 'memory_consolidate',
+        scopeKey: 'persona:default',
         status: BackgroundJobStatus.conflictPending,
         agentHomeDir: tempRoot.path,
-        personaId: 'default',
-        originSessionId: 'sess_02',
-        originTurnRange: const <int>[1, 5],
-        triggerReason: 'manual_reflect',
         createdAtUtc: '2026-11-29T07:06:00.000Z',
         updatedAtUtc: '2026-11-29T07:06:10.000Z',
         recoveryAttempts: 1,
-        result: BackgroundJobResult(
-          conflictedChangeId: 'kpqvunts1234',
-          conflictedFiles: const <String>['skills/foo/SKILL.md'],
-          errorMessage: 'CONFLICT_PENDING',
-        ),
+        result: const <String, dynamic>{
+          'conflictedChangeId': 'kpqvunts1234',
+          'conflictedFiles': <String>['skills/foo/SKILL.md'],
+          'errorMessage': 'CONFLICT_PENDING',
+        },
+      );
+      final job3 = BackgroundJobRecord(
+        jobId: '20261129T070700Z_0003_c1e2',
+        serviceId: 'mock_worker',
+        jobType: 'sync_index',
+        scopeKey: 'repo:main',
+        status: BackgroundJobStatus.pending,
+        agentHomeDir: tempRoot.path,
+        createdAtUtc: '2026-11-29T07:07:00.000Z',
+        updatedAtUtc: '2026-11-29T07:07:00.000Z',
+        payload: const <String, dynamic>{
+          'nested': <String, dynamic>{
+            'items': <dynamic>[1, 'two', true, null],
+          },
+        },
+        result: const <String, dynamic>{'indexed': 42},
       );
 
+      await store.save(job3);
       await store.save(job2);
       await store.save(job1);
 
+      // Temporary atomic-write staging file must be ignored.
+      File(p.join(store.jobsDirPath, 'job_temp.json.tmp.1234'))
+          .writeAsStringSync('{partial');
+
+      final rawJob1 =
+          jsonDecode(File(store.jobFilePath(job1.jobId)).readAsStringSync())
+              as Map<String, dynamic>;
+      expect(rawJob1['schemaVersion'], equals(2));
+      expect(rawJob1['serviceId'], equals('growth'));
+      expect(rawJob1['jobType'], equals('retrospective'));
+      expect(rawJob1['scopeKey'], equals('persona:reviewer'));
+
       final loaded1 = await store.load(job1.jobId);
       expect(loaded1.ok, isTrue);
-      expect(loaded1.value!.personaId, equals('reviewer'));
-      expect(loaded1.value!.originTurnRange, equals(<int>[1, 3]));
+      expect(loaded1.value!.schemaVersion, equals(2));
+      expect(loaded1.value!.serviceId, equals('growth'));
+      expect(loaded1.value!.jobType, equals('retrospective'));
+      expect(loaded1.value!.scopeKey, equals('persona:reviewer'));
+      expect(loaded1.value!.payload['originTurnRange'], equals(<int>[1, 3]));
+      expect(
+        (loaded1.value!.payload['trajectory'] as Map<String, dynamic>)['goal'],
+        equals('Fix bug'),
+      );
 
+      // Chronological ordering across all services.
       final all = await store.listAll();
-      expect(all.map((j) => j.jobId), equals(<String>[job1.jobId, job2.jobId]));
+      expect(
+        all.map((j) => j.jobId),
+        equals(<String>[job1.jobId, job2.jobId, job3.jobId]),
+      );
+
+      // Service, scope, and status filters.
+      final growthOnly = await store.listAll(serviceId: 'growth');
+      expect(
+        growthOnly.map((j) => j.jobId),
+        equals(<String>[job1.jobId, job2.jobId]),
+      );
+      final mockOnly = await store.listAll(
+        serviceId: 'mock_worker',
+        scopeKey: 'repo:main',
+      );
+      expect(mockOnly.map((j) => j.jobId), equals(<String>[job3.jobId]));
+      expect(mockOnly.first.result['indexed'], equals(42));
 
       final conflicts =
           await store.listAll(status: BackgroundJobStatus.conflictPending);
       expect(conflicts.length, equals(1));
-      expect(conflicts.first.result.conflictedChangeId, equals('kpqvunts1234'));
+      expect(
+        conflicts.first.result['conflictedChangeId'],
+        equals('kpqvunts1234'),
+      );
 
       final deleted = await store.delete(job1.jobId);
       expect(deleted, isTrue);
@@ -76,22 +137,165 @@ void main() {
       expect(afterDelete.error?.code, equals(SyscallErrorCode.enoent));
     });
 
-    test('reports corrupted job JSON without crashing', () async {
+    test(
+        'loads legacy schemaVersion 1 records losslessly and upgrades to v2 on save',
+        () async {
+      final dir = Directory(store.jobsDirPath)..createSync(recursive: true);
+      for (final kind in const <String>[
+        'retrospective',
+        'memory_consolidate',
+        'telemetry_only',
+      ]) {
+        final jobId = 'legacy_$kind';
+        final legacyJson = <String, dynamic>{
+          'schemaVersion': 1,
+          'jobId': jobId,
+          'kind': kind,
+          'status': 'conflict_pending',
+          'agentHomeDir': tempRoot.path,
+          'personaId': ' reviewer ',
+          'originSessionId': 'sess_legacy',
+          'originTurnRange': <int>[2, 6],
+          'triggerReason': 'idle_after_task',
+          'createdAtUtc': '2026-11-20T01:02:03.000Z',
+          'updatedAtUtc': '2026-11-20T01:03:04.000Z',
+          'recoveryAttempts': 1,
+          'trajectory': <String, dynamic>{
+            'goal': 'Legacy $kind',
+            'nested': <String, dynamic>{'ok': true},
+          },
+          'result': <String, dynamic>{
+            'action': 'conflict_pending',
+            'mutatedSkills': <String>['skill-a'],
+            'journalAppended': true,
+            'conflictedChangeId': 'chg_legacy_1',
+            'conflictedCommitId': 'cmt_legacy_1',
+            'conflictedFiles': <String>['skills/skill-a/SKILL.md'],
+            'customExtra': 'preserved',
+          },
+        };
+        File(p.join(dir.path, 'job_$jobId.json'))
+            .writeAsStringSync(jsonEncode(legacyJson));
+      }
+
+      final loadedAll = await store.listAll(serviceId: 'growth');
+      expect(loadedAll.length, equals(3));
+      for (final rec in loadedAll) {
+        expect(rec.schemaVersion, equals(1));
+        expect(rec.serviceId, equals('growth'));
+        expect(rec.scopeKey, equals('persona:reviewer'));
+        expect(rec.status, equals(BackgroundJobStatus.conflictPending));
+        expect(rec.recoveryAttempts, equals(1));
+        expect(rec.payload['personaId'], equals(' reviewer '));
+        expect(rec.payload['originSessionId'], equals('sess_legacy'));
+        expect(rec.payload['originTurnRange'], equals(<int>[2, 6]));
+        expect(rec.payload['triggerReason'], equals('idle_after_task'));
+        expect(rec.result['mutatedSkills'], equals(<String>['skill-a']));
+        expect(rec.result['journalAppended'], isTrue);
+        expect(rec.result['conflictedChangeId'], equals('chg_legacy_1'));
+        expect(rec.result['conflictedCommitId'], equals('cmt_legacy_1'));
+        expect(
+          rec.result['conflictedFiles'],
+          equals(<String>['skills/skill-a/SKILL.md']),
+        );
+        expect(rec.result['customExtra'], equals('preserved'));
+      }
+      expect(
+        loadedAll.map((r) => r.jobType).toSet(),
+        equals(<String>{
+          'retrospective',
+          'memory_consolidate',
+          'telemetry_only',
+        }),
+      );
+
+      // Saving an unchanged v1 record upgrades the on-disk file atomically to schemaVersion 2.
+      final first = loadedAll.first;
+      await store.save(first.copyWith(status: BackgroundJobStatus.completed));
+      final persistedRaw =
+          jsonDecode(File(store.jobFilePath(first.jobId)).readAsStringSync())
+              as Map<String, dynamic>;
+      expect(persistedRaw['schemaVersion'], equals(2));
+      expect(persistedRaw['serviceId'], equals('growth'));
+      expect(persistedRaw['jobType'], equals(first.jobType));
+      expect(persistedRaw['status'], equals('completed'));
+    });
+
+    test('reports corrupted JSON, unknown schemaVersion, invalid v2 fields, and rejects non-JSON values',
+        () async {
       final dir = Directory(store.jobsDirPath)..createSync(recursive: true);
       File(p.join(dir.path, 'job_broken_1.json'))
           .writeAsStringSync('{not valid json');
+      File(p.join(dir.path, 'job_future_v99.json')).writeAsStringSync(
+        jsonEncode(<String, dynamic>{
+          'schemaVersion': 99,
+          'jobId': 'future_v99',
+        }),
+      );
+      File(p.join(dir.path, 'job_bad_v2.json')).writeAsStringSync(
+        jsonEncode(<String, dynamic>{
+          'schemaVersion': 2,
+          'jobId': 'bad_v2',
+          'serviceId': 'INVALID-UPPER',
+          'jobType': 'sync',
+          'scopeKey': 'repo:main',
+          'status': 'pending',
+          'agentHomeDir': tempRoot.path,
+          'createdAtUtc': '2026-11-29T07:05:12.104Z',
+          'updatedAtUtc': '2026-11-29T07:05:12.104Z',
+        }),
+      );
 
       final loadRes = await store.load('broken_1');
       expect(loadRes.ok, isFalse);
       expect(loadRes.error?.code, equals(SyscallErrorCode.eio));
       expect(loadRes.error?.reason, equals('CORRUPTED_JOB_RECORD'));
 
+      final futureRes = await store.load('future_v99');
+      expect(futureRes.ok, isFalse);
+      expect(futureRes.error?.code, equals(SyscallErrorCode.eio));
+      expect(futureRes.error?.reason, equals('CORRUPTED_JOB_RECORD'));
+
+      final badV2Res = await store.load('bad_v2');
+      expect(badV2Res.ok, isFalse);
+      expect(badV2Res.error?.code, equals(SyscallErrorCode.eio));
+      expect(badV2Res.error?.reason, equals('CORRUPTED_JOB_RECORD'));
+
       final corruptedPaths = <String>[];
       final list = await store.listAll(
         onCorruptedFile: (path, _) => corruptedPaths.add(path),
       );
       expect(list, isEmpty);
-      expect(corruptedPaths.length, equals(1));
+      expect(corruptedPaths.length, equals(3));
+
+      expect(
+        () => BackgroundJobRecord(
+          jobId: 'bad_json_val',
+          serviceId: 'mock_worker',
+          jobType: 'sync',
+          scopeKey: 'repo:main',
+          status: BackgroundJobStatus.pending,
+          agentHomeDir: tempRoot.path,
+          createdAtUtc: '2026-11-29T07:05:12.104Z',
+          updatedAtUtc: '2026-11-29T07:05:12.104Z',
+          payload: <String, dynamic>{'nan': double.nan},
+        ),
+        throwsArgumentError,
+      );
+      expect(
+        () => BackgroundJobRecord(
+          jobId: 'bad_closure_val',
+          serviceId: 'mock_worker',
+          jobType: 'sync',
+          scopeKey: 'repo:main',
+          status: BackgroundJobStatus.pending,
+          agentHomeDir: tempRoot.path,
+          createdAtUtc: '2026-11-29T07:05:12.104Z',
+          updatedAtUtc: '2026-11-29T07:05:12.104Z',
+          result: <String, dynamic>{'fn': () => 1},
+        ),
+        throwsArgumentError,
+      );
     });
   });
 

@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:agent_growth/agent_growth.dart' show GrowthSystemService;
 import 'package:agent_kanban/agent_kanban.dart' show KanbanSystemService;
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:agent_observer/agent_observer.dart' show ObserverSystemService;
@@ -164,6 +165,8 @@ class ContextInspectSubcommand {
           SharedBoardSystemService(),
         if (resolvedServices.enabledServiceIds.contains('observer'))
           ObserverSystemService(),
+        if (resolvedServices.enabledServiceIds.contains('growth'))
+          GrowthSystemService(),
       ],
     );
 

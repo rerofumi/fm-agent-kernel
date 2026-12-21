@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
+import 'package:agent_growth/agent_growth.dart';
 import 'package:agent_kanban/agent_kanban.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:agent_observer/agent_observer.dart';
@@ -145,7 +146,7 @@ void main() {
   group('Stage 3 E3 Automated Architecture & Purity Checks [D-301]..[D-324]',
       () {
     test(
-        'E3-1 [D-301], [D-1316], [D-1320], [D-1321], [D-1328], [D-2312], [D-2411]: 10-package workspace & agent_wire, agent_kernel & agent_domain enforce purity boundaries',
+        'E3-1 [D-301], [D-1316], [D-1320], [D-1321], [D-1328], [D-2312], [D-2411], [D-2513]: 11-package workspace & agent_wire, agent_kernel & agent_domain enforce purity boundaries',
         () {
       final rootPubspec =
           File(p.join(repoRoot, 'pubspec.yaml')).readAsStringSync();
@@ -158,6 +159,7 @@ void main() {
         'packages/agent_kanban',
         'packages/agent_shared_board',
         'packages/agent_observer',
+        'packages/agent_growth',
         'packages/agent_acp',
         'packages/agent_workbench',
       ]) {
@@ -186,6 +188,7 @@ void main() {
         'agent_kanban:',
         'agent_shared_board:',
         'agent_observer:',
+        'agent_growth:',
       ]) {
         expect(
           wirePubspec,
@@ -211,6 +214,7 @@ void main() {
         'agent_kanban:',
         'agent_shared_board:',
         'agent_observer:',
+        'agent_growth:',
       ]) {
         expect(
           kernelPubspec,
@@ -235,6 +239,7 @@ void main() {
         'agent_kanban:',
         'agent_shared_board:',
         'agent_observer:',
+        'agent_growth:',
       ]) {
         expect(
           domainPubspec,
@@ -255,6 +260,7 @@ void main() {
         RegExp(r"import\s+'package:agent_kanban/"),
         RegExp(r"import\s+'package:agent_shared_board/"),
         RegExp(r"import\s+'package:agent_observer/"),
+        RegExp(r"import\s+'package:agent_growth/"),
         RegExp(r"import\s+'package:agent_acp/"),
         RegExp(r"import\s+'package:agent_workbench/"),
         RegExp(r'\bHttpClient\b|\bHttpServer\b'),
@@ -408,7 +414,9 @@ void main() {
         Directory(p.join(repoRoot, 'packages', 'agent_drivers', 'lib')),
         Directory(p.join(repoRoot, 'packages', 'agent_runtime', 'lib')),
         Directory(p.join(repoRoot, 'packages', 'agent_kanban', 'lib')),
+        Directory(p.join(repoRoot, 'packages', 'agent_shared_board', 'lib')),
         Directory(p.join(repoRoot, 'packages', 'agent_observer', 'lib')),
+        Directory(p.join(repoRoot, 'packages', 'agent_growth', 'lib')),
       ];
 
       final acpEngineFiles = <File>[
@@ -470,6 +478,7 @@ void main() {
         'agent_acp:',
         'agent_kanban:',
         'agent_observer:',
+        'agent_growth:',
       ]) {
         expect(
           workbenchPubspec,
@@ -528,6 +537,7 @@ void main() {
               uri.startsWith('package:agent_runtime') ||
               uri.startsWith('package:agent_kanban') ||
               uri.startsWith('package:agent_observer') ||
+              uri.startsWith('package:agent_growth') ||
               uri.startsWith('package:agent_acp')) {
             forbiddenHits.add('${p.relative(current, from: repoRoot)} -> $uri');
             continue;
@@ -664,7 +674,7 @@ void main() {
       expect(hits, isEmpty, reason: 'Backdoor flags detected: $hits');
     });
     test(
-        'E3-6 [D-2312], [D-2411]: Core 5 + agent_workbench have zero Ring 1 dependencies/symbols/wire literals & Ring 1 mutual imports are 0',
+        'E3-6 [D-2312], [D-2411], [D-2513]: Core 5 + agent_workbench have zero Ring 1 dependencies/symbols/wire literals & Ring 1 mutual imports are 0',
         () {
       const corePackages = <String>[
         'agent_wire',
@@ -677,12 +687,14 @@ void main() {
         'agent_kanban',
         'agent_shared_board',
         'agent_observer',
+        'agent_growth',
       ];
 
       // Check 1: pubspec.yaml (core 5 + agent_workbench) has zero Ring 1 deps.
       final pubspecViolations = <String>[];
-      final ring1PubspecRe =
-          RegExp(r'\b(agent_kanban|agent_shared_board|agent_observer)\s*:');
+      final ring1PubspecRe = RegExp(
+        r'\b(agent_kanban|agent_shared_board|agent_observer|agent_growth)\s*:',
+      );
       for (final pkg in <String>[...corePackages, 'agent_workbench']) {
         final pubspec = File(
           p.join(repoRoot, 'packages', pkg, 'pubspec.yaml'),
@@ -697,13 +709,17 @@ void main() {
         reason: 'Ring 1 dependency found: $pubspecViolations',
       );
 
-      // Check 2: legacy lib/src/board and lib/src/shared_board directories are gone.
+      // Check 2: legacy lib/src/{board,shared_board,growth} directories are gone.
       for (final pkg in const <String>[
         'agent_domain',
         'agent_drivers',
         'agent_runtime',
       ]) {
-        for (final legacySubdir in const <String>['board', 'shared_board']) {
+        for (final legacySubdir in const <String>[
+          'board',
+          'shared_board',
+          'growth',
+        ]) {
           expect(
             Directory(
               p.join(repoRoot, 'packages', pkg, 'lib', 'src', legacySubdir),
@@ -717,21 +733,34 @@ void main() {
       // Check 3: comment-stripped forbidden imports/identifiers/wire literals.
       final forbiddenPatterns = <String, RegExp>{
         'import': RegExp(
-          r'''package:(agent_kanban|agent_shared_board|agent_observer)\b''',
+          r'''package:(agent_kanban|agent_shared_board|agent_observer|agent_growth)\b''',
         ),
         'domain/runtime': RegExp(
           r'\b(BoardCard\w*|BoardColumn\w*|BoardIntegrationStatus|BoardActorType|BoardStateMachine|BoardTransition\w*|BoardDiscussion\w*|PendingInputPrompt|CardBudget|AoDevCard\w*|MainlineMerge\w*|RebaseUnstartedCardResult|StackedTask\w*|StackedCascade\w*|WorkspaceTaskLedger|BoardCoordinator\w*|BoardEvent\w*|BoardMainline\w*|PlanSquash\w*|PlanStatusMainline\w*|BoardCardStore|FileSystemBoardCardStore|BoardCardMarkdownCodec|BoardCardFrontmatter\w*|JjMainline\w*|JjPlanSquash\w*|TaskDecompositionService|TaskBoundTurnRunner|ChatNotificationBridge|KanbanSystemService|KanbanRpc\w*|KanbanPrompts|kanbanMaxSteps\w*|SharedBoardDocument|SharedBoardStore|SharedBoardCoordinator\w*|SharedBoardEvent\w*|SharedBoardRpcHandlers|SharedBoardSystemService|sysSharedBoard\w*|sharedBoardCoordinator\w*|sharedBoardRegistry|ObserverSystemService|ObserverAggregator|ObserverRpc\w*)\b',
         ),
+        'growth-domain/runtime': RegExp(
+          r'\b(GrowthSystemService|GrowthCoordinator|GrowthRpcHandlers|GrowthStatusInspector|GrowthEvent|GrowthTimelineEntry|GrowthTimelineSnapshot|GrowthRevertDriver|GrowthRevertResult|SharedSkillPromoter|SkillTelemetryUpdater|SkillMaturityEvaluator|SkillMutationDriver|SkillMutationValidator|SkillMemoryOps|RetrospectiveRunner|RetrospectiveJobExecutor|RetrospectiveRunResult|RetroVcsIntegrator|RetroJobRecoveryService|RetroWorkspaceNaming|TrajectoryDistiller|DistilledTrajectory|TrajectoryDistillInput|DistilledActivatedSkill|BackgroundJobScheduler|BackgroundJobKind|GrowthPrompts)\b',
+        ),
         'old-methods': RegExp(
           r'\b(allocateCardWorkspace|reattachCardWorkspace|removeCardWorkspace|allocateTaskWorkspace|removeTaskWorkspace|syncTaskWorkspaceAndCascade|integrateWorkerChangesIntoTask|diffForTask|cardWorkspaceName|cardWorkspaceRoot|taskWorkspaceName|taskWorkspaceRoot)\b',
+        ),
+        'growth-old-methods': RegExp(
+          r'\b(retroWorkspaceName|retroWorkspaceRoot|retrospectiveInstruction)\b',
         ),
         'wire': RegExp(
           r'''['"](_fm_agent_os/board_|_fm_agent_os/stack_|_fm_agent_os/observer/|sys_board_|sys_dispatch_card|sys_task_stack|kanban_board_|kanban_dispatch_card|kanban_task_stack|svc:kanban|cap_svc_kanban|--kanban-max-steps|ws-card-|ws-task-|sys_shared_board_|shared_board_(list|read|write)|svc:shared_board|cap_svc_shared_board|svc:observer)''',
         ),
+        'growth-wire': RegExp(
+          r'(ws-retro-|svc:growth|cap_svc_growth)',
+        ),
         'kanban-word': RegExp(r'kanban', caseSensitive: false),
       };
-      // agent_wire legitimately defines AcpMethods.sharedBoard* / AcpNotifications.sharedBoardEvent constants.
+      // agent_wire legitimately defines AcpMethods.sharedBoard* / AcpNotifications.sharedBoardEvent constants
+      // and AcpMethods.{reflect,growth*,skillPromoteShared} / AcpNotifications.growthEvent constants.
       final sharedBoardWireCore4 = RegExp(r'''['"]_fm_agent_os/shared_board_''');
+      final growthRpcWireCore4 = RegExp(
+        r'''['"](_fm_agent_os/(reflect|growth_status|growth_timeline|growth_revert|skill_promote_shared|growth_event))['"]''',
+      );
       final violations = <String>[];
       for (final pkg in corePackages) {
         for (final file
@@ -748,6 +777,11 @@ void main() {
           if (pkg != 'agent_wire' && sharedBoardWireCore4.hasMatch(stripped)) {
             violations.add(
               '${p.relative(file.path, from: repoRoot)}: shared-board-wire (${sharedBoardWireCore4.pattern})',
+            );
+          }
+          if (pkg != 'agent_wire' && growthRpcWireCore4.hasMatch(stripped)) {
+            violations.add(
+              '${p.relative(file.path, from: repoRoot)}: growth-rpc-wire (${growthRpcWireCore4.pattern})',
             );
           }
         }
@@ -789,7 +823,7 @@ void main() {
     });
 
     test(
-        'E3-7 [D-2219], [D-2312], [D-2411], [REQ-08.2]: ServiceManifest contract & JSON round-trip checks pass for KanbanSystemService, SharedBoardSystemService, ObserverSystemService, and test services',
+        'E3-7 [D-2219], [D-2312], [D-2411], [D-2513], [REQ-08.2]: ServiceManifest contract & JSON round-trip checks pass for KanbanSystemService, SharedBoardSystemService, ObserverSystemService, GrowthSystemService, and test services',
         () async {
       final serviceIdRe = RegExp(r'^[a-z][a-z0-9_]{1,31}$');
 
@@ -894,11 +928,13 @@ void main() {
         coordinatorRegistry: sharedBoardRegistry,
       );
       final observerService = ObserverSystemService();
+      final growthService = GrowthSystemService();
       final testEchoService = _ManifestContractEchoService();
 
       verifyManifestContract(kanbanService.manifest);
       verifyManifestContract(sharedBoardService.manifest);
       verifyManifestContract(observerService.manifest);
+      verifyManifestContract(growthService.manifest);
       verifyManifestContract(testEchoService.manifest);
 
       // ObserverSystemService must expose zero LLM commands (hidden read-only telemetry service, [D-2407]/[D-2411]).
@@ -927,9 +963,71 @@ void main() {
         'observer.manifest.rpcMethods',
       );
 
+      // GrowthSystemService must expose zero LLM commands (hidden autonomous growth service, [D-2508]/[D-2513]).
+      final growthManifest = growthService.manifest;
+      expect(growthManifest.serviceId, equals('growth'));
+      expect(
+        growthManifest.commands,
+        isEmpty,
+        reason: 'GrowthSystemService must expose 0 commands',
+      );
+      expect(
+        growthManifest.commands
+            .where((c) => c.exposureTier == ServiceExposureTier.direct)
+            .length,
+        equals(0),
+        reason: 'GrowthSystemService direct command count must be 0',
+      );
+      expect(
+        growthManifest.commands
+            .where((c) => c.exposureTier == ServiceExposureTier.discoverable)
+            .length,
+        equals(0),
+        reason: 'GrowthSystemService discoverable command count must be 0',
+      );
+      expect(
+        growthManifest.commands
+            .where((c) => c.exposureTier == ServiceExposureTier.hidden)
+            .length,
+        equals(0),
+        reason: 'GrowthSystemService hidden command count must be 0',
+      );
+      expect(
+        growthManifest.ownedWorkspacePrefixes,
+        contains('ws-retro-'),
+      );
+      expect(
+        growthManifest.rpcMethods,
+        hasLength(5),
+      );
+      expect(
+        growthManifest.rpcMethods,
+        containsAll(const <String>[
+          '_fm_agent_os/reflect',
+          '_fm_agent_os/growth_status',
+          '_fm_agent_os/growth_timeline',
+          '_fm_agent_os/growth_revert',
+          '_fm_agent_os/skill_promote_shared',
+        ]),
+      );
+      assertJsonRoundTrip(
+        growthManifest.rpcMethods.toList()..sort(),
+        'growth.manifest.rpcMethods',
+      );
+      expect(
+        growthManifest.rpcNotifications,
+        contains('_fm_agent_os/growth_event'),
+      );
+      assertJsonRoundTrip(
+        growthManifest.rpcNotifications.toList()..sort(),
+        'growth.manifest.rpcNotifications',
+      );
+
       final registry = ServiceRegistry(<SystemService>[
         kanbanService,
         sharedBoardService,
+        observerService,
+        growthService,
         testEchoService,
       ]);
 
@@ -943,6 +1041,16 @@ void main() {
           CapabilityEntry(
             handle: const CapHandle('cap_svc_shared_board'),
             resourceScope: 'svc:shared_board',
+            rights: const <CapRight>{CapRight.read, CapRight.writeCow},
+          ),
+          CapabilityEntry(
+            handle: const CapHandle('cap_svc_observer'),
+            resourceScope: 'svc:observer',
+            rights: const <CapRight>{CapRight.read},
+          ),
+          CapabilityEntry(
+            handle: const CapHandle('cap_svc_growth'),
+            resourceScope: 'svc:growth',
             rights: const <CapRight>{CapRight.read, CapRight.writeCow},
           ),
           CapabilityEntry(
@@ -983,6 +1091,24 @@ void main() {
       expect(
         listedIds,
         containsAll(<String>['echo_check', 'kanban', 'shared_board']),
+      );
+      expect(
+        listedIds,
+        isNot(contains('growth')),
+        reason: 'Hidden GrowthSystemService must not be exposed in sys_service_list',
+      );
+      expect(
+        listedIds,
+        isNot(contains('observer')),
+        reason: 'Hidden ObserverSystemService must not be exposed in sys_service_list',
+      );
+      expect(
+        serviceResolver.describeVisibleService(
+          callerPcb: pcb,
+          serviceId: 'growth',
+        ),
+        isNull,
+        reason: 'Hidden GrowthSystemService must not be described via sys_service_describe',
       );
 
       // (d) sys_service_describe (overview & single command detail) output round-trip.
@@ -1105,7 +1231,25 @@ void main() {
         helpOutputs[exe] = '${helpRes.stdout}\n${helpRes.stderr}';
       }
       expect(helpOutputs[daemonExe], contains('--no-kanban'));
+      expect(helpOutputs[daemonExe], contains('growth'));
+      expect(helpOutputs[daemonExe], contains('coding'));
       expect(helpOutputs[cliExe], contains('--no-kanban'));
+
+      final ctxInspectHelpRes = Process.runSync(
+        cliExe,
+        const <String>['context', 'inspect', '--help'],
+        environment: sdkExcludedEnv,
+        includeParentEnvironment: false,
+      );
+      expect(
+        ctxInspectHelpRes.exitCode,
+        equals(0),
+        reason: 'context inspect --help failed: ${ctxInspectHelpRes.stderr}',
+      );
+      final ctxInspectHelpText =
+          '${ctxInspectHelpRes.stdout}\n${ctxInspectHelpRes.stderr}';
+      expect(ctxInspectHelpText, contains('growth'));
+      expect(ctxInspectHelpText, contains('coding'));
 
       // 2. agent_os_daemon.exe initialize -> board_list roundtrip (default mount)
       final tempProbeDir = createTempTestDir('fm_wp9_no_kanban_probe_');
@@ -1224,6 +1368,139 @@ void main() {
         (noStackFrame['error'] as Map<String, dynamic>)['code'],
         equals(-32601),
       );
+
+      // 2c. --disable-service growth fails closed with -32601 for growth RPCs while core skills_list succeeds ([D-2514]).
+      final tempGrowthProbeRepo = createTempTestDir('fm_wp4a_growth_probe_');
+      addTearDown(() => safeDeleteDir(tempGrowthProbeRepo));
+      final growthProbeJjInit = Process.runSync(
+        'jj',
+        const <String>['--no-pager', 'git', 'init', '--colocate'],
+        workingDirectory: tempGrowthProbeRepo.path,
+        environment: sdkExcludedEnv,
+        includeParentEnvironment: false,
+      );
+      expect(
+        growthProbeJjInit.exitCode,
+        equals(0),
+        reason: '${growthProbeJjInit.stderr}',
+      );
+      File(p.join(tempGrowthProbeRepo.path, 'SOUL.md'))
+          .writeAsStringSync('# Probe Bot\n');
+
+      final noGrowthProc = await Process.start(
+        daemonExe,
+        const <String>['--disable-service', 'growth'],
+        environment: sdkExcludedEnv,
+        includeParentEnvironment: false,
+      );
+      final noGrowthStdout = <String>[];
+      noGrowthProc.stdout
+          .transform(const Utf8Decoder())
+          .transform(const LineSplitter())
+          .listen(noGrowthStdout.add);
+      noGrowthProc.stdin.writeln(
+        jsonEncode(<String, dynamic>{
+          'jsonrpc': '2.0',
+          'id': 1,
+          'method': 'initialize',
+          'params': <String, dynamic>{'protocolVersion': 1},
+        }),
+      );
+      for (final entry in const <(int, String)>[
+        (2, '_fm_agent_os/growth_status'),
+        (3, '_fm_agent_os/reflect'),
+        (4, '_fm_agent_os/growth_timeline'),
+        (5, '_fm_agent_os/growth_revert'),
+        (6, '_fm_agent_os/skill_promote_shared'),
+      ]) {
+        noGrowthProc.stdin.writeln(
+          jsonEncode(<String, dynamic>{
+            'jsonrpc': '2.0',
+            'id': entry.$1,
+            'method': entry.$2,
+            'params': <String, dynamic>{
+              'cwd': tempGrowthProbeRepo.path,
+            },
+          }),
+        );
+      }
+      noGrowthProc.stdin.writeln(
+        jsonEncode(<String, dynamic>{
+          'jsonrpc': '2.0',
+          'id': 7,
+          'method': '_fm_agent_os/skills_list',
+          'params': <String, dynamic>{
+            'cwd': tempGrowthProbeRepo.path,
+          },
+        }),
+      );
+      await noGrowthProc.stdin.flush();
+      await noGrowthProc.stdin.close();
+      expect(
+        await noGrowthProc.exitCode.timeout(const Duration(seconds: 10)),
+        equals(0),
+      );
+      expect(noGrowthStdout, hasLength(7));
+      expect(
+        ((jsonDecode(noGrowthStdout[0]) as Map<String, dynamic>)['result']
+            as Map<String, dynamic>)['protocolVersion'],
+        1,
+      );
+      for (var i = 1; i <= 5; i++) {
+        final growthErrFrame =
+            jsonDecode(noGrowthStdout[i]) as Map<String, dynamic>;
+        expect(
+          (growthErrFrame['error'] as Map<String, dynamic>)['code'],
+          equals(-32601),
+          reason:
+              'Disabled growth RPC #${i + 1} must return -32601: $growthErrFrame',
+        );
+      }
+      final skillsListFrame =
+          jsonDecode(noGrowthStdout[6]) as Map<String, dynamic>;
+      expect(skillsListFrame['id'], 7);
+      expect(
+        skillsListFrame['error'],
+        isNull,
+        reason: 'Core skills_list must remain available without growth: $skillsListFrame',
+      );
+      expect(skillsListFrame['result'], isA<Map<String, dynamic>>());
+
+      // 2d. context inspect --profile full --json reports growth with estimatedSegment0Tokens == 0 ([D-2514]).
+      final ctxInspectRes = Process.runSync(
+        cliExe,
+        <String>[
+          'context',
+          'inspect',
+          '--bot-home',
+          tempGrowthProbeRepo.path,
+          '--model',
+          'local-ollama/test-model',
+          '--profile',
+          'full',
+          '--json',
+        ],
+        environment: sdkExcludedEnv,
+        includeParentEnvironment: false,
+      );
+      expect(
+        ctxInspectRes.exitCode,
+        equals(0),
+        reason: 'context inspect failed: ${ctxInspectRes.stderr}',
+      );
+      final ctxInspectJson =
+          jsonDecode(ctxInspectRes.stdout as String) as Map<String, dynamic>;
+      final mountedServices = (ctxInspectJson['mountedServices'] as List<dynamic>)
+          .cast<Map<String, dynamic>>();
+      final growthEntry = mountedServices.firstWhere(
+        (m) => m['id'] == 'growth',
+        orElse: () => throw StateError(
+          'Expected growth in mountedServices: $mountedServices',
+        ),
+      );
+      expect(growthEntry['estimatedSegment0Tokens'], equals(0));
+      expect(growthEntry['estimatedToolSchemaTokens'], equals(0));
+      expect(growthEntry['estimatedServiceIndexTokens'], equals(0));
 
       // 3. acp_kanban_app.exe KANBAN_READY roundtrip with sibling agent_os_daemon.exe
       final tempRepo = createTempTestDir('fm_wp9_sdk_excl_');

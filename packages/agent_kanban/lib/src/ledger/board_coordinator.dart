@@ -108,7 +108,7 @@ class BoardCoordinatorRegistry {
     required String targetWorkspaceDir,
     JjDriver? primaryJjDriver,
     ActorSessionManager? actorSessionManager,
-    BackgroundJobScheduler? jobScheduler,
+    BoardLearningEventPublisher? onLearningEvent,
     void Function(TeamEvent event)? onTeamEvent,
     void Function(ChatTimelineEntry entry)? onChatNotification,
     bool resolvePubOffline = true,
@@ -129,7 +129,7 @@ class BoardCoordinatorRegistry {
         repoLockRegistry: repoLockRegistry,
         primaryJjDriver: primaryJjDriver,
         actorSessionManager: actorSessionManager,
-        jobScheduler: jobScheduler,
+        onLearningEvent: onLearningEvent,
         onTeamEvent: onTeamEvent,
         onChatNotification: onChatNotification,
         jjExecutable: jjExecutable,
@@ -141,7 +141,7 @@ class BoardCoordinatorRegistry {
       ),
       onAccess: (coordinator) => coordinator.attachRuntime(
         actorSessionManager: actorSessionManager,
-        jobScheduler: jobScheduler,
+        onLearningEvent: onLearningEvent,
         onTeamEvent: onTeamEvent,
         onChatNotification: onChatNotification,
       ),
@@ -181,7 +181,7 @@ class BoardCoordinator {
     JjRepositoryLockRegistry? repoLockRegistry,
     JjDriver? primaryJjDriver,
     ActorSessionManager? actorSessionManager,
-    BackgroundJobScheduler? jobScheduler,
+    BoardLearningEventPublisher? onLearningEvent,
     this.onTeamEvent,
     void Function(ChatTimelineEntry entry)? onChatNotification,
     this.jjExecutable = 'jj',
@@ -193,7 +193,6 @@ class BoardCoordinator {
     this.onTransitionCommitted,
   })  : repoLockRegistry = repoLockRegistry ?? JjRepositoryLockRegistry(),
         _actorSessionManager = actorSessionManager,
-        _jobScheduler = jobScheduler,
         clock = clock ?? DateTime.now,
         store = store ??
             BoardCardStore(
@@ -259,7 +258,7 @@ class BoardCoordinator {
     learningHooks = BoardLearningHooks(
       isBotMode: this.store.isBotMode,
       agentHomeDir: agentHomeDir,
-      jobSchedulerProvider: () => this.jobScheduler,
+      onLearningEvent: onLearningEvent,
       isDisposed: () => _disposed,
     );
     approvalExecutor = AuditedApprovalExecutor(clock: this.clock);
@@ -352,7 +351,6 @@ class BoardCoordinator {
   late final AuditedApprovalExecutor approvalExecutor;
 
   ActorSessionManager? _actorSessionManager;
-  BackgroundJobScheduler? _jobScheduler;
 
   final StreamController<BoardEvent> _eventController =
       StreamController<BoardEvent>.broadcast();
@@ -367,22 +365,22 @@ class BoardCoordinator {
   /// Attached [ActorSessionManager] driving autonomous `card:*` runs, if any.
   ActorSessionManager? get actorSessionManager => _actorSessionManager;
 
-  /// Effective [BackgroundJobScheduler] for `done`/`rework` skill telemetry & retrospectives.
-  BackgroundJobScheduler? get jobScheduler =>
-      _jobScheduler ?? _actorSessionManager?.jobScheduler;
+  /// Effective [BoardLearningEventPublisher] for confirmed `done`/`rework` learning events ([D-2505]).
+  BoardLearningEventPublisher? get onLearningEvent =>
+      learningHooks.onLearningEvent;
 
   /// Attaches or updates runtime orchestration collaborators after construction.
   void attachRuntime({
     ActorSessionManager? actorSessionManager,
-    BackgroundJobScheduler? jobScheduler,
+    BoardLearningEventPublisher? onLearningEvent,
     void Function(TeamEvent event)? onTeamEvent,
     void Function(ChatTimelineEntry entry)? onChatNotification,
   }) {
     if (actorSessionManager != null) {
       _actorSessionManager = actorSessionManager;
     }
-    if (jobScheduler != null) {
-      _jobScheduler = jobScheduler;
+    if (onLearningEvent != null) {
+      learningHooks.onLearningEvent = onLearningEvent;
     }
     if (onTeamEvent != null) {
       this.onTeamEvent = onTeamEvent;

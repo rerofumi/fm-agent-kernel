@@ -12,7 +12,8 @@ abstract interface class AcpRuntimeServicesHost {
   ModelCatalogService get modelCatalogService;
   ProviderExecutionQueue get providerQueue;
   JjRepositoryLockRegistry get repoLockRegistry;
-  BackgroundJobScheduler get jobScheduler;
+  BackgroundJobEngine get backgroundJobEngine;
+  SystemEventBus get systemEventBus;
   ActorSessionManager get actorManager;
   PersonaInspectionService get personaInspectionService;
   PersonaManagementService get personaManagementService;
@@ -123,7 +124,6 @@ abstract interface class AcpSessionRegistryHost {
 /// Role-segregated host interface exposing ACP extension event notifications ([D-1920]).
 abstract interface class AcpEventNotificationHost {
   void emitTeamEventNotification(TeamEvent event);
-  void emitGrowthEventNotification(GrowthEvent event);
   void emitWorkspaceEventNotification(Map<String, dynamic> payload);
   void emitPersonaEventNotification(PersonaEvent event);
   void emitChatEventNotification(Map<String, dynamic> payload);

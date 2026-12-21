@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:agent_drivers/agent_drivers.dart';
@@ -114,23 +113,6 @@ class _CallbackLlmDriver implements LlmDriver {
 
 typedef _FixedContextWindowSource = FixedContextWindowSource;
 
-class _CapturingRetroExecutor implements RetrospectiveJobExecutor {
-  final List<BackgroundJobRecord> executedJobs = <BackgroundJobRecord>[];
-
-  @override
-  Future<RetrospectiveRunResult> runJob(
-    BackgroundJobRecord job, {
-    CancellationToken? cancelToken,
-  }) async {
-    executedJobs.add(job);
-    return RetrospectiveRunResult(
-      status: BackgroundJobStatus.completed,
-      action: 'journal_append',
-      journalAppended: true,
-    );
-  }
-}
-
 const _fixedUsage = LlmUsageTelemetry(
   promptTokens: 200,
   completionTokens: 50,
@@ -210,22 +192,15 @@ void main() {
             configuredMaxConcurrency: const <String, int>{'local-ollama': 2},
           );
           final repoLocks = JjRepositoryLockRegistry();
-          final scheduler = BackgroundJobScheduler(
-            repoLockRegistry: repoLocks,
-            providerQueue: providerQueue,
-            executor: _CapturingRetroExecutor(),
-          );
           final actorManager = ActorSessionManager(
             providerQueue: providerQueue,
             repoLockRegistry: repoLocks,
-            jobScheduler: scheduler,
           );
           final coord = BoardCoordinator(
             agentHomeDir: botHome,
             defaultTargetWorkspaceDir: botHome,
             repoLockRegistry: repoLocks,
             actorSessionManager: actorManager,
-            jobScheduler: scheduler,
           );
           actorManager.defaultCustomizeConfig =
               (base) => KanbanSystemService.applyContributionToConfig(
@@ -256,7 +231,6 @@ void main() {
             }
             await coord.dispose();
             await actorManager.dispose();
-            await scheduler.dispose();
           });
 
           final openRoot = await actorManager.openOrRestoreSession(
@@ -505,15 +479,9 @@ void main() {
             configuredMaxConcurrency: const <String, int>{'local-ollama': 2},
           );
           final repoLocks = JjRepositoryLockRegistry();
-          final scheduler = BackgroundJobScheduler(
-            repoLockRegistry: repoLocks,
-            providerQueue: providerQueue,
-            executor: _CapturingRetroExecutor(),
-          );
           final actorManager = ActorSessionManager(
             providerQueue: providerQueue,
             repoLockRegistry: repoLocks,
-            jobScheduler: scheduler,
             onSessionMaterialized: (session, {required bool restored}) {
               materializedContexts.add(
                 '${session.sessionKey.canonicalKey}(restored=$restored)',
@@ -525,7 +493,6 @@ void main() {
             defaultTargetWorkspaceDir: botHome,
             repoLockRegistry: repoLocks,
             actorSessionManager: actorManager,
-            jobScheduler: scheduler,
           );
           actorManager.defaultCustomizeConfig =
               (base) => KanbanSystemService.applyContributionToConfig(
@@ -553,7 +520,6 @@ void main() {
           addTearDown(() async {
             await coord.dispose();
             await actorManager.dispose();
-            await scheduler.dispose();
           });
 
           // 3-1: Auto implementation -> auto review (`card:<id>:review`) -> done + RV-005 auto-wiring verification!
@@ -726,14 +692,12 @@ void main() {
           final restartedManager = ActorSessionManager(
             providerQueue: providerQueue,
             repoLockRegistry: repoLocks,
-            jobScheduler: scheduler,
           );
           final restartedCoord = BoardCoordinator(
             agentHomeDir: botHome,
             defaultTargetWorkspaceDir: botHome,
             repoLockRegistry: repoLocks,
             actorSessionManager: restartedManager,
-            jobScheduler: scheduler,
           );
           restartedManager.defaultCustomizeConfig =
               (base) => KanbanSystemService.applyContributionToConfig(
@@ -838,11 +802,10 @@ void main() {
       );
 
       test(
-        'Check 4 (Skill Maturity Wiring [D-911], GrowthTimelineSnapshot TA-P4-03 & Regular Chat Non-Regression): defers card:* telemetry until review->done auto-promotion (2->3 verified) and injects [Suspect Tentative Skill] on rework',
+        'Check 4 (Learning EventBus Decoupling [D-2505] & Regular Chat Non-Regression): defers kanban.learning_confirmed until review->done or rework without mutating skill files, while regular chat emits kernel.session.turn_settled immediately',
         () async {
-          // Seed `implementer` with two tentative skills:
-          // - `my-fix`: activated=2, success=2 (next success promotes to `verified`!)
-          // - `beta-trick`: activated=1, success=0 (used on a reworked card -> suspect tentative!)
+          // Seed `implementer` with two tentative skills; with `growth` unmounted
+          // `agent_kanban` MUST NOT modify them on disk.
           final implSkillsDir = p.join(botHome, 'profiles', 'implementer', 'skills');
           final myFixFile = File(p.join(implSkillsDir, 'my-fix', 'SKILL.md'))
             ..createSync(recursive: true)
@@ -876,54 +839,39 @@ void main() {
                 ),
               ),
             );
-          // Also seed a shared skill proposal file for GrowthTimelineSnapshot inspection.
-          final proposalDir = Directory(p.join(botHome, 'board', 'proposals'))
-            ..createSync(recursive: true);
-          File(p.join(proposalDir.path, 'shared_skill_architect_arch-checklist.json'))
-              .writeAsStringSync(
-            jsonEncode(<String, dynamic>{
-              'personaId': 'architect',
-              'skillName': 'arch-checklist',
-              'status': 'proposed',
-            }),
-          );
           _runJjSync(
             botHome,
             const <String>['commit', '-m', '[growth:implementer] seed skills'],
           );
 
-          final growthEvents = <GrowthEvent>[];
-          final retroExecutor = _CapturingRetroExecutor();
+          final bus = SystemEventBus();
+          final kanbanScope = bus.scopeFor('kanban');
+          final learningEvents = <SystemEvent>[];
+          final turnSettledEvents = <SystemEvent>[];
+          final lrnSub = bus.subscribe('kanban.learning_confirmed', learningEvents.add);
+          final settledSub = bus.subscribe('kernel.session.turn_settled', turnSettledEvents.add);
+          addTearDown(() async {
+            lrnSub.cancel();
+            settledSub.cancel();
+            await bus.dispose();
+          });
+
           final providerQueue = ProviderExecutionQueue(
             configuredMaxConcurrency: const <String, int>{'local-ollama': 2},
           );
           final repoLocks = JjRepositoryLockRegistry();
-          final scheduler = BackgroundJobScheduler(
-            repoLockRegistry: repoLocks,
-            providerQueue: providerQueue,
-            executor: retroExecutor,
-            retrospectiveIdleDelay: const Duration(minutes: 3),
-            onGrowthEvent: growthEvents.add,
-          );
-          // The kanban coordinator cannot be carried by
-          // `KernelBootstrapConfig.boardCoordinator` (still typed with the
-          // runtime coordinator), so the legacy
-          // `bootstrap.boardCoordinator?.recordCardTurnTrajectory` channel
-          // used by the runtime original is unavailable here. Wire the
-          // standalone equivalent of the service lifecycle contribution
-          // instead: its deferred policy forwards each captured card turn
-          // (incl. `activatedSkills` from `sys_skill_read`) to
-          // `coord.recordCardTurnTrajectory` for promotion on `done`.
           final coord = BoardCoordinator(
             agentHomeDir: botHome,
             defaultTargetWorkspaceDir: botHome,
             repoLockRegistry: repoLocks,
-            jobScheduler: scheduler,
+            onLearningEvent: (topic, payload) {
+              kanbanScope.publish(topic, payload);
+            },
           );
           final actorManager = ActorSessionManager(
             providerQueue: providerQueue,
             repoLockRegistry: repoLocks,
-            jobScheduler: scheduler,
+            eventBus: bus,
             sessionPolicyResolver:
                 KanbanSystemService.buildSessionPolicyResolver(
               boardCoordinatorProvider: () => coord,
@@ -1054,7 +1002,6 @@ void main() {
           addTearDown(() async {
             await coord.dispose();
             await actorManager.dispose();
-            await scheduler.dispose();
           });
 
           // 4-1: Run `card_promote` (no auto-reviewer -> stops at `review`).
@@ -1071,20 +1018,16 @@ void main() {
             equals(BoardCardState.review),
           );
 
-          // INTERMEDIATE DEFERRAL CHECK: before `review -> done`, success_count MUST still be 2,
-          // maturity still `tentative`, ZERO idle timers, and ZERO retro jobs enqueued!
-          final implSession = actorManager.getActiveByKey(
-            SessionKey(personaId: 'implementer', contextId: 'card:card_promote'),
-            stateRootDir: botHome,
-          )!;
-          expect(scheduler.hasPendingIdleTimer(implSession.sessionId), isFalse);
-          expect(retroExecutor.executedJobs, isEmpty);
+          // INTERMEDIATE DEFERRAL CHECK: before `review -> done`, ZERO learning events,
+          // ZERO immediate turn_settled events, and SKILL.md untouched!
+          expect(learningEvents, isEmpty);
+          expect(turnSettledEvents, isEmpty);
           final midDoc =
               SkillFrontmatterCodec.parse(myFixFile.readAsStringSync()).document!;
           expect(midDoc.stats.successCount, equals(2));
           expect(midDoc.maturity, equals(SkillMaturity.tentative));
 
-          // Self-approval rejection MUST ALSO keep telemetry & retro jobs un-fired!
+          // Self-approval rejection MUST ALSO keep learning events un-fired!
           final selfApprove = await coord.transitionCard(
             cardId: 'card_promote',
             toState: BoardCardState.done,
@@ -1096,16 +1039,10 @@ void main() {
             selfApprove.error!.reason,
             equals('SEGREGATION_OF_DUTIES_VIOLATION'),
           );
-          expect(
-            SkillFrontmatterCodec.parse(myFixFile.readAsStringSync())
-                .document!
-                .stats
-                .successCount,
-            equals(2),
-          );
-          expect(retroExecutor.executedJobs, isEmpty);
+          expect(learningEvents, isEmpty);
 
-          // 4-2: Reviewer approves `review -> done` -> triggers telemetry promotion (2->3, verified) + immediate retro job!
+          // 4-2: Reviewer approves `review -> done` -> emits kanban.learning_confirmed
+          // (without mutating SKILL.md because growth is not mounted).
           final approveRes = await coord.transitionCard(
             cardId: 'card_promote',
             toState: BoardCardState.done,
@@ -1115,52 +1052,31 @@ void main() {
           );
           expect(approveRes.ok, isTrue, reason: '${approveRes.error}');
 
-          await scheduler.waitForIdle(timeout: const Duration(seconds: 20));
-
-          final promotedDoc =
+          expect(learningEvents, hasLength(1));
+          final doneEvt = learningEvents.single;
+          expect(doneEvt.payload['cardId'], equals('card_promote'));
+          expect(doneEvt.payload['personaId'], equals('implementer'));
+          expect(doneEvt.payload['originSessionId'], equals('card:card_promote'));
+          expect(doneEvt.payload['outcomeKind'], equals('card_done'));
+          expect(doneEvt.payload['succeeded'], isTrue);
+          expect(doneEvt.payload['reviewComment'], equals('LGTM'));
+          expect(
+            (doneEvt.payload['activatedSkills'] as List<dynamic>)
+                .cast<Map<String, dynamic>>()
+                .map((s) => s['name']),
+            contains('my-fix'),
+          );
+          expect(
+            doneEvt.payload['editedFiles'],
+            contains('/workspace/promoted_work.txt'),
+          );
+          // Growth is not mounted: agent_kanban alone never mutates SKILL.md.
+          final untouchedDoc =
               SkillFrontmatterCodec.parse(myFixFile.readAsStringSync()).document!;
-          expect(promotedDoc.stats.activatedCount, equals(3));
-          expect(promotedDoc.stats.successCount, equals(3));
-          expect(promotedDoc.maturity, equals(SkillMaturity.verified));
+          expect(untouchedDoc.stats.successCount, equals(2));
+          expect(untouchedDoc.maturity, equals(SkillMaturity.tentative));
 
-          // Verify GrowthEvent carries unified `contextId` & `runPhase` ([D-914] §6.2).
-          final promoEvent =
-              growthEvents.firstWhere((e) => e.kind == 'skill_promoted');
-          expect(promoEvent.toJson()['contextId'], equals('growth:governance'));
-          expect(promoEvent.toJson()['runPhase'], equals('retrospective'));
-          expect(promoEvent.skills, contains('my-fix'));
-
-          // Verify GrowthTimelineSnapshot uses `description(substring:"[growth:")` (TA-P4-03) and populates metadata.
-          final timeline = await scheduler.growthTimeline(botHome);
-          expect(
-            timeline.commits.any(
-              (c) =>
-                  c.description.contains('[growth:implementer] promote: my-fix') &&
-                  c.personaId == 'implementer' &&
-                  c.changedFiles.any((f) => f.endsWith('my-fix/SKILL.md')),
-            ),
-            isTrue,
-            reason: 'Expected promotion commit in timeline: ${timeline.commits.map((c) => c.toJson()).toList()}',
-          );
-          expect(
-            timeline.commits.any((c) => c.description.contains('[genesis:default]')),
-            isTrue,
-          );
-          expect(timeline.sharedSkillProposals, hasLength(1));
-          expect(
-            timeline.sharedSkillProposals.first['skillName'],
-            equals('arch-checklist'),
-          );
-
-          // Verify post-done retrospective job was enqueued immediately (no 3-minute wait!).
-          expect(
-            retroExecutor.executedJobs.any(
-              (j) => j.triggerReason == 'card_done' && j.personaId == 'implementer',
-            ),
-            isTrue,
-          );
-
-          // 4-3: Rework path -> `rework_count` incremented & `[Suspect Tentative Skill: beta-trick]` + comment injected!
+          // 4-3: Rework path -> emits kanban.learning_confirmed with card_rework + comment + beta-trick!
           await coord.createCard(
             cardId: 'card_rework',
             title: 'Card requiring rework',
@@ -1184,25 +1100,31 @@ void main() {
           expect(reworkRes.ok, isTrue, reason: '${reworkRes.error}');
 
           await coord.waitForIdle(timeout: const Duration(seconds: 20));
-          await scheduler.waitForIdle(timeout: const Duration(seconds: 20));
 
+          final reworkEvt = learningEvents.firstWhere(
+            (e) => e.payload['cardId'] == 'card_rework',
+          );
+          expect(reworkEvt.payload['outcomeKind'], equals('card_rework'));
+          expect(reworkEvt.payload['succeeded'], isFalse);
+          expect(
+            reworkEvt.payload['reviewComment'],
+            equals('Edge case X failed on null payload'),
+          );
+          final reworkSkills =
+              (reworkEvt.payload['activatedSkills'] as List<dynamic>)
+                  .cast<Map<String, dynamic>>();
+          expect(
+            reworkSkills.any(
+              (s) => s['name'] == 'beta-trick' && s['maturity'] == 'tentative',
+            ),
+            isTrue,
+          );
           final betaDoc = SkillFrontmatterCodec.parse(
             betaTrickFile.readAsStringSync(),
           ).document!;
-          expect(betaDoc.stats.activatedCount, equals(2));
-          expect(betaDoc.stats.reworkCount, equals(1));
+          expect(betaDoc.stats.reworkCount, equals(0));
 
-          final reworkJob = retroExecutor.executedJobs.firstWhere(
-            (j) => j.triggerReason == 'card_rework',
-          );
-          final distilled = DistilledTrajectory.fromJson(reworkJob.trajectory);
-          expect(distilled.outcome, equals('rework_requested'));
-          expect(distilled.suspectTentativeSkills, contains('beta-trick'));
-          final rendered = distilled.renderPromptMarkdown();
-          expect(rendered, contains('[Suspect Tentative Skill: beta-trick]'));
-          expect(rendered, contains('Edge case X failed on null payload'));
-
-          // 4-4: Regular non-card session (`chat:main`) STILL uses immediate onTurnCompleted + 3-min idle timer!
+          // 4-4: Regular non-card session (`chat:main`) emits kernel.session.turn_settled immediately!
           final openChat = await actorManager.openOrRestoreSession(
             cwd: botHome,
             agentHomeDir: botHome,
@@ -1211,11 +1133,17 @@ void main() {
           );
           final chatSession = openChat.value!.session;
           expect(chatSession.lifecyclePolicy.preserveOnWorkspaceSwitch, isFalse);
+          expect(chatSession.lifecyclePolicy.deferImmediateTurnLearning, isFalse);
           await actorManager.runPrompt(
             sessionId: chatSession.sessionId,
             userInput: 'Write chat note',
           );
-          expect(scheduler.hasPendingIdleTimer(chatSession.sessionId), isTrue);
+          expect(turnSettledEvents, hasLength(1));
+          expect(turnSettledEvents.single.payload['contextId'], 'chat:main');
+          expect(
+            turnSettledEvents.single.payload['editedFiles'],
+            contains('/workspace/chat_note.txt'),
+          );
         },
       );
     },

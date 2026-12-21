@@ -352,14 +352,9 @@ void main() {
 
       final lockRegistry = JjRepositoryLockRegistry();
       final queue = ProviderExecutionQueue();
-      final scheduler = BackgroundJobScheduler(
-        repoLockRegistry: lockRegistry,
-        providerQueue: queue,
-      );
       sessionManager = ActorSessionManager(
         providerQueue: queue,
         repoLockRegistry: lockRegistry,
-        jobScheduler: scheduler,
       );
       qaInUse = true;
       personaService = PersonaManagementService(
@@ -505,7 +500,6 @@ void main() {
     late Directory tempRoot;
     late String botHome;
     late ActorSessionManager sessionManager;
-    late BackgroundJobScheduler scheduler;
     late GroupChatOrchestrator orchestrator;
 
     setUp(() {
@@ -517,14 +511,9 @@ void main() {
       );
       final lockRegistry = JjRepositoryLockRegistry();
       final queue = ProviderExecutionQueue();
-      scheduler = BackgroundJobScheduler(
-        repoLockRegistry: lockRegistry,
-        providerQueue: queue,
-      );
       sessionManager = ActorSessionManager(
         providerQueue: queue,
         repoLockRegistry: lockRegistry,
-        jobScheduler: scheduler,
         sessionPolicyResolver: (sessionKey, roots) =>
             sessionKey.contextId.startsWith('card:') ||
                     sessionKey.contextId.startsWith('task:')
@@ -539,7 +528,6 @@ void main() {
     tearDown(() async {
       await orchestrator.dispose();
       await sessionManager.dispose();
-      await scheduler.dispose();
       if (tempRoot.existsSync()) {
         tempRoot.deleteSync(recursive: true);
       }
@@ -756,7 +744,6 @@ void main() {
     late String repoB;
     late String nonJjDir;
     late ActorSessionManager sessionManager;
-    late BackgroundJobScheduler scheduler;
 
     setUp(() {
       tempRoot = Directory.systemTemp.createTempSync('fm_wp3_rebind_');
@@ -780,14 +767,9 @@ void main() {
 
       final lockRegistry = JjRepositoryLockRegistry();
       final queue = ProviderExecutionQueue();
-      scheduler = BackgroundJobScheduler(
-        repoLockRegistry: lockRegistry,
-        providerQueue: queue,
-      );
       sessionManager = ActorSessionManager(
         providerQueue: queue,
         repoLockRegistry: lockRegistry,
-        jobScheduler: scheduler,
         sessionPolicyResolver: (sessionKey, roots) =>
             sessionKey.contextId.startsWith('card:') ||
                     sessionKey.contextId.startsWith('task:')
@@ -800,7 +782,6 @@ void main() {
 
     tearDown(() async {
       await sessionManager.dispose();
-      await scheduler.dispose();
       if (tempRoot.existsSync()) {
         tempRoot.deleteSync(recursive: true);
       }

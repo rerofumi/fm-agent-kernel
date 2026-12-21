@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:agent_drivers/agent_drivers.dart';
+import 'package:agent_growth/agent_growth.dart' show GrowthSystemService;
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:agent_kanban/agent_kanban.dart' show KanbanSystemService;
 import 'package:agent_observer/agent_observer.dart' show ObserverSystemService;
@@ -125,6 +126,7 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
             clock: config.clock,
           ),
         if (ids.contains('observer')) ObserverSystemService(),
+        if (ids.contains('growth')) _createBuiltinGrowthService(config),
         ...config.extraServices,
       ];
     } else {
@@ -138,6 +140,7 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
           clock: config.clock,
         ),
         ObserverSystemService(),
+        _createBuiltinGrowthService(config),
         ...config.extraServices,
       ];
     }
@@ -148,8 +151,11 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
     );
     for (final service in _serviceRegistry.mountOrderServices) {
       final scopedBus = _container.eventBus.scopeFor(service.serviceId);
+      final scopedJobs =
+          _container.backgroundJobEngine.scopeFor(service.serviceId);
       _eventBusScopes[service.serviceId] = scopedBus;
-      service.onMount(_ScopedSystemServiceHost(this, scopedBus));
+      _jobPortScopes[service.serviceId] = scopedJobs;
+      service.onMount(_ScopedSystemServiceHost(this, scopedBus, scopedJobs));
       final registrar = _AcpServiceRpcRegistrar(
         _router,
         serviceId: service.serviceId,
@@ -206,9 +212,32 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
   late final AcpRuntimeContainer _container;
   late final AcpBootstrapWiring _wiring;
 
+  static GrowthSystemService _createBuiltinGrowthService(
+    AcpServerConfig config,
+  ) =>
+      GrowthSystemService(
+        executor: config.retrospectiveExecutor,
+        retrospectiveIdleDelay: config.retrospectiveIdleDelay,
+        modelPolicy: config.modelPolicy,
+        startupModel: config.startupModel,
+        startupFallbackModel: config.startupFallbackModel,
+        localOllamaBaseUrl: config.localOllamaBaseUrl,
+        ollamaCloudBaseUrl: config.ollamaCloudBaseUrl,
+        openRouterBaseUrl: config.openRouterBaseUrl,
+        openAiBaseUrl: config.openAiBaseUrl,
+        geminiBaseUrl: config.geminiBaseUrl,
+        nousPortalBaseUrl: config.nousPortalBaseUrl,
+        openAiCompatBaseUrl: config.openAiCompatBaseUrl,
+        jjExecutable: config.jjExecutable,
+        clock: config.clock,
+      );
+
   late final ServiceRegistry _serviceRegistry;
   final Map<String, ScopedEventBus> _eventBusScopes =
       <String, ScopedEventBus>{};
+  final Map<String, ScopedBackgroundJobPort> _jobPortScopes =
+      <String, ScopedBackgroundJobPort>{};
+  bool _hostJobPortCreated = false;
   TaskBoundRpcDelegate? _taskBoundRpcDelegate;
 
   bool _disposed = false;
@@ -253,7 +282,19 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
   JjRepositoryLockRegistry get repoLockRegistry => _container.repoLockRegistry;
 
   @override
-  BackgroundJobScheduler get jobScheduler => _container.jobScheduler;
+  BackgroundJobEngine get backgroundJobEngine =>
+      _container.backgroundJobEngine;
+
+  @override
+  SystemEventBus get systemEventBus => _container.eventBus;
+
+  late final ScopedBackgroundJobPort _hostJobPort = () {
+    _hostJobPortCreated = true;
+    return _container.backgroundJobEngine.scopeFor('acp_host');
+  }();
+
+  @override
+  BackgroundJobPort get backgroundJobs => _hostJobPort;
 
   @override
   ActorSessionManager get actorManager => _container.actorManager;
@@ -349,6 +390,13 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
       await _serviceRegistry.disposeAll();
     } catch (e) {
       stderr.writeln('[service_registry] disposeAll error: $e');
+    }
+    for (final jobPort in _jobPortScopes.values) {
+      await jobPort.dispose();
+    }
+    _jobPortScopes.clear();
+    if (_hostJobPortCreated) {
+      await _hostJobPort.dispose();
     }
     for (final scope in _eventBusScopes.values) {
       scope.dispose();
@@ -492,10 +540,6 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
       _broadcaster.emitTeamEventNotification(event);
 
   @override
-  void emitGrowthEventNotification(GrowthEvent event) =>
-      _broadcaster.emitGrowthEventNotification(event);
-
-  @override
   void emitWorkspaceEventNotification(Map<String, dynamic> payload) =>
       _broadcaster.emitWorkspaceEventNotification(payload);
 
@@ -636,14 +680,20 @@ final class _AcpServiceRpcRegistrar implements ServiceRpcRegistrar {
   }
 }
 
-/// Per-service [SystemServiceHost] wrapper injecting a service-scoped
-/// [ScopedEventBus] so topic ownership (`<serviceId>.*`) and disposal cleanup
-/// are enforced structurally without breaking `onMount` signatures ([D-2402]).
+/// Per-service [SystemServiceHost] wrapper injecting service-scoped
+/// [ScopedEventBus] and [ScopedBackgroundJobPort] so topic ownership
+/// (`<serviceId>.*`), job ownership, and disposal cleanup are enforced
+/// structurally without breaking `onMount` signatures ([D-2402], [D-2503]).
 final class _ScopedSystemServiceHost implements SystemServiceHost {
-  const _ScopedSystemServiceHost(this._delegate, this._scopedEventBus);
+  const _ScopedSystemServiceHost(
+    this._delegate,
+    this._scopedEventBus,
+    this._scopedJobPort,
+  );
 
   final AcpServer _delegate;
   final ScopedEventBus _scopedEventBus;
+  final ScopedBackgroundJobPort _scopedJobPort;
 
   @override
   SystemEventPort get eventBus => _scopedEventBus;
@@ -688,7 +738,7 @@ final class _ScopedSystemServiceHost implements SystemServiceHost {
   ActorSessionManager get actorManager => _delegate.actorManager;
 
   @override
-  BackgroundJobScheduler get jobScheduler => _delegate.jobScheduler;
+  BackgroundJobPort get backgroundJobs => _scopedJobPort;
 
   @override
   ProviderExecutionQueue get providerQueue => _delegate.providerQueue;

@@ -10,55 +10,12 @@ import 'package:test/test.dart';
 
 import 'support/runtime_test_support.dart';
 
-/// Counting [BackgroundJobScheduler] that records supervised-skill outcomes
-/// instead of writing telemetry, so deferred learning can be observed.
-class _CountingScheduler extends BackgroundJobScheduler {
-  _CountingScheduler({required super.repoLockRegistry, required super.providerQueue});
-
-  final List<({String personaId, String originSessionId, List<String> skills, bool succeeded})> outcomes =
-      <({String personaId, String originSessionId, List<String> skills, bool succeeded})>[];
-  int retrospectiveEnqueues = 0;
-
-  @override
-  Future<SkillTelemetryUpdateResult?> recordSupervisedSkillOutcome({
-    required String agentHomeDir,
-    required String personaId,
-    required String originSessionId,
-    required Iterable<String> activatedSkillNames,
-    required bool succeeded,
-    bool rollbackCorrection = false,
-  }) async {
-    outcomes.add((
-      personaId: personaId,
-      originSessionId: originSessionId,
-      skills: activatedSkillNames.toList(growable: false),
-      succeeded: succeeded,
-    ));
-    return null;
-  }
-
-  @override
-  Future<BackgroundJobRecord?> enqueueSupervisedRetrospective({
-    required String agentHomeDir,
-    required String personaId,
-    required String originSessionId,
-    required String triggerReason,
-    required TrajectoryDistillInput distillInput,
-    String? outcomeOverride,
-    List<int> originTurnRange = const <int>[],
-    bool wait = false,
-  }) async {
-    retrospectiveEnqueues += 1;
-    return null;
-  }
-}
-
 /// Minimal in-memory [SystemServiceHost] capturing registrations made by
 /// [KanbanSystemService.onMount] without booting an ACP server.
 class _MockSystemServiceHost implements SystemServiceHost {
   _MockSystemServiceHost({
     required this.actorManager,
-    required this.jobScheduler,
+    required this.backgroundJobs,
     required this.repoLockRegistry,
     required this.providerQueue,
     required this.processSignalDispatcher,
@@ -67,7 +24,7 @@ class _MockSystemServiceHost implements SystemServiceHost {
   @override
   final ActorSessionManager actorManager;
   @override
-  final BackgroundJobScheduler jobScheduler;
+  final BackgroundJobPort backgroundJobs;
   @override
   final JjRepositoryLockRegistry repoLockRegistry;
   @override
@@ -355,19 +312,15 @@ void main() {
       expect(consultMerged.extraServiceCapabilities, isEmpty);
     });
 
-    test('recordSupervisedSkillOutcome is deferred until a confirmed transition', () async {
-      final repoLocks = JjRepositoryLockRegistry();
-      final providerQueue = ProviderExecutionQueue();
-      final scheduler = _CountingScheduler(
-        repoLockRegistry: repoLocks,
-        providerQueue: providerQueue,
-      );
-      addTearDown(scheduler.dispose);
+    test('kanban.learning_confirmed event is deferred until a confirmed transition', () async {
+      final emitted = <({String topic, Map<String, dynamic> payload})>[];
 
       final hooks = BoardLearningHooks(
         isBotMode: true,
         agentHomeDir: tempDir.path,
-        jobSchedulerProvider: () => scheduler,
+        onLearningEvent: (topic, payload) {
+          emitted.add((topic: topic, payload: payload));
+        },
         isDisposed: () => false,
       );
 
@@ -426,8 +379,7 @@ void main() {
           ],
         ),
       );
-      expect(scheduler.outcomes, isEmpty);
-      expect(scheduler.retrospectiveEnqueues, 0);
+      expect(emitted, isEmpty);
 
       // The lifecycle policy for card sessions defers immediate learning.
       final resolver = KanbanSystemService.buildSessionPolicyResolver();
@@ -453,8 +405,8 @@ void main() {
       );
       expect(identical(interactive, SessionLifecyclePolicy.interactiveDefault), isTrue);
 
-      // A confirmed review -> done transition flushes the buffered outcome
-      // through recordSupervisedSkillOutcome exactly once.
+      // A confirmed review -> done transition publishes kanban.learning_confirmed
+      // with the buffered trajectory payload.
       final outcome = BoardTransitionOutcome(
         card: card,
         fromState: BoardCardState.review,
@@ -469,17 +421,62 @@ void main() {
           message: 'Approved',
         ),
       );
-      await hooks.handleConfirmedTransitionLearning(outcome);
-      expect(scheduler.outcomes, hasLength(1));
-      expect(scheduler.outcomes.single.personaId, 'implementer');
-      expect(scheduler.outcomes.single.originSessionId, 'card:card_learn_1');
-      expect(scheduler.outcomes.single.skills, equals(<String>['ao-dev-worker']));
-      expect(scheduler.outcomes.single.succeeded, isTrue);
-      expect(scheduler.retrospectiveEnqueues, greaterThan(0));
+      await hooks.handleConfirmedTransitionLearning(outcome, comment: 'Approved');
+      expect(emitted, hasLength(1));
+      expect(emitted.single.topic, 'kanban.learning_confirmed');
+      final payload = emitted.single.payload;
+      expect(payload['personaId'], 'implementer');
+      expect(payload['originSessionId'], 'card:card_learn_1');
+      expect(payload['outcomeKind'], 'card_done');
+      expect(payload['succeeded'], isTrue);
+      expect(payload['reviewComment'], 'Approved');
+      expect(payload['editedFiles'], equals(<String>['lib/main.dart']));
+      expect(
+        (payload['activatedSkills'] as List<dynamic>)
+            .cast<Map<String, dynamic>>()
+            .map((s) => s['name']),
+        equals(<String>['ao-dev-worker']),
+      );
+      // Verify strict JSON roundtrip compatibility.
+      expect(jsonDecode(jsonEncode(payload)), isA<Map<String, dynamic>>());
 
-      // The buffer was consumed: a second confirmation records nothing new.
+      // The buffer was consumed: a second confirmation emits empty trajectory data.
       await hooks.handleConfirmedTransitionLearning(outcome);
-      expect(scheduler.outcomes, hasLength(1));
+      expect(emitted, hasLength(2));
+      expect(emitted.last.payload['activatedSkills'], isEmpty);
+      expect(emitted.last.payload['editedFiles'], isEmpty);
+      expect(emitted.last.payload['firstTurnIndex'], 0);
+
+      // Rework transition publishes outcomeKind: 'card_rework' with succeeded: false.
+      final reworkOutcome = BoardTransitionOutcome(
+        card: _sampleCard(
+          cardId: 'card_learn_review',
+          workspaceDir: tempDir.path,
+          assigneePersonaId: 'reviewer',
+        ),
+        fromState: BoardCardState.review,
+        toState: BoardCardState.inProgress,
+        wasRework: true,
+        discussionEntry: const BoardDiscussionEntry(
+          timestampUtc: '2026-12-17T02:00:00.000Z',
+          actorType: 'bot',
+          actorId: 'architect',
+          eventKind: 'transition',
+          fromState: 'review',
+          toState: 'in_progress',
+          message: 'Needs fix',
+        ),
+      );
+      await hooks.handleConfirmedTransitionLearning(
+        reworkOutcome,
+        comment: 'Needs fix',
+      );
+      expect(emitted, hasLength(3));
+      expect(emitted.last.payload['outcomeKind'], 'card_rework');
+      expect(emitted.last.payload['succeeded'], isFalse);
+      expect(emitted.last.payload['reviewComment'], 'Needs fix');
+      // Review-session trajectory was excluded, so activatedSkills stays empty.
+      expect(emitted.last.payload['activatedSkills'], isEmpty);
     });
 
     test('onMount registers the PersonaUsageGuard and task-bound delegate; dispose() is idempotent', () async {
@@ -505,18 +502,16 @@ void main() {
 
       final repoLocks = JjRepositoryLockRegistry();
       final providerQueue = ProviderExecutionQueue();
-      final scheduler = BackgroundJobScheduler(
-        repoLockRegistry: repoLocks,
-        providerQueue: providerQueue,
-      );
+      final jobEngine = BackgroundJobEngine();
+      final kanbanJobs = jobEngine.scopeFor('kanban');
       final actorManager = ActorSessionManager(
         repoLockRegistry: repoLocks,
         providerQueue: providerQueue,
-        jobScheduler: scheduler,
+        backgroundJobEngine: jobEngine,
       );
       final host = _MockSystemServiceHost(
         actorManager: actorManager,
-        jobScheduler: scheduler,
+        backgroundJobs: kanbanJobs,
         repoLockRegistry: repoLocks,
         providerQueue: providerQueue,
         processSignalDispatcher:
@@ -527,6 +522,8 @@ void main() {
       addTearDown(() async {
         await service.dispose();
         await actorManager.dispose();
+        await kanbanJobs.dispose();
+        await jobEngine.dispose();
       });
 
       expect(service.serviceId, 'kanban');

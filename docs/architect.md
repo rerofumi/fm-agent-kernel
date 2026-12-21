@@ -6,7 +6,7 @@
 
 ## 1. 全体構成とパッケージ依存グラフ
 
-Pub Workspaces（ルート [pubspec.yaml](../pubspec.yaml)）により、厳密な有向非巡回依存グラフ（DAG）を持つ **10 パッケージ** に分離されています。コア 5 パッケージ（`agent_wire` / `agent_kernel` / `agent_domain` / `agent_drivers` / `agent_runtime`）および `agent_workbench` は全 Ring 1 パッケージ（`agent_kanban` / `agent_shared_board` / `agent_observer`）に一切依存せず、Ring 1 パッケージ同士の相互依存も 0 件です（`E3-6` で自動検査）。各 Ring 1 サービスは `SystemService` プラグイン境界として `agent_acp` Composition Root からマウントされます。
+Pub Workspaces（ルート [pubspec.yaml](../pubspec.yaml)）により、厳密な有向非巡回依存グラフ（DAG）を持つ **11 パッケージ** に分離されています。コア 5 パッケージ（`agent_wire` / `agent_kernel` / `agent_domain` / `agent_drivers` / `agent_runtime`）および `agent_workbench` は全 4 Ring 1 パッケージ（`agent_kanban` / `agent_shared_board` / `agent_observer` / `agent_growth`）に一切依存せず、Ring 1 パッケージ同士の相互依存も 0 件です（`E3-6` で自動検査）。Ring 0（`packages/agent_kernel/`）は差分 0 行・コア固定 **45 syscall** 不変のまま、各 Ring 1 サービスが `SystemService` プラグイン境界として `agent_acp` Composition Root からマウントされます。
 
 ```mermaid
 graph TD
@@ -14,10 +14,11 @@ graph TD
     kernel["agent_kernel<br/>(Ring 0 TCB カーネルコア)"]
     domain["agent_domain<br/>(純粋上位ドメインモデル)"]
     drivers["agent_drivers<br/>(OS / VCS / LLM / Web / MCP ドライバ)"]
-    runtime["agent_runtime<br/>(ユーザー空間ランタイム・狭小ファサード)"]
+    runtime["agent_runtime<br/>(ユーザー空間ランタイム・汎用 Job 基盤)"]
     kanban["agent_kanban<br/>(Ring 1 カンバンサービス / 重量)"]
     sboard["agent_shared_board<br/>(Ring 1 共有ボードサービス / 軽量)"]
     observer["agent_observer<br/>(Ring 1 観測・集計 / hidden・ツール 0 件)"]
+    growth["agent_growth<br/>(Ring 1 自律成長・内省 / hidden・ツール 0 件)"]
     acp["agent_acp<br/>(ACP v1 サーバー & CLI)"]
     workbench["agent_workbench<br/>(Pure-Wire Web ワークベンチ)"]
 
@@ -43,10 +44,16 @@ graph TD
     observer --> domain
     observer --> kernel
     observer --> wire
+    growth --> runtime
+    growth --> drivers
+    growth --> domain
+    growth --> kernel
+    growth --> wire
     acp --> runtime
     acp --> kanban
     acp --> sboard
     acp --> observer
+    acp --> growth
     acp --> drivers
     acp --> kernel
     acp --> wire
@@ -59,14 +66,15 @@ graph TD
 | :--- | :--- | :--- |
 | [`packages/agent_wire`](../packages/agent_wire/pubspec.yaml) | エンジン非依存の通信・共通 Wire 基盤（`path` 依存のみ、外部通信・FFI ゼロ） | `JsonRpcPeer`（NDJSON フレーミング・`stdout` 単一境界）、`AcpMethods` / `AcpNotifications` / `AcpMetaKeys`（ACP／拡張 RPC 定数）、`WireJsonParamsReader`、`WireConfigOptionsSnapshot`、`WireAsyncMutex`、`SecretRedactor`（暗号署名非破壊マスク）、`CommandSplitter`、`McpServerSpec`、`ReasoningEffort` 定数、`SharedDaemonLauncher` |
 | [`packages/agent_kernel`](../packages/agent_kernel/pubspec.yaml) | **Ring 0 TCB カーネルコア**（ホスト書込・外部通信・FFI・`agent_domain` 依存ゼロ、`dart:io` は `vfs_namespace.dart` 単一境界） | `SyscallGate`（`SyscallPolicyPipeline`・`syscall_contracts.dart`）、`ServiceCommandResolver`（`service_ipc_contracts.dart`・Ring 0 5 不変条件）、`ApprovalGate`、`ProcessControlBlock` / `ProtectionRing`（Ring 0/2/3）、`Capability` / `QuotaLedger`（3 軸共通クォータ演算）、`VfsNamespace`（純粋パス正規化・多層 Path ACL 分離）、`ExecutionPriority`、`ReasoningEffort`、`ContextPager` / `DirtyPageSwapper`（`page_table.dart`・`memory_segments.dart`・`canonical_turns.dart` 分割）、`ImageAttachmentRef` / `MediaBlobStore` IF / `VisionCapability`、`BoundedMailbox`、`SkillRegistry`、`SyscallHook` / `LlmHook` / `TxHook`、`IoPayloadCapper`、`AuditLogger` |
-| [`packages/agent_domain`](../packages/agent_domain/pubspec.yaml) | 純粋上位ドメインモデル層（`dart:io`・ドライバ・ランタイム・Ring 1 非依存） | `ChatTimelineEntry`、`PersonaManifest`、`ContextAssembler`（6 スロット合成）、`StopReason`、`ExecutionRoots`、`SessionKey`、`SkillMaturityEvaluator` |
-| [`packages/agent_drivers`](../packages/agent_drivers/pubspec.yaml) | OS・VCS・LLM・Web・MCP・Skill・永続ストアの汎用ドライバ（Ring 1 非依存） | `HostFsDriver`（`CasFileEditor` 共有）、`WorkspaceDirectoryBrowser`、`JjDriver`（`JjCliRunner` 唯一 `jj` 実行層・単一 `_mutex`・`JjRepositoryLockRegistry`・汎用名前付きワークスペース・`runAtomicOps` `op restore`）、`LlmProviderStrategy` & `ModelFamilySpec` 宣言カタログ、7 LLM プロバイダドライバ・`LlmChatSyscallExecutor`・`LlmRouter`・`VisionCapabilityResolver`・`ReasoningEffortMapper`・`ProviderExecutionQueue`・`ModelCatalogService`・`ModelsConfigLoader`、`FileMediaBlobStore`・`InlineImageIngestor`・`PureDartImageSanitizer`、`ExecPolicyConfigLoader`・`SysExecClassifier`・`Win32JobExecDriver`、`WorkspacePageFreshnessChecker`、`OllamaWebSearchBackend`・`WebFetchDriver`（`SsrfGuard`）、`McpStdioClient`、`SkillDirectoryLoader`・`SkillMutationDriver`・`GrowthRevertDriver`、`ChatTimelineStore`、`BackgroundJobStore`・`SessionSnapshotStore`、`FileAuditLogSink`、`AntiGitHabitGuardHook` |
-| [`packages/agent_runtime`](../packages/agent_runtime/pubspec.yaml) | ユーザー空間ランタイム・Ring 1 `SystemService` 契約・Plane 3 `SystemEventBus`・4 狭小ファサード・コンパイル時配線（Ring 1 非依存コア） | `SyscallCatalog`（コア **45 種**）& `SyscallAccessGuard`、`ServiceManifest` / `ServiceCommandSpec` / `ServiceRegistry`（`buildMountedServicesReport` 推定トークン算出含む）/ `ToolCallNormalizer`、`SystemEventBus` / `ScopedEventBus`（トピック所有権強制・JSON 互換検証・同期 FIFO・購読者例外隔離 `stderr`）、`EventBusAuditLogSink`（`kernel.syscall.audited` / `kernel.llm.io`）、4 狭小ファサード（`ServiceHostCore` [6: `eventBus` 含む] / `ServiceHostWorkspace` [5] / `ServiceHostRuntime` [15] / `ServiceHostExtensions` [2] + `ServiceHostContext`）、`KernelBootstrap`（`KernelBootstrapConfig.deriveChildSession`・`appliedServiceIds` 冪等ガード・`onTurnCompleted` `kernel.turn.completed` 配信）、`WorkspaceScopedRegistry` / `DrainableAsyncQueue`、`LeadAgent`、`ModelResolver`、`ReasoningEffortResolver`、`ActorSessionManager`、`persona/persona_directory_router.dart`、`PersonaInspectionService`、`PersonaManagementService`、`ProcessRunner`、`LeadingPassStreamGate`（`(toolName, args)` 述語化）、`ProcessSignalDispatcher`、`GroupChatOrchestrator`、`TrajectoryDistiller`、`RetrospectiveRunner`、`BackgroundJobScheduler`、`IsolateWorkerHost`、`SubAgentWorker`、`ProcessSupervisor`、`AgentPrompts` |
-| [`packages/agent_kanban`](../packages/agent_kanban/pubspec.yaml) | Ring 1 カンバン／積層タスク `SystemService` プラグイン（重量: 全 4 ファサード利用、他 Ring 1 非依存・`E3-6`） | `KanbanSystemService`（単一 `ServiceManifest(serviceId: 'kanban', version: '1.0.0')`・`svc:kanban` Capability・6 `direct` `kanban_*` ＋ 1 `discoverable` `board_reorder` ＋ 7 `legacyAliases`・`kanban.*` EventBus 配信）、`BoardCoordinator` / `BoardEventBus` / `WorkspaceTaskLedger`（Unit of Work・9 台帳サービス）、`BoardCard` ドメイン（`card.md` 全 43 項目フロントマター・`.json` 互換）、`JjMainlineCardIntegrator` / `JjPlanSquashOps` / `PlanSquashService`（本流統合・Plan Squash ポリシー）、`TaskBoundTurnRunner` / `TaskDecompositionService` / `StackedTaskManager`、`BoardCardStore` / `BoardCardMarkdownCodec`、`KanbanRpcMethods`（`board_*` 15・`stack_*` 5・`board_event`）、`KanbanPrompts` |
+| [`packages/agent_domain`](../packages/agent_domain/pubspec.yaml) | 純粋上位ドメインモデル層（`dart:io`・ドライバ・ランタイム・Ring 1 非依存） | `ChatTimelineEntry`、`PersonaManifest`、`ContextAssembler`（6 スロット合成）、`StopReason`、`ExecutionRoots`、`SessionKey` |
+| [`packages/agent_drivers`](../packages/agent_drivers/pubspec.yaml) | OS・VCS・LLM・Web・MCP・基本 Skill・汎用永続ストアのドライバ（Ring 1 非依存） | `HostFsDriver`（`CasFileEditor` 共有）、`WorkspaceDirectoryBrowser`、`JjDriver`（`JjCliRunner` 唯一 `jj` 実行層・単一 `_mutex`・`JjRepositoryLockRegistry`・汎用名前付きワークスペース・`runAtomicOps` `op restore`）、`LlmProviderStrategy` & `ModelFamilySpec` 宣言カタログ、7 LLM プロバイダドライバ・`LlmChatSyscallExecutor`・`LlmRouter`・`VisionCapabilityResolver`・`ReasoningEffortMapper`・`ProviderExecutionQueue`・`ModelCatalogService`・`ModelsConfigLoader`、`FileMediaBlobStore`・`InlineImageIngestor`・`PureDartImageSanitizer`、`ExecPolicyConfigLoader`・`SysExecClassifier`・`Win32JobExecDriver`、`WorkspacePageFreshnessChecker`、`OllamaWebSearchBackend`・`WebFetchDriver`（`SsrfGuard`）、`McpStdioClient`、`SkillDirectoryLoader`・`SkillFrontmatterCodec`・`SkillSyscallDriver`・`BootstrapCommitDriver`、`ChatTimelineStore`、汎用 `BackgroundJobStore`（`schemaVersion: 2` + `schemaVersion: 1` ロスレス互換）・`SessionSnapshotStore`、`FileAuditLogSink`、`AntiGitHabitGuardHook` |
+| [`packages/agent_runtime`](../packages/agent_runtime/pubspec.yaml) | ユーザー空間ランタイム・Ring 1 `SystemService` 契約・Plane 3 `SystemEventBus`・汎用永続ジョブ基盤・4 狭小ファサード・コンパイル時配線（Ring 1 非依存コア） | `SyscallCatalog`（コア **45 種**）& `SyscallAccessGuard`、`ServiceManifest` / `ServiceCommandSpec` / `ServiceRegistry`（`buildMountedServicesReport` 推定トークン算出含む）/ `ToolCallNormalizer`、`SystemEventBus` / `ScopedEventBus`（トピック所有権強制・JSON 互換検証・同期 FIFO・購読者例外隔離 `stderr`）、`EventBusAuditLogSink`（`kernel.syscall.audited` / `kernel.llm.io`）、`BackgroundJobEngine` / `BackgroundJobPort` / `ScopedBackgroundJobPort`（FIFO 直列化・Clock DI アイドル遅延・復旧フック委譲・未登録ジョブ非破壊保持・`dispose()` `pending` 復帰）、4 狭小ファサード（`ServiceHostCore` [6: `eventBus` 含む] / `ServiceHostWorkspace` [5] / `ServiceHostRuntime` [15: `backgroundJobs` 含む] / `ServiceHostExtensions` [2] + `ServiceHostContext`）、`KernelBootstrap`（`KernelBootstrapConfig.deriveChildSession`・`appliedServiceIds` 冪等ガード・`onTurnCompleted` `kernel.turn.completed` 配信）、`TurnTrajectoryCollector`、`SkillUsageTrackerHook`、`WorkspaceScopedRegistry` / `DrainableAsyncQueue`、`LeadAgent`、`ModelResolver`、`ReasoningEffortResolver`、`ActorSessionManager`（`kernel.bot_home.attached` / `kernel.session.{prompt_started,turn_settled,evicted}` 配信）、`persona/persona_directory_router.dart`、`PersonaInspectionService`、`PersonaManagementService`、`ProcessRunner`、`LeadingPassStreamGate`（`(toolName, args)` 述語化）、`ProcessSignalDispatcher`、`GroupChatOrchestrator`、`IsolateWorkerHost`、`SubAgentWorker`、`ProcessSupervisor`、`AgentPrompts` |
+| [`packages/agent_kanban`](../packages/agent_kanban/pubspec.yaml) | Ring 1 カンバン／積層タスク `SystemService` プラグイン（重量: 全 4 ファサード利用、他 Ring 1 非依存・`E3-6`） | `KanbanSystemService`（単一 `ServiceManifest(serviceId: 'kanban', version: '1.0.0')`・`svc:kanban` Capability・6 `direct` `kanban_*` ＋ 1 `discoverable` `board_reorder` ＋ 7 `legacyAliases`・`kanban.*` EventBus 配信）、`BoardCoordinator` / `BoardEventBus` / `BoardLearningHooks`（`kanban.learning_confirmed` EventBus 配信疎結合化）/ `WorkspaceTaskLedger`（Unit of Work・9 台帳サービス）、`BoardCard` ドメイン（`card.md` 全 43 項目フロントマター・`.json` 互換）、`JjMainlineCardIntegrator` / `JjPlanSquashOps` / `PlanSquashService`（本流統合・Plan Squash ポリシー）、`TaskBoundTurnRunner` / `TaskDecompositionService` / `StackedTaskManager`、`BoardCardStore` / `BoardCardMarkdownCodec`、`KanbanRpcMethods`（`board_*` 15・`stack_*` 5・`board_event`）、`KanbanPrompts` |
 | [`packages/agent_shared_board`](../packages/agent_shared_board/pubspec.yaml) | Ring 1 共有 Markdown ボード `SystemService` プラグイン（軽量: `ServiceHostCore` + `ServiceHostWorkspace` のみ、他 Ring 1 非依存・`E3-6`） | `SharedBoardSystemService`（単一 `ServiceManifest(serviceId: 'shared_board', version: '1.0.0')`・`svc:shared_board` Capability・3 `direct` `shared_board_*` ＋ 3 `legacyAliases` `sys_shared_board_*`・`applyIoCap: false`・`botHomeReadOnlySubpaths: ['shared_boards']`・`kGroupChatHint`・`shared_board.*` EventBus 配信）、`SharedBoardDocument`、`SharedBoardStore`（`AtomicFileWriter` / `SecretRedactor` / LF 正規化）、`SharedBoardCoordinator` / `SharedBoardCoordinatorRegistry`（`AsyncMutex`・persistence-before-notification）、`SharedBoardRpcHandlers`（5 RPC + `shared_board_event`） |
 | [`packages/agent_observer`](../packages/agent_observer/pubspec.yaml) | Ring 1 パッシブ観測・集計 `SystemService` プラグイン（最小権限: `ServiceHostCore` のみ・`hidden`・LLM ツール 0 件・Segment 0 トークン増分 0、他 Ring 1 非依存・`E3-6`） | `ObserverSystemService`（単一 `ServiceManifest(serviceId: 'observer', version: '1.0.0')`・`commands: []`・`mountWith(core:)`・`serviceStatus.observer`）、`ObserverAggregator`（セッション／ペルソナ／サービス別トークン・KV キャッシュ・ページング・`INVALID_ARGS` 率・反復呼び出し兆候検出・`kanban.*`/`shared_board.*` 件数・有界メモリ FIFO）、`ObserverRpcHandlers`（`_fm_agent_os/observer/{summary,reset}`）、`ExposureBenchmarkAnalyzer`（`direct` vs `discoverable` 比較集計） |
-| [`packages/agent_acp`](../packages/agent_acp/pubspec.yaml) | ACP v1（JSON-RPC 2.0 over `stdio`）サーバー・対話 CLI クライアント。単一 Composition Root として `agent_kanban` / `agent_shared_board` / `agent_observer` をプロファイル解決してマウント | `ServiceProfileResolver`（`--profile full\|coding\|core`, `--enable-service`, `--disable-service`, `--no-kanban` 互換、未知値 `exitCode = 64`）、`AcpServer`（`AcpRpcRouter` 自己登録ルータ **60 RPC ルート**・機能別 RPC サブハンドラ・`AcpRuntimeContainer` 単一 `SystemEventBus` 所有・`_ScopedSystemServiceHost`・`_mergeServiceStatus` ディープマージ・`ServiceRegistry` マウント）、`AcpApprovalHandler`、`AcpEventMapper`（`kAcpSyscallCatalog` **44 記述子**＋`(serviceId, command)` 3 経路統一表示解決）、`bin/agent_os_daemon.dart`、`bin/acp_cli_client.dart`（`AcpCliRunner`・`CliSlashRegistry`・`CliObserverCommands` `/observer`・`CliArgsCursor`・`CliTurnExecutor`・オフライン `context inspect`） |
-| [`packages/agent_workbench`](../packages/agent_workbench/pubspec.yaml) | Pure-Wire ローカル Web ワークベンチ（エンジン層非依存、`agent_wire` のみ依存） | `bin/acp_kanban_app.dart`、`KanbanServer`（宣言的 `KanbanApiRouter` & `KanbanRpcErrorStatusMapper`）、`KanbanAcpBridge`（`BridgeTransportState` コンポジション 6 コンポーネント構成）、`KanbanCliRunner`、3 ペイン Web UI アセット（`web/` 全 10 ファイル・内蔵セーフ Markdown レンダラ含む）＋埋め込み生成ツール（`tool/embed_web_assets.dart`） |
+| [`packages/agent_growth`](../packages/agent_growth/pubspec.yaml) | Ring 1 自律成長・事後内省 `SystemService` プラグイン（`ServiceHostCore` + `Workspace` + `Runtime`、`Extensions` 非参照・`hidden`・LLM ツール 0 件・Segment 0 トークン増分 0、他 Ring 1 非依存・`E3-6`） | `GrowthSystemService`（単一 `ServiceManifest(serviceId: 'growth', version: '1.0.0')`・`commands: []`・`ownedSessionKeyPrefixes: {'retro:'}`・`ownedWorkspacePrefixes: {'ws-retro-'}`・6 EventBus トピック購読［`kernel.session.*` + `kanban.learning_confirmed`］・`serviceStatus.growth`）、`GrowthCoordinator`、`GrowthRpcHandlers`（5 RPC + `_fm_agent_os/growth_event`）、`TrajectoryDistiller`、`RetrospectiveRunner`、`RetroVcsIntegrator`、`RetroJobRecoveryService`、`GrowthStatusInspector`、`SkillMutationDriver` / `SkillMutationValidator` / `SkillMutationSyscalls` / `SkillMemoryOps` / `SkillTelemetryUpdater` / `SkillMaturityEvaluator`、`GrowthRevertDriver`、`SharedSkillPromoter`、`GrowthPrompts`、`RetroWorkspaceNaming` |
+| [`packages/agent_acp`](../packages/agent_acp/pubspec.yaml) | ACP v1（JSON-RPC 2.0 over `stdio`）サーバー・対話 CLI クライアント。単一 Composition Root として `agent_kanban` / `agent_shared_board` / `agent_observer` / `agent_growth` をプロファイル解決してマウント | `ServiceProfileResolver`（`--profile full\|coding\|core`, `--enable-service`, `--disable-service`, `--no-kanban` 互換、未知値 `exitCode = 64`）、`AcpServer`（`AcpRpcRouter` 自己登録ルータ **60 RPC ルート**［`_fm_agent_os/skills_list` はコア常設］・機能別 RPC サブハンドラ・`AcpRuntimeContainer` 単一 `SystemEventBus` & `BackgroundJobEngine` 所有・`_ScopedSystemServiceHost`・`_mergeServiceStatus` ディープマージ・`ServiceRegistry` マウント）、`VcsRpcHandlers` / `SessionPromptRpcHandlers`（`kernel.session.{rollback_completed,persona_bootstrapped}` 配信）、`AcpApprovalHandler`、`AcpEventMapper`（`kAcpSyscallCatalog` **44 記述子**＋`(serviceId, command)` 3 経路統一表示解決）、`bin/agent_os_daemon.dart`、`bin/acp_cli_client.dart`（`AcpCliRunner`・`CliSlashRegistry`・`CliObserverCommands` `/observer`・`CliArgsCursor`・`CliTurnExecutor`・オフライン `context inspect`） |
+| [`packages/agent_workbench`](../packages/agent_workbench/pubspec.yaml) | Pure-Wire ローカル Web ワークベンチ（エンジン層・全 Ring 1 非依存、`agent_wire` のみ依存） | `bin/acp_kanban_app.dart`、`KanbanServer`（宣言的 `KanbanApiRouter` & `KanbanRpcErrorStatusMapper`）、`KanbanAcpBridge`（`BridgeTransportState` コンポジション 6 コンポーネント構成・`getGrowthTimeline` `-32601` フォールバック）、`KanbanCliRunner`、3 ペイン Web UI アセット（`web/` 全 10 ファイル・内蔵セーフ Markdown レンダラ含む）＋埋め込み生成ツール（`tool/embed_web_assets.dart`） |
 
 ---
 
@@ -92,8 +100,8 @@ graph TD
 | **`stdio` MCP 連携** | 2 | `sys_mcp_list_tools`, `sys_mcp_call` | Ring 2 専用（`call` は承認必須） |
 | **Ring 1 汎用 Service IPC** | 3 | `sys_service_list`, `sys_service_describe`, `sys_service_call` | `CapRight.llmInfer`（`sys_service_call` は Ring 0 Stage 1/2 で `'svc:<serviceId>'` スコープ＋コマンド固有 `requiredRight` を強制） |
 
-- **コア 45 種（固定）**: `SyscallCatalog.coreEntries`（`agent_runtime`）に静的登録された **45 種**（`kAcpSyscallCatalog` **44 記述子**［内部 `sys_llm_chat` 除外］）は、マウント済み Ring 1 サービスの件数に関わらず不変です。`agent_kanban` や `agent_shared_board` 等の Ring 1 サービスは個別 `SyscallDefinition` を `SyscallGate` に登録せず、単一 `ServiceManifest` を介して `ServiceRegistry` に登録されます。
-- **3 段階 Exposure Tier と 3 本番 Ring 1 サービス構成**:
+- **コア 45 種（固定）**: `SyscallCatalog.coreEntries`（`agent_runtime`）に静的登録された **45 種**（`kAcpSyscallCatalog` **44 記述子**［内部 `sys_llm_chat` 除外］）は、マウント済み Ring 1 サービスの件数に関わらず不変です。`agent_kanban` / `agent_shared_board` / `agent_observer` / `agent_growth` の各 Ring 1 サービスは個別 `SyscallDefinition` を `SyscallGate` に登録せず、単一 `ServiceManifest` を介して `ServiceRegistry` に登録されます。
+- **3 段階 Exposure Tier と 4 本番 Ring 1 サービス構成**:
   - **`kanban`**（`packages/agent_kanban`）:
     - `direct`（6 操作）: `kanban_board_get`, `kanban_board_list`, `kanban_board_transition`, `kanban_board_update`, `kanban_dispatch_card`, `kanban_task_stack`（`requiredScope: 'svc:kanban'`）
     - `discoverable`（1 操作）: `board_reorder`（`sys_service_describe` → `sys_service_call`）
@@ -103,8 +111,10 @@ graph TD
     - `discoverable`: 0 件 / `hidden`: 0 件 / `legacyAliases`（3 名）: 旧 `sys_shared_board_list`, `sys_shared_board_read`, `sys_shared_board_write`
   - **`observer`**（`packages/agent_observer`）:
     - **LLM 公開コマンド 0 件**（`direct`: 0 / `discoverable`: 0 / `hidden`: 0、`legacyAliases`: 0 件 → Segment 0 トークン増分 **`0`**）。`SystemEventBus` 購読と RPC（`_fm_agent_os/observer/{summary,reset}`）・`serviceStatus.observer`・CLI `/observer` のみを提供するパッシブ診断サービス。
+  - **`growth`**（`packages/agent_growth`）:
+    - **LLM 公開コマンド 0 件**（`direct`: 0 / `discoverable`: 0 / `hidden`: 0、`legacyAliases`: 0 件 → Segment 0 トークン増分 **`0`**）。`SystemEventBus`（`kernel.session.*`, `kanban.learning_confirmed`）購読と汎用 `BackgroundJobPort` を用い、5 RPC（`reflect`, `growth_status`, `growth_timeline`, `growth_revert`, `skill_promote_shared`）・`_fm_agent_os/growth_event`・`serviceStatus.growth` を提供する自律成長サービス（`kanban` とは完全疎結合、`ws-retro-*` 所有）。
   - `ToolCallNormalizer` が `SyscallGate` 進入前に `sys_service_call` へ 1 回だけ正規化するため、Quota や監査シーケンスの二重消費はありません。
-  - **マルチサービス CLI 起動プロファイル**: `--profile full|coding|core`（既定 `full`: `kanban` + `shared_board` + `observer`）、`--enable-service <id>` / `--disable-service <id>`（後勝ち増減）、`--no-kanban`（`--disable-service kanban` 互換エイリアス）、未知値 `exitCode = 64`。`--profile core` では `mountedServices: []` となりコア **45 種** のみが公開されます。
+  - **マルチサービス CLI 起動プロファイル**: `--profile full|coding|core`（既定 `full`: `kanban` + `shared_board` + `observer` + `growth`、`coding`: `kanban` + `shared_board` + `observer`［`growth` 非マウント］、`core`: `{}`）、`--enable-service <id>` / `--disable-service <id>`（左から右の後勝ち増減）、`--no-kanban`（`--disable-service kanban` 互換エイリアス）、未知値 `exitCode = 64`。`--profile core` では `mountedServices: []` となりコア **45 種** のみが公開されます。
 - **`svc:*` 非アンビエント分離**: `CapabilityEntry.resourceScope` が `'svc:*'` の権限は通常の `/workspace` 権利に含まれず、`'svc:shared_board'` や `'svc:kanban'`（ともに Ring 1）が個別に付与された場合のみ有効です。`chat:group` の `/workspace` 権限は `read / vcsRead / llmInfer / memManage` のみで `CapRight.vcsTx` / `CapRight.writeCow` を持たず、共有ボード書き込みは `'svc:shared_board'` スコープ権限で行います。
 
 ---
@@ -167,7 +177,7 @@ LLM へ送信するプロンプトは以下の 3 セグメントで構成し、P
 │   └── artifacts/                 # エージェント書込例外許可ディレクトリ
 └── .agent_os/
     ├── chat_timelines/            # プロファイル別シングル／グループチャット永続履歴
-    ├── jobs/                      # 永続バックグラウンド内省ジョブキュー
+    ├── jobs/                      # 汎用永続バックグラウンドジョブキュー（schemaVersion: 2、v1 ロスレス互換）
     ├── media/<encodedContextId>/  # コンテキスト単位の画像 Blob（EXIF 除去済み・chat:group は複数ペルソナ共有）
     └── sessions/                  # 永続セッションスナップショット
 ```
@@ -185,7 +195,7 @@ LLM へ送信するプロンプトは以下の 3 セグメントで構成し、P
   - `/workspace` 権限を持つプロセスから `sys_web_search` / `sys_web_fetch` は直接実行不可（`WebResearcher` への委譲が必須）。
   - `sys_web_fetch` に SSRF バイパスオプションはなく、公開 IP のテキスト系 MIME（上限 `2 MiB`）のみ取得（JS 描画専用 SPA は対象外）。
 - **マルチペルソナ・内省・Bootstrap・カンバン境界**:
-  - 通常タスク実行中のプロセスには `CapRight.skillGrow` は付与されない（隔離 `ws-retro-<jobId>` 上の `RetrospectiveRunner` のみ）。
+  - 通常タスク実行中のプロセスには `CapRight.skillGrow` は付与されない（隔離 `ws-retro-<jobId>` 上の `RetrospectiveRunner`［`packages/agent_growth`］のみ）。`growth` 非マウント時（`--profile coding` / `--profile core` / `--disable-service growth`）は成長 5 RPC が `-32601` で Fail-Closed となり、裏側 LLM 推論・`ws-retro-*` 作成・スキルテレメトリ書込は 0 回となる。
   - Bot ホーム内では他ペルソナの記憶・日誌が `deniedSubpaths`、人格・記憶・スキル資産・`/workspace/profiles`・`/workspace/shared_boards`・`/workspace/board`（`artifacts/` 除く）が `readOnlySubpaths` として強制される。グループチャットセッション（`chat:group`）では `/workspace` 全体が Read-Only 保護され、共有ボードおよびカンバン専用システムコール経由の操作のみ許可される。
   - Bootstrap モード（`sys_persona_bootstrap_commit`）は未初期化 Bot ホーム初回限定。
   - 同一ペルソナの事後内省は直列化され、ユーザー手編集と競合時は `conflict_pending` で安全保留。

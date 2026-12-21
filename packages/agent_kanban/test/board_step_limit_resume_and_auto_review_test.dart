@@ -121,19 +121,6 @@ String _allUserMessages(LlmChatRequest request) {
       .join('\n');
 }
 
-class _NoopRetroExecutor implements RetrospectiveJobExecutor {
-  @override
-  Future<RetrospectiveRunResult> runJob(
-    BackgroundJobRecord job, {
-    CancellationToken? cancelToken,
-  }) async {
-    return RetrospectiveRunResult(
-      status: BackgroundJobStatus.noop,
-      noopReason: 'test_noop',
-    );
-  }
-}
-
 class _RecordedLlmCall {
   const _RecordedLlmCall({
     required this.providerId,
@@ -277,14 +264,9 @@ void main() {
 
           final repoLock = JjRepositoryLockRegistry();
           final providerQueue = ProviderExecutionQueue();
-          final jobScheduler = BackgroundJobScheduler(
-            repoLockRegistry: repoLock,
-            providerQueue: providerQueue,
-          );
           final actorManager = ActorSessionManager(
             providerQueue: providerQueue,
             repoLockRegistry: repoLock,
-            jobScheduler: jobScheduler,
             defaultCustomizeConfig: (base) => base.copyWith(
               llmDrivers: llmDrivers,
               startupModel: 'local-ollama/cli-explicit:1b',
@@ -302,13 +284,11 @@ void main() {
             defaultTargetWorkspaceDir: targetRepo,
             repoLockRegistry: repoLock,
             actorSessionManager: actorManager,
-            jobScheduler: jobScheduler,
             resolvePubOffline: false,
           );
           addTearDown(() async {
             await coordinator.dispose();
             await actorManager.dispose();
-            await jobScheduler.dispose();
           });
 
           // (1) 1on1 Chat: GUI selection overrides profile, clearSessionModel reverts to profile.
@@ -487,15 +467,10 @@ void main() {
 
           final repoLock = JjRepositoryLockRegistry();
           final providerQueue = ProviderExecutionQueue();
-          final jobScheduler = BackgroundJobScheduler(
-            repoLockRegistry: repoLock,
-            providerQueue: providerQueue,
-          );
           var kanbanMaxSteps = 2;
           final actorManager = ActorSessionManager(
             providerQueue: providerQueue,
             repoLockRegistry: repoLock,
-            jobScheduler: jobScheduler,
             turnExecutionLimitsProvider: (session, {bool hasBoundTask = false}) {
               final steps = (hasBoundTask || session.lifecyclePolicy.executionCategory ==
             SessionExecutionCategory.autonomousTask)
@@ -516,14 +491,12 @@ void main() {
             defaultTargetWorkspaceDir: targetRepo,
             repoLockRegistry: repoLock,
             actorSessionManager: actorManager,
-            jobScheduler: jobScheduler,
             onChatNotification: notifications.add,
             resolvePubOffline: false,
           );
           addTearDown(() async {
             await coordinator.dispose();
             await actorManager.dispose();
-            await jobScheduler.dispose();
           });
 
           final createRes = await coordinator.createCard(
@@ -690,20 +663,14 @@ void main() {
 
           final repoLock1 = JjRepositoryLockRegistry();
           final queue1 = ProviderExecutionQueue();
-          final sched1 = BackgroundJobScheduler(
-            repoLockRegistry: repoLock1,
-            providerQueue: queue1,
-          );
           final coord1 = BoardCoordinator(
             defaultTargetWorkspaceDir: targetRepo,
             repoLockRegistry: repoLock1,
-            jobScheduler: sched1,
             resolvePubOffline: false,
           );
           final manager1 = ActorSessionManager(
             providerQueue: queue1,
             repoLockRegistry: repoLock1,
-            jobScheduler: sched1,
             turnExecutionLimitsProvider: (session, {bool hasBoundTask = false}) {
               return (
                 effectiveMaxSteps:
@@ -772,25 +739,18 @@ void main() {
           // Dispose daemon 1 completely to simulate daemon restart.
           await coord1.dispose();
           await manager1.dispose();
-          await sched1.dispose();
 
           // Daemon 2: restore board and resume from snapshot via `openOrRestoreSession`.
           final repoLock2 = JjRepositoryLockRegistry();
           final queue2 = ProviderExecutionQueue();
-          final sched2 = BackgroundJobScheduler(
-            repoLockRegistry: repoLock2,
-            providerQueue: queue2,
-          );
           final coord2 = BoardCoordinator(
             defaultTargetWorkspaceDir: targetRepo,
             repoLockRegistry: repoLock2,
-            jobScheduler: sched2,
             resolvePubOffline: false,
           );
           final manager2 = ActorSessionManager(
             providerQueue: queue2,
             repoLockRegistry: repoLock2,
-            jobScheduler: sched2,
             defaultCustomizeConfig: (base) =>
                 KanbanSystemService.applyContributionToConfig(
               base.copyWith(
@@ -811,7 +771,6 @@ void main() {
           addTearDown(() async {
             await coord2.dispose();
             await manager2.dispose();
-            await sched2.dispose();
           });
 
           await coord2.restoreAndReconcile();
@@ -929,15 +888,10 @@ void main() {
 
           final repoLock = JjRepositoryLockRegistry();
           final providerQueue = ProviderExecutionQueue();
-          final jobScheduler = BackgroundJobScheduler(
-            repoLockRegistry: repoLock,
-            providerQueue: providerQueue,
-          );
           var kanbanMaxSteps = 2;
           final actorManager = ActorSessionManager(
             providerQueue: providerQueue,
             repoLockRegistry: repoLock,
-            jobScheduler: jobScheduler,
             turnExecutionLimitsProvider: (session, {bool hasBoundTask = false}) {
               return (
                 effectiveMaxSteps:
@@ -960,13 +914,11 @@ void main() {
             defaultTargetWorkspaceDir: targetRepo,
             repoLockRegistry: repoLock,
             actorSessionManager: actorManager,
-            jobScheduler: jobScheduler,
             resolvePubOffline: false,
           );
           addTearDown(() async {
             await coordinator.dispose();
             await actorManager.dispose();
-            await jobScheduler.dispose();
           });
 
           final createRes = await coordinator.createCard(
@@ -1099,15 +1051,9 @@ void main() {
 
           final repoLock = JjRepositoryLockRegistry();
           final queue = ProviderExecutionQueue();
-          final sched = BackgroundJobScheduler(
-            repoLockRegistry: repoLock,
-            providerQueue: queue,
-            executor: _NoopRetroExecutor(),
-          );
           final actorManager = ActorSessionManager(
             providerQueue: queue,
             repoLockRegistry: repoLock,
-            jobScheduler: sched,
             defaultCustomizeConfig: (base) => base.copyWith(
               llmDrivers: <LlmProviderId, LlmDriver>{
                 LlmProviderId.localOllama: driver,
@@ -1119,13 +1065,11 @@ void main() {
             defaultTargetWorkspaceDir: targetRepo,
             repoLockRegistry: repoLock,
             actorSessionManager: actorManager,
-            jobScheduler: sched,
             resolvePubOffline: false,
           );
           addTearDown(() async {
             await coordinator.dispose();
             await actorManager.dispose();
-            await sched.dispose();
           });
 
           final notifications = <ChatTimelineEntry>[];
@@ -1227,15 +1171,9 @@ void main() {
 
           final repoLock = JjRepositoryLockRegistry();
           final queue = ProviderExecutionQueue();
-          final sched = BackgroundJobScheduler(
-            repoLockRegistry: repoLock,
-            providerQueue: queue,
-            executor: _NoopRetroExecutor(),
-          );
           final actorManager = ActorSessionManager(
             providerQueue: queue,
             repoLockRegistry: repoLock,
-            jobScheduler: sched,
             defaultCustomizeConfig: (base) => base.copyWith(
               llmDrivers: <LlmProviderId, LlmDriver>{
                 LlmProviderId.localOllama: driver,
@@ -1248,14 +1186,12 @@ void main() {
             defaultTargetWorkspaceDir: targetRepo,
             repoLockRegistry: repoLock,
             actorSessionManager: actorManager,
-            jobScheduler: sched,
             onChatNotification: notifications.add,
             resolvePubOffline: false,
           );
           addTearDown(() async {
             await coordinator.dispose();
             await actorManager.dispose();
-            await sched.dispose();
           });
 
           await coordinator.createCard(
@@ -1307,15 +1243,9 @@ void main() {
 
           final repoLock = JjRepositoryLockRegistry();
           final queue = ProviderExecutionQueue();
-          final sched = BackgroundJobScheduler(
-            repoLockRegistry: repoLock,
-            providerQueue: queue,
-            executor: _NoopRetroExecutor(),
-          );
           final actorManager = ActorSessionManager(
             providerQueue: queue,
             repoLockRegistry: repoLock,
-            jobScheduler: sched,
             defaultCustomizeConfig: (base) => base.copyWith(
               llmDrivers: <LlmProviderId, LlmDriver>{
                 LlmProviderId.localOllama: driver,
@@ -1327,13 +1257,11 @@ void main() {
             defaultTargetWorkspaceDir: targetRepo,
             repoLockRegistry: repoLock,
             actorSessionManager: actorManager,
-            jobScheduler: sched,
             resolvePubOffline: false,
           );
           addTearDown(() async {
             await coordinator.dispose();
             await actorManager.dispose();
-            await sched.dispose();
           });
 
           final notifications = <ChatTimelineEntry>[];
@@ -1404,22 +1332,14 @@ void main() {
         'enforces true Segregation of Duties (card.hasImplementer) and triggerCardReview validation guards',
         () async {
           final repoLock = JjRepositoryLockRegistry();
-          final queue = ProviderExecutionQueue();
-          final sched = BackgroundJobScheduler(
-            repoLockRegistry: repoLock,
-            providerQueue: queue,
-            executor: _NoopRetroExecutor(),
-          );
           final coordinator = BoardCoordinator(
             agentHomeDir: botHome,
             defaultTargetWorkspaceDir: targetRepo,
             repoLockRegistry: repoLock,
-            jobScheduler: sched,
             resolvePubOffline: false,
           );
           addTearDown(() async {
             await coordinator.dispose();
-            await sched.dispose();
           });
 
           await coordinator.createCard(

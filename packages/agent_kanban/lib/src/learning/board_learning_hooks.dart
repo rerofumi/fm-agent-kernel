@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -6,6 +7,13 @@ import 'package:path/path.dart' as p;
 import '../core_deps.dart';
 import '../domain/board_card.dart';
 import '../ledger/board_coordinator.dart';
+
+/// Publishes confirmed board learning events to Plane 3 (`SystemEventBus`)
+/// without coupling board coordination to downstream learning services ([D-2505]).
+typedef BoardLearningEventPublisher = FutureOr<void> Function(
+  String topic,
+  Map<String, dynamic> payload,
+);
 /// Trajectory snapshot for a `card:*` / `task:*` session turn buffered until
 /// a confirmed board transition ([D-911] §3.1; moved from agent_runtime in WP-3B).
 class CardTurnTrajectoryRecord {
@@ -47,20 +55,20 @@ class CardTurnTrajectoryRecord {
 typedef WorkspaceCommitIdProvider = Future<String?> Function();
 
 /// Manages deferred per-(cardId, personaId) trajectory buffering using the
-/// unified [TrajectoryAccumulator] and triggers skill telemetry + retrospective
-/// learning strictly upon confirmed board transitions (`review -> done` or rework)
-/// ([D-911], [D-1312], [D-1313]).
+/// unified [TrajectoryAccumulator] and publishes `kanban.learning_confirmed`
+/// events strictly upon confirmed board transitions (`review -> done` or rework)
+/// ([D-911], [D-1312], [D-1313], [D-2505]).
 class BoardLearningHooks {
   BoardLearningHooks({
     required this.isBotMode,
     required this.agentHomeDir,
-    required this.jobSchedulerProvider,
+    this.onLearningEvent,
     required this.isDisposed,
   });
 
   final bool isBotMode;
   final String? agentHomeDir;
-  final BackgroundJobScheduler? Function() jobSchedulerProvider;
+  BoardLearningEventPublisher? onLearningEvent;
   final bool Function() isDisposed;
 
   final Map<String, TrajectoryAccumulator> _cardTrajectories =
@@ -91,15 +99,15 @@ class BoardLearningHooks {
     );
   }
 
-  /// Processes skill telemetry and retrospective job scheduling after a board
-  /// transition commits and `_cardMutex` is released ([D-911] §3.2).
+  /// Publishes `kanban.learning_confirmed` events after a board transition
+  /// commits and `_cardMutex` is released ([D-911] §3.2, [D-2505]).
   Future<void> handleConfirmedTransitionLearning(
     BoardTransitionOutcome outcome, {
     String? comment,
   }) async {
-    final scheduler = jobSchedulerProvider();
+    final publisher = onLearningEvent;
     final homeDir = agentHomeDir;
-    if (!isBotMode || homeDir == null || scheduler == null || isDisposed()) {
+    if (!isBotMode || homeDir == null || publisher == null || isDisposed()) {
       return;
     }
 
@@ -112,6 +120,7 @@ class BoardLearningHooks {
       return;
     }
 
+    final normalizedHome = p.normalize(p.absolute(homeDir));
     final personaIds = <String>[];
     final seenLower = <String>{};
     void addPersona(String? raw) {
@@ -129,6 +138,10 @@ class BoardLearningHooks {
       addPersona('default');
     }
 
+    final outcomeKind = isDoneApproval ? 'card_done' : 'card_rework';
+    final reviewComment = (comment ?? '').trim();
+    final hasImplementerHistory = card.implementedByPersonaIds.isNotEmpty;
+
     for (final personaId in personaIds) {
       final key = _trajectoryKey(card.cardId, personaId);
       final acc = _cardTrajectories.remove(key);
@@ -140,82 +153,32 @@ class BoardLearningHooks {
       final jjDiffStat = acc?.jjDiffStat ?? '';
       final finalResponse = acc?.finalResponseSummary ?? '';
 
-      // §3.3 ([D-2013]): feed learning through the generic supervised APIs
-      // (`WP-1C`) with `originSessionId: 'card:<cardId>'` instead of the
-      // Kanban-coupled legacy card-outcome / card-retrospective delegates.
-      // The distill input / friction construction below mirrors those
-      // delegates exactly to preserve behavior.
-      if (activatedSkills.isNotEmpty) {
-        await scheduler.recordSupervisedSkillOutcome(
-          agentHomeDir: homeDir,
-          personaId: personaId,
-          originSessionId: 'card:${card.cardId}',
-          activatedSkillNames: activatedSkills.map((s) => s.name),
-          succeeded: isDoneApproval,
-        );
-      }
-
-      final shouldEnqueueRetro = isReworkRejection ||
-          activatedSkills.isNotEmpty ||
-          editedFiles.isNotEmpty ||
-          frictionEvents.isNotEmpty ||
-          card.implementedByPersonaIds.isNotEmpty;
-      if (shouldEnqueueRetro) {
-        final retroOutcome = isDoneApproval ? 'succeeded' : 'rework_requested';
-        final isRework = retroOutcome == 'rework_requested';
-        final suspectTentative = isRework
-            ? activatedSkills
-                .where((s) => s.maturity == SkillMaturity.tentative)
-                .map((s) => s.name)
-                .toList(growable: false)
-            : const <String>[];
-        final effectiveFrictions = <TrajectoryFrictionEvent>[];
-        if (isRework) {
-          final cleanComment = (comment ?? '').trim();
-          final suspectPrefix = suspectTentative.isEmpty
-              ? ''
-              : '${suspectTentative.map((n) => '[Suspect Tentative Skill: $n]').join(' ')} ';
-          effectiveFrictions.add(
-            TrajectoryFrictionEvent(
-              kind: 'syscall_error',
-              syscallName: 'kanban_board_transition',
-              errorReason: 'CARD_REWORK_REQUESTED',
-              detail:
-                  '${suspectPrefix}Reviewer requested rework for card "${card.cardId}": '
-                  '${cleanComment.isEmpty ? 'No comment provided.' : cleanComment}',
-            ),
-          );
-        }
-        effectiveFrictions.addAll(frictionEvents);
-
-        final goalBuf = StringBuffer('Card ${card.cardId}: ${card.title}');
-        if (card.acceptanceCriteria.trim().isNotEmpty) {
-          goalBuf
-              .write('\nAcceptance Criteria: ${card.acceptanceCriteria.trim()}');
-        }
-
-        await scheduler.enqueueSupervisedRetrospective(
-          agentHomeDir: homeDir,
-          personaId: personaId,
-          originSessionId: 'card:${card.cardId}',
-          triggerReason: isRework ? 'card_rework' : 'card_done',
-          distillInput: TrajectoryDistillInput(
-            initialUserPrompt: goalBuf.toString(),
-            finalResponseSummary: finalResponse.trim().isNotEmpty
-                ? finalResponse
-                : (isRework
-                    ? (comment ?? 'Card rework requested.')
-                    : 'Card "${card.cardId}" approved and completed.'),
-            outcome: isRework ? 'failed' : retroOutcome,
-            activatedSkills: activatedSkills,
-            suspectTentativeSkills: suspectTentative,
-            frictionEvents: effectiveFrictions,
-            editedFiles: editedFiles,
-            jjDiffStat: jjDiffStat,
-          ),
-          outcomeOverride: retroOutcome,
-        );
-      }
+      await publisher(
+        'kanban.learning_confirmed',
+        <String, dynamic>{
+          'agentHomeDir': normalizedHome,
+          'cardId': card.cardId,
+          'cardTitle': card.title,
+          'acceptanceCriteria': card.acceptanceCriteria,
+          'personaId': personaId,
+          'originSessionId': 'card:${card.cardId}',
+          'outcomeKind': outcomeKind,
+          'succeeded': isDoneApproval,
+          'hasImplementerHistory': hasImplementerHistory,
+          'reviewComment': reviewComment,
+          'firstTurnIndex': acc?.firstTurnIndex ?? 0,
+          'lastTurnIndex': acc?.lastTurnIndex ?? 0,
+          'finalResponseSummary': finalResponse,
+          'activatedSkills': activatedSkills
+              .map((s) => s.toJson())
+              .toList(growable: false),
+          'frictionEvents': frictionEvents
+              .map((e) => e.toJson())
+              .toList(growable: false),
+          'editedFiles': List<String>.from(editedFiles),
+          'jjDiffStat': jjDiffStat,
+        },
+      );
     }
   }
 

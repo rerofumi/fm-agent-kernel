@@ -150,10 +150,6 @@ void main() {
         JjWorkspaceOps.workspaceNameForPid(2, sessionShortId: a),
         equals('ws-$a-p2'),
       );
-      expect(
-        JjWorkspaceOps.retroWorkspaceName('job/01:test'),
-        equals('ws-retro-job_01_test'),
-      );
     });
 
     test('two concurrent sessions allocate pid=2 workspaces without collision', () async {

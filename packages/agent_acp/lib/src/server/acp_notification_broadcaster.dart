@@ -31,13 +31,6 @@ class AcpNotificationBroadcaster {
     _peer.sendNotification(AcpNotifications.teamEvent, event.toJson());
   }
 
-  void emitGrowthEventNotification(GrowthEvent event) {
-    if (_isDisposed()) {
-      return;
-    }
-    _peer.sendNotification(AcpNotifications.growthEvent, event.toJson());
-  }
-
   void emitWorkspaceEventNotification(Map<String, dynamic> payload) {
     if (_isDisposed()) {
       return;

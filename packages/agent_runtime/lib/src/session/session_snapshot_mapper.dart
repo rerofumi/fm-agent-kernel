@@ -6,7 +6,7 @@ import 'package:path/path.dart' as p;
 
 import '../actor_session_manager.dart';
 import '../kernel_bootstrap.dart';
-import '../trajectory_distiller.dart';
+import 'turn_trajectory_collector.dart';
 
 /// Maps between live [ManagedActorSession] instances and persistent
 /// [SessionSnapshot] records, and validates workspace health on resume ([D-817], [D-1918]).

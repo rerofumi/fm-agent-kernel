@@ -20,10 +20,6 @@ void main() {
         );
         final repoLock = JjRepositoryLockRegistry();
         final providerQueue = ProviderExecutionQueue();
-        final jobScheduler = BackgroundJobScheduler(
-          repoLockRegistry: repoLock,
-          providerQueue: providerQueue,
-        );
         final gate = Completer<void>();
         final llm = ScriptedFakeLlmDriver(
           onChat: (request, cancelToken) async {
@@ -36,7 +32,6 @@ void main() {
         final actorManager = ActorSessionManager(
           providerQueue: providerQueue,
           repoLockRegistry: repoLock,
-          jobScheduler: jobScheduler,
           defaultCustomizeConfig: (base) => base.copyWith(
             llmDrivers: <LlmProviderId, LlmDriver>{
               LlmProviderId.localOllama: llm,
@@ -49,7 +44,6 @@ void main() {
           defaultTargetWorkspaceDir: repo.path,
           repoLockRegistry: repoLock,
           actorSessionManager: actorManager,
-          jobScheduler: jobScheduler,
           autoIntegrateOnDone: false,
           resolvePubOffline: false,
         );
@@ -60,7 +54,6 @@ void main() {
           await coordinator.waitForIdle(timeout: const Duration(seconds: 20));
           await coordinator.dispose();
           await actorManager.dispose();
-          await jobScheduler.dispose();
         });
 
         // Missing card -> CARD_NOT_FOUND.
@@ -137,7 +130,6 @@ void main() {
           defaultTargetWorkspaceDir: repo.path,
           repoLockRegistry: repoLock,
           actorSessionManager: actorManager,
-          jobScheduler: jobScheduler,
           autoIntegrateOnDone: false,
           resolvePubOffline: false,
         );

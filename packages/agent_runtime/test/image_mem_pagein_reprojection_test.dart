@@ -282,10 +282,6 @@ void main() {
         final actorManager = ActorSessionManager(
           providerQueue: providerQueue1,
           repoLockRegistry: repoLockRegistry1,
-          jobScheduler: BackgroundJobScheduler(
-            providerQueue: providerQueue1,
-            repoLockRegistry: repoLockRegistry1,
-          ),
           defaultCustomizeConfig: (base) => base.copyWith(
             enableStage3Team: true,
             dirtySwapBackend: swapStore,
@@ -365,10 +361,6 @@ void main() {
         final actorManager2 = ActorSessionManager(
           providerQueue: providerQueue2,
           repoLockRegistry: repoLockRegistry2,
-          jobScheduler: BackgroundJobScheduler(
-            providerQueue: providerQueue2,
-            repoLockRegistry: repoLockRegistry2,
-          ),
           defaultCustomizeConfig: (base) => base.copyWith(
             enableStage3Team: true,
             dirtySwapBackend: swapStore,

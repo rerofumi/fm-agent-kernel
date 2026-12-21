@@ -133,14 +133,9 @@ ActorSessionManager _createActorManager({
 }) {
   final repoLocks = JjRepositoryLockRegistry();
   final providerQueue = ProviderExecutionQueue();
-  final scheduler = BackgroundJobScheduler(
-    repoLockRegistry: repoLocks,
-    providerQueue: providerQueue,
-  );
   return ActorSessionManager(
     repoLockRegistry: repoLocks,
     providerQueue: providerQueue,
-    jobScheduler: scheduler,
     defaultCustomizeConfig: defaultCustomizeConfig,
     bootstrapFactory: bootstrapFactory,
   );

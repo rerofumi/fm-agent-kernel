@@ -1,7 +1,7 @@
 import 'package:agent_drivers/agent_drivers.dart';
 
 import '../skill_usage_tracker_hook.dart';
-import '../trajectory_distiller.dart';
+import 'turn_trajectory_collector.dart';
 
 /// Step-limit and scheduling category of a Ring 2 session ([D-2007]).
 enum SessionExecutionCategory {
@@ -73,7 +73,7 @@ class SessionLifecyclePolicy {
   /// Leaves this session untouched during `ChatWorkspaceRebindService.rebind`.
   final bool preserveOnWorkspaceSwitch;
 
-  /// Suppresses immediate `jobScheduler.onTurnCompleted` telemetry & 3-minute idle timer,
+  /// Suppresses immediate `kernel.session.turn_settled` event emission,
   /// delivering [CapturedTurnTrajectory] to [onTurnTrajectoryCaptured] instead.
   final bool deferImmediateTurnLearning;
 

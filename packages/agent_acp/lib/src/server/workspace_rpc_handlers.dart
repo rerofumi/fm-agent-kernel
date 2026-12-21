@@ -127,11 +127,8 @@ class WorkspaceRpcHandlers implements AcpRpcModule {
         hasActiveBotJobs = true;
       }
       if (!hasActiveBotJobs) {
-        final counts =
-            await host.jobScheduler.statusCountsForAgentHome(previousHome);
-        if ((counts['running'] ?? 0) > 0 || (counts['pending'] ?? 0) > 0) {
-          hasActiveBotJobs = true;
-        }
+        hasActiveBotJobs = await host.backgroundJobEngine
+            .hasActiveJobsForAgentHome(previousHome);
       }
       if (hasActiveBotJobs) {
         throwSyscallRpcError(

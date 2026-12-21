@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kanban/agent_kanban.dart';
+import 'package:agent_kernel/agent_kernel.dart';
 import 'package:agent_runtime/agent_runtime.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
@@ -12,7 +13,7 @@ import 'support/runtime_test_support.dart';
 class _CapturingSystemServiceHost implements SystemServiceHost {
   _CapturingSystemServiceHost({
     required this.actorManager,
-    required this.jobScheduler,
+    required this.backgroundJobs,
     required this.repoLockRegistry,
     required this.providerQueue,
     required this.processSignalDispatcher,
@@ -22,7 +23,7 @@ class _CapturingSystemServiceHost implements SystemServiceHost {
   @override
   final ActorSessionManager actorManager;
   @override
-  final BackgroundJobScheduler jobScheduler;
+  final BackgroundJobPort backgroundJobs;
   @override
   final JjRepositoryLockRegistry repoLockRegistry;
   @override
@@ -129,7 +130,8 @@ void main() {
     late ScopedEventBus kanbanScope;
     late JjRepositoryLockRegistry repoLocks;
     late ProviderExecutionQueue providerQueue;
-    late BackgroundJobScheduler scheduler;
+    late BackgroundJobEngine jobEngine;
+    late ScopedBackgroundJobPort kanbanJobs;
     late ActorSessionManager actorManager;
     late _CapturingSystemServiceHost host;
     late KanbanSystemService service;
@@ -144,18 +146,17 @@ void main() {
       kanbanScope = bus.scopeFor('kanban');
       repoLocks = JjRepositoryLockRegistry();
       providerQueue = ProviderExecutionQueue();
-      scheduler = BackgroundJobScheduler(
-        repoLockRegistry: repoLocks,
-        providerQueue: providerQueue,
-      );
+      jobEngine = BackgroundJobEngine();
+      kanbanJobs = jobEngine.scopeFor('kanban');
       actorManager = ActorSessionManager(
         repoLockRegistry: repoLocks,
         providerQueue: providerQueue,
-        jobScheduler: scheduler,
+        eventBus: bus,
+        backgroundJobEngine: jobEngine,
       );
       host = _CapturingSystemServiceHost(
         actorManager: actorManager,
-        jobScheduler: scheduler,
+        backgroundJobs: kanbanJobs,
         repoLockRegistry: repoLocks,
         providerQueue: providerQueue,
         processSignalDispatcher: ProcessSignalDispatcher(
@@ -171,7 +172,8 @@ void main() {
       await service.dispose();
       await bus.dispose();
       await actorManager.dispose();
-      await scheduler.dispose();
+      await kanbanJobs.dispose();
+      await jobEngine.dispose();
     });
 
     test('all 17 BoardEventKind wireValues form valid kanban.* topics', () {
@@ -363,6 +365,195 @@ void main() {
           hasLength(1),
         );
         expect(received, isEmpty);
+      },
+    );
+
+    test(
+      'publishes kanban.learning_confirmed on review->done and rework after persistence, excluding review sessions, without growth mounted ([D-2505])',
+      () async {
+        final learningEvents = <SystemEvent>[];
+        final persistedStateOnEmit = <String>[];
+        final store = BoardCardStore(
+          agentHomeDir: botHome.path,
+          targetWorkspaceDir: repoDir.path,
+        );
+        var asyncReactionCompleted = false;
+        final sub = bus.subscribe('kanban.learning_confirmed', (event) {
+          learningEvents.add(event);
+          final loaded = File(
+            p.join(store.cardsRootDir, event.payload['cardId'] as String, 'card.md'),
+          ).readAsStringSync();
+          persistedStateOnEmit.add(loaded);
+          kanbanJobs.trackTask(
+            Future<void>.delayed(Duration.zero).then((_) {
+              asyncReactionCompleted = true;
+            }),
+          );
+        });
+        addTearDown(sub.cancel);
+
+        final coordinator = service.getOrCreateBoardCoordinator(
+          agentHomeDir: botHome.path,
+          targetWorkspaceDir: repoDir.path,
+        );
+
+        final created = await coordinator.createCard(
+          cardId: 'card_lrn_done',
+          title: 'Learning done card',
+          acceptanceCriteria: 'Feature works',
+          assigneePersonaId: 'implementer',
+          reviewerPersonaId: 'reviewer',
+          initialState: BoardCardState.ready,
+        );
+        expect(created.ok, isTrue, reason: '${created.error}');
+        expect(
+          (await coordinator.transitionCard(
+            cardId: 'card_lrn_done',
+            toState: BoardCardState.inProgress,
+            actorType: BoardActorType.bot,
+            actorPersonaId: 'implementer',
+          ))
+              .ok,
+          isTrue,
+        );
+        coordinator.recordCardTurnTrajectory(
+          CardTurnTrajectoryRecord(
+            cardId: 'card_lrn_done',
+            personaId: 'implementer',
+            isReviewSession: false,
+            sessionId: 'sess_impl_1',
+            turnIndex: 1,
+            userInput: 'Implement feature',
+            finalResponse: 'Implemented cleanly',
+            succeeded: true,
+            suspended: false,
+            activatedSkills: const <ActivatedSkillRecord>[
+              ActivatedSkillRecord(
+                name: 'skill-a',
+                version: 1,
+                sha256: 'sha-a',
+                maturity: SkillMaturity.tentative,
+                scope: SkillScope.persona,
+                activatedAtUtc: '2026-12-21T00:00:00.000Z',
+              ),
+            ],
+            editedFiles: const <String>['lib/a.dart'],
+            jjDiffStat: 'lib/a.dart | 2 ++',
+          ),
+        );
+        coordinator.recordCardTurnTrajectory(
+          CardTurnTrajectoryRecord(
+            cardId: 'card_lrn_done',
+            personaId: 'reviewer',
+            isReviewSession: true,
+            sessionId: 'sess_rev_1',
+            turnIndex: 2,
+            userInput: 'Review feature',
+            finalResponse: 'Looks good',
+            succeeded: true,
+            suspended: false,
+            activatedSkills: const <ActivatedSkillRecord>[
+              ActivatedSkillRecord(
+                name: 'review-only-skill',
+                version: 1,
+                sha256: 'sha-r',
+                maturity: SkillMaturity.verified,
+                scope: SkillScope.persona,
+                activatedAtUtc: '2026-12-21T00:01:00.000Z',
+              ),
+            ],
+          ),
+        );
+        expect(
+          (await coordinator.transitionCard(
+            cardId: 'card_lrn_done',
+            toState: BoardCardState.review,
+            actorType: BoardActorType.bot,
+            actorPersonaId: 'implementer',
+          ))
+              .ok,
+          isTrue,
+        );
+        expect(learningEvents, isEmpty);
+
+        final approved = await coordinator.transitionCard(
+          cardId: 'card_lrn_done',
+          toState: BoardCardState.done,
+          actorType: BoardActorType.bot,
+          actorPersonaId: 'reviewer',
+          comment: 'LGTM',
+        );
+        expect(approved.ok, isTrue, reason: '${approved.error}');
+        expect(asyncReactionCompleted, isTrue);
+        expect(learningEvents, hasLength(1));
+
+        final doneEvt = learningEvents.single;
+        expect(doneEvt.sourceServiceId, 'kanban');
+        expect(doneEvt.payload['agentHomeDir'], p.normalize(p.absolute(botHome.path)));
+        expect(doneEvt.payload['cardId'], 'card_lrn_done');
+        expect(doneEvt.payload['cardTitle'], 'Learning done card');
+        expect(doneEvt.payload['acceptanceCriteria'], 'Feature works');
+        expect(doneEvt.payload['personaId'], 'implementer');
+        expect(doneEvt.payload['originSessionId'], 'card:card_lrn_done');
+        expect(doneEvt.payload['outcomeKind'], 'card_done');
+        expect(doneEvt.payload['succeeded'], isTrue);
+        expect(doneEvt.payload['reviewComment'], 'LGTM');
+        expect(doneEvt.payload['firstTurnIndex'], 1);
+        expect(doneEvt.payload['lastTurnIndex'], 1);
+        expect(doneEvt.payload['finalResponseSummary'], 'Implemented cleanly');
+        expect(doneEvt.payload['editedFiles'], equals(<String>['lib/a.dart']));
+        expect(doneEvt.payload['jjDiffStat'], 'lib/a.dart | 2 ++');
+        final doneSkills = (doneEvt.payload['activatedSkills'] as List<dynamic>)
+            .cast<Map<String, dynamic>>();
+        expect(doneSkills, hasLength(1));
+        expect(doneSkills.single['name'], 'skill-a');
+        expect(doneSkills.single['maturity'], 'tentative');
+        expect(persistedStateOnEmit.single, contains('state: done'));
+
+        // Rework transition publishes outcomeKind: 'card_rework' with reviewComment.
+        final c2 = await coordinator.createCard(
+          cardId: 'card_lrn_rework',
+          title: 'Learning rework card',
+          assigneePersonaId: 'implementer',
+          reviewerPersonaId: 'reviewer',
+          initialState: BoardCardState.ready,
+        );
+        expect(c2.ok, isTrue, reason: '${c2.error}');
+        expect(
+          (await coordinator.transitionCard(
+            cardId: 'card_lrn_rework',
+            toState: BoardCardState.inProgress,
+            actorType: BoardActorType.bot,
+            actorPersonaId: 'implementer',
+          ))
+              .ok,
+          isTrue,
+        );
+        expect(
+          (await coordinator.transitionCard(
+            cardId: 'card_lrn_rework',
+            toState: BoardCardState.review,
+            actorType: BoardActorType.bot,
+            actorPersonaId: 'implementer',
+          ))
+              .ok,
+          isTrue,
+        );
+        final reworkRes = await coordinator.transitionCard(
+          cardId: 'card_lrn_rework',
+          toState: BoardCardState.inProgress,
+          actorType: BoardActorType.bot,
+          actorPersonaId: 'reviewer',
+          comment: 'Fix edge case',
+        );
+        expect(reworkRes.ok, isTrue, reason: '${reworkRes.error}');
+        expect(learningEvents, hasLength(2));
+        final reworkEvt = learningEvents.last;
+        expect(reworkEvt.payload['cardId'], 'card_lrn_rework');
+        expect(reworkEvt.payload['outcomeKind'], 'card_rework');
+        expect(reworkEvt.payload['succeeded'], isFalse);
+        expect(reworkEvt.payload['reviewComment'], 'Fix edge case');
+        expect(persistedStateOnEmit.last, contains('state: in_progress'));
       },
     );
   });

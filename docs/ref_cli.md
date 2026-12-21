@@ -70,22 +70,26 @@ build\acp_cli_client.exe context inspect `
   --json
 ```
 
-`context inspect` で利用できるオプション: `--mode`（既定 `auto`）, `--cwd` (`-c`), `--bot-home`, `--persona`, `--model` (`-m`), `--default-model`, `--reasoning-effort`, `--skills-dir`（複数指定可）, `--json`, `--profile <full|coding|core>`（既定 `full`）, `--enable-service <id>`, `--disable-service <id>`, `--no-kanban`（`--disable-service kanban` 互換）, `--help` (`-h`)。未知のプロファイル名またはサービス ID 指定時は `exitCode = 64` で終了します。`--profile core` 指定時は Ring 1 全サービス非マウント状態（コア **45 syscall**）の診断結果を返します。
+`context inspect` で利用できるオプション: `--mode`（既定 `auto`）, `--cwd` (`-c`), `--bot-home`, `--persona`, `--model` (`-m`), `--default-model`, `--reasoning-effort`, `--skills-dir`（複数指定可）, `--json`, `--profile <full|coding|core>`（既定 `full`: 全 4 サービス、`coding`: `kanban` + `shared_board` + `observer`、`core`: 0 件）, `--enable-service <id>`, `--disable-service <id>`（既知 ID: `kanban`, `shared_board`, `observer`, `growth`、左から右後勝ち）, `--no-kanban`（`--disable-service kanban` 互換）, `--help` (`-h`)。未知のプロファイル名またはサービス ID 指定時は `exitCode = 64` で終了します。`--profile core` 指定時は Ring 1 全サービス非マウント状態（コア **45 syscall**）の診断結果を返します。
 
-マウント済みサービス一覧（`mountedServices`）のテキスト出力例（`id`, `version`, Tier 別件数, **Segment 0 推定トークン内訳**, `'svc:*'` スコープ・権限を表示）：
+マウント済みサービス一覧（`mountedServices`）のテキスト出力形式（`id`, `version`, Tier 別件数, **Segment 0 推定トークン内訳**, `'svc:*'` スコープ・権限を表示）：
 
 ```text
-# --profile full（既定起動時・Step 3 構成: kanban + observer + shared_board）
-Segment 0 Est. : 12392 tok (instruction=2419, tools=9973)
---- Mounted Services (3) ---
-  * kanban v1.0.0 (direct=6, discoverable=1, hidden=0, ~2681 tok [tools=2594, index=87]) scopes=[svc:kanban] rights=[read, writeCow]
+# --profile full（既定起動時・Step 4 構成: growth + kanban + observer + shared_board）
+--- Mounted Services (4) ---
+  * growth v1.0.0 (direct=0, discoverable=0, hidden=0, ~0 tok [tools=0, index=0]) scopes=[] rights=[]
+  * kanban v1.0.0 (direct=6, discoverable=1, hidden=0, ~<N> tok [tools=<T>, index=<I>]) scopes=[svc:kanban] rights=[read, writeCow]
   * observer v1.0.0 (direct=0, discoverable=0, hidden=0, ~0 tok [tools=0, index=0]) scopes=[] rights=[]
-  * shared_board v1.0.0 (direct=3, discoverable=0, hidden=0, ~582 tok [tools=582, index=0]) scopes=[svc:shared_board] rights=[read, writeCow]
+  * shared_board v1.0.0 (direct=3, discoverable=0, hidden=0, ~<M> tok [tools=<M>, index=0]) scopes=[svc:shared_board] rights=[read, writeCow]
+
+# --profile coding（kanban + observer + shared_board: growth 非マウント、Segment 0 合計は full と完全一致）
+--- Mounted Services (3) ---
 
 # --profile core 指定時
-Segment 0 Est. : 9015 tok (instruction=2218, tools=6797)
 Mounted Services: none
 ```
+
+> `WP-4A` 実測（`acp_cli_client.exe context inspect --bot-home <tmp> --model local-ollama/test-model`, クリーン `PATH`）では、`--profile full` と `--profile coding` の Segment 0 合計推定トークンは **`2038 tok` 完全一致**し、`growth` の増分は **`0 tok`** です。
 
 ---
 
@@ -108,9 +112,9 @@ Mounted Services: none
 | `--ollama-url <url>` | | 環境変数 | Local Ollama ベース URL 上書き |
 | `--max-steps <n>` | | `64` | 1 ターンあたりの最大 ReAct ステップ数（正の整数） |
 | `--kanban-max-steps <n>` | | なし | カンバンカード 1 ターンあたりの最大自律 ReAct ステップ数（`1..1000`、子デーモンへ転送） |
-| `--profile <full\|coding\|core>` | | `full` | 組み込み Ring 1 サービス起動プロファイル（`full`: `kanban` + `shared_board` + `observer`, `coding` / `core`: 0 件。未知値は終了コード `64`） |
-| `--enable-service <id>` | | なし | 組み込み Ring 1 サービス ID（`kanban`, `shared_board`, `observer`）を有効化（複数指定可、左から右の後勝ち増減。未知値は終了コード `64`） |
-| `--disable-service <id>` | | なし | 組み込み Ring 1 サービス ID（`kanban`, `shared_board`, `observer`）を無効化（複数指定可、左から右の後勝ち増減。未知値は終了コード `64`） |
+| `--profile <full\|coding\|core>` | | `full` | 組み込み Ring 1 サービス起動プロファイル（`full`: `kanban` + `shared_board` + `observer` + `growth`, `coding`: `kanban` + `shared_board` + `observer`［`growth` なし］, `core`: 0 件。未知値は終了コード `64`） |
+| `--enable-service <id>` | | なし | 組み込み Ring 1 サービス ID（`kanban`, `shared_board`, `observer`, `growth`）を有効化（複数指定可、左から右の後勝ち増減。未知値は終了コード `64`） |
+| `--disable-service <id>` | | なし | 組み込み Ring 1 サービス ID（`kanban`, `shared_board`, `observer`, `growth`）を無効化（複数指定可、左から右の後勝ち増減。未知値は終了コード `64`） |
 | `--no-kanban` | | 無効 | `--disable-service kanban` の後方互換エイリアス。子デーモンで Ring 1 `agent_kanban` を非マウントにする（コア **45 syscall**）。`/kanban`・`/stack` は Fail-Closed 表示、`/diff <rev>` は `jj` revset へ自動フォールバック |
 | `--max-syscalls <n>` | | 自動算出 | 1 ターンあたりの最大システムコール数（正の整数、既定 `max(256, maxSteps * 8)`） |
 | `--skills-dir <path>` | | なし | 外部 `<skill>/SKILL.md` ディレクトリ（複数指定可、先指定優先、`splitCommas: false`） |
@@ -213,9 +217,9 @@ Ring 1 `agent_shared_board` サービスマウント時にのみ利用可能で�
 | `/diff [--rev <rev> \| --task <taskId> \| <revOrTaskId>]` | 両モード | 指定リビジョンまたはタスク／カードの `jj diff` を表示。位置引数は `jj` revset（例: `@-`, `main..@`）と登録済みタスク／カード ID を自動判別してハイブリッド解決。`--no-kanban` 接続時は Ring 1 未マウントを検知し `jj` revset へ自動フォールバック |
 | `/context [--json]` | 両モード | 現行セッションのコンテキスト 6 スロット・スキル・モデル・推論強度を診断表示 |
 | `/reload` | 両モード | ペルソナ定義・5 階層スキルを再読込してコンテキスト世代を更新 |
-| `/skills` | 両モード | 利用可能な 5 階層スキル一覧・成熟度（`tentative` / `verified`）・権限状態を表示 |
-| `/growth` | 両モード | ペルソナの成長履歴（`[growth:*]` / `[genesis:*]` コミット・内省ジョブ状態）を表示（Bot モード向け） |
-| `/reflect [wait \| --wait \| --no-wait] [--persona <personaId>]` | 両モード | 事後内省を手動起動（既定は同期完了待機 `wait=true`、`--no-wait` で非同期起動、`--persona <id>` 指定時は対象ペルソナの内省を実行） |
+| `/skills` | 両モード | 利用可能な 5 階層スキル一覧・成熟度（`tentative` / `verified`）・権限状態を表示（**コア常設** `_fm_agent_os/skills_list`: `growth` 非マウント時も利用可能） |
+| `/growth` | 両モード | Ring 1 `agent_growth` マウント時にペルソナの成長履歴（`[growth:*]` / `[genesis:*]` コミット・内省ジョブ状態）を表示（Bot モード向け）。非マウント時（`--profile coding` / `--profile core` / `--disable-service growth`）は `-32601 Method not found` を受けて `[Growth Error]` を表示し失敗（`failed: true`） |
+| `/reflect [wait \| --wait \| --no-wait] [--persona <personaId>]` | 両モード | Ring 1 `agent_growth` マウント時に事後内省を手動起動（既定は同期完了待機 `wait=true`、`--no-wait` で非同期起動、`--persona <id>` 指定時は対象ペルソナの内省を実行）。非マウント時は `-32601 Method not found` を受けて `[Reflect Error]` を表示し失敗（`failed: true`、裏側 LLM 推論・`ws-retro-*` 作成 0 件） |
 | `/answer <text>` | 両モード | 構造化停止（`needs_input` 等）でサスペンド中のセッションへ回答を投入して再開（再開ターン中も `/cancel`, `/pause`, `/resume`, `/kill`, `/ps` の mid-turn 制御が有効） |
 | `/permission [<policy>]` | 両モード | 現在の承認ポリシーを表示、またはセッション中に動的変更 |
 | `/rpc <method> [<jsonObject> \| --file <jsonFilePath>] [--timeout-ms <ms>]` | 両モード | デーモン JSON-RPC メソッドを直接呼び出し整形 JSON で出力。`/` を含まない名前（`initialize` 除く）は `_fm_agent_os/<method>` へ自動補完。クォートなし生 JSON オブジェクト・`--file` 厳格 UTF-8 読込に対応し、非オブジェクト JSON や不正 JSON は送信前にエラー拒否。timeout 時は `TIMEOUT: UNKNOWN_OUTCOME` を返し **自動再試行なし** |
@@ -227,7 +231,7 @@ Ring 1 `agent_shared_board` サービスマウント時にのみ利用可能で�
 デーモンから受信する全 9 種の通知（`session/update`, `_fm_agent_os/permission_cancelled`, `growth_event`, `board_event`, `shared_board_event`, `chat_event`, `persona_event`, `workspace_event`, `team_event`）を処理・描画します。
 
 - `group` 対話中は各ペルソナのストリーム出力に `[@<personaId>]` プレフィックスを付与し、`chat_event` との二重出力を抑止します。
-- `_fm_agent_os/board_event` は Ring 1 `agent_kanban` マウント時のみ、`_fm_agent_os/shared_board_event` は Ring 1 `agent_shared_board` マウント時のみ配信されます。`--profile core` 接続時はコア通知のみを受信します。
+- `_fm_agent_os/board_event` は Ring 1 `agent_kanban` マウント時のみ、`_fm_agent_os/shared_board_event` は Ring 1 `agent_shared_board` マウント時のみ、`_fm_agent_os/growth_event` は Ring 1 `agent_growth` マウント時のみ配信されます。`--profile core` 接続時はコア通知のみを受信します。
 - `shared_board_event` の描画ではメタデータ（`eventKind`, `boardId`, `activeBoardId`, `actorType:actorId`, `charCount`）のみを表示し、ボード本文（`contentMarkdown`）は出力しません。
 - `persona_event` で `persona_deleted` を受信した場合は、`--quiet` 指定時であっても対象ペルソナのセッションキャッシュを即座に破棄し、アクティブだった場合は `group` へフォールバックします。
 - `--quiet`（`-q`）指定時はバックグラウンド通知雑音を抑止します。

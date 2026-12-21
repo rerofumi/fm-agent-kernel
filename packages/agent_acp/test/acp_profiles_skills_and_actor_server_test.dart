@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:agent_acp/agent_acp.dart';
 import 'package:agent_drivers/agent_drivers.dart';
+import 'package:agent_growth/agent_growth.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:agent_runtime/agent_runtime.dart';
 import 'package:path/path.dart' as p;

@@ -18,6 +18,27 @@ class ActivatedSkillRecord {
   final SkillScope scope;
   final String activatedAtUtc;
 
+  factory ActivatedSkillRecord.fromJson(Map<String, dynamic> json) {
+    final name = (json['name'] as String?) ?? '';
+    final version = (json['version'] as num?)?.toInt() ?? 1;
+    final sha256 = (json['sha256'] as String?) ?? '';
+    final rawMaturity = json['maturity'] as String?;
+    final maturity =
+        SkillMaturity.tryParse(rawMaturity) ?? SkillMaturity.verified;
+    final rawScope = json['scope'] as String?;
+    final scope =
+        SkillUsageTrackerHook._parseScope(rawScope) ?? SkillScope.project;
+    final activatedAtUtc = (json['activatedAtUtc'] as String?) ?? '';
+    return ActivatedSkillRecord(
+      name: name,
+      version: version,
+      sha256: sha256,
+      maturity: maturity,
+      scope: scope,
+      activatedAtUtc: activatedAtUtc,
+    );
+  }
+
   Map<String, dynamic> toJson() => <String, dynamic>{
         'name': name,
         'version': version,
@@ -30,8 +51,8 @@ class ActivatedSkillRecord {
 
 /// Stage 6 hook observing successful `sys_skill_read` syscalls and recording activated skills in memory ([D-806] §5.4).
 ///
-/// Performs zero disk writes during a Run; downstream telemetry updaters and
-/// `TrajectoryDistiller` consume [activatedSkills] after turn completion.
+/// Performs zero disk writes during a Run; downstream EventBus subscribers
+/// consume [activatedSkills] after turn completion.
 class SkillUsageTrackerHook extends BaseSyscallHook {
   SkillUsageTrackerHook({
     DateTime Function()? clock,

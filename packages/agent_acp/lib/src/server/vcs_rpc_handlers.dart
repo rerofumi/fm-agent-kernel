@@ -50,16 +50,23 @@ class VcsRpcHandlers implements AcpRpcModule {
       );
     }
 
+    final value = res.value!;
     final roots = session.bootstrap.executionRoots;
     if (roots.isBotMode && roots.agentHomeDir != null) {
-      await host.jobScheduler.onRollbackTriggered(
-        agentHomeDir: roots.agentHomeDir,
-        personaId: roots.personaId ?? 'default',
-        sessionId: session.sessionId,
+      host.systemEventBus.publishKernel(
+        'kernel.session.rollback_completed',
+        <String, dynamic>{
+          'agentHomeDir': roots.agentHomeDir!,
+          'personaId': roots.personaId ?? 'default',
+          'sessionId': session.sessionId,
+          'restoredOpId': value['restoredToOpId'] as String?,
+          'currentOpId': value['jjOpId'] as String?,
+          'workingChangeId': value['workingChangeId'] as String?,
+        },
       );
+      await host.backgroundJobEngine.drainTrackedTasks();
     }
 
-    final value = res.value!;
     return <String, dynamic>{
       'restoredOpId': value['restoredToOpId'],
       'currentOpId': value['jjOpId'],

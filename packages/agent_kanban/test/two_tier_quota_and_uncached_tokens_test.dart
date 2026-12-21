@@ -78,19 +78,6 @@ class _CallbackLlmDriver implements LlmDriver {
 
 typedef _FixedContextWindowSource = FixedContextWindowSource;
 
-class _NoopRetroExecutor implements RetrospectiveJobExecutor {
-  @override
-  Future<RetrospectiveRunResult> runJob(
-    BackgroundJobRecord job, {
-    CancellationToken? cancelToken,
-  }) async {
-    return RetrospectiveRunResult(
-      status: BackgroundJobStatus.noop,
-      noopReason: 'test_noop',
-    );
-  }
-}
-
 void main() {
   group(
     'Two-Tier Execution Budget, Consult Mini-Bucket & uncachedPromptTokens ([D-907], [D-908], REQ-03, TA-P4-04)',
@@ -207,22 +194,15 @@ void main() {
 
           final providerQueue = ProviderExecutionQueue();
           final repoLocks = JjRepositoryLockRegistry();
-          final scheduler = BackgroundJobScheduler(
-            repoLockRegistry: repoLocks,
-            providerQueue: providerQueue,
-            executor: _NoopRetroExecutor(),
-          );
           final actorManager = ActorSessionManager(
             providerQueue: providerQueue,
             repoLockRegistry: repoLocks,
-            jobScheduler: scheduler,
           );
           final coord = BoardCoordinator(
             agentHomeDir: botHome,
             defaultTargetWorkspaceDir: botHome,
             repoLockRegistry: repoLocks,
             actorSessionManager: actorManager,
-            jobScheduler: scheduler,
           );
           actorManager.defaultCustomizeConfig =
               (base) => KanbanSystemService.applyContributionToConfig(
@@ -250,7 +230,6 @@ void main() {
           addTearDown(() async {
             await coord.dispose();
             await actorManager.dispose();
-            await scheduler.dispose();
           });
 
           final openRoot = await actorManager.openOrRestoreSession(
@@ -387,22 +366,15 @@ void main() {
 
           final providerQueue = ProviderExecutionQueue();
           final repoLocks = JjRepositoryLockRegistry();
-          final scheduler = BackgroundJobScheduler(
-            repoLockRegistry: repoLocks,
-            providerQueue: providerQueue,
-            executor: _NoopRetroExecutor(),
-          );
           final actorManager = ActorSessionManager(
             providerQueue: providerQueue,
             repoLockRegistry: repoLocks,
-            jobScheduler: scheduler,
           );
           final coord = BoardCoordinator(
             agentHomeDir: botHome,
             defaultTargetWorkspaceDir: botHome,
             repoLockRegistry: repoLocks,
             actorSessionManager: actorManager,
-            jobScheduler: scheduler,
           );
           actorManager.defaultCustomizeConfig =
               (base) => KanbanSystemService.applyContributionToConfig(
@@ -431,7 +403,6 @@ void main() {
           addTearDown(() async {
             await coord.dispose();
             await actorManager.dispose();
-            await scheduler.dispose();
           });
 
           final createRes = await coord.createCard(
@@ -606,28 +577,20 @@ void main() {
         () async {
           final providerQueue = ProviderExecutionQueue();
           final repoLocks = JjRepositoryLockRegistry();
-          final scheduler = BackgroundJobScheduler(
-            repoLockRegistry: repoLocks,
-            providerQueue: providerQueue,
-            executor: _NoopRetroExecutor(),
-          );
           final actorManager = ActorSessionManager(
             providerQueue: providerQueue,
             repoLockRegistry: repoLocks,
-            jobScheduler: scheduler,
           );
           final coord = BoardCoordinator(
             agentHomeDir: botHome,
             defaultTargetWorkspaceDir: botHome,
             repoLockRegistry: repoLocks,
             actorSessionManager: actorManager,
-            jobScheduler: scheduler,
           );
 
           addTearDown(() async {
             await coord.dispose();
             await actorManager.dispose();
-            await scheduler.dispose();
           });
 
           // 4-1: Invalid budget limits (<= 0) rejected with EINVAL: INVALID_CARD_BUDGET.

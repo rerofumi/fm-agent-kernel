@@ -414,7 +414,7 @@ void main() {
     });
   });
 
-  group('SkillTelemetryUpdater & BootstrapCommitDriver [D-811], [D-812]', () {
+  group('BootstrapCommitDriver [D-812]', () {
     late Directory tempRoot;
     late Directory botHome;
 
@@ -426,95 +426,6 @@ void main() {
     });
 
     tearDown(() => safeDeleteDir(tempRoot));
-
-    test(
-        'SkillTelemetryUpdater promotes tentative -> verified at exact 3 successes & >=75% and commits [growth:<personaId>]',
-        () async {
-      final skillFile =
-          File(p.join(botHome.path, 'skills', 'auto-promote', 'SKILL.md'));
-      skillFile.parent.createSync(recursive: true);
-      skillFile.writeAsStringSync(
-        SkillFrontmatterCodec.encode(
-          name: 'auto-promote',
-          description: 'Starts tentative',
-          bodyMarkdown: '# Body\nStep 1',
-          maturity: SkillMaturity.tentative,
-          version: 1,
-          stats: const SkillTelemetryStats(),
-        ),
-      );
-
-      final jjDriver = JjDriver.forWorkspace(botHome.path);
-      final updater = SkillTelemetryUpdater(
-        jjDriver: jjDriver,
-        clock: () => DateTime.utc(2026, 11, 29, 10, 0, 0),
-      );
-
-      // Run 1: success (1/1 -> tentative)
-      var res = await updater.recordRunOutcome(
-        agentHomeDir: botHome.path,
-        personaId: 'default',
-        activatedSkillNames: const <String>['auto-promote'],
-        succeeded: true,
-        originSessionId: 'sess_1',
-      );
-      expect(res.ok, isTrue);
-      expect(res.value!.hasPromotions, isFalse);
-
-      // Run 2: success (2/2 -> tentative)
-      res = await updater.recordRunOutcome(
-        agentHomeDir: botHome.path,
-        personaId: 'default',
-        activatedSkillNames: const <String>['auto-promote'],
-        succeeded: true,
-        originSessionId: 'sess_2',
-      );
-      expect(res.ok, isTrue);
-      expect(res.value!.hasPromotions, isFalse);
-
-      // Run 3: rework/failure (2/3 = 66.7% -> tentative)
-      res = await updater.recordRunOutcome(
-        agentHomeDir: botHome.path,
-        personaId: 'default',
-        activatedSkillNames: const <String>['auto-promote'],
-        succeeded: false,
-        originSessionId: 'sess_3',
-      );
-      expect(res.ok, isTrue);
-      expect(res.value!.hasPromotions, isFalse);
-
-      // Run 4: success (3/4 = 75.0% -> verified + [growth:default] promote commit!)
-      res = await updater.recordRunOutcome(
-        agentHomeDir: botHome.path,
-        personaId: 'default',
-        activatedSkillNames: const <String>['auto-promote'],
-        succeeded: true,
-        originSessionId: 'sess_4',
-      );
-      expect(res.ok, isTrue);
-      expect(res.value!.hasPromotions, isTrue);
-      expect(res.value!.promotedSkills, equals(<String>['auto-promote']));
-      expect(res.value!.promotionChangeId, isNotNull);
-
-      final parsed = SkillFrontmatterCodec.parse(skillFile.readAsStringSync());
-      expect(parsed.ok, isTrue);
-      expect(parsed.document!.maturity, equals(SkillMaturity.verified));
-      expect(parsed.document!.stats.activatedCount, equals(4));
-      expect(parsed.document!.stats.successCount, equals(3));
-      expect(parsed.document!.stats.reworkCount, equals(1));
-
-      final logRes = await jjDriver.log(
-        revset: 'description(substring:"[growth:")',
-        forceIgnoreWorkingCopy: true,
-      );
-      expect(logRes.ok, isTrue);
-      final commits = logRes.value!['commits'] as List<dynamic>;
-      expect(commits, isNotEmpty);
-      expect(
-        (commits.first as Map)['description'],
-        contains('[growth:default] promote: auto-promote'),
-      );
-    });
 
     test(
         'BootstrapCommitDriver creates files + [genesis:default], rejects invalid content, sub-persona, and same-turn re-entry (TA-07)',

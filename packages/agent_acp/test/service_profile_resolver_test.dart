@@ -3,17 +3,17 @@ import 'package:args/args.dart';
 import 'package:test/test.dart';
 
 void main() {
-  group('ServiceProfileResolver [D-2308]', () {
-    test('defaults to full profile with sorted kanban, observer, and shared_board', () {
+  group('ServiceProfileResolver [D-2308], [D-2512]', () {
+    test('defaults to full profile with sorted growth, kanban, observer, and shared_board', () {
       final resolved = ServiceProfileResolver.resolveFromArgs(const <String>[]);
       expect(resolved.profile, ServiceProfile.full);
       expect(
         resolved.enabledServiceIds,
-        equals(<String>['kanban', 'observer', 'shared_board']),
+        equals(<String>['growth', 'kanban', 'observer', 'shared_board']),
       );
       expect(
         resolved.enabledServiceIdSet,
-        equals(<String>{'kanban', 'observer', 'shared_board'}),
+        equals(<String>{'growth', 'kanban', 'observer', 'shared_board'}),
       );
     });
 
@@ -21,7 +21,7 @@ void main() {
       expect(
         ServiceProfileResolver.resolveFromArgs(<String>['--profile', 'full'])
             .enabledServiceIds,
-        equals(<String>['kanban', 'observer', 'shared_board']),
+        equals(<String>['growth', 'kanban', 'observer', 'shared_board']),
       );
       expect(
         ServiceProfileResolver.resolveFromArgs(<String>['--profile=coding'])
@@ -31,12 +31,30 @@ void main() {
       expect(
         ServiceProfileResolver.resolveFromArgs(<String>['--profile', 'coding'])
             .enabledServiceIds,
-        isEmpty,
+        equals(<String>['kanban', 'observer', 'shared_board']),
       );
       expect(
         ServiceProfileResolver.resolveFromArgs(<String>['--profile=core'])
             .enabledServiceIds,
         isEmpty,
+      );
+      expect(
+        ServiceProfileResolver.resolveFromArgs(<String>[
+          '--profile',
+          'full',
+          '--disable-service',
+          'growth',
+        ]).enabledServiceIds,
+        equals(<String>['kanban', 'observer', 'shared_board']),
+      );
+      expect(
+        ServiceProfileResolver.resolveFromArgs(<String>[
+          '--profile',
+          'core',
+          '--enable-service',
+          'growth',
+        ]).enabledServiceIds,
+        equals(<String>['growth']),
       );
     });
 
@@ -50,6 +68,19 @@ void main() {
           'kanban',
           '--disable-service',
           'kanban',
+        ]).enabledServiceIds,
+        isEmpty,
+      );
+
+      // enable then disable growth -> removed
+      expect(
+        ServiceProfileResolver.resolveFromArgs(<String>[
+          '--profile',
+          'core',
+          '--enable-service',
+          'growth',
+          '--disable-service',
+          'growth',
         ]).enabledServiceIds,
         isEmpty,
       );
@@ -75,7 +106,7 @@ void main() {
           '--enable-service',
           'kanban',
         ]).enabledServiceIds,
-        equals(<String>['kanban', 'observer', 'shared_board']),
+        equals(<String>['growth', 'kanban', 'observer', 'shared_board']),
       );
 
       // --enable-service kanban then --no-kanban -> kanban removed

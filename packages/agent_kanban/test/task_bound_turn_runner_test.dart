@@ -154,10 +154,6 @@ void main() {
         final actorManager = ActorSessionManager(
           providerQueue: providerQueue,
           repoLockRegistry: repoLockRegistry,
-          jobScheduler: BackgroundJobScheduler(
-            providerQueue: providerQueue,
-            repoLockRegistry: repoLockRegistry,
-          ),
           defaultCustomizeConfig: (base) => base.copyWith(
             startupModel: 'openai/gpt-4o',
             envLoader: LlmEnvLoader(

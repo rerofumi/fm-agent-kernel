@@ -151,14 +151,9 @@ ActorSessionManager _createActorManager({
 }) {
   final repoLocks = JjRepositoryLockRegistry();
   final providerQueue = ProviderExecutionQueue();
-  final scheduler = BackgroundJobScheduler(
-    repoLockRegistry: repoLocks,
-    providerQueue: providerQueue,
-  );
   return ActorSessionManager(
     repoLockRegistry: repoLocks,
     providerQueue: providerQueue,
-    jobScheduler: scheduler,
     defaultCustomizeConfig: defaultCustomizeConfig,
     bootstrapFactory: bootstrapFactory,
   );
@@ -289,7 +284,7 @@ void main() {
   });
 
   group(
-    '[D-1007] LeadAgent, KernelBootstrap, ActorSessionManager, ContextInspectionService & RetrospectiveRunner',
+    '[D-1007] LeadAgent, KernelBootstrap, ActorSessionManager & ContextInspectionService',
     () {
       late Directory tempRoot;
 
@@ -628,72 +623,6 @@ void main() {
               ReasoningEffort.xhigh,
               ReasoningEffort.minimal,
             ]),
-          );
-        },
-      );
-
-      test(
-        'RetrospectiveRunner uses target persona preferredReasoningEffort without CLI/session leakage',
-        () async {
-          final botHome = p.join(tempRoot.path, 'bot_home_retro');
-          _initBotHome(botHome, architectPreferredEffort: 'high');
-
-          final repoLocks = JjRepositoryLockRegistry();
-          final providerQueue = ProviderExecutionQueue();
-          var step = 0;
-          final driver = _RecordingLlmDriver(
-            LlmProviderId.localOllama,
-            (req, _) async {
-              step += 1;
-              if (step == 1) {
-                return <LlmStreamEvent>[
-                  _done(
-                    toolCalls: <LlmToolCallSpec>[
-                      LlmToolCallSpec(
-                        id: 'r1',
-                        name: 'sys_skill_noop',
-                        arguments: const <String, dynamic>{
-                          'reason': 'no changes needed',
-                        },
-                      ),
-                    ],
-                  ),
-                ];
-              }
-              return <LlmStreamEvent>[_done(content: 'retrospective complete')];
-            },
-          );
-
-          final runner = RetrospectiveRunner(
-            repoLockRegistry: repoLocks,
-            providerQueue: providerQueue,
-            llmDrivers: <LlmProviderId, LlmDriver>{
-              LlmProviderId.localOllama: driver,
-            },
-            contextWindowSource: _StaticContextWindowSource(),
-            startupModel: 'local-ollama/gemma4:12b',
-          );
-          final scheduler = BackgroundJobScheduler(
-            repoLockRegistry: repoLocks,
-            providerQueue: providerQueue,
-            executor: runner,
-          );
-
-          final completedJob = await scheduler.triggerReflectNow(
-            agentHomeDir: botHome,
-            personaId: 'architect',
-            originSessionId: 'sess_1',
-            wait: true,
-          );
-          expect(
-            completedJob.status,
-            equals(BackgroundJobStatus.noop),
-            reason: completedJob.result.errorMessage,
-          );
-          expect(driver.requests, isNotEmpty);
-          expect(
-            driver.requests.first.reasoningEffort,
-            equals(ReasoningEffort.high),
           );
         },
       );

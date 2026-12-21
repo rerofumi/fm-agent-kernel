@@ -24,7 +24,8 @@ class SessionProcessRpcHandlers {
       var running = 0;
       var conflictPending = 0;
       for (final home in host.knownAgentHomeDirs) {
-        final counts = await host.jobScheduler.statusCountsForAgentHome(home);
+        final counts =
+            await host.backgroundJobEngine.statusCountsForAgentHome(home);
         pending += counts['pending'] ?? 0;
         running += counts['running'] ?? 0;
         conflictPending += counts['conflictPending'] ?? 0;

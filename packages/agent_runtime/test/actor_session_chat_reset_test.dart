@@ -9,26 +9,19 @@ void main() {
   group('WP-2 chat session reset [D-2113][D-2115]', () {
     late Directory tempDir;
     late ActorSessionManager manager;
-    late BackgroundJobScheduler scheduler;
 
     setUp(() {
       tempDir = Directory.systemTemp.createTempSync('fm_chat_reset_');
       final repoLock = JjRepositoryLockRegistry();
       final providerQueue = ProviderExecutionQueue();
-      scheduler = BackgroundJobScheduler(
-        repoLockRegistry: repoLock,
-        providerQueue: providerQueue,
-      );
       manager = ActorSessionManager(
         providerQueue: providerQueue,
         repoLockRegistry: repoLock,
-        jobScheduler: scheduler,
       );
     });
 
     tearDown(() async {
       await manager.dispose();
-      await scheduler.dispose();
       if (tempDir.existsSync()) {
         await tempDir.delete(recursive: true);
       }

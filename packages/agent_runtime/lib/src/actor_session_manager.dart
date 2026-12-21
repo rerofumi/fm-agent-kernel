@@ -6,14 +6,15 @@ import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 
-import 'background_job_scheduler.dart';
 import 'common/workspace_scoped_registry.dart';
 import 'kernel_bootstrap.dart';
 import 'process_runner.dart';
+import 'services/background_job_engine.dart';
+import 'services/system_event_bus.dart';
 import 'session/chat_workspace_rebind_service.dart';
 import 'session/session_lifecycle_policy.dart';
 import 'session/session_snapshot_mapper.dart';
-import 'trajectory_distiller.dart';
+import 'session/turn_trajectory_collector.dart';
 
 
 /// Factory signature for constructing a [KernelBootstrap] instance inside [ActorSessionManager].
@@ -169,7 +170,8 @@ class ActorSessionManager {
   ActorSessionManager({
     required this.providerQueue,
     required this.repoLockRegistry,
-    required this.jobScheduler,
+    this.eventBus,
+    this.backgroundJobEngine,
     DateTime Function()? clock,
     this.sessionIdleEvictThreshold = const Duration(minutes: 30),
     this.snapshotIdleReloadThreshold = const Duration(minutes: 15),
@@ -184,7 +186,8 @@ class ActorSessionManager {
     _rebindService = ChatWorkspaceRebindService(
       providerQueue: providerQueue,
       repoLockRegistry: repoLockRegistry,
-      jobScheduler: jobScheduler,
+      eventBus: eventBus,
+      backgroundJobEngine: backgroundJobEngine,
       clock: _clock,
       snapshotIdleReloadThreshold: snapshotIdleReloadThreshold,
       jjExecutable: jjExecutable,
@@ -194,7 +197,8 @@ class ActorSessionManager {
 
   final ProviderExecutionQueue providerQueue;
   final JjRepositoryLockRegistry repoLockRegistry;
-  final BackgroundJobScheduler jobScheduler;
+  final SystemEventBus? eventBus;
+  final BackgroundJobEngine? backgroundJobEngine;
   final DateTime Function() _clock;
   final Duration sessionIdleEvictThreshold;
   final Duration snapshotIdleReloadThreshold;
@@ -327,7 +331,12 @@ class ActorSessionManager {
     _knownStateRoots.add(stateRootDir);
 
     if (roots.isBotMode) {
-      await jobScheduler.recoverJobsForAgentHome(roots.agentHomeDir!);
+      final homeDir = p.normalize(p.absolute(roots.agentHomeDir!));
+      await backgroundJobEngine?.recoverJobsForAgentHome(homeDir);
+      eventBus?.publishKernel(
+        'kernel.bot_home.attached',
+        <String, dynamic>{'agentHomeDir': homeDir},
+      );
     }
 
     final effectivePersonaId =
@@ -476,7 +485,7 @@ class ActorSessionManager {
 
   /// Executes a prompt turn on [sessionId] with concurrent multi-session support,
   /// immediate same-session `ECONFLICT: PROMPT_ALREADY_ACTIVE` exclusion,
-  /// automatic snapshot persistence, and `BackgroundJobScheduler` notification ([D-815], [D-816], [D-817]).
+  /// automatic snapshot persistence, and `SystemEventBus` (`kernel.session.*`) publication ([D-815], [D-816], [D-817], [D-2504]).
   Future<SyscallResult<ActorTurnExecutionResult>> runPrompt({
     required String sessionId,
     required String userInput,
@@ -536,10 +545,21 @@ class ActorSessionManager {
       }
     }
     final turnCompletion = Completer<void>();
+    final resolvedPersonaId = session.bootstrap.executionRoots.isBotMode
+        ? (session.bootstrap.executionRoots.personaId ?? 'default')
+        : 'mode_a';
     session.isPromptActive = true;
     session.activeTurnCancelSource = turnCancelSource;
     session.activeTurnCompletion = turnCompletion;
-    jobScheduler.onPromptStarted(session.sessionId);
+    eventBus?.publishKernel(
+      'kernel.session.prompt_started',
+      <String, dynamic>{
+        'sessionId': session.sessionId,
+        'personaId': resolvedPersonaId,
+        'agentHomeDir': session.bootstrap.executionRoots.agentHomeDir,
+        'contextId': session.sessionKey.contextId,
+      },
+    );
 
     // Clear prior turn's hook buffers and synchronize per-turn execution limits ([D-1505]).
     session.bootstrap.skillUsageTracker.consumeTurnActivatedSkills();
@@ -646,22 +666,31 @@ class ActorSessionManager {
         );
         session.lifecyclePolicy.onTurnTrajectoryCaptured?.call(captured);
       } else {
-        await jobScheduler.onTurnCompleted(
-          agentHomeDir: session.bootstrap.executionRoots.agentHomeDir,
-          personaId: session.bootstrap.executionRoots.personaId ?? 'default',
-          sessionId: session.sessionId,
-          turnIndex: turnResult.turnIndex,
-          userInput: userInput,
-          finalResponse: turnTrajectory.finalResponseSummary,
-          succeeded: turnResult.ok,
-          suspended: turnResult.isSuspended,
-          toolCallsExecuted: turnResult.toolCallsExecuted,
-          mutatingOrExecCount: activity.mutatingOrExecCount,
-          activatedSkills: turnTrajectory.activatedSkills,
-          frictionEvents: turnTrajectory.frictionEvents,
-          editedFiles: turnTrajectory.editedFiles,
-          jjDiffStat: turnTrajectory.jjDiffStat,
+        eventBus?.publishKernel(
+          'kernel.session.turn_settled',
+          <String, dynamic>{
+            'agentHomeDir': session.bootstrap.executionRoots.agentHomeDir,
+            'personaId': resolvedPersonaId,
+            'sessionId': session.sessionId,
+            'contextId': session.sessionKey.contextId,
+            'turnIndex': turnResult.turnIndex,
+            'userInput': userInput,
+            'finalResponse': turnTrajectory.finalResponseSummary,
+            'succeeded': turnResult.ok,
+            'suspended': turnResult.isSuspended,
+            'toolCallsExecuted': turnResult.toolCallsExecuted,
+            'mutatingOrExecCount': activity.mutatingOrExecCount,
+            'activatedSkills': turnTrajectory.activatedSkills
+                .map((s) => s.toJson())
+                .toList(growable: false),
+            'frictionEvents': turnTrajectory.frictionEvents
+                .map((e) => e.toJson())
+                .toList(growable: false),
+            'editedFiles': turnTrajectory.editedFiles,
+            'jjDiffStat': turnTrajectory.jjDiffStat,
+          },
         );
+        await backgroundJobEngine?.drainTrackedTasks();
       }
 
       return SyscallResult<ActorTurnExecutionResult>.success(
@@ -984,7 +1013,7 @@ class ActorSessionManager {
 
     final evictedIds = <String>[];
     for (final session in toEvict) {
-      await jobScheduler.onSessionEndedOrEvicted(session.sessionId);
+      await _publishSessionEvicted(session, reason: 'idle_evict');
       await saveSessionSnapshot(session);
       _unregisterActive(session);
       _evictedStateRootBySessionId[session.sessionId] = session.stateRootDir;
@@ -1126,7 +1155,7 @@ class ActorSessionManager {
     }
 
     for (final session in matching) {
-      await jobScheduler.onSessionEndedOrEvicted(session.sessionId);
+      await _publishSessionEvicted(session, reason: 'persona_evict');
       _unregisterActive(session);
       await session.bootstrap.dispose();
     }
@@ -1207,7 +1236,7 @@ class ActorSessionManager {
 
     final evicted = <String>[];
     for (final session in matching) {
-      await jobScheduler.onSessionEndedOrEvicted(session.sessionId);
+      await _publishSessionEvicted(session, reason: 'chat_reset');
       _unregisterActive(session);
       _evictedStateRootBySessionId.remove(session.sessionId);
       await session.bootstrap.dispose();
@@ -1279,7 +1308,7 @@ class ActorSessionManager {
         ),
       );
     }
-    await jobScheduler.onSessionEndedOrEvicted(active.sessionId);
+    await _publishSessionEvicted(active, reason: 'chat_reset');
     _unregisterActive(active);
     _evictedStateRootBySessionId.remove(active.sessionId);
     await active.bootstrap.dispose();
@@ -1425,6 +1454,24 @@ class ActorSessionManager {
     } on Object {
       return '';
     }
+  }
+
+  Future<void> _publishSessionEvicted(
+    ManagedActorSession session, {
+    required String reason,
+  }) async {
+    eventBus?.publishKernel(
+      'kernel.session.evicted',
+      <String, dynamic>{
+        'sessionId': session.sessionId,
+        'personaId': session.bootstrap.executionRoots.isBotMode
+            ? (session.bootstrap.executionRoots.personaId ?? 'default')
+            : 'mode_a',
+        'agentHomeDir': session.bootstrap.executionRoots.agentHomeDir,
+        'reason': reason,
+      },
+    );
+    await backgroundJobEngine?.drainTrackedTasks();
   }
 
   void _registerActive(ManagedActorSession session) {

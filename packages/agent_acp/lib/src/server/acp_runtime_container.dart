@@ -50,46 +50,19 @@ class AcpRuntimeContainer {
       _ownsEventBus = true;
     }
 
-    final retroExecutor = config.retrospectiveExecutor ??
-        RetrospectiveRunner(
-          repoLockRegistry: repoLockRegistry,
-          providerQueue: providerQueue,
-          modelPolicy: config.modelPolicy,
-          startupModel: config.startupModel,
-          startupFallbackModel: config.startupFallbackModel,
-          localOllamaBaseUrl: config.localOllamaBaseUrl,
-          ollamaCloudBaseUrl: config.ollamaCloudBaseUrl,
-          openRouterBaseUrl: config.openRouterBaseUrl,
-          openAiBaseUrl: config.openAiBaseUrl,
-          geminiBaseUrl: config.geminiBaseUrl,
-          nousPortalBaseUrl: config.nousPortalBaseUrl,
-          openAiCompatBaseUrl: config.openAiCompatBaseUrl,
-          jjExecutable: config.jjExecutable,
-          clock: config.clock,
-        );
-
-    jobScheduler = BackgroundJobScheduler(
-      repoLockRegistry: repoLockRegistry,
-      providerQueue: providerQueue,
-      executor: retroExecutor,
-      retrospectiveIdleDelay: config.retrospectiveIdleDelay,
-      jjExecutable: config.jjExecutable,
-      clock: config.clock,
-      onGrowthEvent: broadcaster.emitGrowthEventNotification,
-      onSkillsLearned: (homeDir, personaId, learnedSkills, {growthNotice}) {
-        actorManager.applyLearnedSkillsToActiveSessions(
-          homeDir,
-          personaId,
-          learnedSkills,
-          growthNotice: growthNotice,
-        );
-      },
-    );
+    if (config.backgroundJobEngine != null) {
+      backgroundJobEngine = config.backgroundJobEngine!;
+      _ownsBackgroundJobEngine = false;
+    } else {
+      backgroundJobEngine = BackgroundJobEngine(clock: config.clock);
+      _ownsBackgroundJobEngine = true;
+    }
 
     actorManager = ActorSessionManager(
       providerQueue: providerQueue,
       repoLockRegistry: repoLockRegistry,
-      jobScheduler: jobScheduler,
+      eventBus: eventBus,
+      backgroundJobEngine: backgroundJobEngine,
       clock: config.clock,
       sessionIdleEvictThreshold: config.sessionIdleEvictThreshold,
       snapshotIdleReloadThreshold: config.snapshotIdleReloadThreshold,
@@ -136,7 +109,8 @@ class AcpRuntimeContainer {
   late final JjRepositoryLockRegistry repoLockRegistry;
   late final SystemEventBus eventBus;
   late final bool _ownsEventBus;
-  late final BackgroundJobScheduler jobScheduler;
+  late final BackgroundJobEngine backgroundJobEngine;
+  late final bool _ownsBackgroundJobEngine;
   late final ActorSessionManager actorManager;
   late final PersonaInspectionService personaInspectionService;
   late final PersonaManagementService personaManagementService;
@@ -152,7 +126,9 @@ class AcpRuntimeContainer {
   }) async {
     await groupChatOrchestrator.dispose();
     await personaManagementService.dispose();
-    await jobScheduler.dispose();
+    if (_ownsBackgroundJobEngine) {
+      await backgroundJobEngine.dispose();
+    }
     await disposeSessions();
     await actorManager.dispose();
     if (_ownsModelCatalogService) {

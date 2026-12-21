@@ -5,9 +5,10 @@ import 'package:agent_kernel/agent_kernel.dart';
 import 'package:path/path.dart' as p;
 
 import '../actor_session_manager.dart';
-import '../background_job_scheduler.dart';
 import '../kernel_bootstrap.dart';
-import '../trajectory_distiller.dart';
+import '../services/background_job_engine.dart';
+import '../services/system_event_bus.dart';
+import 'turn_trajectory_collector.dart';
 
 /// Cleanly re-bootstraps chat sessions for a dynamic `cwd` / `botHome` switch while
 /// preserving portable conversation turns (purging stale old-repo `/workspace/...` Clean Pages)
@@ -17,7 +18,8 @@ class ChatWorkspaceRebindService {
   const ChatWorkspaceRebindService({
     required this.providerQueue,
     required this.repoLockRegistry,
-    required this.jobScheduler,
+    this.eventBus,
+    this.backgroundJobEngine,
     required this.clock,
     required this.snapshotIdleReloadThreshold,
     required this.jjExecutable,
@@ -26,7 +28,8 @@ class ChatWorkspaceRebindService {
 
   final ProviderExecutionQueue providerQueue;
   final JjRepositoryLockRegistry repoLockRegistry;
-  final BackgroundJobScheduler jobScheduler;
+  final SystemEventBus? eventBus;
+  final BackgroundJobEngine? backgroundJobEngine;
   final DateTime Function() clock;
   final Duration snapshotIdleReloadThreshold;
   final String jjExecutable;
@@ -254,7 +257,18 @@ class ChatWorkspaceRebindService {
           // Best-effort persistence for idle chat session eviction.
         }
       }
-      await jobScheduler.onSessionEndedOrEvicted(s.sessionId);
+      eventBus?.publishKernel(
+        'kernel.session.evicted',
+        <String, dynamic>{
+          'sessionId': s.sessionId,
+          'personaId': s.bootstrap.executionRoots.isBotMode
+              ? (s.bootstrap.executionRoots.personaId ?? 'default')
+              : 'mode_a',
+          'agentHomeDir': s.bootstrap.executionRoots.agentHomeDir,
+          'reason': 'workspace_rebind',
+        },
+      );
+      await backgroundJobEngine?.drainTrackedTasks();
       unregisterActive(s);
       recordEvictedStateRoot(s.sessionId, s.stateRootDir);
       await s.bootstrap.dispose();
