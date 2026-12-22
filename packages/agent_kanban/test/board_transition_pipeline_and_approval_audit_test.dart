@@ -32,6 +32,8 @@ BoardCard _sampleCard({
   String cardId = 'card_001',
   BoardCardState state = BoardCardState.ready,
   String? assigneePersonaId = 'coder',
+  String? reviewerPersonaId,
+  PendingInputPrompt? pendingInput,
 }) {
   return BoardCard(
     cardId: cardId,
@@ -46,6 +48,8 @@ BoardCard _sampleCard({
     commitId: 'commit123',
     state: state,
     assigneePersonaId: assigneePersonaId,
+    reviewerPersonaId: reviewerPersonaId,
+    pendingInput: pendingInput,
     createdAtUtc: '2026-12-16T00:00:00Z',
     updatedAtUtc: '2026-12-16T00:00:00Z',
   );
@@ -243,6 +247,115 @@ void main() {
           ('c_resume', null),
         ]),
       );
+    });
+
+    test(
+        'AutoDispatchTransitionSubscriber enqueues review on review transition even when assignee is null and respects active/queued/pendingInput guards ([D-2602])',
+        () async {
+      final implDispatched = <String>[];
+      final reviewDispatched = <String>[];
+      var hasManager = true;
+      final activeReviewIds = <String>{};
+      final queuedIds = <String>{};
+
+      final subscriber = AutoDispatchTransitionSubscriber(
+        hasActorSessionManager: () => hasManager,
+        enqueueAutoDispatch: (cardId, {reworkComment}) {
+          implDispatched.add(cardId);
+        },
+        enqueueReviewDispatch: reviewDispatched.add,
+        isCardReviewActive: activeReviewIds.contains,
+        isCardQueued: queuedIds.contains,
+      );
+
+      Future<void> dispatchReview(BoardCard card) {
+        return subscriber.onTransitionCommitted(
+          BoardTransitionContext(
+            outcome: BoardTransitionOutcome(
+              card: card,
+              fromState: BoardCardState.inProgress,
+              toState: BoardCardState.review,
+              discussionEntry: _sampleDiscussionEntry(
+                fromState: BoardCardState.inProgress,
+                toState: BoardCardState.review,
+              ),
+            ),
+            actorType: BoardActorType.human,
+            actorPersonaId: null,
+            comment: 'ready for review',
+          ),
+        );
+      }
+
+      // 1. assignee == null, reviewer set -> must enqueue review (not impl).
+      await dispatchReview(
+        _sampleCard(
+          cardId: 'c_rev_no_assignee',
+          state: BoardCardState.review,
+          assigneePersonaId: null,
+          reviewerPersonaId: 'reviewer',
+        ),
+      );
+
+      // 2. reviewer missing/blank -> suppressed.
+      await dispatchReview(
+        _sampleCard(
+          cardId: 'c_rev_no_reviewer',
+          state: BoardCardState.review,
+          assigneePersonaId: 'coder',
+          reviewerPersonaId: '   ',
+        ),
+      );
+
+      // 3. pendingInput != null -> suppressed.
+      await dispatchReview(
+        _sampleCard(
+          cardId: 'c_rev_pending_input',
+          state: BoardCardState.review,
+          assigneePersonaId: 'coder',
+          reviewerPersonaId: 'reviewer',
+          pendingInput: PendingInputPrompt(
+            question: 'Need clarification',
+            requestedAtUtc: '2026-12-22T00:00:00Z',
+          ),
+        ),
+      );
+
+      // 4. already active review -> suppressed.
+      activeReviewIds.add('c_rev_active');
+      await dispatchReview(
+        _sampleCard(
+          cardId: 'c_rev_active',
+          state: BoardCardState.review,
+          assigneePersonaId: 'coder',
+          reviewerPersonaId: 'reviewer',
+        ),
+      );
+
+      // 5. already queued -> suppressed.
+      queuedIds.add('c_rev_queued');
+      await dispatchReview(
+        _sampleCard(
+          cardId: 'c_rev_queued',
+          state: BoardCardState.review,
+          assigneePersonaId: 'coder',
+          reviewerPersonaId: 'reviewer',
+        ),
+      );
+
+      // 6. actorSessionManager absent -> suppressed.
+      hasManager = false;
+      await dispatchReview(
+        _sampleCard(
+          cardId: 'c_rev_no_mgr',
+          state: BoardCardState.review,
+          assigneePersonaId: 'coder',
+          reviewerPersonaId: 'reviewer',
+        ),
+      );
+
+      expect(implDispatched, isEmpty);
+      expect(reviewDispatched, equals(<String>['c_rev_no_assignee']));
     });
   });
 

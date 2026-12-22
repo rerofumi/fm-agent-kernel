@@ -1,7 +1,7 @@
 import '../domain/board_card.dart';
 import 'package:path/path.dart' as p;
 
-/// Resolved resume coordinates for `board_answer_input` across both Mode B/C and Mode A ([D-912], `RV-005`).
+/// Resolved resume coordinates for `board_answer_input` across both Mode B/C and Mode A ([D-912], `RV-005`, [D-2603]).
 class CardResumeTarget {
   const CardResumeTarget({
     required this.personaId,
@@ -9,6 +9,8 @@ class CardResumeTarget {
     required this.cwd,
     required this.agentHomeDir,
     required this.stateRootDir,
+    this.previousPersonaId,
+    this.personaChanged = false,
   });
 
   final String personaId;
@@ -16,10 +18,12 @@ class CardResumeTarget {
   final String cwd;
   final String? agentHomeDir;
   final String stateRootDir;
+  final String? previousPersonaId;
+  final bool personaChanged;
 }
 
 /// Resolves the cross-restart resume target (`personaId`, `contextId`, `cwd`, `agentHomeDir`, `stateRootDir`)
-/// for a `needs_input` [BoardCard] in both Mode B/C and Mode A ([D-912] §4.2(4), `RV-005`).
+/// for a `needs_input` [BoardCard] in both Mode B/C and Mode A ([D-912] §4.2(4), `RV-005`, [D-2603]).
 CardResumeTarget resolveCardResumeTarget({
   required BoardCard card,
   String? agentHomeDir,
@@ -50,33 +54,51 @@ CardResumeTarget resolveCardResumeTarget({
       contextId = rawKey;
     }
   }
+  final normalizedPendingPersona =
+      (pendingPersona != null && pendingPersona.isNotEmpty)
+          ? pendingPersona
+          : null;
+  final isReviewResume = contextId.endsWith(':review');
 
   if (normalizedHome != null) {
     final String personaId;
-    if (pendingPersona != null && pendingPersona.isNotEmpty) {
+    if (isReviewResume) {
       // Pending input sessionKey owner takes highest priority so paused `:review`
       // sessions resume under their reviewer persona rather than assignee ([D-1508]).
-      personaId = pendingPersona;
-    } else if (contextId.endsWith(':review')) {
-      personaId = (card.reviewerPersonaId != null &&
-              card.reviewerPersonaId!.trim().isNotEmpty)
-          ? card.reviewerPersonaId!.trim()
-          : ((card.assigneePersonaId != null &&
-                  card.assigneePersonaId!.trim().isNotEmpty)
-              ? card.assigneePersonaId!.trim()
-              : 'default');
+      if (normalizedPendingPersona != null) {
+        personaId = normalizedPendingPersona;
+      } else if (card.reviewerPersonaId != null &&
+          card.reviewerPersonaId!.trim().isNotEmpty) {
+        personaId = card.reviewerPersonaId!.trim();
+      } else if (card.assigneePersonaId != null &&
+          card.assigneePersonaId!.trim().isNotEmpty) {
+        personaId = card.assigneePersonaId!.trim();
+      } else {
+        personaId = 'default';
+      }
     } else {
-      personaId = (card.assigneePersonaId != null &&
-              card.assigneePersonaId!.trim().isNotEmpty)
-          ? card.assigneePersonaId!.trim()
-          : 'default';
+      // Non-review resume prioritizes the current card assignee so reassigning
+      // a `needs_input` card runs under the new assignee ([D-2603]).
+      if (card.assigneePersonaId != null &&
+          card.assigneePersonaId!.trim().isNotEmpty) {
+        personaId = card.assigneePersonaId!.trim();
+      } else if (normalizedPendingPersona != null) {
+        personaId = normalizedPendingPersona;
+      } else {
+        personaId = 'default';
+      }
     }
+    final personaChanged = !isReviewResume &&
+        normalizedPendingPersona != null &&
+        normalizedPendingPersona != personaId;
     return CardResumeTarget(
       personaId: personaId,
       contextId: contextId,
       cwd: normalizedCwd,
       agentHomeDir: normalizedHome,
       stateRootDir: normalizedHome,
+      previousPersonaId: normalizedPendingPersona,
+      personaChanged: personaChanged,
     );
   }
 
@@ -87,5 +109,7 @@ CardResumeTarget resolveCardResumeTarget({
     cwd: normalizedCwd,
     agentHomeDir: null,
     stateRootDir: normalizedCwd,
+    previousPersonaId: normalizedPendingPersona,
+    personaChanged: false,
   );
 }

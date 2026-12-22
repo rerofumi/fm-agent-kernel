@@ -57,6 +57,10 @@ build\acp_kanban_app.exe `
 | `--mcp-server <spec>` | | なし | `stdio` MCP サーバー登録（複数指定可） |
 | `--max-context-tokens <n>` | | 自動解決 | 実効コンテキスト窓上限 |
 | `--permission-policy <policy>` | | `interactive` | 承認ポリシー（`interactive` \| `allow_once` \| `allow_always` \| `reject_once`） |
+| `--profile <full\|coding\|core>` | | `full` | 組み込み Ring 1 サービス起動プロファイル（`full`: 全 4 サービス、`coding`: `kanban` + `shared_board` + `observer`［`growth` なし］、`core`: 0 件。子デーモンへ順序保持で転送、未知値は終了コード `64`） |
+| `--enable-service <id>` | | なし | 組み込み Ring 1 サービス ID（`kanban`, `shared_board`, `observer`, `growth`）を有効化（複数指定可、左から右の後勝ち増減で子デーモンへ転送。未知値は終了コード `64`） |
+| `--disable-service <id>` | | なし | 組み込み Ring 1 サービス ID（`kanban`, `shared_board`, `observer`, `growth`）を無効化（複数指定可、左から右の後勝ち増減で子デーモンへ転送。未知値は終了コード `64`） |
+| `--no-kanban` | | 無効 | `--disable-service kanban` の後方互換エイリアス（子デーモンへ順序保持で転送） |
 | `--help` | `-h` | | ヘルプを表示して終了 |
 
 ---

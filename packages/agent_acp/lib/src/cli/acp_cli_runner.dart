@@ -8,6 +8,7 @@ import 'package:agent_kernel/agent_kernel.dart';
 import 'package:agent_wire/agent_wire.dart';
 import 'package:args/args.dart';
 
+import '../server/service_profile_resolver.dart';
 import 'cli_args_cursor.dart';
 import 'cli_permission_and_stdin.dart';
 import 'cli_session_renderer.dart';
@@ -74,6 +75,7 @@ class AcpCliRunner {
     List<String> skillsDirs = const <String>[],
     int? maxContextTokens,
     List<String> mcpServerArgs = const <String>[],
+    List<String> profileArgs = const <String>[],
     bool noKanban = false,
     String? resolvedExecutableOverride,
     String? currentDirectoryOverride,
@@ -94,7 +96,10 @@ class AcpCliRunner {
       extraDaemonArgs: <String>[
         if (kanbanMaxSteps != null)
           ...<String>['--kanban-max-steps', '$kanbanMaxSteps'],
-        if (noKanban) '--no-kanban',
+        if (profileArgs.isNotEmpty)
+          ...profileArgs
+        else if (noKanban)
+          '--no-kanban',
       ],
       resolvedExecutableOverride: resolvedExecutableOverride,
       currentDirectoryOverride: currentDirectoryOverride,
@@ -102,9 +107,40 @@ class AcpCliRunner {
     );
   }
 
+  /// Extracts profile-related CLI arguments from [rawArgs] in their original
+  /// left-to-right order (stopping at `--`) so `ServiceProfileResolver`'s
+  /// last-write-wins semantics are preserved when forwarding to the child
+  /// `agent_os_daemon` ([D-2601]).
+  static List<String> extractProfileArgs(List<String> rawArgs) {
+    final result = <String>[];
+    for (var i = 0; i < rawArgs.length; i++) {
+      final arg = rawArgs[i];
+      if (arg == '--') {
+        break;
+      }
+      if (arg == '--profile' ||
+          arg == '--enable-service' ||
+          arg == '--disable-service') {
+        if (i + 1 < rawArgs.length) {
+          result
+            ..add(arg)
+            ..add(rawArgs[++i]);
+        }
+        continue;
+      }
+      if (arg.startsWith('--profile=') ||
+          arg.startsWith('--enable-service=') ||
+          arg.startsWith('--disable-service=') ||
+          arg == '--no-kanban') {
+        result.add(arg);
+      }
+    }
+    return result;
+  }
+
   /// Builds the CLI [ArgParser] for `acp_cli_client`.
   static ArgParser buildArgParser() {
-    return ArgParser()
+    final parser = ArgParser()
       ..addOption(
         'mode',
         defaultsTo: 'auto',
@@ -166,12 +202,6 @@ class AcpCliRunner {
         'kanban-max-steps',
         help:
             'Maximum autonomous ReAct steps per Kanban card turn (1..1000).',
-      )
-      ..addFlag(
-        'no-kanban',
-        negatable: false,
-        help:
-            'Start the child daemon without mounting the Ring 1 Kanban / StackedTask system service.',
       )
       ..addOption(
         'max-syscalls',
@@ -247,6 +277,8 @@ class AcpCliRunner {
         negatable: false,
         help: 'Show usage information.',
       );
+    ServiceProfileResolver.addProfileFlags(parser);
+    return parser;
   }
 
   /// Runs `acp_cli_client` with [args] and returns the process exit code.
@@ -257,7 +289,7 @@ class AcpCliRunner {
             .run(args.sublist(2));
       }
       _err.writeln(
-        'Usage: acp_cli_client context inspect [--mode auto|single|bot] [--cwd <dir>] [--bot-home <dir>] [--persona <id>] [--model <id>] [--reasoning-effort <level>] [--json] [--no-kanban]',
+        'Usage: acp_cli_client context inspect [--mode auto|single|bot] [--cwd <dir>] [--bot-home <dir>] [--persona <id>] [--model <id>] [--reasoning-effort <level>] [--json] [--profile full|coding|core] [--enable-service <id>] [--disable-service <id>] [--no-kanban]',
       );
       return 64;
     }
@@ -277,11 +309,19 @@ class AcpCliRunner {
         'FM Agent OS (束石 / Tsuka-Ishi) — ACP v1 CLI Client (acp_cli_client)',
       );
       _out.writeln(
-        'Subcommands:\n  context inspect [--mode auto|single|bot] [--cwd <dir>] [--bot-home <dir>] [--persona <id>] [--model <id>] [--reasoning-effort <level>] [--json] [--no-kanban]\n',
+        'Subcommands:\n  context inspect [--mode auto|single|bot] [--cwd <dir>] [--bot-home <dir>] [--persona <id>] [--model <id>] [--reasoning-effort <level>] [--json] [--profile full|coding|core] [--enable-service <id>] [--disable-service <id>] [--no-kanban]\n',
       );
       _out.writeln(parser.usage);
       return 0;
     }
+
+    try {
+      ServiceProfileResolver.resolveFromArgs(args);
+    } on FormatException catch (e) {
+      _err.writeln('Argument error: ${e.message}');
+      return 64;
+    }
+    final profileArgs = extractProfileArgs(args);
 
     final CliModeOption requestedModeOption;
     final ResolvedWorkspaceMode resolved;
@@ -481,6 +521,7 @@ class AcpCliRunner {
       skillsDirs: skillsDirs,
       maxContextTokens: maxContextTokens,
       mcpServerArgs: mcpServerArgs,
+      profileArgs: profileArgs,
       noKanban: noKanban,
     );
     final launchSpec = resolvedLaunchSpec == null

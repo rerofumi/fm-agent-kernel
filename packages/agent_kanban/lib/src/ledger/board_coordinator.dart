@@ -276,6 +276,10 @@ class BoardCoordinator {
         AutoDispatchTransitionSubscriber(
           hasActorSessionManager: () => _actorSessionManager != null,
           enqueueAutoDispatch: enqueueAutoDispatch,
+          enqueueReviewDispatch: (cardId) =>
+              unawaited(eventBus.enqueueReviewDispatch(cardId)),
+          isCardReviewActive: eventBus.isCardReviewActive,
+          isCardQueued: eventBus.isCardQueued,
         ),
       ],
     );
