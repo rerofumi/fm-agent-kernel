@@ -353,12 +353,13 @@ void main() {
   group('3. eligibleGroups.isEmpty, 4-value distinction, not_required paths & '
       'backward compatibility', () {
     test(
-      'eligibleGroups.isEmpty via lastUserIdx guard -> EDQUOT/no_eligible_groups',
+      'eligibleGroups.isEmpty when only user prompt and protected tail remain -> EDQUOT/no_eligible_groups',
       () async {
         final memory = _createMemory(sessionId: 'sess_no_eligible');
         final big = 'y' * 12000;
-        // lastUserIdx == 0: every candidate group ends at >= 0, so the
-        // lastUserIdx guard breaks immediately and no group is eligible.
+        // 3 groups total (protectedGroupCount = 2 -> maxEligibleGroupIndex = 1):
+        // group 0 is the active user prompt (lastUserIdx == 0), and groups 1..2
+        // are the protected tail, so neither Phase 0 nor Phase 1 has eligible groups.
         memory.appendUserTurn('initial $big');
         memory.appendAssistantTurn(
           CanonicalAssistantTurn(
@@ -391,18 +392,11 @@ void main() {
             content: big,
           ),
         );
-        memory.appendAssistantTurn(
-          CanonicalAssistantTurn(
-            originProvider: _localModel.provider.id,
-            originModel: _localModel.modelName,
-            content: big,
-          ),
-        );
 
         final groups = ContextPager.splitIntoTurnGroups(
           memory.historySegment.turns,
         );
-        expect(groups.length, greaterThanOrEqualTo(2));
+        expect(groups.length, equals(3));
 
         final backend = _InMemoryDirtySwapBackend();
         final pager = ContextPager(dirtySwapBackend: backend);
@@ -419,6 +413,94 @@ void main() {
           equals('no_eligible_groups'),
         );
         expect(backend.writeCalls, equals(0));
+      },
+    );
+
+    test(
+      'single-turn long ReAct loop swaps older completed tool groups after lastUserIdx while preserving user prompt and recent tail',
+      () async {
+        final memory = _createMemory(sessionId: 'sess_single_turn_react');
+        memory.appendUserTurn('Implement feature X and verify all tests.');
+        for (var i = 0; i < 6; i++) {
+          final callId = 'tc_react_$i';
+          memory.appendAssistantTurn(
+            CanonicalAssistantTurn(
+              originProvider: _localModel.provider.id,
+              originModel: _localModel.modelName,
+              content: 'step $i',
+              toolCalls: <CanonicalToolCall>[
+                CanonicalToolCall(
+                  canonicalCallId: callId,
+                  name: 'sys_exec',
+                  arguments: <String, dynamic>{
+                    'command': 'echo',
+                    'args': <String>['$i'],
+                  },
+                ),
+              ],
+            ),
+          );
+          memory.appendToolResultTurn(
+            CanonicalToolResultTurn(
+              canonicalCallId: callId,
+              toolName: 'sys_exec',
+              content: 'output_$i ${'a' * 3000}',
+            ),
+          );
+        }
+
+        final backend = _InMemoryDirtySwapBackend();
+        final pager = ContextPager(dirtySwapBackend: backend);
+        final res = await pager.prepareFrameForModelAsync(
+          memory: memory,
+          targetModel: _localModel,
+          windowSpec: const ContextWindowSpec(contextWindowTokens: 8000),
+          requestedMaxTokens: 1000,
+        );
+        expect(res.ok, isTrue, reason: res.error?.message);
+        expect(res.value!.swappedDirtyPagesInStep, greaterThan(0));
+        expect(res.value!.dirtySwapSkippedReason, isNull);
+        expect(backend.writeCalls, equals(1));
+        expect(memory.historySegment.turns.first, isA<CanonicalUserTurn>());
+        expect(
+          (memory.historySegment.turns.first as CanonicalUserTurn).text,
+          contains('Implement feature X'),
+        );
+        expect(memory.historySegment.turns[1], isA<CanonicalSummaryTurn>());
+      },
+    );
+
+    test(
+      'TokenEstimator ignores unsent thoughtText for openai-compat while counting it for same-origin local-ollama',
+      () async {
+        const compatModel = ModelIdentifier(
+          provider: LlmProviderId.openaiCompat,
+          modelName: 'qwen3.8-flash-next-iq3_xxs',
+        );
+        final memory = _createMemory(sessionId: 'sess_thought_est');
+        memory.appendUserTurn('Review PR');
+        memory.appendAssistantTurn(
+          CanonicalAssistantTurn(
+            originProvider: compatModel.provider.id,
+            originModel: compatModel.modelName,
+            content: 'done',
+            thoughtText: 'reasoning ' * 6000,
+          ),
+        );
+
+        final estForCompat = memory.estimateCurrentPromptTokens(compatModel);
+        final estForSameOllama = const TokenEstimator().estimateTurnTokens(
+          CanonicalAssistantTurn(
+            originProvider: _localModel.provider.id,
+            originModel: _localModel.modelName,
+            content: 'done',
+            thoughtText: 'reasoning ' * 6000,
+          ),
+          targetModel: _localModel,
+        );
+
+        expect(estForCompat, lessThan(2000));
+        expect(estForSameOllama, greaterThan(15000));
       },
     );
 

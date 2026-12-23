@@ -148,7 +148,8 @@ class VirtualContextMemory implements ContextMemorySegments {
     _lastAnchoredModel = model;
     _lastActualPromptTokens = actualPromptTokens;
     _anchorEstimatedBaselineTokens =
-        estimatedBaselineTokens ?? _estimator.estimateMemoryHeuristicTotal(this);
+        estimatedBaselineTokens ??
+        _estimator.estimateMemoryHeuristicTotal(this, targetModel: model);
   }
 
   /// Invalidates the actual token anchor on model switch or Clean Page eviction ([D-204]).
@@ -164,7 +165,10 @@ class VirtualContextMemory implements ContextMemorySegments {
     TokenEstimator? estimator,
   }) {
     final est = estimator ?? _estimator;
-    final currentHeuristicTotal = est.estimateMemoryHeuristicTotal(this);
+    final currentHeuristicTotal = est.estimateMemoryHeuristicTotal(
+      this,
+      targetModel: targetModel,
+    );
     if (_lastAnchoredModel == targetModel &&
         _lastActualPromptTokens != null &&
         _anchorEstimatedBaselineTokens != null) {

@@ -253,7 +253,10 @@ class LlmContextFramePreparer {
     }
 
     final baselineEstimatedTokens =
-        pager.estimator.estimateMemoryHeuristicTotal(pcb.memory);
+        pager.estimator.estimateMemoryHeuristicTotal(
+          pcb.memory,
+          targetModel: model,
+        );
     final projected = projector.project(
       pcb.memory,
       targetProvider: model.provider.id,
@@ -268,7 +271,8 @@ class LlmContextFramePreparer {
     );
   }
 
-  /// Best-effort sync of loaded `local-ollama` `/api/ps` context window after cold inference.
+  /// Best-effort sync of loaded Ollama `/api/ps` context window after cold inference
+  /// for `local-ollama` and Ollama-backed `openai-compat` endpoints.
   Future<void> syncPostLoadLocalOllamaWindow({
     required Pid pid,
     required ModelIdentifier model,
@@ -276,7 +280,8 @@ class LlmContextFramePreparer {
   }) async {
     final source = contextWindowSource;
     if (source == null ||
-        model.provider != LlmProviderId.localOllama ||
+        (model.provider != LlmProviderId.localOllama &&
+            model.provider != LlmProviderId.openaiCompat) ||
         windowSpec == null ||
         windowSpec.isLoadedExact) {
       return;

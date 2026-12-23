@@ -370,7 +370,9 @@ class ContextPager {
         memory: memory,
         targetModel: targetModel,
         estimatedAfterCleanPass: estimatedAfter,
+        highWatermark: highWatermark,
         lowWatermark: lowWatermark,
+        effectiveInputBudget: effectiveInputBudget,
         pcb: pcb,
         pid: pid,
         sessionId: sessionId,
@@ -424,170 +426,214 @@ class ContextPager {
     required VirtualContextMemory memory,
     required ModelIdentifier targetModel,
     required int estimatedAfterCleanPass,
+    required int highWatermark,
     required int lowWatermark,
+    required int effectiveInputBudget,
     ProcessControlBlock? pcb,
     required Pid pid,
     String? sessionId,
     SecretRedactor? redactor,
   }) async {
-    final turns = memory.historySegment.turns;
-    final groups = splitIntoTurnGroups(turns);
-    if (groups.length <= 1) {
-      return SyscallResult.success((
-        swappedDirtyPages: 0,
-        swappedTurnGroups: 0,
-        estimatedTokensAfter: estimatedAfterCleanPass,
-        dirtySwapSkippedReason: _DirtySwapSkipReason.singleGroup,
-      ));
-    }
+    var totalSwappedDirtyPages = 0;
+    var totalSwappedTurnGroups = 0;
+    var currentEstimated = estimatedAfterCleanPass;
 
-    final lastUserIdx = turns.lastIndexWhere((t) => t is CanonicalUserTurn);
-    final protectedGroupCount =
-        groups.length > 2 ? math.max(2, config.minKeepRecentTurns) : 1;
-    final maxEligibleGroupIndex = groups.length - protectedGroupCount;
-
-    final eligibleGroups = <TurnGroupRange>[];
-    for (var gIdx = 0; gIdx < maxEligibleGroupIndex; gIdx++) {
-      final group = groups[gIdx];
-      if (lastUserIdx >= 0 && group.endTurnIndexInclusive >= lastUserIdx) {
+    // Phase 0: Swap completed turn groups strictly before `lastUserIdx` first,
+    // preserving the active user request and its current steps intact.
+    // Phase 1: If still exceeding watermark/budget (e.g. long single-turn ReAct
+    // loops in kanban tasks or group chat), swap older completed groups after
+    // `lastUserIdx` while protecting both `turns[lastUserIdx]` and the trailing
+    // `protectedGroupCount` groups.
+    for (var phase = 0; phase < 2; phase++) {
+      final turns = memory.historySegment.turns;
+      final groups = splitIntoTurnGroups(turns);
+      if (groups.length <= 1) {
+        if (totalSwappedDirtyPages == 0) {
+          return SyscallResult.success((
+            swappedDirtyPages: 0,
+            swappedTurnGroups: 0,
+            estimatedTokensAfter: currentEstimated,
+            dirtySwapSkippedReason: _DirtySwapSkipReason.singleGroup,
+          ));
+        }
         break;
       }
-      if (group.length == 1 &&
-          turns[group.startTurnIndex] is CanonicalSummaryTurn) {
+
+      final lastUserIdx = turns.lastIndexWhere((t) => t is CanonicalUserTurn);
+      final protectedGroupCount =
+          groups.length > 2 ? math.max(2, config.minKeepRecentTurns) : 1;
+      final maxEligibleGroupIndex = groups.length - protectedGroupCount;
+
+      final eligibleGroups = <TurnGroupRange>[];
+      if (phase == 0) {
+        for (var gIdx = 0; gIdx < maxEligibleGroupIndex; gIdx++) {
+          final group = groups[gIdx];
+          if (lastUserIdx >= 0 && group.endTurnIndexInclusive >= lastUserIdx) {
+            break;
+          }
+          if (group.length == 1 &&
+              turns[group.startTurnIndex] is CanonicalSummaryTurn) {
+            continue;
+          }
+          eligibleGroups.add(group);
+        }
+      } else {
+        if (lastUserIdx < 0) {
+          break;
+        }
+        for (var gIdx = 0; gIdx < maxEligibleGroupIndex; gIdx++) {
+          final group = groups[gIdx];
+          if (group.startTurnIndex <= lastUserIdx) {
+            continue;
+          }
+          if (group.length == 1 &&
+              turns[group.startTurnIndex] is CanonicalSummaryTurn) {
+            continue;
+          }
+          eligibleGroups.add(group);
+        }
+      }
+
+      if (eligibleGroups.isEmpty) {
         continue;
       }
-      eligibleGroups.add(group);
-    }
 
-    if (eligibleGroups.isEmpty) {
-      return SyscallResult.success((
-        swappedDirtyPages: 0,
-        swappedTurnGroups: 0,
-        estimatedTokensAfter: estimatedAfterCleanPass,
-        dirtySwapSkippedReason: _DirtySwapSkipReason.noEligibleGroups,
-      ));
-    }
-
-    var projectedTokens = estimatedAfterCleanPass;
-    final selectedGroups = <TurnGroupRange>[];
-    for (final group in eligibleGroups) {
-      if (projectedTokens <= lowWatermark && selectedGroups.isNotEmpty) {
-        break;
+      var projectedTokens = currentEstimated;
+      final selectedGroups = <TurnGroupRange>[];
+      for (final group in eligibleGroups) {
+        if (projectedTokens <= lowWatermark && selectedGroups.isNotEmpty) {
+          break;
+        }
+        selectedGroups.add(group);
+        var groupTokens = 0;
+        for (
+          var tIdx = group.startTurnIndex;
+          tIdx <= group.endTurnIndexInclusive;
+          tIdx++
+        ) {
+          groupTokens += estimator.estimateTurnTokens(
+            turns[tIdx],
+            targetModel: targetModel,
+          );
+        }
+        projectedTokens -= math.max(0, groupTokens - 120);
       }
-      selectedGroups.add(group);
-      var groupTokens = 0;
-      for (
-        var tIdx = group.startTurnIndex;
-        tIdx <= group.endTurnIndexInclusive;
-        tIdx++
-      ) {
-        groupTokens += estimator.estimateTurnTokens(turns[tIdx]);
+
+      if (selectedGroups.isEmpty) {
+        continue;
       }
-      projectedTokens -= math.max(0, groupTokens - 120);
-    }
 
-    // Defensive/unreachable: when [eligibleGroups] is non-empty the loop above
-    // always selects at least the first group, so this branch cannot be hit.
-    // Reuses `no_eligible_groups` to keep the 4-value reason contract total.
-    if (selectedGroups.isEmpty) {
-      return SyscallResult.success((
-        swappedDirtyPages: 0,
-        swappedTurnGroups: 0,
-        estimatedTokensAfter: estimatedAfterCleanPass,
-        dirtySwapSkippedReason: _DirtySwapSkipReason.noEligibleGroups,
-      ));
-    }
+      final startTurnIdx = selectedGroups.first.startTurnIndex;
+      final endTurnIdx = selectedGroups.last.endTurnIndexInclusive;
+      final swapBatchId = memory.pageTable.allocateNextSwapBatchId();
+      final summaryPageId = memory.pageTable.allocateNextPageId();
+      final effectivePid = pcb?.pid ?? pid;
+      final effectiveSessionId = sessionId ?? memory.sessionId;
+      final nowUtc = DateTime.now().toUtc();
 
-    final startTurnIdx = selectedGroups.first.startTurnIndex;
-    final endTurnIdx = selectedGroups.last.endTurnIndexInclusive;
-    final swapBatchId = memory.pageTable.allocateNextSwapBatchId();
-    final summaryPageId = memory.pageTable.allocateNextPageId();
-    final effectivePid = pcb?.pid ?? pid;
-    final effectiveSessionId = sessionId ?? memory.sessionId;
-    final nowUtc = DateTime.now().toUtc();
+      final swappedTurns = <CanonicalTurn>[];
+      final evictedPageIds = <String>[];
+      final records = <DirtySwapRecord>[];
+      var totalOriginalTokens = 0;
 
-    final swappedTurns = <CanonicalTurn>[];
-    final evictedPageIds = <String>[];
-    final records = <DirtySwapRecord>[];
-    var totalOriginalTokens = 0;
+      for (var tIdx = startTurnIdx; tIdx <= endTurnIdx; tIdx++) {
+        final turn = turns[tIdx];
+        swappedTurns.add(turn);
+        final page = memory.pageTable.findByHistoryTurnIndex(tIdx);
+        final pageId = page?.pageId ?? 'pg_turn_$tIdx';
+        evictedPageIds.add(pageId);
+        final origTokens =
+            page?.originalTokens ??
+            page?.estimatedTokens ??
+            estimator.estimateTurnTokens(turn, targetModel: targetModel);
+        totalOriginalTokens += origTokens;
 
-    for (var tIdx = startTurnIdx; tIdx <= endTurnIdx; tIdx++) {
-      final turn = turns[tIdx];
-      swappedTurns.add(turn);
-      final page = memory.pageTable.findByHistoryTurnIndex(tIdx);
-      final pageId = page?.pageId ?? 'pg_turn_$tIdx';
-      evictedPageIds.add(pageId);
-      final origTokens =
-          page?.originalTokens ??
-          page?.estimatedTokens ??
-          estimator.estimateTurnTokens(turn);
-      totalOriginalTokens += origTokens;
+        records.add(
+          DirtyPageSwapper.buildDirtySwapRecord(
+            turn: turn,
+            swapBatchId: swapBatchId,
+            summaryPageId: summaryPageId,
+            pageId: pageId,
+            sessionId: effectiveSessionId,
+            pid: effectivePid,
+            createdAtTurn: page?.createdAtTurn ?? 0,
+            originalTokens: origTokens,
+            swappedAtUtc: nowUtc,
+          ),
+        );
+      }
 
-      records.add(
-        DirtyPageSwapper.buildDirtySwapRecord(
-          turn: turn,
-          swapBatchId: swapBatchId,
-          summaryPageId: summaryPageId,
-          pageId: pageId,
-          sessionId: effectiveSessionId,
-          pid: effectivePid,
-          createdAtTurn: page?.createdAtTurn ?? 0,
-          originalTokens: origTokens,
-          swappedAtUtc: nowUtc,
+      final summaryText = await dirtyPageSummarizer.summarize(
+        summaryPageId: summaryPageId,
+        swapBatchId: swapBatchId,
+        evictedPageIds: evictedPageIds,
+        originalTokens: totalOriginalTokens,
+        turns: swappedTurns,
+        redactor: redactor,
+      );
+
+      final writeResult = await dirtySwapBackend!.writeBackTurnGroups(
+        sessionId: effectiveSessionId,
+        pid: effectivePid,
+        pcb: pcb,
+        swapBatchId: swapBatchId,
+        summaryPageId: summaryPageId,
+        records: records,
+      );
+
+      if (!writeResult.ok) {
+        return SyscallResult.failure(writeResult.error!);
+      }
+
+      final summaryTurn = CanonicalSummaryTurn(
+        summaryPageId: summaryPageId,
+        swapBatchId: swapBatchId,
+        text: summaryText,
+      );
+      memory.historySegment.replaceTurnRangeWithSummary(
+        startTurnIdx,
+        endTurnIdx,
+        summaryTurn,
+      );
+      memory.pageTable.applyDirtySwapSummary(
+        startTurnIndex: startTurnIdx,
+        endTurnIndexInclusive: endTurnIdx,
+        currentTurn: memory.currentTurnNumber,
+        swapBatchId: swapBatchId,
+        summaryPageId: summaryPageId,
+        pid: effectivePid,
+        summaryEstimatedTokens: estimator.estimateTurnTokens(
+          summaryTurn,
+          targetModel: targetModel,
         ),
       );
+      memory.invalidateTokenAnchor();
+      totalSwappedDirtyPages += records.length;
+      totalSwappedTurnGroups += selectedGroups.length;
+      currentEstimated = memory.estimateCurrentPromptTokens(
+        targetModel,
+        estimator: estimator,
+      );
+
+      if (currentEstimated <= highWatermark &&
+          currentEstimated <= effectiveInputBudget) {
+        break;
+      }
     }
 
-    final summaryText = await dirtyPageSummarizer.summarize(
-      summaryPageId: summaryPageId,
-      swapBatchId: swapBatchId,
-      evictedPageIds: evictedPageIds,
-      originalTokens: totalOriginalTokens,
-      turns: swappedTurns,
-      redactor: redactor,
-    );
-
-    final writeResult = await dirtySwapBackend!.writeBackTurnGroups(
-      sessionId: effectiveSessionId,
-      pid: effectivePid,
-      pcb: pcb,
-      swapBatchId: swapBatchId,
-      summaryPageId: summaryPageId,
-      records: records,
-    );
-
-    if (!writeResult.ok) {
-      return SyscallResult.failure(writeResult.error!);
+    if (totalSwappedDirtyPages == 0) {
+      return SyscallResult.success((
+        swappedDirtyPages: 0,
+        swappedTurnGroups: 0,
+        estimatedTokensAfter: currentEstimated,
+        dirtySwapSkippedReason: _DirtySwapSkipReason.noEligibleGroups,
+      ));
     }
 
-    final summaryTurn = CanonicalSummaryTurn(
-      summaryPageId: summaryPageId,
-      swapBatchId: swapBatchId,
-      text: summaryText,
-    );
-    memory.historySegment.replaceTurnRangeWithSummary(
-      startTurnIdx,
-      endTurnIdx,
-      summaryTurn,
-    );
-    memory.pageTable.applyDirtySwapSummary(
-      startTurnIndex: startTurnIdx,
-      endTurnIndexInclusive: endTurnIdx,
-      currentTurn: memory.currentTurnNumber,
-      swapBatchId: swapBatchId,
-      summaryPageId: summaryPageId,
-      pid: effectivePid,
-      summaryEstimatedTokens: estimator.estimateTurnTokens(summaryTurn),
-    );
-    memory.invalidateTokenAnchor();
-    final estimatedAfter = memory.estimateCurrentPromptTokens(
-      targetModel,
-      estimator: estimator,
-    );
     return SyscallResult.success((
-      swappedDirtyPages: records.length,
-      swappedTurnGroups: selectedGroups.length,
-      estimatedTokensAfter: estimatedAfter,
+      swappedDirtyPages: totalSwappedDirtyPages,
+      swappedTurnGroups: totalSwappedTurnGroups,
+      estimatedTokensAfter: currentEstimated,
       dirtySwapSkippedReason: null,
     ));
   }

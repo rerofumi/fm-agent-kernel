@@ -1441,6 +1441,91 @@ void main() {
       expect(fallbackSpec.source, equals('fallback:openai-compat'));
     });
 
+    test('resolves openai-compat against Strata meta.n_ctx and Ollama /api/ps -> /api/show', () async {
+      var psModels = <Map<String, dynamic>>[];
+      final ollamaClient = _MockHttpClient((req, body) async {
+        if (req.url.path == '/props') {
+          return _jsonResponse(<String, dynamic>{}, statusCode: 404);
+        }
+        if (req.url.path == '/v1/models') {
+          return _jsonResponse(<String, dynamic>{
+            'object': 'list',
+            'data': <Map<String, dynamic>>[
+              <String, dynamic>{'id': 'muse-glimmer-1.5:30b', 'object': 'model'},
+            ],
+          });
+        }
+        if (req.url.path == '/api/ps') {
+          return _jsonResponse(<String, dynamic>{'models': psModels});
+        }
+        if (req.url.path == '/api/show') {
+          return _jsonResponse(<String, dynamic>{
+            'model_info': <String, dynamic>{
+              'muse-glimmer.context_length': 1048576,
+            },
+            'parameters': 'temperature 1\nnum_ctx 65536\n',
+          });
+        }
+        return _jsonResponse(<String, dynamic>{}, statusCode: 404);
+      });
+
+      const ollamaModel = ModelIdentifier(
+        provider: LlmProviderId.openaiCompat,
+        modelName: 'muse-glimmer-1.5:30b',
+      );
+      final resolver = ContextWindowResolver(
+        openAiCompatBaseUrl: 'http://192.168.0.5:11434/v1',
+        httpClient: ollamaClient,
+        processEnvironment: const <String, String>{},
+      );
+
+      // Unloaded -> falls through to /api/show num_ctx
+      final unloaded = await resolver.resolve(ollamaModel);
+      expect(unloaded.contextWindowTokens, equals(65536));
+      expect(unloaded.isLoadedExact, isFalse);
+      expect(unloaded.source, equals('openai-compat:/api/show:num_ctx'));
+
+      // Loaded -> forceRefreshPs picks up exact VRAM context_length from /api/ps
+      psModels = <Map<String, dynamic>>[
+        <String, dynamic>{
+          'name': 'muse-glimmer-1.5:30b',
+          'context_length': 131072,
+        },
+      ];
+      final loaded = await resolver.resolve(ollamaModel, forceRefreshPs: true);
+      expect(loaded.contextWindowTokens, equals(131072));
+      expect(loaded.isLoadedExact, isTrue);
+      expect(loaded.source, equals('openai-compat:/api/ps'));
+
+      // Strata /v1/models with meta.n_ctx when /props is unavailable
+      final strataClient = _MockHttpClient((req, body) async {
+        if (req.url.path == '/v1/models') {
+          return _jsonResponse(<String, dynamic>{
+            'data': <Map<String, dynamic>>[
+              <String, dynamic>{
+                'id': 'qwen3.8-flash-next-iq3_xxs',
+                'meta': <String, dynamic>{'n_ctx': 131072},
+              },
+            ],
+          });
+        }
+        return _jsonResponse(<String, dynamic>{}, statusCode: 404);
+      });
+      final strataResolver = ContextWindowResolver(
+        openAiCompatBaseUrl: 'http://192.168.0.5:11838/v1',
+        httpClient: strataClient,
+        processEnvironment: const <String, String>{},
+      );
+      final strataSpec = await strataResolver.resolve(
+        const ModelIdentifier(
+          provider: LlmProviderId.openaiCompat,
+          modelName: 'qwen3.8-flash-next-iq3_xxs',
+        ),
+      );
+      expect(strataSpec.contextWindowTokens, equals(131072));
+      expect(strataSpec.source, equals('openai-compat:/v1/models'));
+    });
+
     test('resolves OpenAI known model families and falls back to 128000', () async {
       final resolver = ContextWindowResolver(
         processEnvironment: const <String, String>{},

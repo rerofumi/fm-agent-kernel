@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:math' as math;
 
+import '../llm_driver.dart';
 import 'media_types.dart';
 import 'page_types.dart';
 
@@ -49,15 +50,43 @@ class TokenEstimator {
     return 85 + 170 * (tilesX * tilesY);
   }
 
+  /// Returns whether [targetModel] replays [CanonicalAssistantTurn.thoughtText]
+  /// verbatim on the wire (currently only native Ollama drivers emit `thinking`).
+  static bool _shouldCountThoughtTextForModel(
+    CanonicalAssistantTurn turn,
+    ModelIdentifier? targetModel,
+  ) {
+    if (turn.thoughtText == null || turn.thoughtText!.isEmpty) {
+      return false;
+    }
+    if (targetModel == null) {
+      return true;
+    }
+    final sameOrigin =
+        turn.originProvider == targetModel.provider.id &&
+        turn.originModel == targetModel.modelName;
+    if (!sameOrigin) {
+      return false;
+    }
+    return targetModel.provider == LlmProviderId.localOllama ||
+        targetModel.provider == LlmProviderId.ollamaCloud;
+  }
+
   /// Estimates tokens for a single Segment 1 [CanonicalTurn].
-  int estimateTurnTokens(CanonicalTurn turn) {
+  ///
+  /// When [targetModel] is provided, [CanonicalAssistantTurn.thoughtText] is only
+  /// counted if the target provider/model actually replays `thoughtText` on the wire.
+  int estimateTurnTokens(
+    CanonicalTurn turn, {
+    ModelIdentifier? targetModel,
+  }) {
     switch (turn) {
       case CanonicalUserTurn():
         return estimateTextTokens(turn.renderProjectedContent()) +
             messageOverheadTokens;
       case CanonicalAssistantTurn():
         var total = estimateTextTokens(turn.content) + messageOverheadTokens;
-        if (turn.thoughtText != null && turn.thoughtText!.isNotEmpty) {
+        if (_shouldCountThoughtTextForModel(turn, targetModel)) {
           total += estimateTextTokens(turn.thoughtText!);
         }
         for (final tc in turn.toolCalls) {
@@ -91,10 +120,13 @@ class TokenEstimator {
   }
 
   /// Estimates total heuristic prompt tokens across Segments 0, 1, and 2.
-  int estimateMemoryHeuristicTotal(ContextMemorySegments memory) {
+  int estimateMemoryHeuristicTotal(
+    ContextMemorySegments memory, {
+    ModelIdentifier? targetModel,
+  }) {
     var total = estimateSystemSegmentTokens(memory.systemSegment.pinned);
     for (final turn in memory.historySegment.turns) {
-      total += estimateTurnTokens(turn);
+      total += estimateTurnTokens(turn, targetModel: targetModel);
     }
     total += estimateEphemeralSegmentTokens(memory.ephemeralSegment);
     return total;
