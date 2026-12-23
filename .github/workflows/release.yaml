@@ -1,0 +1,67 @@
+name: Release Build (Windows)
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    # Gitea 側で .github/workflows がフォールバック実行されても Windows ランナー待ちにしない
+    if: github.server_url == 'https://github.com'
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Dart SDK
+        uses: dart-lang/setup-dart@v1
+        with:
+          sdk: "3.14.1"
+
+      - name: Resolve dependencies
+        run: dart pub get
+
+      - name: Analyze workspace
+        run: dart analyze
+
+      - name: Check embedded web assets
+        run: dart run packages/agent_workbench/tool/embed_web_assets.dart --check
+
+      - name: Build Windows AOT executables
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path build | Out-Null
+          dart compile exe packages/agent_acp/bin/agent_os_daemon.dart -o build/agent_os_daemon.exe
+          dart compile exe packages/agent_acp/bin/acp_cli_client.dart -o build/acp_cli_client.exe
+          dart compile exe packages/agent_workbench/bin/acp_kanban_app.dart -o build/acp_kanban_app.exe
+
+      - name: Package release archive
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $archive = "dist/fm-agent-kernel-$($env:RELEASE_TAG)-windows-x64.zip"
+          Compress-Archive -Path @(
+            "build/agent_os_daemon.exe",
+            "build/acp_cli_client.exe",
+            "build/acp_kanban_app.exe",
+            "README.md",
+            "README.en.md",
+            "LICENSE"
+          ) -DestinationPath $archive -Force
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/fm-agent-kernel-${{ github.ref_name }}-windows-x64.zip
+            build/agent_os_daemon.exe
+            build/acp_cli_client.exe
+            build/acp_kanban_app.exe

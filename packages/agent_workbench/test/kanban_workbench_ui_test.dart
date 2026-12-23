@@ -638,13 +638,13 @@ void main() {
         expect(html, contains(anchor), reason: 'Header/Left missing $anchor');
       }
 
-      // Center Pane: Single / Group Chat ([D-1419])
+      // Center Pane: Single / Group Chat ([D-1419], [D-2604])
       for (final anchor in const <String>[
         'id="pane-center-chat"',
         'data-chat-mode="single"',
         'id="tab-chat-single"',
         'id="tab-chat-group"',
-        'id="group-participants-bar"',
+        'id="single-chat-header"',
         'id="group-controls-bar"',
         'id="group-max-turns"',
         'id="group-turn-counter"',
@@ -659,6 +659,11 @@ void main() {
       ]) {
         expect(html, contains(anchor), reason: 'Center Pane missing $anchor');
       }
+      expect(
+        html,
+        isNot(contains('id="group-participants-bar"')),
+        reason: 'Group participants bar must be removed ([D-2604])',
+      );
 
       // Right Pane: 5 Tabs + 6-Column Horizontal Kanban + Dialogs ([D-1420]..[D-1423])
       for (final anchor in const <String>[

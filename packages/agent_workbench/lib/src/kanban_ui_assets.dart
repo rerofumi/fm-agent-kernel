@@ -434,21 +434,6 @@ main#workbench-layout.workbench.single-pane {
   gap: 1px;
   min-width: 0;
 }
-.group-participant-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 7px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--surface-2);
-  font-size: 11px;
-}
-.group-participant-chip.is-speaking {
-  border-color: #10b981;
-  background: rgba(16, 185, 129, 0.2);
-  color: #6ee7b7;
-}
 .chat-body {
   background: var(--chat-room-tint);
 }
@@ -1161,22 +1146,6 @@ dialog.wb-dialog h3 { margin: 0 0 10px 0; font-size: 15px; }
   color: #fcd34d;
 }
 .activity-subprocess .pulse-dot { background: var(--warn); }
-.group-participant-chip.is-active-turn {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.35);
-}
-.chip-model-label {
-  font-size: 10px;
-  color: var(--muted);
-  margin-left: 4px;
-}
-.chip-status-label {
-  font-size: 10px;
-  font-weight: 700;
-  color: #7dd3fc;
-  margin-left: 5px;
-}
 .chat-activity-bar {
   padding: 5px 10px;
   border-radius: 6px;
@@ -3356,9 +3325,6 @@ function appendSessionChatChunk(msg) {
     pushUnifiedLog('tool', '@' + pid + ' ' + title + statusLabel, ctx);
     renderLeftBotList();
     renderChatStreamIndicator();
-    if (activeChatMode === 'group') {
-      renderGroupParticipantsBar();
-    }
     if (cardId && typeof renderKanbanBoard === 'function') {
       renderKanbanBoard();
     }
@@ -3777,9 +3743,8 @@ function renderCenterChat() {
     badge.textContent = activeChatMode === 'group' ? '全員参加ルーム' : '1対1 対話';
   }
 
-  // Single header vs Group participants bar
+  // Single chat header & group controls
   const singleBar = document.getElementById('single-chat-header');
-  const groupBar = document.getElementById('group-participants-bar');
   const groupControls = document.getElementById('group-controls-bar');
   const modeANotice = document.getElementById('chat-mode-a-notice');
   const bootBanner = document.getElementById('bootstrap-banner');
@@ -3792,7 +3757,6 @@ function renderCenterChat() {
   const selectedPersona = personas.find(p => p.personaId === selectedPersonaId) || personas[0];
 
   if (singleBar) singleBar.classList.toggle('hidden', activeChatMode !== 'single');
-  if (groupBar) groupBar.classList.toggle('hidden', activeChatMode !== 'group');
   if (groupControls) groupControls.classList.toggle('hidden', activeChatMode !== 'group' || !state.botMode);
   if (modeANotice) modeANotice.classList.toggle('hidden', !(activeChatMode === 'group' && !state.botMode));
   const newSessionBtn = document.getElementById('btn-chat-new-session');
@@ -3818,7 +3782,6 @@ function renderCenterChat() {
     }
   }
 
-  renderGroupParticipantsBar();
   renderChatStreamIndicator();
 
   const counterEl = document.getElementById('group-turn-counter');
@@ -3878,69 +3841,6 @@ function renderCenterChat() {
     streamEl.appendChild(item);
   }
   streamEl.scrollTop = streamEl.scrollHeight;
-}
-
-function renderGroupParticipantsBar() {
-  const groupBar = document.getElementById('group-participants-bar');
-  if (!groupBar || activeChatMode !== 'group') return;
-  const personas = getEffectivePersonasList();
-  groupBar.replaceChildren();
-  for (const p of personas) {
-    const pid = p.personaId || 'default';
-    const act = getPersonaActivity(pid);
-    const activeToolsList = act.activeTools ? Array.from(act.activeTools.values()) : [];
-    const activeSubproc = activeToolsList.find(t => t && t.isSubprocess);
-    const activeTool = activeToolsList.length > 0 ? activeToolsList[activeToolsList.length - 1] : null;
-    const isActiveTurn = Boolean(
-      act.speaking ||
-      act.checkingIntent ||
-      activeSubproc ||
-      activeTool ||
-      (act.spawnedChildCount && act.spawnedChildCount > 0)
-    );
-
-    const chip = document.createElement('span');
-    chip.className = 'group-participant-chip' +
-      (act.speaking ? ' is-speaking' : '') +
-      (isActiveTurn ? ' is-active-turn' : '');
-    chip.setAttribute('data-persona-id', pid);
-
-    const av = document.createElement('span');
-    av.className = 'avatar-chip small';
-    renderAvatarInto(av, p);
-    chip.appendChild(av);
-
-    chip.appendChild(document.createTextNode('@' + pid));
-
-    const baseModel = p.baseEffectiveModel || p.effectiveModel || '';
-    if (baseModel) {
-      const shortModel = baseModel.includes('/') ? baseModel.split('/').slice(1).join('/') : baseModel;
-      const mSpan = document.createElement('span');
-      mSpan.className = 'chip-model-label';
-      mSpan.textContent = shortModel;
-      chip.appendChild(mSpan);
-    }
-
-    let statusText = '';
-    if (activeSubproc || (act.spawnedChildCount && act.spawnedChildCount > 0)) {
-      statusText = '⚙ ' + String(activeSubproc ? (activeSubproc.title || 'Spawn') : 'Subprocess').slice(0, 18);
-    } else if (activeTool) {
-      statusText = '🔧 ' + String(activeTool.title || activeTool.syscallName || 'Tool').slice(0, 18);
-    } else if (act.speaking) {
-      statusText = '思考中';
-    } else if (act.checkingIntent) {
-      statusText = '確認中';
-    }
-
-    if (statusText) {
-      const sSpan = document.createElement('span');
-      sSpan.className = 'chip-status-label';
-      sSpan.textContent = statusText;
-      chip.appendChild(sSpan);
-    }
-
-    groupBar.appendChild(chip);
-  }
 }
 
 function renderChatStreamIndicator() {
@@ -8253,21 +8153,6 @@ main#workbench-layout.workbench.single-pane {
   gap: 1px;
   min-width: 0;
 }
-.group-participant-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 7px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--surface-2);
-  font-size: 11px;
-}
-.group-participant-chip.is-speaking {
-  border-color: #10b981;
-  background: rgba(16, 185, 129, 0.2);
-  color: #6ee7b7;
-}
 .chat-body {
   background: var(--chat-room-tint);
 }
@@ -8980,22 +8865,6 @@ dialog.wb-dialog h3 { margin: 0 0 10px 0; font-size: 15px; }
   color: #fcd34d;
 }
 .activity-subprocess .pulse-dot { background: var(--warn); }
-.group-participant-chip.is-active-turn {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.35);
-}
-.chip-model-label {
-  font-size: 10px;
-  color: var(--muted);
-  margin-left: 4px;
-}
-.chip-status-label {
-  font-size: 10px;
-  font-weight: 700;
-  color: #7dd3fc;
-  margin-left: 5px;
-}
 .chat-activity-bar {
   padding: 5px 10px;
   border-radius: 6px;
@@ -9251,8 +9120,6 @@ dialog.wb-dialog h3 { margin: 0 0 10px 0; font-size: 15px; }
           <span id="single-chat-target-meta" class="muted-text">@mode_a</span>
         </div>
       </div>
-
-      <div id="group-participants-bar" class="chat-subbar group-subbar hidden" aria-label="Group Participants"></div>
 
       <div class="pane-body chat-body">
         <div id="bootstrap-banner" class="bootstrap-banner" role="alert">
@@ -11869,9 +11736,6 @@ function appendSessionChatChunk(msg) {
     pushUnifiedLog('tool', '@' + pid + ' ' + title + statusLabel, ctx);
     renderLeftBotList();
     renderChatStreamIndicator();
-    if (activeChatMode === 'group') {
-      renderGroupParticipantsBar();
-    }
     if (cardId && typeof renderKanbanBoard === 'function') {
       renderKanbanBoard();
     }
@@ -12290,9 +12154,8 @@ function renderCenterChat() {
     badge.textContent = activeChatMode === 'group' ? '全員参加ルーム' : '1対1 対話';
   }
 
-  // Single header vs Group participants bar
+  // Single chat header & group controls
   const singleBar = document.getElementById('single-chat-header');
-  const groupBar = document.getElementById('group-participants-bar');
   const groupControls = document.getElementById('group-controls-bar');
   const modeANotice = document.getElementById('chat-mode-a-notice');
   const bootBanner = document.getElementById('bootstrap-banner');
@@ -12305,7 +12168,6 @@ function renderCenterChat() {
   const selectedPersona = personas.find(p => p.personaId === selectedPersonaId) || personas[0];
 
   if (singleBar) singleBar.classList.toggle('hidden', activeChatMode !== 'single');
-  if (groupBar) groupBar.classList.toggle('hidden', activeChatMode !== 'group');
   if (groupControls) groupControls.classList.toggle('hidden', activeChatMode !== 'group' || !state.botMode);
   if (modeANotice) modeANotice.classList.toggle('hidden', !(activeChatMode === 'group' && !state.botMode));
   const newSessionBtn = document.getElementById('btn-chat-new-session');
@@ -12331,7 +12193,6 @@ function renderCenterChat() {
     }
   }
 
-  renderGroupParticipantsBar();
   renderChatStreamIndicator();
 
   const counterEl = document.getElementById('group-turn-counter');
@@ -12391,69 +12252,6 @@ function renderCenterChat() {
     streamEl.appendChild(item);
   }
   streamEl.scrollTop = streamEl.scrollHeight;
-}
-
-function renderGroupParticipantsBar() {
-  const groupBar = document.getElementById('group-participants-bar');
-  if (!groupBar || activeChatMode !== 'group') return;
-  const personas = getEffectivePersonasList();
-  groupBar.replaceChildren();
-  for (const p of personas) {
-    const pid = p.personaId || 'default';
-    const act = getPersonaActivity(pid);
-    const activeToolsList = act.activeTools ? Array.from(act.activeTools.values()) : [];
-    const activeSubproc = activeToolsList.find(t => t && t.isSubprocess);
-    const activeTool = activeToolsList.length > 0 ? activeToolsList[activeToolsList.length - 1] : null;
-    const isActiveTurn = Boolean(
-      act.speaking ||
-      act.checkingIntent ||
-      activeSubproc ||
-      activeTool ||
-      (act.spawnedChildCount && act.spawnedChildCount > 0)
-    );
-
-    const chip = document.createElement('span');
-    chip.className = 'group-participant-chip' +
-      (act.speaking ? ' is-speaking' : '') +
-      (isActiveTurn ? ' is-active-turn' : '');
-    chip.setAttribute('data-persona-id', pid);
-
-    const av = document.createElement('span');
-    av.className = 'avatar-chip small';
-    renderAvatarInto(av, p);
-    chip.appendChild(av);
-
-    chip.appendChild(document.createTextNode('@' + pid));
-
-    const baseModel = p.baseEffectiveModel || p.effectiveModel || '';
-    if (baseModel) {
-      const shortModel = baseModel.includes('/') ? baseModel.split('/').slice(1).join('/') : baseModel;
-      const mSpan = document.createElement('span');
-      mSpan.className = 'chip-model-label';
-      mSpan.textContent = shortModel;
-      chip.appendChild(mSpan);
-    }
-
-    let statusText = '';
-    if (activeSubproc || (act.spawnedChildCount && act.spawnedChildCount > 0)) {
-      statusText = '⚙ ' + String(activeSubproc ? (activeSubproc.title || 'Spawn') : 'Subprocess').slice(0, 18);
-    } else if (activeTool) {
-      statusText = '🔧 ' + String(activeTool.title || activeTool.syscallName || 'Tool').slice(0, 18);
-    } else if (act.speaking) {
-      statusText = '思考中';
-    } else if (act.checkingIntent) {
-      statusText = '確認中';
-    }
-
-    if (statusText) {
-      const sSpan = document.createElement('span');
-      sSpan.className = 'chip-status-label';
-      sSpan.textContent = statusText;
-      chip.appendChild(sSpan);
-    }
-
-    groupBar.appendChild(chip);
-  }
 }
 
 function renderChatStreamIndicator() {

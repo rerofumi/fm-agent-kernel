@@ -113,35 +113,55 @@ class MainlineIntegrationTransitionSubscriber
 }
 
 /// Subscriber #4: Enqueues autonomous EventBus dispatch on `ready`, rework `in_progress`,
-/// or `paused -> in_progress` transitions ([D-1312], [D-1915]).
+/// `paused -> in_progress`, and `review` transitions ([D-1312], [D-1915], [D-2602]).
 class AutoDispatchTransitionSubscriber implements BoardTransitionSubscriber {
   const AutoDispatchTransitionSubscriber({
     required this.hasActorSessionManager,
     required this.enqueueAutoDispatch,
+    this.enqueueReviewDispatch,
+    this.isCardReviewActive,
+    this.isCardQueued,
   });
 
   final bool Function() hasActorSessionManager;
   final void Function(String cardId, {String? reworkComment})
       enqueueAutoDispatch;
+  final void Function(String cardId)? enqueueReviewDispatch;
+  final bool Function(String cardId)? isCardReviewActive;
+  final bool Function(String cardId)? isCardQueued;
 
   @override
   Future<void> onTransitionCommitted(BoardTransitionContext context) async {
-    if (!hasActorSessionManager() ||
-        context.outcome.card.assigneePersonaId == null) {
+    if (!hasActorSessionManager()) {
       return;
     }
     final committed = context.outcome;
+    final cardId = committed.card.cardId;
+    if (committed.toState == BoardCardState.review) {
+      final reviewerId = committed.card.reviewerPersonaId?.trim();
+      if (reviewerId != null &&
+          reviewerId.isNotEmpty &&
+          committed.card.pendingInput == null &&
+          !(isCardReviewActive?.call(cardId) ?? false) &&
+          !(isCardQueued?.call(cardId) ?? false)) {
+        enqueueReviewDispatch?.call(cardId);
+      }
+      return;
+    }
+    if (committed.card.assigneePersonaId == null) {
+      return;
+    }
     if (committed.toState == BoardCardState.ready) {
-      enqueueAutoDispatch(committed.card.cardId);
+      enqueueAutoDispatch(cardId);
     } else if (committed.wasRework &&
         committed.toState == BoardCardState.inProgress) {
       enqueueAutoDispatch(
-        committed.card.cardId,
+        cardId,
         reworkComment: context.comment,
       );
     } else if (committed.fromState == BoardCardState.paused &&
         committed.toState == BoardCardState.inProgress) {
-      enqueueAutoDispatch(committed.card.cardId);
+      enqueueAutoDispatch(cardId);
     }
   }
 }

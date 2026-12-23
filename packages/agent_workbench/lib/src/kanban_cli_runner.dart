@@ -18,13 +18,31 @@ class KanbanCliRunner {
     StringSink? out,
     StringSink? err,
     Stream<List<int>>? stdinStream,
+    KanbanDaemonLaunchSpec? Function(KanbanDaemonLaunchSpec resolved)?
+        daemonLaunchOverride,
   })  : _out = out ?? stdout,
         _err = err ?? stderr,
-        _stdinStream = stdinStream;
+        _stdinStream = stdinStream,
+        _daemonLaunchOverride = daemonLaunchOverride;
 
   final StringSink _out;
   final StringSink _err;
   final Stream<List<int>>? _stdinStream;
+  final KanbanDaemonLaunchSpec? Function(KanbanDaemonLaunchSpec resolved)?
+      _daemonLaunchOverride;
+
+  static const Set<String> _allowedProfiles = <String>{
+    'full',
+    'coding',
+    'core',
+  };
+
+  static const Set<String> _allowedServiceIds = <String>{
+    'kanban',
+    'shared_board',
+    'observer',
+    'growth',
+  };
 
   /// Resolves the daemon executable following [D-915] §1.2 (`TA-P4-01`) and [D-1211]:
   /// 1. Explicit `--daemon` path (fails closed if missing).
@@ -43,6 +61,7 @@ class KanbanCliRunner {
     List<String> skillsDirs = const <String>[],
     int? maxContextTokens,
     List<String> mcpServerArgs = const <String>[],
+    List<String> profileArgs = const <String>[],
     String? resolvedExecutableOverride,
     String? currentDirectoryOverride,
     Uri? scriptUriOverride,
@@ -58,6 +77,7 @@ class KanbanCliRunner {
         extraDaemonArgs: <String>[
           if (kanbanMaxSteps != null)
             ...<String>['--kanban-max-steps', '$kanbanMaxSteps'],
+          ...profileArgs,
         ],
         maxSyscalls: maxSyscalls,
         skillsDirs: skillsDirs,
@@ -67,6 +87,99 @@ class KanbanCliRunner {
         currentDirectoryOverride: currentDirectoryOverride,
         scriptUriOverride: scriptUriOverride,
       );
+
+  /// Validates and extracts profile-related CLI arguments from [rawArgs] in
+  /// their original left-to-right order (stopping at `--`) without depending
+  /// on engine packages (`E3-4`, `[D-2601]`).
+  ///
+  /// Throws [FormatException] on unknown `--profile`, unknown or empty service
+  /// IDs, or missing option values (callers should exit with code `64`).
+  static List<String> extractAndValidateProfileArgs(List<String> rawArgs) {
+    final allowedProfilesList = _allowedProfiles.join(', ');
+    final allowedServicesList =
+        (_allowedServiceIds.toList()..sort()).join(', ');
+    final result = <String>[];
+
+    for (var i = 0; i < rawArgs.length; i++) {
+      final arg = rawArgs[i];
+      if (arg == '--') {
+        break;
+      }
+
+      if (arg == '--profile') {
+        if (i + 1 >= rawArgs.length) {
+          throw const FormatException('Missing value for --profile.');
+        }
+        final rawVal = rawArgs[++i];
+        final trimmed = rawVal.trim();
+        if (trimmed.isEmpty || !_allowedProfiles.contains(trimmed)) {
+          throw FormatException(
+            'Unknown --profile "$rawVal". Expected one of: $allowedProfilesList.',
+          );
+        }
+        result
+          ..add('--profile')
+          ..add(rawVal);
+        continue;
+      }
+      if (arg.startsWith('--profile=')) {
+        final rawVal = arg.substring('--profile='.length);
+        final trimmed = rawVal.trim();
+        if (trimmed.isEmpty || !_allowedProfiles.contains(trimmed)) {
+          throw FormatException(
+            'Unknown --profile "$rawVal". Expected one of: $allowedProfilesList.',
+          );
+        }
+        result.add(arg);
+        continue;
+      }
+
+      if (arg == '--enable-service' || arg == '--disable-service') {
+        if (i + 1 >= rawArgs.length) {
+          throw FormatException('Missing value for $arg.');
+        }
+        final rawVal = rawArgs[++i];
+        final trimmed = rawVal.trim();
+        if (trimmed.isEmpty || !_allowedServiceIds.contains(trimmed)) {
+          throw FormatException(
+            'Unknown $arg "$rawVal". Expected one of: $allowedServicesList.',
+          );
+        }
+        result
+          ..add(arg)
+          ..add(rawVal);
+        continue;
+      }
+      if (arg.startsWith('--enable-service=')) {
+        final rawVal = arg.substring('--enable-service='.length);
+        final trimmed = rawVal.trim();
+        if (trimmed.isEmpty || !_allowedServiceIds.contains(trimmed)) {
+          throw FormatException(
+            'Unknown --enable-service "$rawVal". Expected one of: $allowedServicesList.',
+          );
+        }
+        result.add(arg);
+        continue;
+      }
+      if (arg.startsWith('--disable-service=')) {
+        final rawVal = arg.substring('--disable-service='.length);
+        final trimmed = rawVal.trim();
+        if (trimmed.isEmpty || !_allowedServiceIds.contains(trimmed)) {
+          throw FormatException(
+            'Unknown --disable-service "$rawVal". Expected one of: $allowedServicesList.',
+          );
+        }
+        result.add(arg);
+        continue;
+      }
+
+      if (arg == '--no-kanban') {
+        result.add(arg);
+      }
+    }
+
+    return result;
+  }
 
   /// Builds the CLI [ArgParser] for `acp_kanban_app`.
   static ArgParser buildArgParser() {
@@ -152,6 +265,29 @@ class KanbanCliRunner {
         help:
             'Approval policy: interactive | allow_once | allow_always | reject_once.',
       )
+      ..addOption(
+        'profile',
+        defaultsTo: 'full',
+        help:
+            'Built-in Ring 1 service profile: full (all 4) | coding (kanban+shared_board+observer, no growth) | core (none).',
+      )
+      ..addMultiOption(
+        'enable-service',
+        splitCommas: false,
+        help:
+            'Enable a built-in Ring 1 service ID (kanban, shared_board, observer, growth); repeatable, last-write-wins.',
+      )
+      ..addMultiOption(
+        'disable-service',
+        splitCommas: false,
+        help:
+            'Disable a built-in Ring 1 service ID (kanban, shared_board, observer, growth); repeatable, last-write-wins.',
+      )
+      ..addFlag(
+        'no-kanban',
+        negatable: false,
+        help: 'Compatibility alias for --disable-service kanban.',
+      )
       ..addFlag(
         'help',
         abbr: 'h',
@@ -202,6 +338,14 @@ class KanbanCliRunner {
       );
       _out.writeln(parser.usage);
       return 0;
+    }
+
+    final List<String> profileArgs;
+    try {
+      profileArgs = extractAndValidateProfileArgs(args);
+    } on FormatException catch (e) {
+      _err.writeln('Argument error: ${e.message}');
+      return 64;
     }
 
     final rawBotHomeOpt = parsed.option('bot-home');
@@ -301,7 +445,7 @@ class KanbanCliRunner {
         .where((s) => s.isNotEmpty)
         .toList(growable: false);
 
-    final launchSpec = resolveDaemonLaunch(
+    final resolvedLaunchSpec = resolveDaemonLaunch(
       explicitDaemonPath: parsed.option('daemon'),
       botHome: paths.botHome,
       defaultModel: defaultModel,
@@ -314,7 +458,12 @@ class KanbanCliRunner {
       skillsDirs: skillsDirs,
       maxContextTokens: maxContextTokens,
       mcpServerArgs: mcpServerArgs,
+      profileArgs: profileArgs,
     );
+    final launchSpec = resolvedLaunchSpec == null
+        ? null
+        : (_daemonLaunchOverride?.call(resolvedLaunchSpec) ??
+            resolvedLaunchSpec);
     if (launchSpec == null) {
       _err.writeln(
         'Could not locate agent_os_daemon executable. Pass --daemon <path>.',

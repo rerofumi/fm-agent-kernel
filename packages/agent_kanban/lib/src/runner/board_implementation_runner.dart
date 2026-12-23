@@ -7,8 +7,8 @@ import '../prompts/kanban_prompts.dart';
 import 'board_card_session_binder.dart';
 import 'board_review_runner.dart';
 
-/// Executes `implement` and `resumeAnswer` card dispatches, settles post-turn state
-/// transitions, and chains automatic independent review when configured ([D-910], [D-1915]).
+/// Executes `implement` and `resumeAnswer` card dispatches and settles post-turn state
+/// transitions ([D-910], [D-1915], [D-2602], [D-2603]).
 class BoardImplementationRunner {
   const BoardImplementationRunner({
     required this.coordinator,
@@ -18,7 +18,6 @@ class BoardImplementationRunner {
     required this.actorSessionManagerProvider,
     required this.isDisposed,
     required this.onEmitEvent,
-    required this.onEnqueueReviewDispatch,
   });
 
   final BoardCoordinator coordinator;
@@ -28,7 +27,15 @@ class BoardImplementationRunner {
   final ActorSessionManager? Function() actorSessionManagerProvider;
   final bool Function() isDisposed;
   final void Function(BoardEvent event) onEmitEvent;
-  final void Function(String cardId) onEnqueueReviewDispatch;
+
+  bool _isExternalRepo(BoardCard card) =>
+      coordinator.isBotMode &&
+      ledger.agentHomeDir != null &&
+      !HostPathUtils.pathsEqual(
+        card.targetWorkspaceDir,
+        ledger.agentHomeDir!,
+        makeAbsolute: true,
+      );
 
   /// Executes an implementation dispatch for [cardId].
   Future<void> executeImplementation({
@@ -112,13 +119,7 @@ class BoardImplementationRunner {
 
     final session = openRes.value!.session;
     sessionBinder.bindCardWorkspaceToSession(session, card);
-    final isExternalRepo = coordinator.isBotMode &&
-        ledger.agentHomeDir != null &&
-        !HostPathUtils.pathsEqual(
-          card.targetWorkspaceDir,
-          ledger.agentHomeDir!,
-          makeAbsolute: true,
-        );
+    final isExternalRepo = _isExternalRepo(card);
     final prompt = KanbanPrompts.buildCardImplementationPrompt(
       card: card,
       latestReworkComment: reworkComment,
@@ -236,6 +237,9 @@ class BoardImplementationRunner {
     final session = openRes.value!.session;
     sessionBinder.bindCardWorkspaceToSession(session, card);
     final effectiveAnswerText = answerText ?? '';
+    final shouldAttachCardContext =
+        !isReviewResume &&
+            (resumeTarget.personaChanged || !openRes.value!.restored);
     // Reviewers never inherit card.assignedModel / card.assignedReasoningEffort ([D-1503], [D-1508]).
     final effectiveModelOverride = isReviewResume ? null : card.assignedModel;
     final effectiveEffortOverride =
@@ -245,6 +249,9 @@ class BoardImplementationRunner {
 
     final SyscallResult<BoardCardRunOutcome> runRes;
     if (session.isSuspended) {
+      final resumeAnswerText = shouldAttachCardContext
+          ? '${KanbanPrompts.buildCardImplementationPrompt(card: card, isExternalRepo: _isExternalRepo(card))}\n\n[Human Guidance / Resume]${effectiveAnswerText.isNotEmpty ? '\n$effectiveAnswerText' : ''}'
+          : effectiveAnswerText;
       SyscallError? dispatchErr;
       final execRes = await BoardExecutionRunner.executeCardRun(
         coordinator: coordinator,
@@ -258,7 +265,7 @@ class BoardImplementationRunner {
             sessionId: session.sessionId,
             personaId: resumeTarget.personaId,
             contextId: resumeTarget.contextId,
-            answerText: effectiveAnswerText,
+            answerText: resumeAnswerText,
             selectedOption: selectedOption,
             modelOverride: effectiveModelOverride,
             reasoningEffortOverride: effectiveEffortOverride,
@@ -294,12 +301,15 @@ class BoardImplementationRunner {
       if (effectiveAnswerText.isNotEmpty) {
         buf.write('\n$effectiveAnswerText');
       }
+      final userInput = shouldAttachCardContext
+          ? '${KanbanPrompts.buildCardImplementationPrompt(card: card, isExternalRepo: _isExternalRepo(card))}\n\n$buf'
+          : buf.toString();
       runRes = await BoardExecutionRunner.runSessionPrompt(
         coordinator: coordinator,
         actorManager: actorManager,
         session: session,
         cardId: card.cardId,
-        userInput: buf.toString(),
+        userInput: userInput,
         explicitPriority: ExecutionPriority.normal,
         modelOverride: effectiveModelOverride,
         reasoningEffortOverride: effectiveEffortOverride,
@@ -469,20 +479,13 @@ class BoardImplementationRunner {
       latestCard = ledger.getCard(cardId) ?? latestCard;
       if (latestCard.state == BoardCardState.inProgress &&
           !latestCard.hasConflicts) {
-        final revRes = await coordinator.transitionCard(
+        await coordinator.transitionCard(
           cardId: cardId,
           toState: BoardCardState.review,
           actorType: BoardActorType.system,
           actorPersonaId: personaId,
           comment: 'Implementation completed; ready for review.',
         );
-        if (revRes.ok) {
-          final reviewedCard = revRes.value!.card;
-          if (reviewedCard.reviewerPersonaId != null &&
-              reviewedCard.reviewerPersonaId!.trim().isNotEmpty) {
-            onEnqueueReviewDispatch(cardId);
-          }
-        }
       }
     } else if (turnResult != null && turnResult.error != null) {
       await ledger.recordRunFailure(

@@ -160,9 +160,6 @@ function appendSessionChatChunk(msg) {
     pushUnifiedLog('tool', '@' + pid + ' ' + title + statusLabel, ctx);
     renderLeftBotList();
     renderChatStreamIndicator();
-    if (activeChatMode === 'group') {
-      renderGroupParticipantsBar();
-    }
     if (cardId && typeof renderKanbanBoard === 'function') {
       renderKanbanBoard();
     }
@@ -581,9 +578,8 @@ function renderCenterChat() {
     badge.textContent = activeChatMode === 'group' ? '全員参加ルーム' : '1対1 対話';
   }
 
-  // Single header vs Group participants bar
+  // Single chat header & group controls
   const singleBar = document.getElementById('single-chat-header');
-  const groupBar = document.getElementById('group-participants-bar');
   const groupControls = document.getElementById('group-controls-bar');
   const modeANotice = document.getElementById('chat-mode-a-notice');
   const bootBanner = document.getElementById('bootstrap-banner');
@@ -596,7 +592,6 @@ function renderCenterChat() {
   const selectedPersona = personas.find(p => p.personaId === selectedPersonaId) || personas[0];
 
   if (singleBar) singleBar.classList.toggle('hidden', activeChatMode !== 'single');
-  if (groupBar) groupBar.classList.toggle('hidden', activeChatMode !== 'group');
   if (groupControls) groupControls.classList.toggle('hidden', activeChatMode !== 'group' || !state.botMode);
   if (modeANotice) modeANotice.classList.toggle('hidden', !(activeChatMode === 'group' && !state.botMode));
   const newSessionBtn = document.getElementById('btn-chat-new-session');
@@ -622,7 +617,6 @@ function renderCenterChat() {
     }
   }
 
-  renderGroupParticipantsBar();
   renderChatStreamIndicator();
 
   const counterEl = document.getElementById('group-turn-counter');
@@ -682,69 +676,6 @@ function renderCenterChat() {
     streamEl.appendChild(item);
   }
   streamEl.scrollTop = streamEl.scrollHeight;
-}
-
-function renderGroupParticipantsBar() {
-  const groupBar = document.getElementById('group-participants-bar');
-  if (!groupBar || activeChatMode !== 'group') return;
-  const personas = getEffectivePersonasList();
-  groupBar.replaceChildren();
-  for (const p of personas) {
-    const pid = p.personaId || 'default';
-    const act = getPersonaActivity(pid);
-    const activeToolsList = act.activeTools ? Array.from(act.activeTools.values()) : [];
-    const activeSubproc = activeToolsList.find(t => t && t.isSubprocess);
-    const activeTool = activeToolsList.length > 0 ? activeToolsList[activeToolsList.length - 1] : null;
-    const isActiveTurn = Boolean(
-      act.speaking ||
-      act.checkingIntent ||
-      activeSubproc ||
-      activeTool ||
-      (act.spawnedChildCount && act.spawnedChildCount > 0)
-    );
-
-    const chip = document.createElement('span');
-    chip.className = 'group-participant-chip' +
-      (act.speaking ? ' is-speaking' : '') +
-      (isActiveTurn ? ' is-active-turn' : '');
-    chip.setAttribute('data-persona-id', pid);
-
-    const av = document.createElement('span');
-    av.className = 'avatar-chip small';
-    renderAvatarInto(av, p);
-    chip.appendChild(av);
-
-    chip.appendChild(document.createTextNode('@' + pid));
-
-    const baseModel = p.baseEffectiveModel || p.effectiveModel || '';
-    if (baseModel) {
-      const shortModel = baseModel.includes('/') ? baseModel.split('/').slice(1).join('/') : baseModel;
-      const mSpan = document.createElement('span');
-      mSpan.className = 'chip-model-label';
-      mSpan.textContent = shortModel;
-      chip.appendChild(mSpan);
-    }
-
-    let statusText = '';
-    if (activeSubproc || (act.spawnedChildCount && act.spawnedChildCount > 0)) {
-      statusText = '⚙ ' + String(activeSubproc ? (activeSubproc.title || 'Spawn') : 'Subprocess').slice(0, 18);
-    } else if (activeTool) {
-      statusText = '🔧 ' + String(activeTool.title || activeTool.syscallName || 'Tool').slice(0, 18);
-    } else if (act.speaking) {
-      statusText = '思考中';
-    } else if (act.checkingIntent) {
-      statusText = '確認中';
-    }
-
-    if (statusText) {
-      const sSpan = document.createElement('span');
-      sSpan.className = 'chip-status-label';
-      sSpan.textContent = statusText;
-      chip.appendChild(sSpan);
-    }
-
-    groupBar.appendChild(chip);
-  }
 }
 
 function renderChatStreamIndicator() {

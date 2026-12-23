@@ -427,21 +427,6 @@ main#workbench-layout.workbench.single-pane {
   gap: 1px;
   min-width: 0;
 }
-.group-participant-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 7px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--surface-2);
-  font-size: 11px;
-}
-.group-participant-chip.is-speaking {
-  border-color: #10b981;
-  background: rgba(16, 185, 129, 0.2);
-  color: #6ee7b7;
-}
 .chat-body {
   background: var(--chat-room-tint);
 }
@@ -1154,22 +1139,6 @@ dialog.wb-dialog h3 { margin: 0 0 10px 0; font-size: 15px; }
   color: #fcd34d;
 }
 .activity-subprocess .pulse-dot { background: var(--warn); }
-.group-participant-chip.is-active-turn {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.35);
-}
-.chip-model-label {
-  font-size: 10px;
-  color: var(--muted);
-  margin-left: 4px;
-}
-.chip-status-label {
-  font-size: 10px;
-  font-weight: 700;
-  color: #7dd3fc;
-  margin-left: 5px;
-}
 .chat-activity-bar {
   padding: 5px 10px;
   border-radius: 6px;

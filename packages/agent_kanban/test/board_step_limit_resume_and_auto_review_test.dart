@@ -1410,4 +1410,544 @@ void main() {
       );
     },
   );
+
+  group(
+    'WP-B REQ-02 & REQ-03: Review auto-enqueue unification & reassigned needs_input resume ([D-2602], [D-2603])',
+    () {
+      late Directory tempRoot;
+      late String botHome;
+      late String targetRepo;
+
+      setUp(() {
+        tempRoot = Directory.systemTemp.createTempSync('fm_wpb_rev_resume_');
+        botHome = p.normalize(p.join(tempRoot.path, 'bot_home'));
+        targetRepo = p.normalize(p.join(tempRoot.path, 'target_repo'));
+        _initBotHomeWithPersonas(
+          botHome,
+          profileYamls: const <String, String>{
+            'alice': 'preferred_model: local-ollama/alice-model:1b\n',
+            'bob': 'preferred_model: local-ollama/bob-model:1b\n',
+            'reviewer': 'preferred_model: local-ollama/rev-model:1b\n',
+          },
+        );
+        _initJjRepo(targetRepo, initialFile: 'app.dart');
+      });
+
+      tearDown(() => safeDeleteDir(tempRoot));
+
+      test(
+        'human & bot transitionCard(toState: review) auto-enqueue review, implementation completion enqueues review once, duplicate enqueue is suppressed, and restoreAndReconcile does not auto-enqueue review ([D-2602])',
+        () async {
+          final reviewStartCountByCard = <String, int>{};
+          final calls = <_RecordedLlmCall>[];
+          final driver = _ScriptedRecordingDriver(
+            providerId: LlmProviderId.localOllama,
+            recordedCalls: calls,
+            handler: (req, _) {
+              final lastText = _lastMessageContent(req);
+              if (lastText.contains('# Independent Review Request:')) {
+                final cardIdMatch = RegExp(r'Independent Review Request: (\S+)')
+                    .firstMatch(lastText);
+                final cardId = cardIdMatch?.group(1) ?? '';
+                reviewStartCountByCard[cardId] =
+                    (reviewStartCountByCard[cardId] ?? 0) + 1;
+                return _toolResp(
+                  <LlmToolCallSpec>[
+                    LlmToolCallSpec(
+                      id: 'tc_rev_done_$cardId',
+                      name: 'sys_board_transition',
+                      arguments: <String, dynamic>{
+                        'cardId': cardId,
+                        'toState': 'done',
+                        'comment': 'Approved by auto review.',
+                      },
+                    ),
+                  ],
+                );
+              }
+              return _textResp('Completed.');
+            },
+          );
+
+          final repoLock = JjRepositoryLockRegistry();
+          final queue = ProviderExecutionQueue();
+          final actorManager = ActorSessionManager(
+            providerQueue: queue,
+            repoLockRegistry: repoLock,
+            defaultCustomizeConfig: (base) => base.copyWith(
+              llmDrivers: <LlmProviderId, LlmDriver>{
+                LlmProviderId.localOllama: driver,
+              },
+            ),
+          );
+          final coordinator = BoardCoordinator(
+            agentHomeDir: botHome,
+            defaultTargetWorkspaceDir: targetRepo,
+            repoLockRegistry: repoLock,
+            actorSessionManager: actorManager,
+            resolvePubOffline: false,
+          );
+          addTearDown(() async {
+            await coordinator.dispose();
+            await actorManager.dispose();
+          });
+
+          // 1. Human transitionCard(..., toState: review) triggers auto-review.
+          await coordinator.createCard(
+            cardId: 'card_human_rev',
+            title: 'Human review transition',
+            assigneePersonaId: null,
+            reviewerPersonaId: 'reviewer',
+            initialState: BoardCardState.inProgress,
+          );
+          final humanRes = await coordinator.transitionCard(
+            cardId: 'card_human_rev',
+            toState: BoardCardState.review,
+            actorType: BoardActorType.human,
+            comment: 'Ready for human-triggered review',
+          );
+          expect(humanRes.ok, isTrue, reason: '${humanRes.error}');
+          await coordinator.waitForIdle(timeout: const Duration(seconds: 20));
+          expect(
+            coordinator.getCard('card_human_rev')!.state,
+            equals(BoardCardState.done),
+          );
+          expect(reviewStartCountByCard['card_human_rev'], equals(1));
+
+          // 2. Bot transitionCard(..., toState: review) triggers auto-review.
+          await coordinator.createCard(
+            cardId: 'card_bot_rev',
+            title: 'Bot review transition',
+            assigneePersonaId: 'alice',
+            reviewerPersonaId: 'reviewer',
+            initialState: BoardCardState.inProgress,
+          );
+          final botRes = await coordinator.transitionCard(
+            cardId: 'card_bot_rev',
+            toState: BoardCardState.review,
+            actorType: BoardActorType.bot,
+            actorPersonaId: 'alice',
+            comment: 'Bot finished work',
+          );
+          expect(botRes.ok, isTrue, reason: '${botRes.error}');
+          await coordinator.waitForIdle(timeout: const Duration(seconds: 20));
+          expect(
+            coordinator.getCard('card_bot_rev')!.state,
+            equals(BoardCardState.done),
+          );
+          expect(reviewStartCountByCard['card_bot_rev'], equals(1));
+
+          // 3. Autonomous implementation completion enqueues review exactly once (no duplicate).
+          final reviewStartedEvents = <BoardEvent>[];
+          final sub = coordinator.events.listen((e) {
+            if (e.kind == BoardEventKind.cardReviewStarted &&
+                e.cardId == 'card_impl_auto_rev') {
+              reviewStartedEvents.add(e);
+            }
+          });
+          addTearDown(sub.cancel);
+
+          await coordinator.createCard(
+            cardId: 'card_impl_auto_rev',
+            title: 'Impl completion single review',
+            assigneePersonaId: 'alice',
+            reviewerPersonaId: 'reviewer',
+            initialState: BoardCardState.ready,
+            autoStart: true,
+          );
+          await coordinator.waitForIdle(timeout: const Duration(seconds: 20));
+          expect(
+            coordinator.getCard('card_impl_auto_rev')!.state,
+            equals(BoardCardState.done),
+          );
+          expect(reviewStartedEvents, hasLength(1));
+
+          // 4. Duplicate non-wait enqueueReviewDispatch while review is active/queued is suppressed.
+          final reviewGate = Completer<void>();
+          final reviewEntered = Completer<void>();
+          actorManager.defaultCustomizeConfig = (base) => base.copyWith(
+                llmDrivers: <LlmProviderId, LlmDriver>{
+                  LlmProviderId.localOllama: _ScriptedRecordingDriver(
+                    providerId: LlmProviderId.localOllama,
+                    recordedCalls: calls,
+                    handler: (req, _) {
+                      if (!reviewEntered.isCompleted) {
+                        reviewEntered.complete();
+                      }
+                      if (_lastMessageContent(req)
+                          .contains('# Independent Review Request:')) {
+                        return _toolResp(
+                          <LlmToolCallSpec>[
+                            LlmToolCallSpec(
+                              id: 'tc_dedup_done',
+                              name: 'sys_board_transition',
+                              arguments: const <String, dynamic>{
+                                'cardId': 'card_dedup_rev',
+                                'toState': 'done',
+                                'comment': 'Dedup approved.',
+                              },
+                            ),
+                          ],
+                        );
+                      }
+                      return _textResp('Dedup review done.');
+                    },
+                  ),
+                },
+              );
+          await coordinator.createCard(
+            cardId: 'card_dedup_rev',
+            title: 'Dedup review enqueue',
+            assigneePersonaId: 'alice',
+            reviewerPersonaId: 'reviewer',
+            initialState: BoardCardState.review,
+          );
+          final dedupStarted = <BoardEvent>[];
+          final dedupSub = coordinator.events.listen((e) {
+            if (e.kind == BoardEventKind.cardReviewStarted &&
+                e.cardId == 'card_dedup_rev') {
+              dedupStarted.add(e);
+            }
+          });
+          addTearDown(dedupSub.cancel);
+          unawaited(coordinator.eventBus.enqueueReviewDispatch('card_dedup_rev'));
+          unawaited(coordinator.eventBus.enqueueReviewDispatch('card_dedup_rev'));
+          await coordinator.waitForIdle(timeout: const Duration(seconds: 20));
+          expect(dedupStarted, hasLength(1));
+          if (!reviewGate.isCompleted) {
+            reviewGate.complete();
+          }
+
+          // 5. restoreAndReconcile does NOT auto-re-enqueue cards already persisted in `review`.
+          await coordinator.createCard(
+            cardId: 'card_persisted_review',
+            title: 'Persisted review card',
+            assigneePersonaId: 'alice',
+            reviewerPersonaId: 'reviewer',
+            initialState: BoardCardState.review,
+          );
+          final callsBeforeRestore = calls.length;
+          await coordinator.restoreAndReconcile();
+          await coordinator.waitForIdle(timeout: const Duration(seconds: 10));
+          expect(calls.length, equals(callsBeforeRestore));
+          expect(
+            coordinator.getCard('card_persisted_review')!.state,
+            equals(BoardCardState.review),
+          );
+        },
+      );
+
+      test(
+        'resolveCardResumeTarget prioritizes assigneePersonaId for non-review resume and preserves pendingPersona for :review resume ([D-2603])',
+        () {
+          final baseCard = BoardCard(
+            cardId: 'c_resolve',
+            title: 'Resolve test',
+            description: 'desc',
+            acceptanceCriteria: 'ac',
+            targetWorkspaceDir: targetRepo,
+            workspaceName: 'ws-card-c_resolve',
+            workspaceRoot: p.join(targetRepo, '.agent_os', 'worktrees', 'ws-card-c_resolve'),
+            baseChangeId: 'b1',
+            workingChangeId: 'w1',
+            commitId: 'cm1',
+            state: BoardCardState.needsInput,
+            assigneePersonaId: 'bob',
+            reviewerPersonaId: 'reviewer',
+            pendingInput: PendingInputPrompt(
+              question: 'Need input',
+              sessionKey: 'alice::card:c_resolve',
+              requestedAtUtc: '2026-12-22T00:00:00Z',
+            ),
+            createdAtUtc: '2026-12-22T00:00:00Z',
+            updatedAtUtc: '2026-12-22T00:00:00Z',
+          );
+
+          // Non-review reassigned: assigneePersonaId ('bob') wins over pendingPersona ('alice').
+          final reassigned = resolveCardResumeTarget(
+            card: baseCard,
+            agentHomeDir: botHome,
+          );
+          expect(reassigned.personaId, equals('bob'));
+          expect(reassigned.previousPersonaId, equals('alice'));
+          expect(reassigned.personaChanged, isTrue);
+
+          // Non-review with cleared assignee: falls back to pendingPersona ('alice').
+          final fallbackPending = resolveCardResumeTarget(
+            card: baseCard.copyWith(clearAssigneePersonaId: true),
+            agentHomeDir: botHome,
+          );
+          expect(fallbackPending.personaId, equals('alice'));
+          expect(fallbackPending.previousPersonaId, equals('alice'));
+          expect(fallbackPending.personaChanged, isFalse);
+
+          // Non-review same assignee: personaChanged is false.
+          final unchanged = resolveCardResumeTarget(
+            card: baseCard.copyWith(assigneePersonaId: 'alice'),
+            agentHomeDir: botHome,
+          );
+          expect(unchanged.personaId, equals('alice'));
+          expect(unchanged.previousPersonaId, equals('alice'));
+          expect(unchanged.personaChanged, isFalse);
+
+          // :review resume: pendingPersona ('reviewer') STILL wins even if assignee changed.
+          final reviewTarget = resolveCardResumeTarget(
+            card: baseCard.copyWith(
+              pendingInput: PendingInputPrompt(
+                question: 'Review input',
+                sessionKey: 'reviewer::card:c_resolve:review',
+                requestedAtUtc: '2026-12-22T00:00:00Z',
+              ),
+            ),
+            agentHomeDir: botHome,
+          );
+          expect(reviewTarget.personaId, equals('reviewer'));
+          expect(reviewTarget.previousPersonaId, equals('reviewer'));
+          expect(reviewTarget.personaChanged, isFalse);
+        },
+      );
+
+      test(
+        'reassigned needs_input resumes under new assignee with card context on both fresh session and ping-pong restored snapshot while preserving SoD history ([D-2603])',
+        () async {
+          var phase = 'alice_step_limit';
+          var phaseSteps = 0;
+          final calls = <_RecordedLlmCall>[];
+          final driver = _ScriptedRecordingDriver(
+            providerId: LlmProviderId.localOllama,
+            recordedCalls: calls,
+            handler: (req, _) {
+              phaseSteps += 1;
+              if (phase == 'alice_step_limit') {
+                if (phaseSteps == 1) {
+                  return _toolResp(
+                    <LlmToolCallSpec>[
+                      LlmToolCallSpec(
+                        id: 'tc_alice_write',
+                        name: 'sys_write_file',
+                        arguments: const <String, dynamic>{
+                          'path': '/workspace/handoff.txt',
+                          'content': 'written by alice\n',
+                        },
+                      ),
+                    ],
+                  );
+                }
+                return _toolResp(
+                  <LlmToolCallSpec>[
+                    LlmToolCallSpec(
+                      id: 'tc_alice_read',
+                      name: 'sys_read_lines',
+                      arguments: const <String, dynamic>{
+                        'path': '/workspace/handoff.txt',
+                        'startLine': 1,
+                        'endLine': 5,
+                      },
+                    ),
+                  ],
+                );
+              }
+              if (phase == 'bob_step_limit') {
+                if (phaseSteps == 1) {
+                  return _toolResp(
+                    <LlmToolCallSpec>[
+                      LlmToolCallSpec(
+                        id: 'tc_bob_write',
+                        name: 'sys_write_file',
+                        arguments: const <String, dynamic>{
+                          'path': '/workspace/handoff_bob.txt',
+                          'content': 'written by bob\n',
+                        },
+                      ),
+                    ],
+                  );
+                }
+                return _toolResp(
+                  <LlmToolCallSpec>[
+                    LlmToolCallSpec(
+                      id: 'tc_bob_read',
+                      name: 'sys_read_lines',
+                      arguments: const <String, dynamic>{
+                        'path': '/workspace/handoff_bob.txt',
+                        'startLine': 1,
+                        'endLine': 5,
+                      },
+                    ),
+                  ],
+                );
+              }
+              if (phase == 'alice_again_step_limit') {
+                if (phaseSteps == 1) {
+                  return _toolResp(
+                    <LlmToolCallSpec>[
+                      LlmToolCallSpec(
+                        id: 'tc_alice2_read1',
+                        name: 'sys_read_lines',
+                        arguments: const <String, dynamic>{
+                          'path': '/workspace/handoff.txt',
+                          'startLine': 1,
+                          'endLine': 5,
+                        },
+                      ),
+                    ],
+                  );
+                }
+                return _toolResp(
+                  <LlmToolCallSpec>[
+                    LlmToolCallSpec(
+                      id: 'tc_alice2_read2',
+                      name: 'sys_read_lines',
+                      arguments: const <String, dynamic>{
+                        'path': '/workspace/handoff.txt',
+                        'startLine': 1,
+                        'endLine': 5,
+                      },
+                    ),
+                  ],
+                );
+              }
+              return _textResp('Completed by reassigned persona.');
+            },
+          );
+
+          final repoLock = JjRepositoryLockRegistry();
+          final queue = ProviderExecutionQueue();
+          var kanbanMaxSteps = 2;
+          final actorManager = ActorSessionManager(
+            providerQueue: queue,
+            repoLockRegistry: repoLock,
+            turnExecutionLimitsProvider: (session, {bool hasBoundTask = false}) {
+              final steps = (hasBoundTask ||
+                      session.lifecyclePolicy.executionCategory ==
+                          SessionExecutionCategory.autonomousTask)
+                  ? kanbanMaxSteps
+                  : 64;
+              return (effectiveMaxSteps: steps, minSyscallsPerTurn: null);
+            },
+            defaultCustomizeConfig: (base) => base.copyWith(
+              llmDrivers: <LlmProviderId, LlmDriver>{
+                LlmProviderId.localOllama: driver,
+              },
+              maxStepsPerTurn: 64,
+            ),
+          );
+          final coordinator = BoardCoordinator(
+            agentHomeDir: botHome,
+            defaultTargetWorkspaceDir: targetRepo,
+            repoLockRegistry: repoLock,
+            actorSessionManager: actorManager,
+            resolvePubOffline: false,
+          );
+          addTearDown(() async {
+            await coordinator.dispose();
+            await actorManager.dispose();
+          });
+
+          // 1. Alice starts and hits STEP_LIMIT_REACHED -> needs_input (sessionKey: alice::card:...)
+          await coordinator.createCard(
+            cardId: 'card_reassign_resume',
+            title: 'Reassign handoff card title',
+            description: 'Must preserve card context across reassignment.',
+            acceptanceCriteria: 'AC-REASSIGN-99',
+            assigneePersonaId: 'alice',
+            reviewerPersonaId: null,
+            initialState: BoardCardState.ready,
+            autoStart: true,
+          );
+          await coordinator.waitForIdle(timeout: const Duration(seconds: 20));
+          final afterAlice = coordinator.getCard('card_reassign_resume')!;
+          expect(afterAlice.state, equals(BoardCardState.needsInput));
+          expect(
+            afterAlice.pendingInput!.sessionKey,
+            equals('alice::card:card_reassign_resume'),
+          );
+          expect(afterAlice.hasImplementer('alice'), isTrue);
+
+          // 2. Reassign alice -> bob (fresh session for bob, restored: false) and resume.
+          //    Bob hits STEP_LIMIT_REACHED so bob's snapshot is persisted for the ping-pong check.
+          final upd1 = await coordinator.updateCard(
+            cardId: 'card_reassign_resume',
+            assigneePersonaId: 'bob',
+          );
+          expect(upd1.ok, isTrue, reason: '${upd1.error}');
+          calls.clear();
+          phase = 'bob_step_limit';
+          phaseSteps = 0;
+          final res1 = await coordinator.answerCardInput(
+            cardId: 'card_reassign_resume',
+            answerText: 'Take over from alice',
+            wait: true,
+          );
+          expect(res1.ok, isTrue, reason: '${res1.error}');
+          await coordinator.waitForIdle(timeout: const Duration(seconds: 20));
+
+          expect(calls.first.model, equals('local-ollama/bob-model:1b'));
+          expect(calls.first.lastUserMessage, contains('Reassign handoff card title'));
+          expect(calls.first.lastUserMessage, contains('AC-REASSIGN-99'));
+          expect(calls.first.lastUserMessage, contains('[Human Guidance / Resume]'));
+          expect(calls.first.lastUserMessage, contains('Take over from alice'));
+
+          final afterBob = coordinator.getCard('card_reassign_resume')!;
+          expect(afterBob.state, equals(BoardCardState.needsInput));
+          expect(
+            afterBob.pendingInput!.sessionKey,
+            equals('bob::card:card_reassign_resume'),
+          );
+          // SoD append-only history preserves both alice and bob.
+          expect(afterBob.hasImplementer('alice'), isTrue);
+          expect(afterBob.hasImplementer('bob'), isTrue);
+
+          // 3. Reassign bob -> alice (alice has an existing snapshot, restored: true, personaChanged: true).
+          final upd2 = await coordinator.updateCard(
+            cardId: 'card_reassign_resume',
+            assigneePersonaId: 'alice',
+          );
+          expect(upd2.ok, isTrue, reason: '${upd2.error}');
+          calls.clear();
+          phase = 'alice_again_step_limit';
+          phaseSteps = 0;
+          final res2 = await coordinator.answerCardInput(
+            cardId: 'card_reassign_resume',
+            answerText: 'Alice check bob output',
+            wait: true,
+          );
+          expect(res2.ok, isTrue, reason: '${res2.error}');
+          await coordinator.waitForIdle(timeout: const Duration(seconds: 20));
+
+          expect(calls.first.model, equals('local-ollama/alice-model:1b'));
+          expect(calls.first.lastUserMessage, contains('Reassign handoff card title'));
+          expect(calls.first.lastUserMessage, contains('AC-REASSIGN-99'));
+          expect(calls.first.lastUserMessage, contains('[Human Guidance / Resume]'));
+          expect(calls.first.lastUserMessage, contains('Alice check bob output'));
+
+          // 4. Same-persona resume (alice -> alice, restored: true, personaChanged: false)
+          //    keeps legacy compact [Human Guidance / Resume] prompt without duplicating full card prompt.
+          calls.clear();
+          phase = 'finish';
+          phaseSteps = 0;
+          kanbanMaxSteps = 10;
+          final res3 = await coordinator.answerCardInput(
+            cardId: 'card_reassign_resume',
+            answerText: 'Same persona continue',
+            wait: true,
+          );
+          expect(res3.ok, isTrue, reason: '${res3.error}');
+          await coordinator.waitForIdle(timeout: const Duration(seconds: 20));
+
+          expect(calls.first.model, equals('local-ollama/alice-model:1b'));
+          expect(calls.first.lastUserMessage, contains('[Human Guidance / Resume]'));
+          expect(calls.first.lastUserMessage, contains('Same persona continue'));
+          expect(
+            calls.first.lastUserMessage,
+            isNot(contains('AC-REASSIGN-99')),
+          );
+
+          final finished = coordinator.getCard('card_reassign_resume')!;
+          expect(finished.state, equals(BoardCardState.review));
+          expect(finished.hasImplementer('alice'), isTrue);
+          expect(finished.hasImplementer('bob'), isTrue);
+        },
+      );
+    },
+  );
 }

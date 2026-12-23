@@ -90,7 +90,6 @@ class BoardEventBusRunner {
       actorSessionManagerProvider: actorSessionManagerProvider,
       isDisposed: isDisposed,
       onEmitEvent: onEmitEvent,
-      onEnqueueReviewDispatch: enqueueReviewDispatch,
     );
     _idleWaiters = IdleWaiterGroup(
       isIdle: () => isIdle,
@@ -192,6 +191,15 @@ class BoardEventBusRunner {
     bool wait = false,
   }) async {
     if (isDisposed() || actorSessionManagerProvider() == null) {
+      return null;
+    }
+    if (!wait &&
+        (_activeReviewCardIds.contains(cardId) ||
+            _queuedCardEvents.any(
+              (task) =>
+                  task.kind == _BoardDispatchKind.review &&
+                  task.cardId == cardId,
+            ))) {
       return null;
     }
     final doneCompleter = wait ? Completer<BoardCard>() : null;
