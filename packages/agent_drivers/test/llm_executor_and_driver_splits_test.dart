@@ -299,6 +299,16 @@ void main() {
                 'additionalProperties': false,
                 'properties': <String, dynamic>{
                   'x': <String, dynamic>{'type': 'string', 'default': 'a'},
+                  'assigneePersonaId': <String, dynamic>{
+                    'type': <String>['string', 'null'],
+                  },
+                  'dependsOnCardIds': <String, dynamic>{
+                    'type': <String>['array', 'null'],
+                    'items': <String, dynamic>{'type': 'string'},
+                  },
+                  'onlyNull': <String, dynamic>{
+                    'type': <String>['null'],
+                  },
                 },
               },
             ),
@@ -319,11 +329,25 @@ void main() {
       final decl = ((tools.first as Map)['functionDeclarations'] as List).first
           as Map<String, dynamic>;
       final params = decl['parameters'] as Map<String, dynamic>;
+      final props = params['properties'] as Map<String, dynamic>;
       expect(params.containsKey(r'$schema'), isFalse);
       expect(params.containsKey('additionalProperties'), isFalse);
+      expect((props['x'] as Map).containsKey('default'), isFalse);
       expect(
-        ((params['properties'] as Map)['x'] as Map).containsKey('default'),
-        isFalse,
+        props['assigneePersonaId'],
+        equals(<String, dynamic>{'type': 'string', 'nullable': true}),
+      );
+      expect(
+        props['dependsOnCardIds'],
+        equals(<String, dynamic>{
+          'type': 'array',
+          'nullable': true,
+          'items': <String, dynamic>{'type': 'string'},
+        }),
+      );
+      expect(
+        props['onlyNull'],
+        equals(<String, dynamic>{'nullable': true}),
       );
     });
 

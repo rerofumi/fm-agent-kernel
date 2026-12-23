@@ -61,13 +61,31 @@ final class GeminiWireCodec {
     ];
   }
 
-  /// Recursively strips JSON Schema keys unsupported by Gemini `functionDeclarations` ([D-404]).
+  /// Recursively sanitizes JSON Schema for Gemini `functionDeclarations` ([D-404]).
+  ///
+  /// Strips unsupported keywords and converts JSON Schema `type` arrays (e.g.
+  /// `["string", "null"]`) to Gemini's single `type` string plus `nullable: true`.
   static Object? sanitizeSchemaForGemini(Object? schema) {
     if (schema is Map) {
       final result = <String, dynamic>{};
       for (final entry in schema.entries) {
         final key = entry.key.toString();
         if (_unsupportedSchemaKeys.contains(key)) {
+          continue;
+        }
+        if (key == 'type' && entry.value is List) {
+          final types = (entry.value as List)
+              .map((e) => e.toString())
+              .toList(growable: false);
+          final isNullable = types.contains('null');
+          final nonNullTypes =
+              types.where((t) => t != 'null').toList(growable: false);
+          if (nonNullTypes.isNotEmpty) {
+            result['type'] = nonNullTypes.first;
+          }
+          if (isNullable) {
+            result['nullable'] = true;
+          }
           continue;
         }
         result[key] = sanitizeSchemaForGemini(entry.value);
