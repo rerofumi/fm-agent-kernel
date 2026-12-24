@@ -816,6 +816,7 @@ class SessionContextCompiler {
       generation: generation,
       extraStage3ToolBullets: extraStage3ToolBullets,
       serviceIndexBlock: serviceIndexBlock,
+      isGroupChatSession: isGroupChatSession,
     );
 
     // 5. Build & filter phase/stage-appropriate tool schemas ([D-1302]).
@@ -892,6 +893,7 @@ class SessionContextCompiler {
     required int generation,
     List<String> extraStage3ToolBullets = const <String>[],
     String serviceIndexBlock = '',
+    bool isGroupChatSession = false,
   }) {
     var kernelBaseInstruction = customSystemInstruction ??
         (phase == SessionRunPhase.bootstrap
@@ -900,6 +902,7 @@ class SessionContextCompiler {
                 stage: stage,
                 additionalExecRuleSummaries: execRuleSummaries,
                 subprocessApprovalProfileNames: subprocessApprovalProfileNames,
+                isGroupChatSession: isGroupChatSession,
               ));
     if (stage >= 3 &&
         phase != SessionRunPhase.bootstrap &&

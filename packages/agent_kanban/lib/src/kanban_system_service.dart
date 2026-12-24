@@ -64,7 +64,8 @@ class KanbanSystemService
 
   /// Group-chat action hint contributed in Mode B/C `chat:group` ([D-2014] §3.2(3), [D-2216]).
   static const String kGroupChatHint =
-      'You may also manage Kanban cards via `kanban_board_*` / `kanban_dispatch_card` (for reordering, call `sys_service_describe(service: "kanban", command: "board_reorder")` then `sys_service_call`). Use `kanban_board_get(cardId)` to read a card description, acceptanceCriteria, and recent discussionLog.';
+      'You may also manage Kanban cards via `kanban_board_*` / `kanban_dispatch_card` (for reordering, call `sys_service_describe(service: "kanban", command: "board_reorder")` then `sys_service_call`). '
+      'Because group chat intentionally has no direct file-write, `sys_exec`, web-research (`web_researcher`), or external execution permissions, delegate any investigation, web research, command execution, or implementation work by dispatching a Kanban card via `kanban_dispatch_card`—the card execution session runs with its own granted permissions/approval paths—and inspect only the outcomes via `kanban_board_get(cardId)` (description, acceptanceCriteria, recent discussionLog) or `/workspace` artifacts.';
 
   /// Extra Bot Home read-only VFS subpath contributed in Bot Mode ([D-2008]).
   static const String kBotHomeReadOnlySubpath = '/workspace/board';

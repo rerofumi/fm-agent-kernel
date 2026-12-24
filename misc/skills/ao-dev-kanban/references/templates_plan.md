@@ -43,6 +43,7 @@
 ```
 
 - `状態` は `今回実装` / `後続移管` / `対象外` のいずれかで確定させ、`ready` 時点で `未確定` を残さない。
+- 実機確認（`E2` / `E4` / 人間確認）を含む AC は、**操作手順と証跡の粒度（取得するログ・画面・出力形式等）まで起票・計画時に具体化**する。削除を伴う AC は **「削除前の存在確認 → 削除後の `ENOENT` / 一覧照合」** の 2 段階確認を明記する。
 - 設計規則は一意不変の安定 ID（行頭 `D-001: <項目名>`、本文参照 `[D-001]`）で一箇所に定義し、WP 側では重複再定義しない。
 
 ### WP 実行順・`dependsOnCardIds` 依存ゲート表（Light `plan.md` §4 / Full `41_work_packages.md`）
@@ -69,10 +70,12 @@
    - 重要ファイル SHA-256（必要時）: `<path>: <sha256>`
 3. **テスト資産・fixture**:
    - 対象範囲・件数: `/workspace/.../test/...`（`sys_glob` 実測件数。0 件なら理由を明記。`acceptance` 時に最終件数へ更新・独立照合）
-4. **`sys_exec` 実行ポリシー前提**:
-   - 自動許可コマンド: `<exec_policy で自動許可されたコマンド一覧>`
-   - 人間承認が必要な操作: `<あれば記載、なければなし>`
-   - ※ シェルラッパー・パイプ・生 `git`/`jj` は使用不可
+4. **実行・外部調査・実機確認ポリシーおよび人間確認要否（カード実行前提）**:
+   - `sys_exec` 自動許可コマンド: `<exec_policy で自動許可されたコマンド一覧>`
+   - `sys_exec` 人間承認が必要な操作: `<あれば記載、なければなし>`（※ シェルラッパー・パイプ・生 `git`/`jj` は使用不可）
+   - Web 調査（`web_researcher` / 外部 MCP）: `<可 / 不可 / 条件付き>`（承認経路: `<自動 / 人間承認>`）
+   - 実機確認（GUI・ブラウザ・外部環境等）: `<可 / 不可 / 対象外>`（実施主体・承認経路: `<人間 / エージェント / 不要>`）
+   - 受け入れ時の人間確認要否: `<要 / 不要（かき捨て調査・自律完結等） / acceptance 着手時に確認>`
 5. **独立照合結果（`Kind: acceptance` のみ記入）**:
    - 照合実施者: `<acceptanceCardId> / <assigneePersonaId>`
    - 対象 `commitId`: `照合済み（一致 / 不一致）`
@@ -124,12 +127,12 @@ Read skills: ao-dev-kanban
 - 参照正本: `/workspace/docs/plan_YYYYMMDD_<topic>/<plan.md または 30_requirement.md + 40_specification.md + 41_work_packages.md>`
 - 実行依存 (`dependsOnCardIds`): `["<先行カードID（例: card-wp1）>"]`（依存元の本流統合完了後に自動 `ready` 昇格＋最新本流ベースへ自動 `rebase` 追従）
 - 変更対象範囲: `/workspace/...`（範囲外編集禁止。計画正本と仕様・確認コマンドのズレが判明した場合は黙って合わせず `sys_report_blocked` でエスカレーション）
-- 完了時出力: `/workspace/docs/plan_YYYYMMDD_<topic>/progress/<cardId>.md` に receipt 9 項目を記録（**`90_status.md` 本体は編集禁止**。`.planworks/` の一時試作があれば削除）
+- 完了時出力: `/workspace/docs/plan_YYYYMMDD_<topic>/progress/<cardId>.md` に receipt 9 項目を記録（**`90_status.md` 本体は編集禁止**。`.planworks/`・一時バイナリ・検証用一時マニフェスト等の一時生成物は完了前に cleanup）
 
 ## 受入条件（AC）
-1) <対象 REQ の確認可能な受入条件と証跡区分 E1〜EX>
+1) <対象 REQ の確認可能な受入条件と証跡区分 E1〜EX（実機確認は操作手順・証跡粒度、削除確認は削除前存在確認→削除後 ENOENT/一覧照合を明記）>
 2) 自己確認コマンド: `<単一バイナリ + 引数配列>`（未実行時は理由を receipt の `evidenceStatus` に明記）
-3) `sys_jj_diff` が非 empty かつ範囲外変更がないこと
+3) `sys_jj_diff` が非 empty かつ範囲外変更・一時生成物残存がないこと
 ```
 
 ### 2.4 `Kind: acceptance` カードテンプレート（`dependsOnCardIds` 指定例: `["card-wp1", "card-wp2"]`）
@@ -149,9 +152,10 @@ Read skills: ao-dev-kanban
 
 ## 受入条件（AC）
 1) 全対象 WP の本流統合到達と `hasConflicts: false`、および `progress/*.md` receipt の `changeId`⇄`jj log` 確定 `commitId` 照合・`env_manifest.md`（§2・§3・§5・§6）更新が完了していること
-2) 独立再検証（`E1`〜`EX`）で全 `今回実装` REQ が `pass`（または承認済み `EX`。二次再受け入れ時の無影響 REQ 保持は旧判定参照＋保持理由を明記）であること
-3) `90_status.md` が `state: accepting`・`## 本流統合状態`（`待ち`＋対象 `changeId` リスト）に更新され、`progress/` が保持されていること
-4) `reviewer` 確認事項: `sys_jj_diff` の変更ファイルが `docs/plan_*/` と `docs/plan_index.md` のみ（製品コード・テスト等の変更 0 件）であること
+2) 独立再検証（`E1`〜`EX`）で全 `今回実装` REQ が `pass`（または承認済み `EX`。未実行・未検証は `pass` にしない。削除検証は削除前存在確認→削除後 `ENOENT`/一覧照合で実測。二次再受け入れ時の無影響 REQ 保持は旧判定参照＋保持理由を明記）であること
+3) 受け入れ時の人間確認要否を `env_manifest.md` §4 で確認済みであること（未確定・曖昧な場合は `sys_request_input` 等で要否を確認し、かき捨て調査等で人間確認不要と合意された場合は合意・残リスクを明記して閉じる）
+4) 一時生成物（`.planworks/`・一時バイナリ・検証用一時マニフェスト等）の cleanup、および `blocked` / `paused` / 取り下げ・削除済みカードの状態遷移・ゴール変更承認（該当時）が `90_status.md` に記録され、`state: accepting`・`## 本流統合状態`（`待ち`＋対象 `changeId` リスト）に更新、`progress/` が保持されていること
+5) `reviewer` 確認事項: `sys_jj_diff` の変更ファイルが `docs/plan_*/` と `docs/plan_index.md` のみ（製品コード・テスト等の変更 0 件）であること
 ```
 
 ---

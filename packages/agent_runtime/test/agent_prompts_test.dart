@@ -502,5 +502,29 @@ void main() {
       expect(resolverWithApproval, contains('one-time approval ticket'));
       expect(resolverWithApproval, isNot(contains('blocked by `EPERM`')));
     });
+
+    test(
+        'buildLeadInstruction appends groupChatExecutionPolicyNote only when isGroupChatSession is true',
+        () {
+      expect(
+        identical(
+          AgentPrompts.buildLeadInstruction(
+            stage: 3,
+            isGroupChatSession: false,
+          ),
+          AgentPrompts.leadStage3Instruction,
+        ),
+        isTrue,
+      );
+
+      final groupPrompt = AgentPrompts.buildLeadInstruction(
+        stage: 3,
+        isGroupChatSession: true,
+      );
+      expect(groupPrompt, startsWith(AgentPrompts.leadStage3Instruction));
+      expect(groupPrompt, contains(AgentPrompts.groupChatExecutionPolicyNote));
+      expect(groupPrompt, contains('[Group Chat Execution Policy]'));
+      expect(groupPrompt, contains('web_researcher'));
+    });
   });
 }

@@ -253,6 +253,14 @@ void main() {
       expect(botGroup.extraStage3ToolBullets, isEmpty);
       expect(botGroup.extraGroupChatActionHints,
           equals(<String>[KanbanSystemService.kGroupChatHint]));
+      expect(
+        KanbanSystemService.kGroupChatHint,
+        allOf(
+          contains('kanban_dispatch_card'),
+          contains('web_researcher'),
+          contains('kanban_board_get(cardId)'),
+        ),
+      );
       expect(botGroup.extraBotHomeReadOnlySubpaths,
           equals(<String>[KanbanSystemService.kBotHomeReadOnlySubpath]));
       expect(

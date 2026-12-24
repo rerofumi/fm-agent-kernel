@@ -68,6 +68,23 @@ Available Stage 3 team, signal, dirty-swap, and MCP syscalls:
 - `sys_mem_pagein`: Also restores evicted Dirty Page Turn Groups (`source: "dirty_swap"`) by `pageId` or `summaryPageId`.
 ''';
 
+  /// Appended to Segment 0 when running in a multi-persona group chat session (`chat:group`).
+  /// Clarifies that external execution/mutation is intentionally disabled in group chat
+  /// by security isolation, and should be delegated to task execution (e.g. Kanban cards)
+  /// so the group chat can consume the resulting output.
+  static const String groupChatExecutionPolicyNote =
+      '[Group Chat Execution Policy]\n'
+      'This group chat room (`chat:group`) is intentionally restricted to read-only inspection, '
+      'discussion, and coordination for security isolation: file writes (`sys_write_file`, '
+      '`sys_edit_block`), command execution (`sys_exec`), child process spawning (`sys_spawn`, '
+      'including `web_researcher`), and MCP calls (`sys_mcp_call`) are disabled in this room '
+      'even if mentioned in the base instruction above.\n'
+      'This does NOT mean those operations are impossible: whenever code edits, command '
+      'execution, web research, or real-device verification are needed, delegate them as a '
+      'task via the available task/board service tools (such as Kanban cards), let the task '
+      'execution session run them under its granted permissions/approvals, and review the '
+      'results back in this room.';
+
   /// Builds the immutable Segment 0 instruction for LeadAgent at [stage] (`1`, `2`, or `3`),
   /// deterministically appending [additionalExecRuleSummaries] and [subprocessApprovalProfileNames] when non-empty ([D-509], [D-711]).
   static String buildLeadInstruction({
@@ -75,6 +92,7 @@ Available Stage 3 team, signal, dirty-swap, and MCP syscalls:
     List<String> additionalExecRuleSummaries = const <String>[],
     List<String> subprocessApprovalProfileNames = const <String>[],
     List<String> extraStage3ToolBullets = const <String>[],
+    bool isGroupChatSession = false,
   }) {
     final String base;
     switch (stage) {
@@ -106,6 +124,11 @@ Available Stage 3 team, signal, dirty-swap, and MCP syscalls:
         result,
         subprocessApprovalProfileNames,
       );
+    }
+    if (isGroupChatSession) {
+      result = result.endsWith('\n')
+          ? '$result\n$groupChatExecutionPolicyNote\n'
+          : '$result\n\n$groupChatExecutionPolicyNote\n';
     }
     return result;
   }
