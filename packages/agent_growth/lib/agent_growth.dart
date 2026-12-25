@@ -21,3 +21,4 @@ export 'src/runner/growth_status_inspector.dart';
 export 'src/runner/retro_job_recovery_service.dart';
 export 'src/runner/retro_vcs_integrator.dart';
 export 'src/runner/retrospective_runner.dart';
+export 'src/runner/skill_stats_conflict_resolver.dart';

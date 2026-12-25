@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import '../drivers/skill_mutation_driver.dart';
 import '../growth_job_models.dart';
 import 'retrospective_runner.dart';
+import 'skill_stats_conflict_resolver.dart';
 
 /// Outcome of staging and integrating retrospective mutations onto Bot Home mainline ([D-1919]).
 class RetroVcsIntegrationOutcome {
@@ -135,6 +136,7 @@ class RetroVcsIntegrator {
       }
       final retroInfo = retroInfoRes.value!;
       final retroChangeId = retroInfo['change_id'] as String;
+      final retroCommitId = retroInfo['commit_id'] as String;
       final retroIsEmpty = retroInfo['empty'] == true;
       if (retroIsEmpty) {
         return RetroVcsIntegrationOutcome(
@@ -146,6 +148,14 @@ class RetroVcsIntegrator {
           ),
         );
       }
+
+      final retroBaseRes = await _readCommitInfoLocked(
+        workingDirectory: wsRoot,
+        rev: '@- & ~root()',
+        ignoreWorkingCopy: true,
+      );
+      final retroBaseCommitId =
+          retroBaseRes.ok ? (retroBaseRes.value!['commit_id'] as String?) : null;
 
       // Snapshot mainline @ so any concurrent human edits are captured before rebase preflight.
       final mainInfoRes = await _readCommitInfoLocked(
@@ -164,9 +174,11 @@ class RetroVcsIntegrator {
       }
       final mainInfo = mainInfoRes.value!;
       final mainChangeId = mainInfo['change_id'] as String;
+      final mainCommitId = mainInfo['commit_id'] as String;
       final mainIsEmpty = mainInfo['empty'] == true;
 
       String targetParentRev;
+      String targetParentCommitId;
       if (mainIsEmpty) {
         final parentRes = await _readCommitInfoLocked(
           workingDirectory: agentHomeDir,
@@ -176,8 +188,12 @@ class RetroVcsIntegrator {
         targetParentRev = parentRes.ok
             ? (parentRes.value!['commit_id'] as String)
             : mainChangeId;
+        targetParentCommitId = parentRes.ok
+            ? (parentRes.value!['commit_id'] as String)
+            : mainCommitId;
       } else {
         targetParentRev = mainChangeId;
+        targetParentCommitId = mainCommitId;
       }
 
       // Rebase R_retro inside ws-retro ONLY (never touches mainline @ yet).
@@ -218,23 +234,34 @@ class RetroVcsIntegrator {
       }
       final conflictInfo = conflictRes.value!;
       if (conflictInfo.hasConflicts) {
-        // Preserve R_retro without touching mainline @.
-        return RetroVcsIntegrationOutcome(
+        final resolvedStatsConflict =
+            await _tryResolveStatsOnlyConflictsLocked(
+          wsRoot: wsRoot,
           retroChangeId: retroChangeId,
-          keepRetroChange: true,
-          result: RetrospectiveRunResult(
-            status: BackgroundJobStatus.conflictPending,
-            action: primaryAction,
-            mutatedSkills: mutationDriver.mutatedSkillNames,
-            journalAppended: mutationDriver.journalAppended,
-            conflictedChangeId: conflictInfo.changeId,
-            conflictedCommitId: conflictInfo.commitId,
-            conflictedFiles: conflictInfo.files,
-            errorMessage:
-                'CONFLICT_PENDING: Concurrent edit detected on mainline; '
-                'preserved in change ${conflictInfo.changeId} without modifying mainline working copy.',
-          ),
+          retroBaseCommitId: retroBaseCommitId,
+          targetParentCommitId: targetParentCommitId,
+          retroCommitId: retroCommitId,
+          conflictedFiles: conflictInfo.files,
         );
+        if (!resolvedStatsConflict) {
+          // Preserve R_retro without touching mainline @.
+          return RetroVcsIntegrationOutcome(
+            retroChangeId: retroChangeId,
+            keepRetroChange: true,
+            result: RetrospectiveRunResult(
+              status: BackgroundJobStatus.conflictPending,
+              action: primaryAction,
+              mutatedSkills: mutationDriver.mutatedSkillNames,
+              journalAppended: mutationDriver.journalAppended,
+              conflictedChangeId: conflictInfo.changeId,
+              conflictedCommitId: conflictInfo.commitId,
+              conflictedFiles: conflictInfo.files,
+              errorMessage:
+                  'CONFLICT_PENDING: Concurrent edit detected on mainline; '
+                  'preserved in change ${conflictInfo.changeId} without modifying mainline working copy.',
+            ),
+          );
+        }
       }
 
       // Clean rebase -> advance mainline onto R_retro.
@@ -501,6 +528,114 @@ class RetroVcsIntegrator {
         hasConflicts: decoded['conflict'] == true,
         files: files,
       ),
+    );
+  }
+
+  /// Attempts to auto-resolve conflicts when every conflicted file is a
+  /// `SKILL.md` whose only conflicting divergence is in frontmatter `stats:`.
+  ///
+  /// Returns `true` only after all files are merged, written to [wsRoot],
+  /// snapshotted into [retroChangeId], and verified conflict-free by `jj`.
+  Future<bool> _tryResolveStatsOnlyConflictsLocked({
+    required String wsRoot,
+    required String retroChangeId,
+    required String? retroBaseCommitId,
+    required String targetParentCommitId,
+    required String retroCommitId,
+    required List<String> conflictedFiles,
+  }) async {
+    if (retroBaseCommitId == null ||
+        retroBaseCommitId.isEmpty ||
+        conflictedFiles.isEmpty) {
+      return false;
+    }
+
+    final resolvedContents = <String, String>{};
+    for (final relPath in conflictedFiles) {
+      if (!SkillStatsConflictResolver.isSkillMarkdownPath(relPath)) {
+        return false;
+      }
+
+      final baseRes = await _readFileAtCommitLocked(
+        workingDirectory: wsRoot,
+        commitId: retroBaseCommitId,
+        relPath: relPath,
+      );
+      if (!baseRes.ok) {
+        return false;
+      }
+      final mainRes = await _readFileAtCommitLocked(
+        workingDirectory: wsRoot,
+        commitId: targetParentCommitId,
+        relPath: relPath,
+      );
+      if (!mainRes.ok) {
+        return false;
+      }
+      final retroRes = await _readFileAtCommitLocked(
+        workingDirectory: wsRoot,
+        commitId: retroCommitId,
+        relPath: relPath,
+      );
+      if (!retroRes.ok) {
+        return false;
+      }
+
+      final mergeRes = SkillStatsConflictResolver.tryMergeThreeWay(
+        baseContent: baseRes.value!,
+        mainlineContent: mainRes.value!,
+        retroContent: retroRes.value!,
+      );
+      if (!mergeRes.resolved || mergeRes.mergedContent == null) {
+        return false;
+      }
+      resolvedContents[relPath] = mergeRes.mergedContent!;
+    }
+
+    for (final entry in resolvedContents.entries) {
+      final hostPath = p.joinAll(<String>[
+        wsRoot,
+        ...entry.key.split('/'),
+      ]);
+      try {
+        await AtomicFileWriter.writeStringAtomic(hostPath, entry.value);
+      } on Object {
+        return false;
+      }
+    }
+
+    // Snapshot ws-retro's resolved working copy into retroChangeId.
+    final snapRes = await _runJj(
+      const <String>['--no-pager', 'status'],
+      workingDirectory: wsRoot,
+    );
+    if (!snapRes.ok) {
+      return false;
+    }
+
+    final recheckRes = await _inspectConflictsLocked(
+      workingDirectory: wsRoot,
+      rev: retroChangeId,
+    );
+    return recheckRes.ok && !recheckRes.value!.hasConflicts;
+  }
+
+  Future<SyscallResult<String>> _readFileAtCommitLocked({
+    required String workingDirectory,
+    required String commitId,
+    required String relPath,
+  }) {
+    return _runJj(
+      <String>[
+        '--no-pager',
+        'file',
+        'show',
+        '-r',
+        commitId,
+        '--ignore-working-copy',
+        'root:${jsonEncode(relPath)}',
+      ],
+      workingDirectory: workingDirectory,
     );
   }
 
