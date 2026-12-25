@@ -36,7 +36,7 @@ required_capabilities: [read, vcsRead]
 3. **実行依存ゲートは `dependsOnCardIds` ＋ 自動 `ready` 昇格 ＋ 未着手ルート最新本流追従（`parentTaskId` をゲートにしない）**:
    - `parentTaskId` は Stacked Changes の VCS 系譜情報であり、実行順序ゲートではありません。
    - 実行順序の依存関係は **`dependsOnCardIds`** で指定します（`kanban_dispatch_card(dependsOnCardIds: [...])` やボードのカード起票操作）。
-   - 要件確定後、リーダ（または人間）は `Kind: plan`（初期 `ready`）に加えて、`dependsOnCardIds` を設定した `Kind: wp`（`backlog`）および `Kind: acceptance`（全 WP ID を `dependsOnCardIds` に指定、`backlog`）を **最初から一括起票** できます。
+   - 要件確定後、リーダ（または人間）は `Kind: plan`、`dependsOnCardIds` を設定した `Kind: wp`、および `Kind: acceptance`（全 WP ID を `dependsOnCardIds` に指定）を **最初から一括起票** できます。ただし **グループチャット議論直後の起票では `Kind: plan` も含め `autoStart: false`（初期 `backlog`）を原則** とし、全員の決議事項がカード AC・共有ボードへ漏れなく反映されたことを確認してから `Kind: plan` を `ready` へ遷移させて着手します（合意確定済みの単独起票のみ初期 `ready` 可）。
    - 先行カードが **「カード `done` かつ 本流統合済み（`Kind: acceptance` は Finalizer 完了まで）」** を満たした瞬間、ランタイムが待機中の `backlog` カードを自動的に `backlog -> ready` へ昇格させ、未着手ルートカード（`parentTaskId == null` かつ初回着手）の作業チェンジを **その時点の最新確定本流ベースへ自動 `rebase` + `jj workspace update-stale`** してから起動します（人間や Bot が 1 枚ずつ `sys_jj_log` を目視確認して手動 `ready` 昇格する必要はありません）。
 4. **仮想パスと保護領域**: すべてのパスは `/workspace/...` を使用し、`.jj` / `.git` / `.agent_os` / `.env*` は読み書きしません。生 `git` / `jj` コマンドは禁止（`sys_jj_*` を使用）。未実行・未検証の項目は伏せず「未実行 / 未検証（理由）」と明記します。
 
@@ -44,15 +44,15 @@ required_capabilities: [read, vcsRead]
 
 ## 2. 全体フロー（4 段階＋自動本流確定）と `Kind` 識別
 
-1. **方針検討（グループチャット）→ 一括起票**:
+1. **方針検討（グループチャット）→ 一括起票（`autoStart: false` 原則）**:
    - 共有ボードに書きつつ討論し、目的・範囲・未決（A/B）・区分（Light / Full）・**受け入れ時の人間確認要否（要／不要：かき捨て調査等）** を固めます（ここでは本スキルを起動しません）。
-   - 方針確定後、一括起票（`Kind: plan` を `ready`、先行依存を持つ `Kind: wp` 群および `Kind: acceptance` を `dependsOnCardIds` 付きで `backlog` 作成）を行えます。
+   - 方針確定後、一括起票（議論直後の先走り起動を防ぐため **`Kind: plan` も含め `autoStart: false`（`backlog`）で起票し、全員の決議反映を確認してから `Kind: plan` を `ready` へ遷移**。先行依存を持つ `Kind: wp` 群および `Kind: acceptance` は `dependsOnCardIds` 付き `backlog` のまま待機）を行えます。
 2. **計画ゲート（`Kind: plan` カード）**:
    - 共有ボードの内容を `/workspace/docs/plan_YYYYMMDD_<suffix>/` へ展開し、`90_status.md`（`state: ready`）と `plan_index.md` を初期化します。
    - `reviewer` 承認でカード `done` になると `BoardMainlineIntegrator` が自動で本流へマージし、`dependsOnCardIds: ["<planCardId>"]` の先頭 WP カードが自動で `ready` 昇格＋最新本流追従起動します。
 3. **依存順 WP 進行（`Kind: wp` カード群）**:
    - 独立 WP は並列実行、依存 WP は先行カードの本流統合完了後に自動 `ready` 昇格・最新本流 `rebase` を経て着手します。
-   - 各 WP は `progress/<cardId>.md` へ receipt 9 項目を記録し（`90_status.md` 本体は編集禁止）、`reviewer` 承認 `done` 後に `BoardMainlineIntegrator` が自動本流マージ・中間 `empty` 掃除・条件充足時の `ws-card-*` 自動回収を実行します。
+   - 各 WP が `docs/plan_*/` 配下で編集してよいのは自身の `progress/<cardId>.md`（receipt 9 項目）のみであり、**`90_status.md` 本体および共有計画文書（`40_specification.md` / `plan.md` / `env_manifest.md` 等）の編集は禁止** です。`reviewer` 承認 `done` 後に `BoardMainlineIntegrator` が自動本流マージ・中間 `empty` 掃除・条件充足時の `ws-card-*` 自動回収を実行します。
 4. **独立受け入れ（`Kind: acceptance`）→ `PlanStatusMainlineFinalizer` 自動確定**:
    - 全対象 WP が本流統合完了すると `Kind: acceptance` が自動 `ready` 昇格・最新本流 `rebase` されて起動します。
    - `Kind: acceptance` カード内では全 `progress/*.md` を回収して独立検証を実施し、`90_status.md` を **`state: accepting`**（統合状態=`待ち`・対象 `changeId` リスト・各 REQ `Acceptance` 記入、`plan_index.md` は `accepting` / `—`）へ更新して `review -> done` へ提出します（**カード内で `state: done` や `plan_index.md` の完了日付を手動確定してはなりません**）。
@@ -74,7 +74,7 @@ Read skills: ao-dev-kanban
 | Kind | 役割 | 編集対象 | 禁止事項・独立性制約 | 完了条件 |
 | --- | --- | --- | --- | --- |
 | **`plan`** | 調査・`cheatsheet` 定着、計画文書展開、`env_manifest.md`、`90_status.md` 初期化（第 1 回コンパイル）、`plan_index.md` 登録 | `docs/plan_*/` 一式、`docs/plan_index.md`、必要時 `docs/cheatsheet/` | ワークスペース系 `sys_spawn` 禁止（無菌 `web_researcher` のみ例外）。製品コード編集禁止（一時試作は `.planworks/` のみとし完了前に破棄）。自己レビュー禁止（別ペルソナ `reviewer` 必須）。未決 B や `未確定` REQ を残して `ready` にしない | 全必須文書作成、`RV-xxx` 所見の `50_review_notes.md`（Light は `plan.md` Notes）記録と Full `60_review_packet.md` 同期、`90_status.md`（`state: ready`）初期化、`reviewer` 承認→`done`→本流統合完了 |
-| **`wp`** | 対象 WP（実装・テスト・調査・現行文書/`cheatsheet` 反映）の遂行と自己確認、receipt 9 項目保存 | 計画指定の製品・テスト・現行文書/`cheatsheet` ファイル、`docs/plan_*/progress/<cardId>.md` | ワークスペース系 `sys_spawn` 禁止。**`90_status.md` 本体編集禁止**。`Acceptance` 記入禁止。期待値改ざん・テスト skip 化・計画正本との乖離黙殺禁止 | 指定 WP/REQ 遂行、自己確認実施（`.planworks/` 一時資産は削除）、`progress/<cardId>.md` 作成、`sys_jj_diff` 非 empty かつ範囲外変更なし→`review`→`done`→自動本流統合完了 |
+| **`wp`** | 対象 WP（実装・テスト・調査・現行文書/`cheatsheet` 反映）の遂行と Pre-Review Gate 自己確認、receipt 9 項目保存 | 計画指定の製品・テスト・現行文書/`cheatsheet` ファイル、`docs/plan_*/progress/<cardId>.md`（`docs/plan_*/` 内は自 receipt のみ） | ワークスペース系 `sys_spawn` 禁止。**`90_status.md` および計画正本文書（`plan.md` / `30`〜`60` 特に共有仕様書 `40_specification.md` / `env_manifest.md`）編集禁止**。`Acceptance` 記入禁止。期待値改ざん・テスト skip 化・計画正本との乖離黙殺禁止 | 指定 WP/REQ 遂行、Pre-Review Gate（テスト＋変更ファイル限定 lint/format 確認＋一時資産削除）、`progress/<cardId>.md` 作成、`sys_jj_diff` 非 empty かつ範囲外変更なし→`review`→`done`→自動本流統合完了 |
 | **`acceptance`** | 独立受け入れ判定（`E1`〜`EX`）＋ 本流統合済み receipt 回収＋ `env_manifest.md` 最終照合＋ `90_status.md` 集約コンパイル（第 2 回：`state: accepting`） | `docs/plan_*/90_status.md`、`docs/plan_*/env_manifest.md`（§2・§3・§5・§6）、`docs/plan_index.md`（`state: accepting` まで） | **`assignee` は全 WP 実装者および `plan` 著者と別人**。実装系 hook を積まない。製品コード・テスト・現行文書の改変禁止（**`reviewer` は `sys_jj_diff` で変更が `docs/plan_*/` と `docs/plan_index.md` のみであることを必須確認**）。`progress/` 削除禁止。**`state: done` / `completed` を手動確定しない** | 全対象 REQ 独立判定（差分再判定時は無影響 REQ の保持根拠明記）、全 receipt `changeId`⇄`jj log` 確定 `commitId` 照合、`env_manifest.md` 更新、`90_status.md` を `state: accepting` へ更新→`review`→`done`→`PlanStatusMainlineFinalizer` 自動確定 |
 | **`replan`** | 仕様・設計・WP（または検証手段）の範囲限定改訂（`RP-xxx`）、計画文書一括同期、例外コンパイル、未着手カード整理 | `docs/plan_*/` 対象文書一式（`41`・`50`・Full `60`・`env_manifest.md` §6）、`90_status.md`、`docs/plan_index.md` | ワークスペース系 `sys_spawn` 禁止。既存 `progress/` 削除や旧履歴消去禁止。ID の別意味再利用禁止。`Acceptance` の勝手な `pass` 維持禁止。累積 `RP` 上限（既定 2 回）超過の自動再計画禁止 | `RP-xxx` 記録、対象計画文書・WP 表・`60`・`plan_index.md` 一括同期、影響 REQ の `unverified` 戻しと累積カウント更新、待機中カードの `dependsOnCardIds` 張り替え/不要カード停止→`reviewer` 承認→`done`→自動本流統合完了 |
 
@@ -86,20 +86,23 @@ Read skills: ao-dev-kanban
    - **調査（分類 A）**: ローカル Read-Only 調査や `sys_ask_persona` に加え、外部一次資料が必要な場合は無菌 `sys_spawn(profile: "web_researcher", ...)`（秘密情報・生コード投入禁止）で確認します。外部資料の記述をローカル実測済みと混同せず、API Smoke 等の最小試作を行う場合は `/workspace/.planworks/` 配下に隔離して確認後に破棄します。再利用価値のある事実・実測結果は `/workspace/docs/cheatsheet/`（`index.md`, `link.md`, `<topic>.md`）へ外部事実・ローカル実測・利用/失敗条件・未確認を区別して定着させます。計画時点で解消しきれない調査は **調査 WP（`Kind: wp`）** として「問い・観測対象・成功/不成立条件・後続 WP 開始条件・代替案」を定義します。
    - **実行・外部調査・実機確認ポリシーおよび人間確認要否の事前確認**: カード実行時に必要な `sys_exec`（`exec_policy`）・Web 調査（`web_researcher` 等）・実機確認の可否と承認経路、および **受け入れ時の人間確認要否（要／不要：かき捨て調査等）** を `env_manifest.md` §4 に明記します。必要な検証コマンドが自動許可リストにない場合は、設定追加を `sys_request_input` で依頼して止めるか、代替確認手段と制約を計画・`env_manifest.md` に明記します。実機確認（`E2` / `E4` / 人間確認）を含む AC は、**操作手順と証跡の粒度（ログ・画面・出力形式等）まで具体化** します。
    - **根拠・未決（分類 B）・おまかせ規律**: 依頼や既存仕様に根拠のない数値目標・品質水準を勝手に新設しません。利用者判断が必要な未決（分類 B）は `sys_request_input` で選択式カードを提示します。「おまかせ」合意時は範囲縮小ではなく両立解釈または段階的実現を採り、`選択肢 → 採用 → 理由 → 残る制約` を `90_status.md` に記録します。
-2. `templates_plan.md` §1 の文書構成定義に従い、区分に応じた文書を `/workspace/docs/plan_YYYYMMDD_<suffix>/` へ執筆します。
+2. `templates_plan.md` §1 の文書構成定義に従い、区分に応じた文書を `/workspace/docs/plan_YYYYMMDD_<suffix>/` へ執筆します。仕様書（`40_specification.md` / `plan.md`）に API シグネチャ・入出力例・データ標本を記載する際は、`templates_plan.md` §1 の分離枠に従い **実測済み事実（`[VERIFIED]`）と未検証の設計契約標本（`[UNVERIFIED]`）を明示分離** し、未統合チェンジの参照は不変の **`changeId` を一次キー**（`commitId` は本流確定済みの過去版のみ）とします。
    - **Light**: `plan.md`（5 節構成）+ `env_manifest.md` + `90_status.md`
    - **Full**: `10_claim.md` 〜 `60_review_packet.md`（複数 WP 時は `41_work_packages.md`、15KB 超仕様は `42_spec_*.md` 分割可）+ `env_manifest.md` + `90_status.md`
-3. 各 WP に実行順・`dependsOnCardIds`（依存元カード ID）・変更対象・自己確認コマンドを明記します（`parentTaskId` をゲートにしません）。確定仕様の現行文書（`README.md`, `/workspace/docs/`）や `docs/cheatsheet/` への反映が必要な場合は、`Kind: acceptance` に混ぜず **完了前の実装/ドキュメント WP（`Kind: wp`）** として組み込みます。一括起票する場合は、依存を持つカードを `backlog`（`dependsOnCardIds` 指定）として作成します。
+3. 各 WP に実行順・`dependsOnCardIds`（依存元カード ID）・変更対象・自己確認コマンドを明記します（`parentTaskId` をゲートにしません）。一括起票する場合は、依存を持つカードを `backlog`（`dependsOnCardIds` 指定、`autoStart: false`）として作成します。WP 構成時は以下の 2 点を必ず織り込みます：
+   - **先頭（基盤）WP（`WP-1` 等）の必須 AC**: ①外部 FW / SDK / GUI 等を利用する場合は学習記憶に頼らず「ライフサイクル・イベント/更新規約の一次資料または実ソース `E3` 実読」を含めること、②「標準ビルド導線（タスク定義）とビルド生成物（実行バイナリ・付随マニフェスト・中間成果物を VCS 除外 / cleanup 対象にするか）の方針確定」を 1 行含めること。
+   - **利用者向け現行文書（ルート `README.md` 等）と `docs/cheatsheet/` の要否判定**: 起動・ビルド手順を含むルート `README.md`・`/workspace/docs/`・`docs/cheatsheet/` の新規作成や更新が必要かを計画時点で判定し、必要な場合は `Kind: acceptance`（製品文書編集禁止）に混ぜず **完了前の実装/ドキュメント WP（`Kind: wp`）** として組み込みます（不要な場合は理由を計画に明記）。
 4. **第 1 回コンパイル**: `templates_receipt_90.md` に従い `90_status.md` を `state: ready`（ハイフン無し行。全 REQ `Implementer state: todo`, `Acceptance: unverified`、反復累積上限 `REQ=3, RP=2`、ライブ進捗ポインタ `progress/` 参照、および本流統合状態欄 6 項目の初期値 `未統合` を含む）で初期化し、`/workspace/docs/plan_index.md` に該当行を登録します（`completed` は `—`）。
 5. **独立レビューと所見定着**: `reviewer` は 6 観点（根拠と未決 A/B、REQ-設計 `[D-xxx]` 整合、代表シナリオ・反例・状態失効、確認可能性 `E1`〜`EX`、WP 粒度と `exec_policy` 適合、差分/RP 影響）で `Critical / Must-fix / Suggest` 判定を行います。出た所見（`RV-xxx`）と修正結果・`Suggest` 見送り理由はカードコメントだけに流さず **`50_review_notes.md`（Light は `plan.md` Notes）へ記録** し、Full では `60_review_packet.md` を確定内容へ同期します。
 6. `reviewer` 承認でカード `done` になると、`BoardMainlineIntegrator` が本流へ自動マージし、依存していた先頭 WP カード群が自動で `ready` 昇格・最新本流追従起動します。
 
 #### 3.2 `Kind: wp`（実装・調査・現行文書反映・receipt 出力）
 1. ランタイムにより先行カードの本流統合完了後に `ready` 昇格し、未着手ルートカードは最新確定本流ベースへ自動 `rebase` された状態で起動します。冒頭ヘッダの対象プラン文書（`30_requirement.md` / `40_specification.md` / `41_work_packages.md` または `plan.md`、`env_manifest.md`）と先行成果物を `/workspace/...` 上で確認します。
-2. 指定範囲内で作業・テスト作成を行い、`sys_exec`（allowlist 単一バイナリ＋引数配列、シェル禁止）で自己確認を実行します。完了前に一時生成物（`/workspace/.planworks/`、一時バイナリ・ビルド成果物、検証用一時マニフェスト等）を必ず cleanup し、再利用知見のみ `/workspace/docs/cheatsheet/` に残します。
-   - **ドキュメントドリフト防止**: 実装・差し戻し中に計画正本（仕様・共有 IF・確認コマンド）と実態のズレが判明した場合、コードと `progress/<cardId>.md` だけで黙って辻褄を合わせず、下記ブロッカー報告でエスカレーションして計画正本を改訂します。
+2. 指定範囲内で作業・テスト作成を行い、`sys_exec`（allowlist 単一バイナリ＋引数配列、シェル禁止）で自己確認を実行します。
+   - **Pre-Review Gate（`review` 提出前セルフレビューゲート）**: ①対象テストの実行、②（`env_manifest.md` §4 の allowlist で利用可能な場合）**変更ファイル限定の静的解析（linter / analyzer）およびフォーマッタ差分ゼロ検証**（無関係な既存ファイルの警告や整形差分を巻き込まないよう変更ファイルに限定）、③一時生成物（`/workspace/.planworks/`、一時バイナリ・ビルド成果物、検証用一時マニフェスト等）の cleanup を完了させます。再利用知見のみ `/workspace/docs/cheatsheet/`（変更対象に含まれる場合）または receipt の `notes` に残します。
+   - **共有計画文書の編集禁止とドキュメントドリフト防止**: 並列 WP 間の本流マージ競合を防ぐため、`Kind: wp` が `40_specification.md` 等の計画正本文書を直接編集することは禁止です。実装・差し戻し中に計画正本（仕様・共有 IF・確認コマンド）と実態のズレが判明した場合、コードと `progress/<cardId>.md` だけで黙って辻褄を合わせず、下記ブロッカー報告でエスカレーションして `Kind: replan` で計画正本を改訂します。
    - **ブロッカー報告の 4 項目引き継ぎ**: 同一原因で 2 回詰まった場合や外的要因（仕様・設計・モジュール・`exec_policy`）が疑われる場合は、無理に期待値を改変せず、**①症状、②試した仮説と結果、③疑う外的要因、④無効になった資産と再現コマンド** を整理して `sys_report_blocked`（`blockerType: "replan_required"` 等）で上げます。
-3. **`90_status.md` 本体は編集せず**、`/workspace/docs/plan_*/progress/<cardId>.md` に `templates_receipt_90.md` の **receipt 9 項目** を書き出します（`changeId` は `sys_jj_status` の不変な `change_id` を使い、`commitId` を書かない）。未実行の確認は `evidenceStatus` に未実行と理由を明示します。
+3. **`90_status.md` 本体および計画正本文書は編集せず**、`/workspace/docs/plan_*/progress/<cardId>.md` に `templates_receipt_90.md` の **receipt 9 項目** を書き出します（一次キーは `sys_jj_status` の不変な `changeId` に統一し、統合・rebase で変わる `commitId` は書かない）。**`/workspace` 外のソース（標準ライブラリ・外部 SDK 等）を `E3` 根拠とした場合は、パス名だけでなく「最小抜粋（該当数行）＋参照パス/版＋再現結果」** を `evidence` に貼ります。未実行の確認は `evidenceStatus` に未実行と理由を明示します。
 4. `sys_jj_diff` で自チェンジが非 empty かつ範囲外変更なしを確認し、`review` へ上げます。`reviewer` 承認で `done` になると、`BoardMainlineIntegrator` が本流マージ・中間 `empty` 掃除・条件充足時の `ws-card-*` 自動回収を実行します。
 
 #### 3.3 `Kind: acceptance`（独立受け入れ・第 2 回コンパイル → `PlanStatusMainlineFinalizer` 自動確定）
@@ -110,14 +113,17 @@ Read skills: ao-dev-kanban
 3. **独立検証の実施（`E1`〜`EX`）と差分再判定**:
    - `env_manifest.md` の **§2（最終対象リビジョン）・§3（テスト資産/fixture 実測件数）** を現行ツリーで最新化・独立照合します（実比較できた項目のみ `照合済み`、比較不能は `自己申告のみ（未照合: 理由）` とし、資産があるはずなのに 0 件の場合は一致扱いしません）。
    - 実装者の自己確認ログを根拠に流用せず、自身のセッションで `E1` 自動テスト独立再実行、`E2` 観測照合、`E3` `sys_read_lines` 実内容確認（計画正本仕様からのドリフト有無を含む）、`E4`/`EX` 条件確認を行います。**未実行・未検証の項目は決して `pass` にしません**。
-   - **削除検証の定石**: ファイル・成果物・状態等の削除を検証する REQ や cleanup 確認は、**「削除前の存在確認 → 削除後の `ENOENT` / 一覧照合」** の 2 段階で実測します。あわせて一時生成物（`.planworks/`、一時バイナリ・ビルド成果物、検証用一時マニフェスト等）が残存していないことも確認します。
-   - **2 回目以降の差分再判定（既存 `pass` 保持ルール）**: 二次修正後の再受け入れ（`Repeat: 1/3` 以降）では、前回判定からの変更差分（`sys_jj_diff`）と依存関係を照合し、前提・対象・依存へ影響がないと確認できた REQ に限り「旧判定参照＋保持理由」を明記して `pass` を保持できます（今回再実行したかのように偽装しないこと。影響がある・不明な REQ は必ず独立再検証します）。
+   - **削除検証と残物確認の定石**: ファイル・成果物・状態等の削除を検証する REQ や cleanup 確認は、**「削除前の存在確認 → 削除後の `ENOENT` / 一覧照合」** の 2 段階で実測します。あわせて隔離 WS および本流 `@`（実機確認等で汚れやすいワーキングコピー）上に一時生成物（`.planworks/`、一時バイナリ・ビルド成果物、検証用一時マニフェスト等）が残存していないことも確認します。
+   - **2 回目以降の差分再判定（`差分再確認` と `前回保持` の厳格分離）**: 二次修正後の再受け入れ（`acc_rN`、`Repeat: 1/3` 以降）では、起点確定 `commitId` からの変更差分（`sys_jj_diff`）と依存関係を照合します。
+     - **変更差分ファイルや依存先が絡む REQ**: `前回保持` に流用せず必ず独立再検証を実施し、合格時は `PlanStatusMainlineFinalizer` の先頭 `pass` 検証を満たす **`pass (差分再確認: base=<起点commitId>..fix=<確定commitId>, <確認内容>)`** と記載します。
+     - **変更ファイル・前提・依存が一切絡まない REQ**: 無影響を確認できた場合に限り **`pass (前回保持: commit=<oldCommitId>, 理由=...)`** として保持できます（今回再実行したかのように偽装しないこと）。
    - **人間確認の要否確認と `EX` 受理条件（かき捨て調査等の滞留防止）**: 実機確認や人間判断を伴う項目について、受け入れに **人間の確認が必要か不要か** を `env_manifest.md` §4 で確認します。要否が未確定・曖昧な場合は漫然と `human-pending` で滞留させず、`sys_request_input` 等で **「この受け入れに人間の確認が必要か、不要として（代替証跡・残リスク明記のうえ）クローズしてよいか」** を尋ねてください。かき捨て調査・自律完結タスク等で「人間確認不要」と合意された場合は、人間の確認待ちでブロックせず、合意根拠・実施範囲・残リスクを明記した `pass (EX承認: ...)` 等としてクローズできます。人間確認が「要」の場合の `EX` は「直接確認不能な理由＋代替確認結果＋残るリスク＋承認者」が揃っている場合のみ承認済み `EX` として受理します（承認未了は `human-pending`、代替不足は `unverified`）。
    - **状態遷移履歴・ゴール変更承認の記録**: 対象プラン内で `blocked` / `paused` / 取り下げ・削除済みとなったカードの状態遷移と処置結果も `90_status.md` へ記録します。ゴール変更は原則 `Kind: replan`（`RP-xxx`）で計画正本を改訂しますが、人間承認によるゴール変更・スコープ縮小が発生した場合は、承認者・変更内容・残リスクを `90_status.md` に必ず記録します。
 4. **第 2 回コンパイル・集約段階（`Kind: acceptance` カード内：全対象 REQ が `pass` または承認済み `EX` のとき）**:
    - `90_status.md` に回収済み receipt の確定 `commitId`・実行順・依存元 WP を履歴節へ転記し、各 `今回実装` REQ の `Acceptance` 列を記載します。
    - 先頭メタデータの `state` 行は **`state: accepting`**（ハイフン無し）とし、`## 本流統合状態` 6 項目のうち **統合状態=`待ち`**・**対象 `changeId`=`<統合順序付き changeId リスト（本 acceptance カード自身を含む）>`** を明記します。
-   - `env_manifest.md` §2・§3・§5（独立照合結果）・§6（変更履歴）を更新します。`/workspace/docs/plan_index.md` は `state: accepting`・`completed: —` のままとし、**`state: done` や完了日付を手動確定してはなりません**。
+   - `env_manifest.md` §2・§3・§5（独立照合結果）・§6（変更履歴）を更新します（§2 および `90_status.md` のリビジョン記述には、`PlanStatusMainlineFinalizer` 専用コミット後の文言ずれを防ぐため **「`state: accepting` 提出時点スナップショット（最終確定値は `## 本流統合状態` を正とする）」** 注記を残します）。`/workspace/docs/plan_index.md` は `state: accepting`・`completed: —` のままとし、**`state: done` や完了日付を手動確定してはなりません**。
+   - **クローズ時の後処理チェック**: ルート `README.md` 等の利用者向け文書要否が計画どおり満たされているか（未対応の必須文書があれば勝手に `acceptance` で編集せず差し戻し/追加 WP または人間確認へ回す）、本流 `@` の残物整理、および **踏んだ地雷の還流**（技術/環境知見の `docs/cheatsheet/` 定着状況または次計画メモ、ワークフロー改善提案の記録）を `90_status.md` のチェックリストで確認します。
    - **`progress/` 配下の receipt ファイルは一次生証跡として削除せず保持** します。
    - **`reviewer` によるコード無改変チェック（必須）**: `acceptance` カードの `reviewer` は承認前に `sys_jj_diff` を検査し、**変更ファイルが `docs/plan_*/` と `docs/plan_index.md` のみ（製品コード・テスト等の変更が 0 件）であること**を確認してから `done` 承認します。
    - 不合格（`fail`）・不足（`unverified` / `human-pending`）が残る場合は `state: accepting` 完了扱いにせず、§5.1 の上限ゲートを確認したうえで差し戻しまたは二次修正カードを起票します。
@@ -168,7 +174,7 @@ Read skills: ao-dev-kanban
 
 #### 二次ループ：修正用新規カードの起票（リピート回数付与と累積上限ゲート）
 - **切り替え判断基準**: ① `maxReworks` 上限到達または同一原因の修正に 2 回連続失敗、② スコープ・仕様・設計・確認コマンドの変更（→ `Kind: replan`）、③ 元カードが既にカード `done` かつ本流統合済みで後から不具合・`acceptance` `fail` を発見、④ 独立性・権限分離が必要。
-- **リピート回数（`Repeat: <n>/<max>`）の付与（必須）**: 新規起票する修正 `Kind: wp`・再検証 `Kind: acceptance`・`Kind: replan` カードには、ヘッダ 1 行目末尾に **`| Repeat: <n>/3`**（`replan` は **`| Repeat: <m>/2`**）を付与し、本文にも対象 REQ の累積差し戻し回数（または累積 `RP` 回数）と引き継ぎ元カード ID を必ず記載します。
+- **二次修正ループ（`fail` → `fixN` → `acc_rN`）の必須記載事項**: 新規起票する修正 `Kind: wp`（`WP-x-fix1` 等）・再検証 `Kind: acceptance`（`acc_r1` 等）・`Kind: replan` カードには、ヘッダ 1 行目末尾に **`| Repeat: <n>/3`**（`replan` は **`| Repeat: <m>/2`**）を付与し、本文に **①元 `fail` REQ ID（および引き継ぎ元カード ID）、②差分比較の基準となる起点確定 `commitId`、③対象 REQ の累積リピート回数（または累積 `RP` 回数）** を必ず記載します。
 - **カードを跨ぐ累積上限ゲート（自動起票の停止線）**: 新規カード起票でカード単体の `maxReworks` がリセットされても、**同一 REQ の二次修正リピートは累積 3 回（`Repeat: 3/3`）まで**、**ゴール全体の `RP` は累積 2 回（`Repeat: 2/2`）まで** とし、`90_status.md` の `反復累積カウント` で追跡します。上限（`3/3` または `2/2`）到達後も `fail` / 未解決が残る場合は **さらなる修正・再計画カードの起票を禁止** し、失敗原因・試行履歴・選択肢を整理して `sys_request_input` / `sys_report_blocked` で人間判断へエスカレーションします。
 - **起票と盤面依存の張り替え手順**: `templates_plan.md` §4 のテンプレートを用い、`dependsOnCardIds` に元カード ID（および先行 `Kind: replan` ID）を指定して `backlog` 起票します。あわせて `kanban_board_list` で待機中の後続 WP や `Kind: acceptance` カード（すでに完了済みの場合は新規再検証 `Kind: acceptance` カードを `Repeat: <n>/3` 付きで起票）を確認し、`kanban_board_update` で `dependsOnCardIds` に新カード ID を組み込みます。依存元の本流統合完了により自動で `ready` 昇格・最新本流追従起動します。
 
