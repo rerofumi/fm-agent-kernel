@@ -177,7 +177,8 @@ abstract class _OllamaBaseStrategy extends LlmProviderStrategy {
           continue;
         }
         supportsVision = capabilities.contains('vision');
-      } else if (rawName.toLowerCase().contains('embed')) {
+      } else if (rawName.toLowerCase().contains('embed') ||
+          ModelFamilyCatalog.isExcludedDecisionOnlyFamily(rawName)) {
         continue;
       }
       entries.add(
@@ -312,6 +313,8 @@ final class _OpenRouterStrategy extends LlmProviderStrategy {
         if (!modalities.contains('text')) {
           continue;
         }
+      } else if (ModelFamilyCatalog.isExcludedDecisionOnlyFamily(id)) {
+        continue;
       }
       final bool? supportsVision =
           (arch is Map && arch['input_modalities'] is List)
@@ -565,7 +568,8 @@ final class _NousPortalStrategy extends LlmProviderStrategy {
         if (!modalities.contains('text')) {
           continue;
         }
-      } else if (ModelFamilyCatalog.isExcludedEmbeddingOrRerankFamily(id)) {
+      } else if (ModelFamilyCatalog.isExcludedEmbeddingOrRerankFamily(id) ||
+          ModelFamilyCatalog.isExcludedDecisionOnlyFamily(id)) {
         continue;
       }
       final bool? supportsVision =
@@ -659,7 +663,8 @@ final class _OpenAiCompatStrategy extends LlmProviderStrategy {
       }
       final id = item['id']?.toString().trim() ?? '';
       if (id.isEmpty ||
-          ModelFamilyCatalog.isExcludedEmbeddingOrRerankFamily(id)) {
+          ModelFamilyCatalog.isExcludedEmbeddingOrRerankFamily(id) ||
+          ModelFamilyCatalog.isExcludedDecisionOnlyFamily(id)) {
         continue;
       }
       entries.add(

@@ -19,6 +19,10 @@ final class GrowthSystemService implements SystemService {
     RetrospectiveJobExecutor? executor,
     this.distiller = const TrajectoryDistiller(),
     this.retrospectiveIdleDelay = const Duration(minutes: 3),
+    this.retrospectiveTriageThreshold =
+        GrowthCoordinator.defaultRetrospectiveTriageThreshold,
+    this.decisionTriageTimeout =
+        GrowthCoordinator.defaultDecisionTriageTimeout,
     this.modelPolicy,
     this.startupModel,
     this.startupFallbackModel,
@@ -66,6 +70,8 @@ final class GrowthSystemService implements SystemService {
   final RetrospectiveJobExecutor? _injectedExecutor;
   final TrajectoryDistiller distiller;
   final Duration retrospectiveIdleDelay;
+  final double retrospectiveTriageThreshold;
+  final Duration decisionTriageTimeout;
   final ModelPolicy? modelPolicy;
   final String? startupModel;
   final String? startupFallbackModel;
@@ -142,6 +148,9 @@ final class GrowthSystemService implements SystemService {
       executor: executor,
       distiller: distiller,
       retrospectiveIdleDelay: retrospectiveIdleDelay,
+      decisionPortProvider: () => runtime.decisionEvaluationPort,
+      retrospectiveTriageThreshold: retrospectiveTriageThreshold,
+      decisionTriageTimeout: decisionTriageTimeout,
       jjExecutable: effectiveJjExecutable,
       redactor: redactor,
       clock: effectiveClock,

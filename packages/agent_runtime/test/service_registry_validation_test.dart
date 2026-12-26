@@ -767,13 +767,109 @@ void main() {
       expect(await ctx.workspace!.resolveOptionalAgentHomeDir(const <String, dynamic>{}), isNull);
     });
 
-    test('ServiceHostContext.fromHost exposes all 4 narrow facades from SystemServiceHost ([D-2307])', () {
+    test('ServiceHostContext.fromHost exposes all 4 narrow facades from SystemServiceHost ([D-2307], [D-3012])', () {
       final fullHost = _FullStubSystemServiceHost();
       final ctx = ServiceHostContext.fromHost(fullHost);
       expect(ctx.core, same(fullHost));
       expect(ctx.workspace, same(fullHost));
       expect(ctx.runtime, same(fullHost));
       expect(ctx.extensions, same(fullHost));
+      expect(ctx.runtime!.decisionEvaluationPort, isNull);
+      final fakePort = _FakeDecisionPort();
+      ctx.runtime!.setDecisionEvaluationPort(fakePort);
+      expect(ctx.runtime!.decisionEvaluationPort, same(fakePort));
+      ctx.runtime!.setDecisionEvaluationPort(null);
+      expect(ctx.runtime!.decisionEvaluationPort, isNull);
+    });
+
+    test('buildMountedServicesReport synchronizes estimatedServiceIndexTokens with CSpace and schemaContext visibility ([D-3011])', () {
+      final svc = _TestManifestService(
+        _manifest(
+          id: 'eval_svc',
+          description: 'Read-only evaluation service.',
+          whenToUse: 'Evaluating candidates.',
+          commands: <ServiceCommandSpec>[
+            _cmd(
+              name: 'score',
+              tier: ServiceExposureTier.discoverable,
+              effect: ServiceCommandEffect.read,
+              right: CapRight.read,
+            ),
+          ],
+        ),
+      );
+      final registry = ServiceRegistry(<SystemService>[svc]);
+      final emptyCspace = CapabilityTable();
+      final grantedCspace = CapabilityTable(
+        initialEntries: <CapabilityEntry>[
+          CapabilityEntry(
+            handle: const CapHandle('cap_svc_eval'),
+            resourceScope: 'svc:eval_svc',
+            rights: const <CapRight>{CapRight.read},
+          ),
+        ],
+      );
+
+      // Without cspace/schemaContext: backward-compatible static estimate > 0.
+      final staticReport = registry.buildMountedServicesReport().single;
+      expect(staticReport['estimatedServiceIndexTokens'] as int, greaterThan(0));
+
+      // With cspace lacking 'svc:eval_svc': 0 index tokens and 0 Segment 0 tokens.
+      final deniedReport = registry
+          .buildMountedServicesReport(cspace: emptyCspace)
+          .single;
+      expect(deniedReport['estimatedToolSchemaTokens'], equals(0));
+      expect(deniedReport['estimatedServiceIndexTokens'], equals(0));
+      expect(deniedReport['estimatedSegment0Tokens'], equals(0));
+      expect(deniedReport['grantedScopes'], isEmpty);
+
+      // With cspace granting 'svc:eval_svc' in task phase: index tokens > 0.
+      final taskSchemaCtx = SyscallSchemaBuildContext(
+        roots: const ExecutionRoots(
+          targetWorkspaceDir: '/tmp/ws',
+          isTargetDerivedFromAgentHome: false,
+        ),
+        phase: SessionRunPhase.task,
+        isStage2Multiprocess: true,
+        isStage3Team: true,
+        execPolicy: ExecPolicyConfig(),
+        skillRegistry: SkillRegistry.empty(),
+        enableStructuredStop: false,
+      );
+      final grantedReport = registry
+          .buildMountedServicesReport(
+            cspace: grantedCspace,
+            schemaContext: taskSchemaCtx,
+          )
+          .single;
+      expect(grantedReport['estimatedToolSchemaTokens'], equals(0));
+      expect(grantedReport['estimatedServiceIndexTokens'] as int, greaterThan(0));
+      expect(
+        grantedReport['estimatedSegment0Tokens'],
+        equals(grantedReport['estimatedServiceIndexTokens']),
+      );
+
+      // In retrospective phase, schemaContext hides all service commands -> 0 tokens.
+      final retroSchemaCtx = SyscallSchemaBuildContext(
+        roots: const ExecutionRoots(
+          targetWorkspaceDir: '/tmp/ws',
+          isTargetDerivedFromAgentHome: false,
+        ),
+        phase: SessionRunPhase.retrospective,
+        isStage2Multiprocess: false,
+        isStage3Team: false,
+        execPolicy: ExecPolicyConfig(),
+        skillRegistry: SkillRegistry.empty(),
+        enableStructuredStop: false,
+      );
+      final retroReport = registry
+          .buildMountedServicesReport(
+            cspace: grantedCspace,
+            schemaContext: retroSchemaCtx,
+          )
+          .single;
+      expect(retroReport['estimatedServiceIndexTokens'], equals(0));
+      expect(retroReport['estimatedSegment0Tokens'], equals(0));
     });
   });
 }
@@ -822,11 +918,34 @@ class _MinimalCoreWorkspaceHost
   String? resolveActiveWorkspaceCwd(Map<String, dynamic> params) => '/tmp/ws';
 }
 
+class _FakeDecisionPort implements RuntimeDecisionEvaluationPort {
+  @override
+  bool isAvailableForScope({required String cwd, String? agentHomeDir}) =>
+      false;
+
+  @override
+  Future<RuntimeDecisionPredicateOutcome?> evaluatePredicateOrNull(
+    RuntimeDecisionPredicateQuery query,
+  ) async =>
+      null;
+}
+
 class _FullStubSystemServiceHost
     extends _MinimalCoreWorkspaceHost
     implements SystemServiceHost {
   @override
   final BackgroundJobPort backgroundJobs = BackgroundJobEngine().scopeFor('test');
+
+  RuntimeDecisionEvaluationPort? _decisionEvaluationPort;
+
+  @override
+  RuntimeDecisionEvaluationPort? get decisionEvaluationPort =>
+      _decisionEvaluationPort;
+
+  @override
+  void setDecisionEvaluationPort(RuntimeDecisionEvaluationPort? port) {
+    _decisionEvaluationPort = port;
+  }
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

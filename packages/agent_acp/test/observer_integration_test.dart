@@ -363,6 +363,7 @@ void main() {
         resolved.enabledServiceIds,
         equals(<String>[
           'conference',
+          'decision',
           'growth',
           'kanban',
           'mcp_hub',

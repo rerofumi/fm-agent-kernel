@@ -29,6 +29,8 @@ class ChildAttemptLauncher {
     required this.onHeartbeatTimeout,
     required this.onWorkerDone,
     required this.onKillAndComplete,
+    this.childServiceCapabilitiesProvider,
+    this.childServiceIndexProvider,
   });
 
   final KernelProcessTable processTable;
@@ -54,6 +56,12 @@ class ChildAttemptLauncher {
     required int exitCode,
     required String summary,
   }) onKillAndComplete;
+  final List<CapabilityEntry> Function(
+    ProcessControlBlock parent,
+    ProcessProfileId profile,
+  )? childServiceCapabilitiesProvider;
+  final String Function(ProcessControlBlock childPcb)?
+      childServiceIndexProvider;
 
   /// Derives attenuated child CSpace for [spec] from [parent].
   SyscallResult<CapabilityTable> deriveChildCspaceForSpec({
@@ -73,12 +81,23 @@ class ChildAttemptLauncher {
           parent.cspace.hasAnyRight(CapRight.requestApproval);
     }
 
-    return parent.cspace.deriveForProfile(
+    final derivedRes = parent.cspace.deriveForProfile(
       spec.profile,
       requestedRights: spec.requestedRights,
       allowUserApproval: effectiveAllowApproval,
       childHandle: childHandle,
     );
+    if (!derivedRes.ok) {
+      return derivedRes;
+    }
+    final childCspace = derivedRes.value!;
+    final extraServiceCaps =
+        childServiceCapabilitiesProvider?.call(parent, spec.profile) ??
+            const <CapabilityEntry>[];
+    for (final cap in extraServiceCaps) {
+      childCspace.grant(cap);
+    }
+    return SyscallResult<CapabilityTable>.success(childCspace);
   }
 
   /// Constructs a terminated placeholder PCB used to settle quota on pre-launch failures.
@@ -228,7 +247,14 @@ class ChildAttemptLauncher {
         ? ExecutionPriority.low
         : ExecutionPriority.normal;
 
-    // Construct child PCB with CSpace-filtered tool schemas ([D-213] §4.2, [D-711], [D-816]).
+    final baseInstruction = AgentPrompts.buildChildInstruction(
+      profile: spec.profile,
+      allowedSubpaths: childNamespace.allowedWorkspaceSubpaths,
+      additionalExecRuleSummaries: additionalExecRuleSummaries,
+      canRequestApproval: canRequestApproval,
+    );
+
+    // Construct child PCB with CSpace-filtered tool schemas ([D-213] §4.2, [D-711], [D-816], [D-3010]).
     final childPcb = ProcessControlBlock(
       pid: childPid,
       parentPid: parent.pid,
@@ -242,12 +268,7 @@ class ChildAttemptLauncher {
       memory: VirtualContextMemory(
         sessionId: task.sessionId,
         systemInstruction: PinnedSystemInstruction(
-          instruction: AgentPrompts.buildChildInstruction(
-            profile: spec.profile,
-            allowedSubpaths: childNamespace.allowedWorkspaceSubpaths,
-            additionalExecRuleSummaries: additionalExecRuleSummaries,
-            canRequestApproval: canRequestApproval,
-          ),
+          instruction: baseInstruction,
           tools: const <SyscallToolSchema>[],
         ),
       ),
@@ -259,6 +280,11 @@ class ChildAttemptLauncher {
     );
 
     final filteredTools = toolSchemaProvider(childPcb);
+    final serviceIndexBlock =
+        childServiceIndexProvider?.call(childPcb).trim() ?? '';
+    final childInstruction = serviceIndexBlock.isEmpty
+        ? baseInstruction
+        : '$baseInstruction\n\n$serviceIndexBlock\n';
     final initializedPcb = ProcessControlBlock(
       pid: childPid,
       parentPid: parent.pid,
@@ -274,12 +300,7 @@ class ChildAttemptLauncher {
       memory: VirtualContextMemory(
         sessionId: task.sessionId,
         systemInstruction: PinnedSystemInstruction(
-          instruction: AgentPrompts.buildChildInstruction(
-            profile: spec.profile,
-            allowedSubpaths: childNamespace.allowedWorkspaceSubpaths,
-            additionalExecRuleSummaries: additionalExecRuleSummaries,
-            canRequestApproval: canRequestApproval,
-          ),
+          instruction: childInstruction,
           tools: filteredTools,
         ),
       ),

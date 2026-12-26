@@ -1,7 +1,7 @@
 # 41_work_packages.md — Stage 2 作業パッケージ分解・依存関係・段階確認計画
 
 関連文書:
-- 進行原則（3 Stage × 3 Step）: [02_development_step.md](../02_development_step.md)
+- 進行原則（3 Stage × 3 Step）: [02_development_step.md](../plan_20261119_stage1_kernel_agent/02_development_step.md)
 - 利用場面・代表操作・対象環境・範囲境界: [20_app_requirement.md](./20_app_requirement.md)
 - 要求・受け入れ条件・検証範囲（正本 / 版 `r1`）: [30_requirement.md](./30_requirement.md)
 - 全体アーキテクチャ・優先順位・副作用境界・`A-06` 試験境界（一元正本）: [40_specification.md](./40_specification.md)（`[D-201]`〜`[D-205]`）

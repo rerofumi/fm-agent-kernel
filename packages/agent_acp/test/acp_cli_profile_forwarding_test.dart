@@ -151,6 +151,8 @@ void main() {
         '--disable-service=growth',
         '--enable-service',
         'conference',
+        '--enable-service',
+        'decision',
         '--',
         '--profile',
         'bogus',
@@ -175,6 +177,8 @@ void main() {
           '--disable-service=growth',
           '--enable-service',
           'conference',
+          '--enable-service',
+          'decision',
         ]),
       );
       expect(forwarded, isNot(contains('bogus')));
@@ -186,7 +190,7 @@ void main() {
       expect(daemonResolved.profile, equals(ServiceProfile.core));
       expect(
         daemonResolved.enabledServiceIds,
-        equals(<String>['conference', 'kanban']),
+        equals(<String>['conference', 'decision', 'kanban']),
       );
     });
 
@@ -273,6 +277,8 @@ void main() {
       expect(helpOut.toString(), contains('--no-kanban'));
       expect(helpOut.toString(), contains('conference'));
       expect(helpOut.toString(), contains('mcp_hub'));
+      expect(helpOut.toString(), contains('decision'));
+      expect(helpOut.toString(), contains('all 7'));
 
       // 4. `acp_cli_client context` (missing subcommand) Usage line matches ContextInspectSubcommand.
       final ctxOut = StringBuffer();

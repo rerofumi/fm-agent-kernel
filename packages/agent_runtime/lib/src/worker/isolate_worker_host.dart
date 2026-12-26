@@ -39,6 +39,8 @@ class IsolateWorkerHost {
     List<String> additionalExecRuleSummaries = const <String>[],
     Set<ProcessProfileId> subprocessApprovalProfiles =
         const <ProcessProfileId>{},
+    this.childServiceCapabilitiesProvider,
+    this.childServiceIndexProvider,
   })  : additionalExecRuleSummaries =
             List<String>.unmodifiable(additionalExecRuleSummaries),
         subprocessApprovalProfiles =
@@ -73,6 +75,8 @@ class IsolateWorkerHost {
       onHeartbeatTimeout: _onChildHeartbeatTimeout,
       onWorkerDone: _handleWorkerDone,
       onKillAndComplete: _killAndCompleteChild,
+      childServiceCapabilitiesProvider: childServiceCapabilitiesProvider,
+      childServiceIndexProvider: childServiceIndexProvider,
     );
     _signalController = WorkerSignalController(
       processTable: processTable,
@@ -110,6 +114,12 @@ class IsolateWorkerHost {
   final ToolCallNormalizer? toolCallNormalizer;
   final List<String> additionalExecRuleSummaries;
   final Set<ProcessProfileId> subprocessApprovalProfiles;
+  final List<CapabilityEntry> Function(
+    ProcessControlBlock parent,
+    ProcessProfileId profile,
+  )? childServiceCapabilitiesProvider;
+  final String Function(ProcessControlBlock childPcb)?
+      childServiceIndexProvider;
 
   late final WorkerIpcRouter _ipcRouter;
   late final ChildAttemptLauncher _launcher;

@@ -109,7 +109,7 @@ Future<void> _expectMethodNotFound(
 
 void main() {
   group('GrowthSystemService integration [REQ-04], [REQ-05]', () {
-    test('full profile registers 64 RPC routes and preserves 43 core syscalls', () async {
+    test('full profile registers 65 RPC routes and preserves 43 core syscalls', () async {
       final botHome = initTempJjRepo(
         prefix: 'fm_growth_64rpc_',
         initialFiles: const <String, String>{'SOUL.md': '# Full Bot\n'},
@@ -133,12 +133,13 @@ void main() {
           'growth',
           'conference',
           'mcp_hub',
+          'decision',
         ]),
       );
       expect(started.server.findService<GrowthSystemService>(), isNotNull);
       expect(
         started.server.rpcRouter.registeredRequestMethods.length,
-        equals(64),
+        equals(65),
       );
     });
 
@@ -325,7 +326,13 @@ void main() {
       );
       expect(
         resolved.enabledServiceIds,
-        equals(<String>['kanban', 'mcp_hub', 'observer', 'shared_board']),
+        equals(<String>[
+          'decision',
+          'kanban',
+          'mcp_hub',
+          'observer',
+          'shared_board',
+        ]),
       );
 
       final started = await _startAcpServer(

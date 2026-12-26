@@ -1,6 +1,6 @@
 # Cheatsheet Links — 外部一次資料・出典台帳
 
-すべての URL は記載の確認日（`2026-11-19`〜`2026-12-15`）時点で最終到達先（HTTP `200 OK`）を実確認済みの正規 URL である。ローカル実測のみの項目には架空 URL を付与せず、各トピック本文にコマンドと観測結果を記録している。
+すべての URL は公式一次資料の正規 URL である（`2026-11-19`〜`2026-12-15` 分は最終到達先 HTTP `200 OK` 実確認済み、`2026-12-26` 追加の §10 はネットワーク隔離サンドボックス環境のため各公式 `llms.txt`・公式ドキュメント索引にて正規 URL を確認済み）。ローカル実測のみの項目には架空 URL を付与せず、各トピック本文にコマンドと観測結果を記録している。
 
 ## 1. Dart SDK・Pub Workspaces・Windows FFI
 
@@ -138,3 +138,21 @@
 | https://home.jeita.or.jp/tsc/std-pdf/CP3451C.pdf | 標準仕様 (JEITA/CIPA) | `2026-12-15` | [llm_vision_multimodal.md](./llm_vision_multimodal.md) | Exif 2.3 (JEITA CP-3451C / CIPA DC-008) の `"Exif\0\0"` + TIFF ヘッダ（`II`/`MM`, `0x002A`）、0th IFD `Orientation` (`0x0112`, `SHORT` `1..8`, 左詰めインライン値) 仕様の確認 |
 | https://www.rfc-editor.org/rfc/rfc9649.html | 標準仕様 (IETF RFC) | `2026-12-15` | [llm_vision_multimodal.md](./llm_vision_multimodal.md) | RFC 9649 (WebP) の RIFF ファイルサイズ定義、奇数チャンク 1B `0x00` パディング、`VP8L` (`0x2F`)、`VP8X` フラグビットマスク（`ANIM=0x02`, `XMP=0x04`, `EXIF=0x08`）、`EXIF`/`XMP ` チャンク仕様の確認 |
 | https://www.rfc-editor.org/rfc/rfc6386.html | 標準仕様 (IETF RFC) | `2026-12-15` | [llm_vision_multimodal.md](./llm_vision_multimodal.md) | RFC 6386 (VP8 Bitstream) §9.1 の Keyframe タグ、スタートコード `9D 01 2A`、14-bit 幅・高さ（`& 0x3FFF`）仕様の確認 |
+
+## 10. LLM Decisions / System One API（Ollama / Gemini / OpenAI / OpenRouter / TypeSafe / Clef / vLLM / LiteLLM）
+
+| 出典 URL | 出典種別 | 確認日 | 関連ローカル資料 | 参照理由 |
+| --- | --- | :---: | --- | --- |
+| https://docs.ollama.com/capabilities/decision | 公式ドキュメント | `2026-12-26` | [llm_decisions_api.md](./llm_decisions_api.md) | Ollama Decision モデル機能ガイド（`d3` / `d1` / `d1-omni` / `clef` / `nimble` / `tev1`、対応バージョン `v0.35.0+` / `v0.40.11+`、CLI `--ask`）の確認 |
+| https://docs.ollama.com/api/systemone | 公式 API リファレンス | `2026-12-26` | [llm_decisions_api.md](./llm_decisions_api.md) | Ollama `POST /v1/systemone` のリクエスト（`state`, `images` 生 Base64 配列, `questions` Map 最大 64 問・64 KiB/32 MiB/Cloud 画像 4 MiB 上限）およびレスポンス（`answers`, `usage`）仕様の確認 |
+| https://aistudio.google.com/docs/decisions-api.md | 公式ドキュメント | `2026-12-26` | [llm_decisions_api.md](./llm_decisions_api.md) | Google Gemini Decisions API (`POST https://generativelanguage.googleapis.com/v1beta/decisions`) の `gemini-decision-1` / `gemini-decision-2`、`input` (`inline_data`)、`questions` Map（最大 1,000 問、`choice`/`score` 2..255 `criteria`）、`answers` / `usage` スキーマの確認 |
+| https://developers.openai.com/api/docs/guides/decisions.md | 公式ドキュメント | `2026-12-26` | [llm_decisions_api.md](./llm_decisions_api.md) | OpenAI Decisions API ガイド（`gpt-6-luna`、`predicate` / `choice` / `score` 質問設計、画像 `input_image` Data URI 対応、最大 400 問）の確認 |
+| https://developers.openai.com/api/reference/resources/decisions/methods/create | 公式 API リファレンス | `2026-12-26` | [llm_decisions_api.md](./llm_decisions_api.md) | OpenAI `POST /v1/decisions` の `questions` Array（`choices: [{value, description}]`, `levels: [{label, description}]`）、`answers` Array（`probability`, `probabilities` Array, `refusal`）、`usage.input_tokens` / `input_tokens_details.cached_tokens` 仕様の確認 |
+| https://openrouter.ai/docs/guides/features/decisions.md | 公式ドキュメント | `2026-12-26` | [llm_decisions_api.md](./llm_decisions_api.md) | OpenRouter Decisions API ガイド（`liquid/d1.2`, `typesafe/jev-*`, `~google/gemini-decision-latest`、および `GET /api/v1/models?output_modalities=decisions` フィルタ仕様）の確認 |
+| https://openrouter.ai/docs/guides/features/decisions-schema.md | 公式 API スキーマ仕様 | `2026-12-26` | [llm_decisions_api.md](./llm_decisions_api.md) | OpenRouter `POST /api/v1/decisions` のマルチモーダル `state`（`image_url` オブジェクト配列）、`questions` / `answers`（`noul` / `p_true`, `choice`, `score`, `value`）、`usage`（`cost` 含む）スキーマの確認 |
+| https://openrouter.ai/docs/api/api-reference/decisions/submit-a-decisions-request.md | 公式 API リファレンス | `2026-12-26` | [llm_decisions_api.md](./llm_decisions_api.md) | OpenRouter `POST /api/v1/decisions` エンドポイントの OpenAPI リファレンス確認 |
+| https://docs.typesafe.ai/api-reference/system-one | 公式 API リファレンス | `2026-12-26` | [llm_decisions_api.md](./llm_decisions_api.md) | TypeSafe Jev 本家 `POST https://api.typesafe.ai/v1/systemone` の System One リクエスト・レスポンス仕様確認 |
+| https://developers.cloudflare.com/workers-ai/models/clef/ | 公式ドキュメント | `2026-12-26` | [llm_decisions_api.md](./llm_decisions_api.md) | Cloudflare `clef` / `clef-flash` の System One API 互換スキーマおよび画像入力拡張仕様の確認 |
+| https://docs.vllm.ai/en/latest/serving/structured_decisions.html | 公式ドキュメント | `2026-12-26` | [llm_decisions_api.md](./llm_decisions_api.md) | vLLM (`v0.32.0+`) における `/v1/systemone` 構造化判定サービング仕様の確認 |
+| https://docs.litellm.ai/docs/decisions | 公式ドキュメント | `2026-12-26` | [llm_decisions_api.md](./llm_decisions_api.md) | LiteLLM Proxy における `/v1/decisions`（OpenAI Array 形式）および `/v1/systemone`（System One Map 形式）の相互変換・ルーティング仕様の確認 |
+| https://portal.nousresearch.com/api/openapi | 公式 OpenAPI 仕様 | `2026-12-26` | [llm_decisions_api.md](./llm_decisions_api.md) | Nous Portal 推論 API 上に `/v1/decisions`・`/v1/systemone` エンドポイントが未定義であることの確認 |

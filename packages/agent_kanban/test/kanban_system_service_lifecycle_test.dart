@@ -119,6 +119,17 @@ class _MockSystemServiceHost implements SystemServiceHost {
   @override
   void emitChatTaskNotification(ChatTimelineEntry entry) {}
 
+  RuntimeDecisionEvaluationPort? _decisionEvaluationPort;
+
+  @override
+  RuntimeDecisionEvaluationPort? get decisionEvaluationPort =>
+      _decisionEvaluationPort;
+
+  @override
+  void setDecisionEvaluationPort(RuntimeDecisionEvaluationPort? port) {
+    _decisionEvaluationPort = port;
+  }
+
   @override
   void registerPersonaUsageGuard(PersonaUsageGuard guard) {
     guards.add(guard);

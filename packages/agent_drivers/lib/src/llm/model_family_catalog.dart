@@ -172,6 +172,17 @@ abstract final class ModelFamilyCatalog {
     '-transcribe',
   ];
 
+  static const List<String> _decisionOnlyFamilyPrefixes = <String>[
+    'd3',
+    'd1',
+    'clef',
+    'jev',
+    'nimble',
+    'tev1',
+    'gemini-decision',
+    'autotrust',
+  ];
+
   static const List<String> _explicitGatewayQwenPrefixes = <String>[
     'qwen/qwen3-coder-flash',
     'qwen/qwen3.7',
@@ -471,9 +482,31 @@ abstract final class ModelFamilyCatalog {
     return _gemini3OrNewerPattern.hasMatch(clean);
   }
 
+  /// Returns `true` if [modelId] belongs to a Decision-only model family that
+  /// does not support standard chat/completion generation ([D-3002]).
+  ///
+  /// Dual-purpose chat + decision models such as OpenAI `gpt-6-luna` intentionally
+  /// return `false` so they remain available in chat model catalogs.
+  static bool isExcludedDecisionOnlyFamily(String modelId) {
+    final base = normalizeOllamaBaseName(cleanGeminiModelName(modelId));
+    if (base.isEmpty) {
+      return false;
+    }
+    for (final prefix in _decisionOnlyFamilyPrefixes) {
+      if (matchesTokenPrefix(base, prefix)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /// Returns `true` if [modelId] matches a non-chat OpenAI exclusion prefix/substring
-  /// (`whisper-`, `tts-`, `-tts`, `-realtime`, `-transcribe`, `embed`, `moderation`, `dall-e`, `gpt-image`, `sora`, `babbage`, `davinci`, etc.).
+  /// (`whisper-`, `tts-`, `-tts`, `-realtime`, `-transcribe`, `embed`, `moderation`, `dall-e`, `gpt-image`, `sora`, `babbage`, `davinci`, etc.)
+  /// or a Decision-only model family ([D-3002]).
   static bool isExcludedNonChatOpenAiFamily(String modelId) {
+    if (isExcludedDecisionOnlyFamily(modelId)) {
+      return true;
+    }
     final lower = modelId.trim().toLowerCase();
     for (final prefix in _openAiExcludedPrefixes) {
       if (lower.startsWith(prefix)) {
@@ -594,7 +627,8 @@ abstract final class ModelFamilyCatalog {
         if (clean.startsWith('gemini-1.5-') ||
             clean.startsWith('gemini-2.') ||
             clean.startsWith('gemini-3') ||
-            clean.startsWith('gemini-4')) {
+            clean.startsWith('gemini-4') ||
+            clean.startsWith('gemini-decision-')) {
           return true;
         }
         return null;

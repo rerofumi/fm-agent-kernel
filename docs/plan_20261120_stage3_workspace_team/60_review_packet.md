@@ -21,7 +21,7 @@
 
 ## 1. 利用者にとって何が変わるか（Stage 2 → Stage 3 の成果）
 
-Stage 2 で確立した「コンテキストが溢れず・権限も承認も混線しないマルチプロセス調査＆実装基盤」の上に、[02_development_step.md](../02_development_step.md) の最終段階 **Stage 3（Step 3-1 〜 Step 3-3）** および利用者合意（`B-03` / `B-03b`）に基づく **単一 `.exe` ローカル Web カンバン GUI アプリ** を実装し、[01_idea.md](../01_idea.md) が目指す **「`jj` ネイティブ AI チーム／カンバン運用 OS」** を完成させます。
+Stage 2 で確立した「コンテキストが溢れず・権限も承認も混線しないマルチプロセス調査＆実装基盤」の上に、[02_development_step.md](../plan_20261119_stage1_kernel_agent/02_development_step.md) の最終段階 **Stage 3（Step 3-1 〜 Step 3-3）** および利用者合意（`B-03` / `B-03b`）に基づく **単一 `.exe` ローカル Web カンバン GUI アプリ** を実装し、[01_idea.md](../01_idea.md) が目指す **「`jj` ネイティブ AI チーム／カンバン運用 OS」** を完成させます。
 
 1. **互いのファイル・ビルドを一切邪魔しない並列実装と `jj op log` 一本道保証（Step 3-1）**:
    - 実装サブエージェント `WorkspaceWorker`（Ring 3）起動時に、`jj workspace add --no-colocate .agent_os/ws/<pid> -r <base_change>` で独立した作業ディレクトリと無名 `Change ID` を自動払い出し（Pub Workspaces 環境ではオフライン依存解決も自動実行）、終了時に自動クリーンアップします。

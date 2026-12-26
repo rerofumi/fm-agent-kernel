@@ -38,6 +38,9 @@ class GrowthCoordinator {
     RetrospectiveJobExecutor? executor,
     this.distiller = const TrajectoryDistiller(),
     this.retrospectiveIdleDelay = const Duration(minutes: 3),
+    this.decisionPortProvider,
+    this.retrospectiveTriageThreshold = defaultRetrospectiveTriageThreshold,
+    this.decisionTriageTimeout = defaultDecisionTriageTimeout,
     this.jjExecutable = 'jj',
     this.redactor,
     this.onGrowthEvent,
@@ -89,11 +92,17 @@ class GrowthCoordinator {
     jobPort.registerRecoveryHook(_recoveryService.recoverRecord);
   }
 
+  static const double defaultRetrospectiveTriageThreshold = 0.35;
+  static const Duration defaultDecisionTriageTimeout = Duration(seconds: 4);
+
   final BackgroundJobPort jobPort;
   final JjRepositoryLockRegistry repoLockRegistry;
   final RetrospectiveJobExecutor _executor;
   final TrajectoryDistiller distiller;
   final Duration retrospectiveIdleDelay;
+  final RuntimeDecisionEvaluationPort? Function()? decisionPortProvider;
+  final double retrospectiveTriageThreshold;
+  final Duration decisionTriageTimeout;
   final String jjExecutable;
   final JjCliRunner _jjCliRunner;
   final SecretRedactor? redactor;
@@ -110,11 +119,13 @@ class GrowthCoordinator {
       <String, List<ActivatedSkillRecord>>{};
 
   bool _disposed = false;
+  int _triageSkippedCount = 0;
 
   bool get isDisposed => _disposed || jobPort.isDisposed;
   int get inFlightJobCount => jobPort.inFlightJobCount;
   int get pendingBufferCount => _pendingBuffers.length;
   int get activeIdleTimerCount => jobPort.listIdleTimers().length;
+  int get triageSkippedCount => _triageSkippedCount;
 
   /// Whether a session has an active idle timer waiting to trigger distillation.
   bool hasPendingIdleTimer(String sessionId) =>
@@ -539,6 +550,20 @@ class GrowthCoordinator {
       redactor: redactor,
     );
 
+    final shouldSkip = !isRework &&
+        distilled.suspectTentativeSkills.isEmpty &&
+        await _shouldSkipAutoRetrospectiveByTriage(
+          normalizedHome: normalizedHome,
+          distilled: distilled,
+        );
+    if (isDisposed) {
+      return null;
+    }
+    if (shouldSkip) {
+      _triageSkippedCount += 1;
+      return null;
+    }
+
     return jobPort.enqueue(
       agentHomeDir: normalizedHome,
       jobType: GrowthJobTypes.retrospective,
@@ -731,6 +756,7 @@ class GrowthCoordinator {
         'activeIdleTimersCount': activeIdleTimerCount,
         'pendingBuffersCount': pendingBufferCount,
         'retrospectiveIdleDelaySeconds': retrospectiveIdleDelay.inSeconds,
+        'triageSkippedCount': _triageSkippedCount,
       };
 
   Future<void> waitForAllInFlight() => jobPort.waitForAllInFlight();
@@ -762,6 +788,18 @@ class GrowthCoordinator {
       buffer.accumulator.toDistillInput(),
       redactor: redactor,
     );
+    final shouldSkip = distilled.suspectTentativeSkills.isEmpty &&
+        await _shouldSkipAutoRetrospectiveByTriage(
+          normalizedHome: buffer.agentHomeDir,
+          distilled: distilled,
+        );
+    if (isDisposed) {
+      return null;
+    }
+    if (shouldSkip) {
+      _triageSkippedCount += 1;
+      return null;
+    }
     return jobPort.enqueue(
       agentHomeDir: buffer.agentHomeDir,
       jobType: GrowthJobTypes.retrospective,
@@ -778,6 +816,55 @@ class GrowthCoordinator {
       ),
       wait: false,
     );
+  }
+
+  /// Evaluates whether an automatic retrospective job can be skipped via the
+  /// decoupled internal [RuntimeDecisionEvaluationPort] ([D-3014]).
+  ///
+  /// Never skips when [isDisposed] or `distilled.suspectTentativeSkills` is
+  /// non-empty. Performs 0 HTTP calls when unmounted/unavailable, and is
+  /// unconditionally Fail-Open on any error, timeout, or `null` outcome.
+  Future<bool> _shouldSkipAutoRetrospectiveByTriage({
+    required String normalizedHome,
+    required DistilledTrajectory distilled,
+  }) async {
+    if (isDisposed || distilled.suspectTentativeSkills.isNotEmpty) {
+      return false;
+    }
+    RuntimeDecisionPredicateOutcome? outcome;
+    try {
+      final port = decisionPortProvider?.call();
+      if (port == null ||
+          !port.isAvailableForScope(
+            cwd: normalizedHome,
+            agentHomeDir: normalizedHome,
+          )) {
+        return false;
+      }
+      outcome = await port.evaluatePredicateOrNull(
+        RuntimeDecisionPredicateQuery(
+          callerTag: 'growth.retrospective_triage',
+          cwd: normalizedHome,
+          agentHomeDir: normalizedHome,
+          stateText: distilled.renderPromptMarkdown(),
+          questionId: 'has_reusable_learning',
+          instructions:
+              'Does this completed task trajectory contain non-trivial friction, error recovery, multi-step architectural insight, or reusable domain procedure worth extracting into a persistent skill or episodic memory?',
+          trueDescription:
+              'Contains reusable workflow lessons, recovered friction/errors, or durable project knowledge worth recording.',
+          falseDescription:
+              'Routine/trivial execution with no new reusable skill or durable lesson to extract.',
+          priority: ExecutionPriority.low,
+          timeout: decisionTriageTimeout,
+        ),
+      );
+    } catch (_) {
+      outcome = null;
+    }
+    if (outcome != null && outcome.probability < retrospectiveTriageThreshold) {
+      return true;
+    }
+    return false;
   }
 
   Future<BackgroundJobExecutionResult> _executeJob(

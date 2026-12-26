@@ -74,7 +74,7 @@ Future<void> _expectMethodNotFound(
 }
 
 void main() {
-  group('Profile matrix & AcpServerConfig precedence [D-2309], [D-2512], [D-2713], [D-2814]', () {
+  group('Profile matrix & AcpServerConfig precedence [D-2309], [D-2512], [D-2713], [D-2814], [D-3015]', () {
     final matrix = <({
       String name,
       List<String> cliArgs,
@@ -86,6 +86,7 @@ void main() {
       bool expectGrowthRpc,
       bool expectConferenceRpc,
       bool expectMcpHubRpc,
+      bool expectDecisionRpc,
     })>[
       (
         name: '① core (no Ring 1 services)',
@@ -98,11 +99,13 @@ void main() {
         expectGrowthRpc: false,
         expectConferenceRpc: false,
         expectMcpHubRpc: false,
+        expectDecisionRpc: false,
       ),
       (
-        name: '② coding (--profile coding: kanban + mcp_hub + observer + shared_board, no growth/conference)',
+        name: '② coding (--profile coding: decision + kanban + mcp_hub + observer + shared_board, no growth/conference)',
         cliArgs: const <String>['--profile', 'coding'],
         expectedMounted: const <String>[
+          'decision',
           'kanban',
           'mcp_hub',
           'observer',
@@ -125,6 +128,7 @@ void main() {
         expectGrowthRpc: false,
         expectConferenceRpc: false,
         expectMcpHubRpc: true,
+        expectDecisionRpc: true,
       ),
       (
         name: '③ kanban only (--profile core --enable-service kanban)',
@@ -144,6 +148,7 @@ void main() {
         expectGrowthRpc: false,
         expectConferenceRpc: false,
         expectMcpHubRpc: false,
+        expectDecisionRpc: false,
       ),
       (
         name: '④ growth only (--profile core --enable-service growth)',
@@ -156,12 +161,14 @@ void main() {
         expectGrowthRpc: true,
         expectConferenceRpc: false,
         expectMcpHubRpc: false,
+        expectDecisionRpc: false,
       ),
       (
-        name: '⑤ conference + growth + mcp_hub + observer + shared_board (--no-kanban)',
+        name: '⑤ conference + decision + growth + mcp_hub + observer + shared_board (--no-kanban)',
         cliArgs: const <String>['--no-kanban'],
         expectedMounted: const <String>[
           'conference',
+          'decision',
           'growth',
           'mcp_hub',
           'observer',
@@ -178,6 +185,7 @@ void main() {
         expectGrowthRpc: true,
         expectConferenceRpc: true,
         expectMcpHubRpc: true,
+        expectDecisionRpc: true,
       ),
       (
         name: '⑥ full --disable-service conference (no conference RPCs)',
@@ -188,6 +196,7 @@ void main() {
           'conference',
         ],
         expectedMounted: const <String>[
+          'decision',
           'growth',
           'kanban',
           'mcp_hub',
@@ -211,6 +220,7 @@ void main() {
         expectGrowthRpc: true,
         expectConferenceRpc: false,
         expectMcpHubRpc: true,
+        expectDecisionRpc: true,
       ),
       (
         name: '⑦ coding --enable-service conference',
@@ -222,6 +232,7 @@ void main() {
         ],
         expectedMounted: const <String>[
           'conference',
+          'decision',
           'kanban',
           'mcp_hub',
           'observer',
@@ -244,6 +255,7 @@ void main() {
         expectGrowthRpc: false,
         expectConferenceRpc: true,
         expectMcpHubRpc: true,
+        expectDecisionRpc: true,
       ),
       (
         name: '⑧ conference only (--profile core --enable-service conference)',
@@ -261,10 +273,16 @@ void main() {
         expectGrowthRpc: false,
         expectConferenceRpc: true,
         expectMcpHubRpc: false,
+        expectDecisionRpc: false,
       ),
       (
-        name: '⑨ full (--profile full: all 6 services)',
-        cliArgs: const <String>['--profile', 'full'],
+        name: '⑨ full --disable-service decision (no decision RPC)',
+        cliArgs: const <String>[
+          '--profile',
+          'full',
+          '--disable-service',
+          'decision',
+        ],
         expectedMounted: const <String>[
           'conference',
           'growth',
@@ -290,6 +308,38 @@ void main() {
         expectGrowthRpc: true,
         expectConferenceRpc: true,
         expectMcpHubRpc: true,
+        expectDecisionRpc: false,
+      ),
+      (
+        name: '⑩ full (--profile full: all 7 services)',
+        cliArgs: const <String>['--profile', 'full'],
+        expectedMounted: const <String>[
+          'conference',
+          'decision',
+          'growth',
+          'kanban',
+          'mcp_hub',
+          'observer',
+          'shared_board',
+        ],
+        expectedDirectTools: const <String>[
+          'kanban_board_get',
+          'kanban_board_list',
+          'kanban_board_transition',
+          'kanban_board_update',
+          'kanban_dispatch_card',
+          'kanban_task_stack',
+          'shared_board_list',
+          'shared_board_read',
+          'shared_board_write',
+        ],
+        expectKanbanRpc: true,
+        expectSharedBoardRpc: true,
+        expectObserverRpc: true,
+        expectGrowthRpc: true,
+        expectConferenceRpc: true,
+        expectMcpHubRpc: true,
+        expectDecisionRpc: true,
       ),
     ];
 
@@ -472,6 +522,21 @@ void main() {
               scopeParams,
             );
           }
+        }
+
+        if (c.expectDecisionRpc) {
+          final res = await started.client.sendRequest(
+            AcpMethods.decisionStatus,
+            scopeParams,
+          ) as Map<String, dynamic>;
+          expect(res['serviceId'], equals('decision'));
+          expect(res['available'], isFalse);
+        } else {
+          await _expectMethodNotFound(
+            started.client,
+            AcpMethods.decisionStatus,
+            scopeParams,
+          );
         }
       });
     }

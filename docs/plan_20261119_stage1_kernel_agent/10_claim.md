@@ -2,7 +2,7 @@
 
 関連文書:
 - 構想原典: [01_idea.md](../01_idea.md)
-- 段階計画原典: [02_development_step.md](../02_development_step.md)
+- 段階計画原典: [02_development_step.md](./02_development_step.md)
 - 設計検討資料: [Agent Kernel 設計検討書](../references/agent_kernel_plan/00_index.md)
 - 現在の利用要件・範囲: [20_app_requirement.md](./20_app_requirement.md) / [30_requirement.md](./30_requirement.md)
 - 進捗正本: [90_status.md](./90_status.md)

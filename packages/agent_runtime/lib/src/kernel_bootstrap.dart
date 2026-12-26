@@ -16,6 +16,7 @@ import 'process_syscalls.dart';
 import 'prompts/agent_prompts.dart';
 import 'services/service_manifest.dart';
 import 'services/service_registry.dart';
+import 'services/system_service.dart';
 import 'services/tool_call_normalizer.dart';
 import 'skill_usage_tracker_hook.dart';
 import 'structured_stop_syscalls.dart';
@@ -205,6 +206,9 @@ class KernelBootstrap {
 
   /// Active [ServiceRegistry] mounted on this session, if any ([D-2212]).
   ServiceRegistry? get serviceRegistry => _serviceRegistry;
+
+  /// Effective kernel stage (1..3).
+  int get stage => _stage;
 
   final int _stage;
   final List<String> _skillsDirs;
@@ -624,6 +628,33 @@ class KernelBootstrap {
         toolCallNormalizer: effectiveToolCallNormalizer,
         additionalExecRuleSummaries: execRuleSummaries,
         subprocessApprovalProfiles: subprocessApprovalProfiles,
+        childServiceCapabilitiesProvider: effectiveServiceRegistry == null ||
+                effectiveServiceRegistry.isEmpty
+            ? null
+            : (parent, profile) =>
+                effectiveServiceRegistry.deriveAttenuatedChildServiceCapabilities(
+                  parent: parent,
+                  profile: profile,
+                ),
+        childServiceIndexProvider: effectiveServiceRegistry == null ||
+                effectiveServiceRegistry.isEmpty
+            ? null
+            : (childPcb) => effectiveServiceRegistry.buildServiceIndexBlock(
+                  schemaContext: SyscallSchemaBuildContext(
+                    roots: roots,
+                    phase: bootstrap.runPhase,
+                    isStage2Multiprocess: isStage2Multiprocess,
+                    isStage3Team: isStage3Team,
+                    execPolicy: effectiveExecPolicy,
+                    skillRegistry: bootstrap.skillRegistry,
+                    enableStructuredStop: config.enableStructuredStopSyscalls,
+                    isConsultSession: config.isConsultSession,
+                    isGroupChatSession: config.isGroupChatSession,
+                    extraToolSchemas: config.extraToolSchemas,
+                    extensionEntries: config.extensionCatalogEntries,
+                  ),
+                  cspace: childPcb.cspace,
+                ),
       );
     }
 
@@ -796,31 +827,57 @@ class KernelBootstrap {
       isGroupChatSession: config.isGroupChatSession,
       consultBudget: config.consultBudget ?? const PersonaConsultBudget(),
       onTeamEvent: config.onTeamEvent,
-      consultConfigCustomizer: (baseConsult) => config
-          .deriveChildSession(
-            kind: DerivedSessionKind.personaConsult,
-            workspaceHostRoot: baseConsult.workspaceHostRoot,
-            agentHomeDir: baseConsult.agentHomeDir,
-            personaId: baseConsult.personaId,
-            executionRoots: baseConsult.executionRoots,
-            runPhaseOverride: baseConsult.runPhaseOverride,
-            sessionId: baseConsult.sessionId,
-            systemInstruction: baseConsult.systemInstruction,
-            leadCspace: baseConsult.leadCspace,
-            quota: baseConsult.quota,
-            maxStepsPerTurn: baseConsult.maxStepsPerTurn,
-          )
-          .copyWith(
-            llmRouter: drivers.llmRouter,
+      consultConfigCustomizer: (baseConsult) {
+        final derived = config
+            .deriveChildSession(
+              kind: DerivedSessionKind.personaConsult,
+              workspaceHostRoot: baseConsult.workspaceHostRoot,
+              agentHomeDir: baseConsult.agentHomeDir,
+              personaId: baseConsult.personaId,
+              executionRoots: baseConsult.executionRoots,
+              runPhaseOverride: baseConsult.runPhaseOverride,
+              sessionId: baseConsult.sessionId,
+              systemInstruction: baseConsult.systemInstruction,
+              leadCspace: baseConsult.leadCspace,
+              quota: baseConsult.quota,
+              maxStepsPerTurn: baseConsult.maxStepsPerTurn,
+            )
+            .copyWith(
+              llmRouter: drivers.llmRouter,
+              envLoader: drivers.envLoader,
+              redactor: effectiveRedactor,
+              execPolicy: effectiveExecPolicy,
+              ollamaMetadataClient: drivers.ollamaMetadataClient,
+              contextWindowSource: drivers.contextWindowSource,
+              consultBudget: baseConsult.consultBudget,
+              onTeamEvent: config.onTeamEvent,
+              clock: effectiveClock,
+            );
+        if (effectiveServiceRegistry == null ||
+            effectiveServiceRegistry.isEmpty) {
+          return derived;
+        }
+        final consultRoots = derived.executionRoots ??
+            ExecutionRoots(
+              targetWorkspaceDir: derived.workspaceHostRoot,
+              agentHomeDir: derived.agentHomeDir,
+              personaId: derived.personaId,
+              isTargetDerivedFromAgentHome: roots.isTargetDerivedFromAgentHome,
+            );
+        return effectiveServiceRegistry.applyReadOnlyIsolatedSessionContributions(
+          derived,
+          ServiceSessionCompilationContext(
+            roots: consultRoots,
+            stage: 1,
+            isGroupChatSession: false,
+            isConsultSession: true,
+            sessionId: derived.sessionId,
             envLoader: drivers.envLoader,
-            redactor: effectiveRedactor,
-            execPolicy: effectiveExecPolicy,
-            ollamaMetadataClient: drivers.ollamaMetadataClient,
-            contextWindowSource: drivers.contextWindowSource,
-            consultBudget: baseConsult.consultBudget,
-            onTeamEvent: config.onTeamEvent,
-            clock: effectiveClock,
+            modelsConfig: drivers.modelPolicy.config,
+            runPhaseOverride: derived.runPhaseOverride,
           ),
+        );
+      },
       clock: effectiveClock,
     );
     activeDefinitions.add(consultRunner.buildSyscallDefinition());
@@ -939,7 +996,7 @@ class KernelBootstrap {
               },
             ),
           );
-        return config
+        final derived = config
             .deriveChildSession(
               kind: DerivedSessionKind.personaConsult,
               workspaceHostRoot: childRoots.targetWorkspaceDir,
@@ -965,6 +1022,27 @@ class KernelBootstrap {
               contextWindowSource: drivers.contextWindowSource,
               clock: effectiveClock,
             );
+        if (effectiveServiceRegistry == null ||
+            effectiveServiceRegistry.isEmpty) {
+          return derived;
+        }
+        return effectiveServiceRegistry.applyReadOnlyIsolatedSessionContributions(
+          derived,
+          ServiceSessionCompilationContext(
+            roots: childRoots,
+            stage: 1,
+            isGroupChatSession: isGroupChatSession,
+            isConsultSession: true,
+            sessionId: childSessionId,
+            sessionKey: SessionKey(
+              personaId: childRoots.personaId ?? 'default',
+              contextId: childContextId,
+            ),
+            envLoader: drivers.envLoader,
+            modelsConfig: drivers.modelPolicy.config,
+            runPhaseOverride: SessionRunPhase.task,
+          ),
+        );
       },
     );
 

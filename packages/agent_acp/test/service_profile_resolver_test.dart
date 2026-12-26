@@ -3,14 +3,15 @@ import 'package:args/args.dart';
 import 'package:test/test.dart';
 
 void main() {
-  group('ServiceProfileResolver [D-2308], [D-2512], [D-2713], [D-2814]', () {
-    test('defaults to full profile with sorted conference, growth, kanban, mcp_hub, observer, and shared_board', () {
+  group('ServiceProfileResolver [D-2308], [D-2512], [D-2713], [D-2814], [D-3015]', () {
+    test('defaults to full profile with sorted conference, decision, growth, kanban, mcp_hub, observer, and shared_board', () {
       final resolved = ServiceProfileResolver.resolveFromArgs(const <String>[]);
       expect(resolved.profile, ServiceProfile.full);
       expect(
         resolved.enabledServiceIds,
         equals(<String>[
           'conference',
+          'decision',
           'growth',
           'kanban',
           'mcp_hub',
@@ -22,6 +23,7 @@ void main() {
         resolved.enabledServiceIdSet,
         equals(<String>{
           'conference',
+          'decision',
           'growth',
           'kanban',
           'mcp_hub',
@@ -37,6 +39,7 @@ void main() {
             .enabledServiceIds,
         equals(<String>[
           'conference',
+          'decision',
           'growth',
           'kanban',
           'mcp_hub',
@@ -52,7 +55,13 @@ void main() {
       expect(
         ServiceProfileResolver.resolveFromArgs(<String>['--profile', 'coding'])
             .enabledServiceIds,
-        equals(<String>['kanban', 'mcp_hub', 'observer', 'shared_board']),
+        equals(<String>[
+          'decision',
+          'kanban',
+          'mcp_hub',
+          'observer',
+          'shared_board',
+        ]),
       );
       expect(
         ServiceProfileResolver.resolveFromArgs(<String>['--profile=core'])
@@ -68,6 +77,7 @@ void main() {
         ]).enabledServiceIds,
         equals(<String>[
           'conference',
+          'decision',
           'kanban',
           'mcp_hub',
           'observer',
@@ -83,7 +93,29 @@ void main() {
           '--disable-service',
           'conference',
         ]).enabledServiceIds,
-        equals(<String>['kanban', 'mcp_hub', 'observer', 'shared_board']),
+        equals(<String>[
+          'decision',
+          'kanban',
+          'mcp_hub',
+          'observer',
+          'shared_board',
+        ]),
+      );
+      expect(
+        ServiceProfileResolver.resolveFromArgs(<String>[
+          '--profile',
+          'full',
+          '--disable-service',
+          'decision',
+        ]).enabledServiceIds,
+        equals(<String>[
+          'conference',
+          'growth',
+          'kanban',
+          'mcp_hub',
+          'observer',
+          'shared_board',
+        ]),
       );
       expect(
         ServiceProfileResolver.resolveFromArgs(<String>[
@@ -111,6 +143,15 @@ void main() {
           'mcp_hub',
         ]).enabledServiceIds,
         equals(<String>['mcp_hub']),
+      );
+      expect(
+        ServiceProfileResolver.resolveFromArgs(<String>[
+          '--profile',
+          'core',
+          '--enable-service',
+          'decision',
+        ]).enabledServiceIds,
+        equals(<String>['decision']),
       );
     });
 
@@ -177,12 +218,26 @@ void main() {
         ]).enabledServiceIds,
         equals(<String>[
           'conference',
+          'decision',
           'growth',
           'kanban',
           'mcp_hub',
           'observer',
           'shared_board',
         ]),
+      );
+
+      // enable then disable decision -> removed
+      expect(
+        ServiceProfileResolver.resolveFromArgs(<String>[
+          '--profile',
+          'core',
+          '--enable-service',
+          'decision',
+          '--disable-service',
+          'decision',
+        ]).enabledServiceIds,
+        isEmpty,
       );
 
       // --enable-service kanban then --no-kanban -> kanban removed

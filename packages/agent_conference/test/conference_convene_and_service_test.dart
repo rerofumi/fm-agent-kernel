@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:agent_conference/agent_conference.dart';
 import 'package:agent_drivers/agent_drivers.dart';
@@ -77,16 +78,19 @@ class _RecordedLlmCall {
     required this.model,
     required this.allMessagesText,
     required this.lastUserMessage,
+    this.imageCount = 0,
   });
 
   final String model;
   final String allMessagesText;
   final String lastUserMessage;
+  final int imageCount;
 }
 
 class _ScriptedLlmDriver implements LlmDriver {
   _ScriptedLlmDriver({
     required this.onChat,
+    this.providerId = LlmProviderId.localOllama,
   });
 
   final Future<List<LlmStreamEvent>> Function(
@@ -95,7 +99,7 @@ class _ScriptedLlmDriver implements LlmDriver {
   ) onChat;
 
   @override
-  final LlmProviderId providerId = LlmProviderId.localOllama;
+  final LlmProviderId providerId;
 
   final List<_RecordedLlmCall> calls = <_RecordedLlmCall>[];
 
@@ -106,10 +110,15 @@ class _ScriptedLlmDriver implements LlmDriver {
   }) async* {
     final allText =
         request.prompt.messages.map((m) => m.content).join('\n---MSG---\n');
+    final imageCount = request.prompt.messages.fold<int>(
+      0,
+      (sum, msg) => sum + msg.images.length,
+    );
     final recorded = _RecordedLlmCall(
       model: request.model.canonicalId,
       allMessagesText: allText,
       lastUserMessage: request.prompt.messages.last.content,
+      imageCount: imageCount,
     );
     calls.add(recorded);
     final events = await onChat(request, recorded);
@@ -231,6 +240,17 @@ class _FakeConferenceHost implements SystemServiceHost {
   @override
   void registerPersonaUsageGuard(PersonaUsageGuard guard) {
     personaUsageGuards.add(guard);
+  }
+
+  RuntimeDecisionEvaluationPort? _decisionEvaluationPort;
+
+  @override
+  RuntimeDecisionEvaluationPort? get decisionEvaluationPort =>
+      _decisionEvaluationPort;
+
+  @override
+  void setDecisionEvaluationPort(RuntimeDecisionEvaluationPort? port) {
+    _decisionEvaluationPort = port;
   }
 
   @override
@@ -1509,4 +1529,492 @@ void main() {
       },
     );
   });
+
+  group(
+    'Brainstorm round-robin Decision intent gate & Fail-Open ([D-3012], [D-3013])',
+    () {
+      Uint8List buildMinimalPngBytes({int seed = 7}) {
+        final raw = Uint8List.fromList(<int>[
+          0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+          0x00, 0x00, 0x00, 0x0D,
+          0x49, 0x48, 0x44, 0x52,
+          0x00, 0x00, 0x00, 0x01,
+          0x00, 0x00, 0x00, 0x01,
+          0x08, 0x02, 0x00, 0x00, 0x00,
+          0x90, 0x77, 0x53, 0xDE,
+          0x00, 0x00, 0x00, 0x0C,
+          0x49, 0x44, 0x41, 0x54,
+          0x08, 0xD7, 0x63, (seed & 0xFF), 0x00, 0x00, 0x00, 0x00, 0x00,
+          0x05, 0x00, 0x01,
+          0x00, 0x00, 0x00, 0x00,
+          0x00, 0x00, 0x00, 0x00,
+          0x49, 0x45, 0x4E, 0x44,
+          0xAE, 0x42, 0x60, 0x82,
+        ]);
+        var crc = 0xFFFFFFFF;
+        for (final byte in raw.sublist(37, 53)) {
+          crc ^= byte;
+          for (var i = 0; i < 8; i++) {
+            crc = (crc & 1) != 0 ? ((crc >>> 1) ^ 0xEDB88320) : (crc >>> 1);
+          }
+        }
+        ByteData.sublistView(raw)
+            .setUint32(53, (crc ^ 0xFFFFFFFF) & 0xFFFFFFFF, Endian.big);
+        return raw;
+      }
+
+      test(
+        'low probability triggers 0-LLM lightweight [PASS], high probability invokes generative turn, and unread image pointer is preserved for later @mention ([D-1713], [D-3013])',
+        () async {
+          final llmSpeakers = <String>[];
+          final imageCountsBySpeaker = <String, int>{};
+          final driver = _ScriptedLlmDriver(
+            providerId: LlmProviderId.openai,
+            onChat: (req, rec) async {
+              final speaker = _extractSpeaker(rec.lastUserMessage);
+              llmSpeakers.add(speaker);
+              imageCountsBySpeaker[speaker] = rec.imageCount;
+              if (speaker == 'default') {
+                return _textEvents('Initial summary from @default.');
+              }
+              if (speaker == 'reviewer') {
+                return _textEvents(
+                  'I spotted a subtle diagram detail; @architect please verify.',
+                );
+              }
+              if (speaker == 'architect') {
+                return _textEvents(
+                  'Checked the attached diagram and confirmed the layout.',
+                );
+              }
+              return _textEvents('[PASS]');
+            },
+          );
+          final queue = ProviderExecutionQueue(
+            configuredMaxConcurrency: const <String, int>{'openai': 2},
+          );
+          final sessionManager = ActorSessionManager(
+            providerQueue: queue,
+            repoLockRegistry: JjRepositoryLockRegistry(),
+            bootstrapFactory: (cfg) => KernelBootstrap.create(
+              cfg.copyWith(
+                llmDrivers: <LlmProviderId, LlmDriver>{
+                  LlmProviderId.openai: driver,
+                },
+              ),
+            ),
+          );
+
+          final gatePort = _StubDecisionEvaluationPort(
+            available: true,
+            onEvaluate: (query) async {
+              // First round-robin candidate `@architect` gets low probability -> lightweight [PASS].
+              // Second candidate `@reviewer` gets high probability -> generative turn + @architect mention.
+              // Subsequent round-robin checks get low probability -> converge.
+              if (query.instructions.contains('@reviewer') &&
+                  !llmSpeakers.contains('reviewer')) {
+                return const RuntimeDecisionPredicateOutcome(
+                  probability: 0.88,
+                  confidence: 0.91,
+                  resolvedModel: 'local-ollama/d3:4b',
+                  promptTokens: 64,
+                );
+              }
+              return const RuntimeDecisionPredicateOutcome(
+                probability: 0.12,
+                confidence: 0.85,
+                resolvedModel: 'local-ollama/d3:4b',
+                promptTokens: 48,
+              );
+            },
+          );
+
+          final events = <GroupChatEvent>[];
+          final orchestrator = GroupChatOrchestrator(
+            sessionManager: sessionManager,
+            onEvent: events.add,
+            decisionPortProvider: () => gatePort,
+          );
+
+          final res = await orchestrator.sendGroupMessage(
+            cwd: workspace,
+            agentHomeDir: botHome,
+            userText: 'Please inspect this architecture diagram.',
+            rawImages: <Map<String, dynamic>>[
+              <String, dynamic>{
+                'type': 'image',
+                'mimeType': 'image/png',
+                'data': base64Encode(buildMinimalPngBytes()),
+              },
+            ],
+            modelOverride: 'openai/gpt-4o',
+            maxBotTurns: 6,
+          );
+
+          expect(res.ok, isTrue);
+          final value = res.value!;
+          expect(value.stopReason, 'converged_all_pass');
+          expect(value.botTurnCount, 3); // default, reviewer, architect
+          expect(value.passCount, greaterThanOrEqualTo(3));
+
+          // Generative LLM was NOT called for `@architect` during round-robin [PASS];
+          // it was only called once when `@reviewer` explicitly @mentioned `@architect`.
+          expect(llmSpeakers, equals(<String>['default', 'reviewer', 'architect']));
+
+          // Critical [D-1713] invariant: `@architect` still received the unread image
+          // when later @mentioned, proving lightweight [PASS] did NOT advance
+          // `lastCommittedImageIndexByPersona['architect']`.
+          expect(imageCountsBySpeaker['default'], 1);
+          expect(imageCountsBySpeaker['reviewer'], 1);
+          expect(imageCountsBySpeaker['architect'], 1);
+
+          // Verify Decision gate queries metadata & stateText contents.
+          expect(gatePort.queries, isNotEmpty);
+          for (final q in gatePort.queries) {
+            expect(q.callerTag, 'conference.round_robin_intent');
+            expect(q.questionId, 'should_speak');
+            expect(q.priority, ExecutionPriority.high);
+            expect(q.stateText, contains('Persona profile summary:'));
+          }
+          final firstArchitectQuery = gatePort.queries.firstWhere(
+            (q) => q.instructions.contains('@architect'),
+          );
+          expect(
+            firstArchitectQuery.stateText,
+            contains('Unseen timeline image attachments count: 1'),
+          );
+
+          // Verify `checking_intent` -> `passed` speaking_state events emitted for lightweight [PASS].
+          final passedArchitectEvents = events.where(
+            (e) =>
+                e.eventKind == 'speaking_state' &&
+                e.personaId == 'architect' &&
+                e.activity == 'passed',
+          );
+          expect(passedArchitectEvents, isNotEmpty);
+
+          await orchestrator.dispose();
+          await sessionManager.dispose();
+        },
+      );
+
+      test(
+        'never invokes Decision gate on explicit @mention turns, delphi protocol, or debate protocol ([D-3013])',
+        () async {
+          final driver = _ScriptedLlmDriver(
+            onChat: (req, rec) async {
+              final speaker = _extractSpeaker(rec.lastUserMessage);
+              if (rec.lastUserMessage.contains('Reply with exact token `[PASS]`')) {
+                return _textEvents('[PASS]');
+              }
+              return _textEvents('Structured response from @$speaker.');
+            },
+          );
+          final queue = ProviderExecutionQueue(
+            configuredMaxConcurrency: const <String, int>{'local-ollama': 2},
+          );
+          final sessionManager = ActorSessionManager(
+            providerQueue: queue,
+            repoLockRegistry: JjRepositoryLockRegistry(),
+            bootstrapFactory: (cfg) => KernelBootstrap.create(
+              cfg.copyWith(
+                llmDrivers: <LlmProviderId, LlmDriver>{
+                  LlmProviderId.localOllama: driver,
+                },
+              ),
+            ),
+          );
+          final gatePort = _StubDecisionEvaluationPort(
+            available: true,
+            onEvaluate: (_) async => const RuntimeDecisionPredicateOutcome(
+              probability: 0.05,
+              resolvedModel: 'local-ollama/d3:4b',
+              promptTokens: 32,
+            ),
+          );
+          final orchestrator = GroupChatOrchestrator(
+            sessionManager: sessionManager,
+            decisionPortProvider: () => gatePort,
+          );
+
+          // 1. Explicit @mention with maxBotTurns: 1 -> 0 gate calls (mention turn never gated).
+          final mentionRes = await orchestrator.sendGroupMessage(
+            cwd: workspace,
+            agentHomeDir: botHome,
+            userText: '@architect please answer directly.',
+            maxBotTurns: 1,
+          );
+          expect(mentionRes.ok, isTrue);
+          expect(gatePort.availabilityChecks, 0);
+          expect(gatePort.queries, isEmpty);
+
+          // 2. Delphi protocol -> 0 gate calls across all stages.
+          final delphiRes = await orchestrator.sendGroupMessage(
+            cwd: workspace,
+            agentHomeDir: botHome,
+            userText: 'Evaluate trade-offs via delphi.',
+            protocol: 'delphi',
+            maxBotTurns: 4,
+          );
+          expect(delphiRes.ok, isTrue);
+          expect(delphiRes.value!.stopReason, 'delphi_synthesized');
+          expect(gatePort.availabilityChecks, 0);
+          expect(gatePort.queries, isEmpty);
+
+          // 3. Debate protocol -> 0 gate calls across all phases.
+          final debateRes = await orchestrator.sendGroupMessage(
+            cwd: workspace,
+            agentHomeDir: botHome,
+            userText: 'Debate caching strategy.',
+            protocol: 'debate',
+            maxBotTurns: 4,
+          );
+          expect(debateRes.ok, isTrue);
+          expect(debateRes.value!.stopReason, 'debate_adjudicated');
+          expect(gatePort.availabilityChecks, 0);
+          expect(gatePort.queries, isEmpty);
+
+          await orchestrator.dispose();
+          await sessionManager.dispose();
+        },
+      );
+
+      test(
+        'ConferenceSystemService wires lazy decisionPortProvider independent of mount order and makes 0 HTTP calls when unmounted or unavailable ([D-3012], [D-3013])',
+        () async {
+          final llmSpeakers = <String>[];
+          final driver = _ScriptedLlmDriver(
+            onChat: (req, rec) async {
+              final speaker = _extractSpeaker(rec.lastUserMessage);
+              llmSpeakers.add(speaker);
+              if (rec.lastUserMessage.contains('[PASS]')) {
+                return _textEvents('[PASS]');
+              }
+              return _textEvents('Answer from @$speaker.');
+            },
+          );
+          final queue = ProviderExecutionQueue(
+            configuredMaxConcurrency: const <String, int>{'local-ollama': 2},
+          );
+          final sessionManager = ActorSessionManager(
+            providerQueue: queue,
+            repoLockRegistry: JjRepositoryLockRegistry(),
+            bootstrapFactory: (cfg) => KernelBootstrap.create(
+              cfg.copyWith(
+                llmDrivers: <LlmProviderId, LlmDriver>{
+                  LlmProviderId.localOllama: driver,
+                },
+              ),
+            ),
+          );
+          final host = _FakeConferenceHost(
+            actorManager: sessionManager,
+            activeWorkspaceCwd: workspace,
+            activeAgentHomeDir: botHome,
+          );
+
+          // Mount Conference BEFORE Decision port exists on host (mount-order independence).
+          expect(host.decisionEvaluationPort, isNull);
+          final service = ConferenceSystemService()..onMount(host);
+
+          // Phase 1: port == null -> falls through to generative [PASS] checks.
+          final resNull = await service.orchestrator.sendGroupMessage(
+            cwd: workspace,
+            agentHomeDir: botHome,
+            userText: 'Round 1 without decision port.',
+            maxBotTurns: 4,
+          );
+          expect(resNull.ok, isTrue);
+          expect(resNull.value!.stopReason, 'converged_all_pass');
+          expect(llmSpeakers, equals(<String>['default', 'architect', 'reviewer']));
+
+          // Phase 2: port mounted later but unavailable for scope -> 0 evaluate calls.
+          llmSpeakers.clear();
+          final unavailablePort = _StubDecisionEvaluationPort(
+            available: false,
+            onEvaluate: (_) async => throw StateError('must not be called'),
+          );
+          host.setDecisionEvaluationPort(unavailablePort);
+          final resUnavail = await service.orchestrator.sendGroupMessage(
+            cwd: workspace,
+            agentHomeDir: botHome,
+            userText: 'Round 2 with unavailable decision port.',
+            maxBotTurns: 4,
+          );
+          expect(resUnavail.ok, isTrue);
+          expect(resUnavail.value!.stopReason, 'converged_all_pass');
+          expect(unavailablePort.availabilityChecks, 2);
+          expect(unavailablePort.queries, isEmpty);
+          expect(llmSpeakers, equals(<String>['default', 'architect', 'reviewer']));
+
+          // Phase 3: port becomes available AFTER mount -> lazy getter picks it up,
+          // suppressing generative LLM calls for round-robin candidates.
+          llmSpeakers.clear();
+          final availablePort = _StubDecisionEvaluationPort(
+            available: true,
+            onEvaluate: (_) async => const RuntimeDecisionPredicateOutcome(
+              probability: 0.08,
+              resolvedModel: 'local-ollama/d3:4b',
+              promptTokens: 20,
+            ),
+          );
+          host.setDecisionEvaluationPort(availablePort);
+          final resAvail = await service.orchestrator.sendGroupMessage(
+            cwd: workspace,
+            agentHomeDir: botHome,
+            userText: 'Round 3 with late-mounted available decision port.',
+            maxBotTurns: 4,
+          );
+          expect(resAvail.ok, isTrue);
+          expect(resAvail.value!.stopReason, 'converged_all_pass');
+          expect(availablePort.queries, hasLength(2));
+          expect(llmSpeakers, equals(<String>['default']));
+
+          await service.dispose();
+          await sessionManager.dispose();
+        },
+      );
+
+      test(
+        'Fail-Open fallback to generative [PASS] flow on null outcome (timeout/HTTP 500) and thrown exception, and halts cleanly on cancellation ([D-3013])',
+        () async {
+          final llmSpeakers = <String>[];
+          final driver = _ScriptedLlmDriver(
+            onChat: (req, rec) async {
+              final speaker = _extractSpeaker(rec.lastUserMessage);
+              llmSpeakers.add(speaker);
+              if (rec.lastUserMessage.contains('[PASS]')) {
+                return _textEvents('[PASS]');
+              }
+              return _textEvents('Initial answer from @$speaker.');
+            },
+          );
+          final queue = ProviderExecutionQueue(
+            configuredMaxConcurrency: const <String, int>{'local-ollama': 2},
+          );
+          final sessionManager = ActorSessionManager(
+            providerQueue: queue,
+            repoLockRegistry: JjRepositoryLockRegistry(),
+            bootstrapFactory: (cfg) => KernelBootstrap.create(
+              cfg.copyWith(
+                llmDrivers: <LlmProviderId, LlmDriver>{
+                  LlmProviderId.localOllama: driver,
+                },
+              ),
+            ),
+          );
+
+          // Case A: evaluatePredicateOrNull returns null (e.g. timeout or HTTP 500).
+          final nullPort = _StubDecisionEvaluationPort(
+            available: true,
+            onEvaluate: (_) async => null,
+          );
+          final orchNull = GroupChatOrchestrator(
+            sessionManager: sessionManager,
+            decisionPortProvider: () => nullPort,
+          );
+          final resNull = await orchNull.sendGroupMessage(
+            cwd: workspace,
+            agentHomeDir: botHome,
+            userText: 'Fail-Open null case.',
+            maxBotTurns: 4,
+          );
+          expect(resNull.ok, isTrue);
+          expect(resNull.value!.stopReason, 'converged_all_pass');
+          expect(nullPort.queries, hasLength(2));
+          expect(llmSpeakers, equals(<String>['default', 'architect', 'reviewer']));
+          await orchNull.dispose();
+
+          // Case B: evaluatePredicateOrNull throws an unexpected exception.
+          llmSpeakers.clear();
+          final throwingPort = _StubDecisionEvaluationPort(
+            available: true,
+            onEvaluate: (_) async => throw StateError('simulated transport crash'),
+          );
+          final orchThrow = GroupChatOrchestrator(
+            sessionManager: sessionManager,
+            decisionPortProvider: () => throwingPort,
+          );
+          final resThrow = await orchThrow.sendGroupMessage(
+            cwd: workspace,
+            agentHomeDir: botHome,
+            userText: 'Fail-Open exception case.',
+            maxBotTurns: 4,
+          );
+          expect(resThrow.ok, isTrue);
+          expect(resThrow.value!.stopReason, 'converged_all_pass');
+          expect(throwingPort.queries, hasLength(2));
+          expect(llmSpeakers, equals(<String>['default', 'architect', 'reviewer']));
+          await orchThrow.dispose();
+
+          // Case C: cancellation during Decision gate halts cleanly without calling LLM.
+          llmSpeakers.clear();
+          final gateEntered = Completer<void>();
+          late GroupChatOrchestrator orchCancel;
+          final cancelPort = _StubDecisionEvaluationPort(
+            available: true,
+            onEvaluate: (query) async {
+              if (!gateEntered.isCompleted) {
+                gateEntered.complete();
+              }
+              await query.cancelToken?.onCancel;
+              return null;
+            },
+          );
+          orchCancel = GroupChatOrchestrator(
+            sessionManager: sessionManager,
+            decisionPortProvider: () => cancelPort,
+          );
+          final cancelFuture = orchCancel.sendGroupMessage(
+            cwd: workspace,
+            agentHomeDir: botHome,
+            userText: 'Cancel during gate.',
+            maxBotTurns: 4,
+          );
+          await gateEntered.future;
+          expect(orchCancel.cancelActiveDiscussion(botHome), isTrue);
+          final resCancel = await cancelFuture;
+          expect(resCancel.ok, isTrue);
+          expect(resCancel.value!.stopReason, 'cancelled');
+          expect(llmSpeakers, equals(<String>['default']));
+          await orchCancel.dispose();
+
+          await sessionManager.dispose();
+        },
+      );
+    },
+  );
+}
+
+class _StubDecisionEvaluationPort implements RuntimeDecisionEvaluationPort {
+  _StubDecisionEvaluationPort({
+    required this.available,
+    required this.onEvaluate,
+  });
+
+  final bool available;
+  final Future<RuntimeDecisionPredicateOutcome?> Function(
+    RuntimeDecisionPredicateQuery query,
+  ) onEvaluate;
+
+  int availabilityChecks = 0;
+  final List<RuntimeDecisionPredicateQuery> queries =
+      <RuntimeDecisionPredicateQuery>[];
+
+  @override
+  bool isAvailableForScope({
+    required String cwd,
+    String? agentHomeDir,
+  }) {
+    availabilityChecks += 1;
+    return available;
+  }
+
+  @override
+  Future<RuntimeDecisionPredicateOutcome?> evaluatePredicateOrNull(
+    RuntimeDecisionPredicateQuery query,
+  ) {
+    queries.add(query);
+    return onEvaluate(query);
+  }
 }

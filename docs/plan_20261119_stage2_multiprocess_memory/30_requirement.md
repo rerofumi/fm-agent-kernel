@@ -14,7 +14,7 @@
 
 ## 1. 範囲と要求の根拠
 
-本計画の対象は、[02_development_step.md](../02_development_step.md) の **Stage 2：マルチプロセス（無菌調査・権限減衰）と決定論的メモリ管理（Step 2-1・Step 2-2・Step 2-3）** 全体、および Stage 1 完了版（`Stage 1 REQ-01`〜`Stage 1 REQ-11`、Zed ACP サーバー実動確認済み）の非回帰維持である。
+本計画の対象は、[02_development_step.md](../plan_20261119_stage1_kernel_agent/02_development_step.md) の **Stage 2：マルチプロセス（無菌調査・権限減衰）と決定論的メモリ管理（Step 2-1・Step 2-2・Step 2-3）** 全体、および Stage 1 完了版（`Stage 1 REQ-01`〜`Stage 1 REQ-11`、Zed ACP サーバー実動確認済み）の非回帰維持である。
 - 本計画の要求 ID は本計画内で一意に **`REQ-01` 〜 `REQ-10`** として採番する（先行 Stage 1 の要求を参照する場合は必ず `Stage 1 REQ-XX` と明記して区別する）。
 - **確定状態（版 `r1`）**: 初版で抽出した利用者判断事項（`B-01`〜`B-03`）、内部設計細部のおまかせ合意（`OM-201` 含む）、および検証精査（`PT-03`: `MF-T01`〜`MF-T04`, `SG-T01`）はすべて確定・反映済みであり、**未解決の判断待ち（分類 B）および要求曖昧さ（分類 A）は 0 件** である。
 

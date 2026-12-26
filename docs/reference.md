@@ -74,6 +74,54 @@
 - 既定モデル（`local-ollama/gemma4:12b`）が無効またはリスト外になった場合はエラー停止するため、`--model <provider>/<model>` の明示指定が必要です。
 - モデル指定形式の例: `local-ollama/gemma4:12b`, `openrouter/openai/gpt-4o-mini`, `ollama-cloud/gpt-oss:120b`, `openai/gpt-4o-mini`, `gemini/gemini-2.5-flash`, `nous-portal/Hermes-3-Llama-3.1-70B`, `openai-compat/<model>`。
 
+#### Decision モデル設定（トップレベル `"decision"`・任意）
+
+Ring 1 `agent_decision` サービス（`evaluate` / `rank`）および OS 内部配線（`Conference` 発言者意図ゲート・`Growth` 自動内省トリアージ）で使用するシステム共通の Decision モデルを、`.agent_os/models.json` のトップレベル `"decision"` で設定できます（`"providers"` を省略して `"decision"` のみ記述することも可能です）。
+
+- **未設定・`enable: false`・対応 API キー未設定時**: 起動時／セッション構築時に外部 HTTP 通信を一切行わず、Segment 0 トークン増分 `0 tok`・ツール非公開となり、既存チャットや `Conference` / `Growth` へ影響しません。
+- **対応プロバイダ（6 種）**: `local-ollama`, `ollama-cloud`, `openrouter`, `openai`, `gemini`, `openai-compat`（`nous-portal` は Decisions API 非対応のため 0 HTTP で拒否されます）。
+- **チャット設定との独立共存**: `"decision"` はチャット用 `providers.<id>`（特に `openai-compat` や `autoFetch: false`）と干渉しません。また Decision 専用ファミリ（`d3`, `d1`, `clef`, `jev`, `nimble`, `tev1`, `gemini-decision`, `autotrust`）はチャットモデル一覧から自動除外されます（対話兼務モデル `gpt-6-luna` は維持）。
+
+**1. 短縮文字列形式**（既定の接続先・環境変数 API キーをそのまま使う場合）
+
+```json
+{
+  "decision": "local-ollama/d3:4b"
+}
+```
+
+プロバイダ別の指定例: `local-ollama/d3:4b`, `ollama-cloud/d3:4b`, `openrouter/google/gemini-decision-2.5-flash`, `openai/gpt-6-luna`, `gemini/gemini-decision-2.5-flash`, `openai-compat/d3-4b`
+
+**2. 詳細オブジェクト形式**（カスタム `baseUrl`・専用 API キー環境変数・Wire 方言・上限を指定する場合）
+
+```json
+{
+  "decision": {
+    "enable": true,
+    "model": "openai-compat/jev-4b",
+    "baseUrl": "http://127.0.0.1:8081/v1",
+    "apiKeyEnv": "DECISION_API_KEY",
+    "wireFormat": "systemone",
+    "maxQuestionsPerCall": 64,
+    "maxConcurrency": 2
+  }
+}
+```
+
+| フィールド | 必須 | 型 / 値 | 説明 |
+| :--- | :---: | :--- | :--- |
+| `enable` | 任意 | `bool`（既定 `true`） | `false` で Decision 機能全体を無効化（`0 tok`・0 HTTP）。 |
+| `model` | 必須* | `string`（`<provider>/<model>`） | 使用する Decision モデル識別子（`enable: false` の場合のみ省略可）。 |
+| `baseUrl` | 任意 | `string` | カスタムエンドポイント URL（チャット用 `providers.openai-compat.baseUrl` と別エンドポイントを指定可能。SSRF 保護対象）。 |
+| `apiKeyEnv` | 任意 | `string`（`^[A-Za-z_][A-Za-z0-9_]{0,127}$`） | 認証に使う環境変数名（`.env` またはプロセス環境変数から解決）。未指定時はプロバイダ既定の環境変数を使用。 |
+| `wireFormat` | 任意 | `"auto"` \| `"systemone"` \| `"openai_decisions"` | 主に `openai-compat` 用の Wire 方言選択。`auto` は `openai-compat` で `systemone`（`POST <base>/v1/systemone`、Ollama / TypeSafe Jev / vLLM / Self-hosted Clef 等）、`openai_decisions` は `POST <base>/v1/decisions`（OpenAI / LiteLLM 互換）を使用。 |
+| `maxQuestionsPerCall` | 任意 | `int`（`1`〜`1000`） | 1 回の HTTP チャンクあたり最大質問数（省略時はプロバイダ既定値）。 |
+| `maxConcurrency` | 任意 | `int`（`1`〜`64`） | Decision 専用キューバケットの最大同時実行数（省略時は既定値）。 |
+
+> **セキュリティ注意（生 API キー直書き禁止）**: `"decision"` オブジェクト内に `apiKey`, `api_key`, `token`, `access_token`, `secret`, `authorization`, `bearer` などの生秘密キーを記述すると、Fail-Safe で Decision 設定全体が無効化されます（警告に秘密値は出力されません）。必ず `apiKeyEnv` に環境変数名を指定し、キー本体は `.agent_os/.env` またはプロセス環境変数へ配置してください。
+>
+> **設定の動作確認**: `build\acp_cli_client.exe context inspect`（オフライン 0 HTTP）または起動中デーモンへの `/rpc _fm_agent_os/decision/status` で、現在の `configured` / `available` / `effectiveWireFormat` / `baseUrlOrigin` 等を確認できます（詳細は [docs/ref_cli.md](./ref_cli.md)・[docs/ref_kernel.md](./ref_kernel.md) を参照）。
+
 ### 3.3 外部 `SKILL.md` と 5 階層スキル探索（任意）
 
 - **モード A（`--bot-home` 未指定）**: `1. --skills-dir`（指定順） → `2. 環境変数 AGENT_OS_SKILLS_DIR`（Windows は `;` 区切り） → `3. <cwd>/.agent_os/skills` の優先順で `<skill>/SKILL.md` を Read-Only `/skills` にマウント。
@@ -148,7 +196,7 @@ build\acp_kanban_app.exe --cwd E:\path\to\your_project
 | 区分 | パス（`.agent_os/` 配下） | 用意の要否・役割 |
 | :--- | :--- | :--- |
 | **手動で用意（任意）** | `.env` | クラウド LLM（OpenRouter / OpenAI / Gemini 等）や `sys_web_search` を使う場合に配置（プロセス環境変数で渡す場合は不要）。 |
-| **手動で用意（任意）** | `models.json` | プロバイダの有効化・自動取得抑止・許可モデル・同時実行数を制御したい場合に配置。 |
+| **手動で用意（任意）** | `models.json` | プロバイダの有効化・自動取得抑止・許可モデル・同時実行数、およびシステム共通 Decision モデル（`"decision"`）を制御したい場合に配置。 |
 | **手動で用意（任意）** | `exec_policy.json` | 既定の `dart test` / `dart analyze` / `dart format` 以外に、承認なしで許可したいテスト・ビルドコマンド（`mise`, `cargo`, `npm` 等）がある場合に配置。 |
 | **手動で用意（任意）** | `skills/<skill>/SKILL.md` | そのプロジェクト固有のスキルを自動で読み込ませたい場合に配置。 |
 | **実行時に自動生成** | `logs/`, `io_spill/`, `swap/` | 監査ログ（`syscalls.jsonl`, `llm_io.jsonl`）、長大出力退避、Dirty Page Swap 退避先。無くても自動作成される。 |

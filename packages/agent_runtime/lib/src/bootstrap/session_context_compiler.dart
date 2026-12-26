@@ -344,7 +344,7 @@ class SessionContextCompiler {
     }
 
     if (isConsultSession) {
-      return CapabilityTable(
+      final cspace = CapabilityTable(
         initialEntries: <CapabilityEntry>[
           CapabilityEntry(
             handle: workspaceHandle,
@@ -357,6 +357,27 @@ class SessionContextCompiler {
           ),
         ],
       );
+      if (runPhase == SessionRunPhase.task) {
+        for (final serviceCap in extraServiceCapabilities) {
+          if (!CapabilityTable.isServiceScope(serviceCap.resourceScope)) {
+            throw ArgumentError.value(
+              serviceCap.resourceScope,
+              'extraServiceCapabilities',
+              'SystemService capability entries MUST use an isolated "svc:*" resourceScope.',
+            );
+          }
+          if (serviceCap.allows(CapRight.read)) {
+            cspace.grant(
+              CapabilityEntry(
+                handle: serviceCap.handle,
+                resourceScope: serviceCap.resourceScope,
+                rights: const <CapRight>{CapRight.read},
+              ),
+            );
+          }
+        }
+      }
+      return cspace;
     }
 
     final CapabilityTable cspace;
@@ -809,6 +830,7 @@ class SessionContextCompiler {
       generation: generation,
       extraStage3ToolBullets: extraStage3ToolBullets,
       serviceIndexBlock: serviceIndexBlock,
+      isConsultSession: isConsultSession,
       isGroupChatSession: isGroupChatSession,
     );
 
@@ -884,6 +906,7 @@ class SessionContextCompiler {
     required int generation,
     List<String> extraStage3ToolBullets = const <String>[],
     String serviceIndexBlock = '',
+    bool isConsultSession = false,
     bool isGroupChatSession = false,
   }) {
     var kernelBaseInstruction = customSystemInstruction ??
@@ -906,7 +929,7 @@ class SessionContextCompiler {
     }
     if (serviceIndexBlock.isNotEmpty &&
         phase != SessionRunPhase.bootstrap &&
-        customSystemInstruction == null) {
+        (customSystemInstruction == null || isConsultSession)) {
       kernelBaseInstruction = <String>[
         kernelBaseInstruction,
         serviceIndexBlock,

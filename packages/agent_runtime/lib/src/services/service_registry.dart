@@ -869,10 +869,140 @@ final class ServiceRegistry implements ServiceCommandResolver {
     );
   }
 
+  /// Derives monotonically attenuated Ring 3 child service capabilities from
+  /// [parent] using each service manifest's `exposurePolicy` and Ring 0
+  /// [CapabilityTable.deriveForChild] (zero service-ID hardcoding; [D-3010]).
+  List<CapabilityEntry> deriveAttenuatedChildServiceCapabilities({
+    required ProcessControlBlock parent,
+    required ProcessProfileId profile,
+  }) {
+    final entries = <CapabilityEntry>[];
+    for (final service in _sortedManifestServices) {
+      final manifest = service.manifest;
+      final sid = manifest.serviceId;
+      final rights = <CapRight>{};
+      for (final cmd in manifest.commands) {
+        if (cmd.exposureTier == ServiceExposureTier.hidden) {
+          continue;
+        }
+        final exp = cmd.exposurePolicy;
+        if (!exp.allowedInRing3) {
+          continue;
+        }
+        if (profile == ProcessProfileId.webResearcher &&
+            !exp.allowedInWebResearcher) {
+          continue;
+        }
+        if (CapabilityTable.stage2ForbiddenChildRights
+            .contains(cmd.requiredRight)) {
+          continue;
+        }
+        if (!parent.cspace.allowsScopedRight(
+          cmd.requiredRight,
+          requiredScope: 'svc:$sid',
+        )) {
+          continue;
+        }
+        rights.add(cmd.requiredRight);
+      }
+      if (rights.isEmpty) {
+        continue;
+      }
+      final derivedRes = parent.cspace.deriveForChild(
+        requestedRights: rights,
+        childHandle: CapHandle('cap_child_svc_$sid'),
+        resourceScope: 'svc:$sid',
+        enforceStage2ReadOnlyChildLock: true,
+      );
+      if (derivedRes.ok) {
+        entries.addAll(derivedRes.value!.entries);
+      }
+    }
+    return List<CapabilityEntry>.unmodifiable(entries);
+  }
+
+  /// Applies strictly read-only (`CapRight.read`) service capabilities onto an
+  /// isolated consult/conference child [KernelBootstrapConfig] without granting
+  /// hooks or writable VFS exceptions (zero service-ID hardcoding; [D-3010]).
+  KernelBootstrapConfig applyReadOnlyIsolatedSessionContributions(
+    KernelBootstrapConfig base,
+    ServiceSessionCompilationContext ctx,
+  ) {
+    if (!ctx.isConsultSession) {
+      return base;
+    }
+    if (ctx.runPhaseOverride != null &&
+        ctx.runPhaseOverride != SessionRunPhase.task) {
+      return base;
+    }
+    final nextApplied = <String>{...base.appliedServiceIds};
+    final readOnlyCaps = <CapabilityEntry>[...base.extraServiceCapabilities];
+    var addedAny = false;
+
+    for (final service in _sortedManifestServices) {
+      final manifest = service.manifest;
+      final sid = manifest.serviceId;
+      if (nextApplied.contains(sid)) {
+        continue;
+      }
+      var hasConsultReadCommand = false;
+      for (final cmd in manifest.commands) {
+        if (cmd.exposureTier == ServiceExposureTier.hidden) {
+          continue;
+        }
+        if (cmd.effect != ServiceCommandEffect.read ||
+            cmd.requiredRight != CapRight.read) {
+          continue;
+        }
+        final exp = cmd.exposurePolicy;
+        if (!exp.allowedInConsultSession) {
+          continue;
+        }
+        if (ctx.isGroupChatSession && !exp.allowedInGroupChat) {
+          continue;
+        }
+        hasConsultReadCommand = true;
+        break;
+      }
+      if (!hasConsultReadCommand) {
+        continue;
+      }
+
+      final contribution = service.contributeToSession(ctx);
+      final expectedScope = 'svc:$sid';
+      final hasReadCap = contribution.extraServiceCapabilities.any(
+        (cap) =>
+            cap.resourceScope == expectedScope && cap.allows(CapRight.read),
+      );
+      if (!hasReadCap) {
+        continue;
+      }
+      final attenuated = CapabilityEntry(
+        handle: CapHandle('cap_svc_${sid}_ro'),
+        resourceScope: expectedScope,
+        rights: const <CapRight>{CapRight.read},
+      );
+      readOnlyCaps.add(attenuated);
+      base.leadCspace?.grant(attenuated);
+      nextApplied.add(sid);
+      addedAny = true;
+    }
+
+    if (!addedAny) {
+      return base;
+    }
+    return base.copyWith(
+      serviceRegistry: this,
+      appliedServiceIds: Set<String>.unmodifiable(nextApplied),
+      extraServiceCapabilities: List<CapabilityEntry>.unmodifiable(readOnlyCaps),
+    );
+  }
+
   /// Builds the `mountedServices` diagnostic array in deterministic `serviceId` ascending order
-  /// matching `context inspect` and `_fm_agent_os/status` schema ([D-2217], [D-2310]).
+  /// matching `context inspect` and `_fm_agent_os/status` schema ([D-2217], [D-2310], [D-3011]).
   List<Map<String, dynamic>> buildMountedServicesReport({
     CapabilityTable? cspace,
+    SyscallSchemaBuildContext? schemaContext,
     List<SyscallToolSchema> leadToolSchemas = const <SyscallToolSchema>[],
     TokenEstimator tokenEstimator = const TokenEstimator(),
     List<String> extraGroupChatActionHints = const <String>[],
@@ -912,7 +1042,30 @@ final class ServiceRegistry implements ServiceCommandResolver {
           }
         }
       }
-      final estimatedServiceIndexTokens = discoverableCount > 0
+      var hasVisibleIndexCommand = false;
+      if (cspace == null && schemaContext == null) {
+        hasVisibleIndexCommand = discoverableCount > 0;
+      } else {
+        for (final cmd in manifest.commands) {
+          if (cmd.exposureTier == ServiceExposureTier.hidden) {
+            continue;
+          }
+          if (schemaContext != null &&
+              !isCommandVisibleInSchemaContext(cmd, schemaContext)) {
+            continue;
+          }
+          if (cspace != null &&
+              !cspace.allowsScopedRight(
+                cmd.requiredRight,
+                requiredScope: 'svc:$sid',
+              )) {
+            continue;
+          }
+          hasVisibleIndexCommand = true;
+          break;
+        }
+      }
+      final estimatedServiceIndexTokens = hasVisibleIndexCommand
           ? tokenEstimator.estimateTextTokens(
               '- $sid: ${manifest.description} When to use: ${manifest.whenToUse}',
             )

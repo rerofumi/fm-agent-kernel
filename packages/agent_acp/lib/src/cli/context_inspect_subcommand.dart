@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:agent_conference/agent_conference.dart'
     show ConferenceSystemService;
+import 'package:agent_decision/agent_decision.dart' show DecisionSystemService;
 import 'package:agent_growth/agent_growth.dart' show GrowthSystemService;
 import 'package:agent_kanban/agent_kanban.dart' show KanbanSystemService;
 import 'package:agent_kernel/agent_kernel.dart';
@@ -174,6 +175,8 @@ class ContextInspectSubcommand {
           ConferenceSystemService(),
         if (resolvedServices.enabledServiceIds.contains('mcp_hub'))
           McpHubSystemService(),
+        if (resolvedServices.enabledServiceIds.contains('decision'))
+          DecisionSystemService(),
       ],
     );
 

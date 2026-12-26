@@ -16,7 +16,7 @@
 
 ## 1. 範囲・要求の根拠・確定状態（版 `r1`）
 
-- **対象範囲**: [02_development_step.md](../02_development_step.md) の **Stage 3：`jj workspace` 並列編集・多親マージ・AI チーム基盤の完成（Step 3-1・Step 3-2・Step 3-3）** 全体、利用者合意（`B-03` / `B-03b`）により追加された **ACP 接続型・単一 `.exe` ローカル Web カンバン GUI アプリ（`acp_kanban_app.exe`）**、および Stage 1・Stage 2 完了版（基準ソース版 `jj` commit `a5e8e5d383c85f764bceb7f302d96735b025e813`、既存 24 システムコール、既存自動テスト 32 ファイル 175 件、Zed ACP サーバー互換）の非回帰維持。
+- **対象範囲**: [02_development_step.md](../plan_20261119_stage1_kernel_agent/02_development_step.md) の **Stage 3：`jj workspace` 並列編集・多親マージ・AI チーム基盤の完成（Step 3-1・Step 3-2・Step 3-3）** 全体、利用者合意（`B-03` / `B-03b`）により追加された **ACP 接続型・単一 `.exe` ローカル Web カンバン GUI アプリ（`acp_kanban_app.exe`）**、および Stage 1・Stage 2 完了版（基準ソース版 `jj` commit `a5e8e5d383c85f764bceb7f302d96735b025e813`、既存 24 システムコール、既存自動テスト 32 ファイル 175 件、Zed ACP サーバー互換）の非回帰維持。
 - **REQ ID 規則**: 本計画の要求 ID は本計画内で一意に **`REQ-01` 〜 `REQ-11`** として採番する。先行計画の要求を参照する場合は必ず `Stage 1 REQ-XX` / `Stage 2 REQ-XX` と明記して混同を防ぐ。
 - **確定状態（版 `r1`）**:
   - 技術・環境の事実確認項目（分類 A：`A-01`〜`A-05`）、利用者判断事項（分類 B：`B-01`〜`B-04` および `B-03b`）、内部設計細部のおまかせ判断（`OM-301`〜`OM-308`）、ならびに `PT-03`（`fm-dev-tester`）による検証精査（`TA-01`〜`TA-03` 解消、`MF-PT03-01`〜`06`・`SG-PT03-02`〜`04`）はすべて確定・反映済みであり、**未解決の利用者判断待ち（分類 B）＝ 0 件、未解決の技術確認曖昧さ（分類 A）＝ 0 件** である。

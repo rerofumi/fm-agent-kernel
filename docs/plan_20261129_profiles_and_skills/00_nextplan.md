@@ -528,7 +528,7 @@ flowchart LR
 
 ## 7. 段階的実装ロードマップ（4 Phase）と受入条件
 
-[`docs/02_development_step.md`](../02_development_step.md) の鉄則（「1 段階につき新しい複雑さを限定する」「毎段階で目に見える動作事象を確認する」「既存の全自動テスト＋純粋性チェック `E3`＋3 AOT `.exe` ビルドを常時グリーンに保つ」）に従い、以下の 4 Phase で段階的に構築する。
+[`docs/02_development_step.md`](../plan_20261119_stage1_kernel_agent/02_development_step.md) の鉄則（「1 段階につき新しい複雑さを限定する」「毎段階で目に見える動作事象を確認する」「既存の全自動テスト＋純粋性チェック `E3`＋3 AOT `.exe` ビルドを常時グリーンに保つ」）に従い、以下の 4 Phase で段階的に構築する。
 
 ### Phase 1：コンテキスト合成・段階的スキル読込・モデル解決・`context inspect`
 **狙い**: 既存の CLI / ACP コーディングエージェントでも即座に `AGENTS.md` と `.agents/skills/` の自動適用・ペルソナ切替の恩恵を受けられる基盤を固め、LLM を呼ばずに全モードの解決結果を検証できる診断コマンドを確立する。

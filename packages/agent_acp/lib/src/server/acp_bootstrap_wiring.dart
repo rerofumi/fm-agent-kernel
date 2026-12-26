@@ -337,6 +337,9 @@ class AcpBootstrapWiring {
       sessionKey: sessionKey,
       jjWorkspaceName: base.jjWorkspaceName,
       sessionMcpServers: mergedMcpServers,
+      envLoader: effectivePolicy.envLoader,
+      modelsConfig: effectivePolicy.config,
+      runPhaseOverride: base.runPhaseOverride,
     );
     // When `defaultCustomizeBootstrapConfig` already ran before this per-call
     // `customizeBootstrapConfig`, `'mcp_hub'` is already in `appliedServiceIds`

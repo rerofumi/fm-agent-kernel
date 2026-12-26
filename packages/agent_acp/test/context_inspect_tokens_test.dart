@@ -1,7 +1,9 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:agent_acp/src/cli/context_inspect_formatter.dart';
 import 'package:agent_acp/src/cli/context_inspect_subcommand.dart';
+import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 import 'support/acp_test_support.dart';
@@ -104,6 +106,7 @@ void main() {
         fullServices.map((e) => e['id']).toList(),
         equals(<String>[
           'conference',
+          'decision',
           'growth',
           'kanban',
           'mcp_hub',
@@ -117,6 +120,26 @@ void main() {
           expect(svc['estimatedToolSchemaTokens'], 0);
           expect(svc['estimatedServiceIndexTokens'], 0);
           expect(svc['estimatedSegment0Tokens'], 0);
+        } else if (svc['id'] == 'decision') {
+          // Unconfigured decision model: 0 Segment 0 tokens (tools=0, index=0) and no svc:decision grant ([D-3006], [D-3011]).
+          expect(
+            svc['commandCounts'],
+            equals(<String, dynamic>{
+              'direct': 0,
+              'discoverable': 2,
+              'hidden': 0,
+            }),
+          );
+          expect(svc['directTools'], isEmpty);
+          expect(
+            svc['discoverableCommands'],
+            equals(<String>['evaluate', 'rank']),
+          );
+          expect(svc['estimatedToolSchemaTokens'], 0);
+          expect(svc['estimatedServiceIndexTokens'], 0);
+          expect(svc['estimatedSegment0Tokens'], 0);
+          expect(svc['grantedScopes'], isEmpty);
+          expect(svc['grantedRights'], isEmpty);
         } else if (svc['id'] == 'conference') {
           expect(
             svc['commandCounts'],
@@ -182,7 +205,7 @@ void main() {
         );
       }
 
-      // coding (JSON) -> kanban, mcp_hub, observer, shared_board; Segment 0 total excludes conference index row
+      // coding (JSON) -> decision, kanban, mcp_hub, observer, shared_board; Segment 0 total excludes conference index row
       final (codingCode, codingJsonStr, codingErr) =
           await runInspect(<String>['--profile', 'coding', '--json']);
       expect(codingCode, 0, reason: codingErr);
@@ -191,7 +214,13 @@ void main() {
           .cast<Map<String, dynamic>>();
       expect(
         codingServices.map((e) => e['id']).toList(),
-        equals(<String>['kanban', 'mcp_hub', 'observer', 'shared_board']),
+        equals(<String>[
+          'decision',
+          'kanban',
+          'mcp_hub',
+          'observer',
+          'shared_board',
+        ]),
       );
       final fullSeg0Total = fullServices.fold<int>(
         0,
@@ -207,12 +236,16 @@ void main() {
       final (textCode, textOut, textErr) =
           await runInspect(<String>['--profile', 'full']);
       expect(textCode, 0, reason: textErr);
-      expect(textOut, contains('--- Mounted Services (6) ---'));
+      expect(textOut, contains('--- Mounted Services (7) ---'));
       expect(
         textOut,
         matches(
           RegExp(r'\* conference v1\.0\.0 .*~\d+ tok \[tools=0, index=\d+\]'),
         ),
+      );
+      expect(
+        textOut,
+        matches(RegExp(r'\* decision v1\.0\.0 .*~0 tok \[tools=0, index=0\]')),
       );
       expect(
         textOut,
@@ -240,7 +273,7 @@ void main() {
       expect(coreCode, 0, reason: coreErr);
       expect(coreOut, contains('Mounted Services: none'));
 
-      // --disable-service shared_board -> conference + growth + kanban + mcp_hub + observer
+      // --disable-service shared_board -> conference + decision + growth + kanban + mcp_hub + observer
       final (noSbCode, noSbJsonStr, noSbErr) = await runInspect(<String>[
         '--profile',
         'full',
@@ -257,6 +290,7 @@ void main() {
             .toList(),
         equals(<String>[
           'conference',
+          'decision',
           'growth',
           'kanban',
           'mcp_hub',
@@ -264,7 +298,7 @@ void main() {
         ]),
       );
 
-      // --no-kanban -> conference + growth + mcp_hub + observer + shared_board
+      // --no-kanban -> conference + decision + growth + mcp_hub + observer + shared_board
       final (noKCode, noKJsonStr, noKErr) =
           await runInspect(<String>['--no-kanban', '--json']);
       expect(noKCode, 0, reason: noKErr);
@@ -276,12 +310,47 @@ void main() {
             .toList(),
         equals(<String>[
           'conference',
+          'decision',
           'growth',
           'mcp_hub',
           'observer',
           'shared_board',
         ]),
       );
+
+      // When .agent_os/models.json configures a valid decision model, decision
+      // reports direct=0, discoverable=2, tools=0, index>0 and svc:decision grant ([D-3011]).
+      final modelsFile = File(p.join(botHome.path, '.agent_os', 'models.json'));
+      modelsFile.parent.createSync(recursive: true);
+      modelsFile.writeAsStringSync(
+        jsonEncode(<String, dynamic>{
+          'decision': 'local-ollama/d3:4b',
+        }),
+      );
+      final (cfgCode, cfgJsonStr, cfgErr) =
+          await runInspect(<String>['--profile', 'coding', '--json']);
+      expect(cfgCode, 0, reason: cfgErr);
+      final cfgJson = jsonDecode(cfgJsonStr) as Map<String, dynamic>;
+      final cfgServices = (cfgJson['mountedServices'] as List<dynamic>)
+          .cast<Map<String, dynamic>>();
+      final decConfigured =
+          cfgServices.singleWhere((e) => e['id'] == 'decision');
+      expect(
+        decConfigured['commandCounts'],
+        equals(<String, dynamic>{
+          'direct': 0,
+          'discoverable': 2,
+          'hidden': 0,
+        }),
+      );
+      expect(decConfigured['estimatedToolSchemaTokens'], 0);
+      expect(decConfigured['estimatedServiceIndexTokens'], greaterThan(0));
+      expect(
+        decConfigured['estimatedSegment0Tokens'],
+        equals(decConfigured['estimatedServiceIndexTokens']),
+      );
+      expect(decConfigured['grantedScopes'], equals(<String>['svc:decision']));
+      expect(decConfigured['grantedRights'], equals(<String>['read']));
 
       // unknown profile / service -> exitCode 64
       final (badProfCode, _, badProfErr) =

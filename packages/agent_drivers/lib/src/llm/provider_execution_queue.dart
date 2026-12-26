@@ -4,7 +4,10 @@ import 'dart:math' as math;
 
 import 'package:agent_kernel/agent_kernel.dart';
 
+import '../common/ip_address_guard.dart';
+import 'llm_env_loader.dart';
 import 'models_config.dart';
+import 'provider_endpoint_registry.dart';
 
 /// Lease returned by [ProviderExecutionQueue.acquire]; MUST be released in a `finally` block ([D-816]).
 abstract interface class ProviderQueueLease {
@@ -85,23 +88,117 @@ class ProviderExecutionQueue {
     return 1;
   }
 
+  /// Updates configured concurrency limit for an arbitrary queue [providerId]
+  /// (including dedicated Decision buckets) without dropping active leases or waiters ([D-3005]).
+  void configureBucket(String providerId, int maxConcurrent) {
+    final normalizedId = providerId.trim().toLowerCase();
+    if (normalizedId.isEmpty) {
+      return;
+    }
+    final limit = _sanitizeConcurrencyLimit(normalizedId, maxConcurrent);
+    final bucket = _buckets.putIfAbsent(
+      normalizedId,
+      () => _ProviderBucket(
+        providerId: normalizedId,
+        maxConcurrent: limit,
+      ),
+    );
+    bucket.maxConcurrent = limit;
+    _drainBucket(bucket);
+  }
+
+  /// Resolves the effective queue bucket ID and recommended concurrency limit for
+  /// a Decision model configuration ([D-3005] §5.2).
+  ///
+  /// - When `decision.baseUrl` points to a different normalized origin than the chat
+  ///   provider's effective base URL, returns a dedicated bucket
+  ///   `'decision:<provider>:<originKey>'` so remote Decision hosts never block or
+  ///   get blocked by local single-GPU chat slots.
+  /// - When sharing the same origin (or `decision.baseUrl == null`) and
+  ///   `decision.maxConcurrency == null`, returns `provider.id` to serialize
+  ///   against the same local GPU slot.
+  /// - When sharing the same origin with an explicit `decision.maxConcurrency`,
+  ///   returns `'decision:<provider>'` with that explicit limit.
+  static ({String bucketId, int maxConcurrent, bool isDedicated})
+      resolveDecisionQueueBucket({
+    required DecisionModelConfig decision,
+    ModelsConfig? modelsConfig,
+    LlmEnvLoader? envLoader,
+    Map<String, String>? processEnvironment,
+  }) {
+    final provider = decision.model.provider;
+    final rawDecisionBase = decision.baseUrl?.trim();
+    final decisionUri = (rawDecisionBase != null && rawDecisionBase.isNotEmpty)
+        ? _tryParseNormalizedOriginUri(rawDecisionBase, provider: provider)
+        : null;
+
+    if (decisionUri != null) {
+      final decisionOrigin =
+          ProviderEndpointRegistry.normalizeOriginKey(decisionUri);
+      final rawChatBase = ProviderEndpointRegistry.resolveRawBaseUrl(
+        provider,
+        configBaseUrl: modelsConfig?.forProvider(provider).baseUrl,
+        envLoader: envLoader,
+        processEnvironment: processEnvironment,
+      );
+      final chatUri = (rawChatBase != null && rawChatBase.trim().isNotEmpty)
+          ? _tryParseNormalizedOriginUri(rawChatBase, provider: provider)
+          : null;
+      final chatOrigin = chatUri != null
+          ? ProviderEndpointRegistry.normalizeOriginKey(chatUri)
+          : null;
+
+      if (chatOrigin == null || decisionOrigin != chatOrigin) {
+        final isLocalOrPrivate = _isLocalOrPrivateOrigin(decisionUri);
+        final limit =
+            decision.maxConcurrency ?? (isLocalOrPrivate ? 1 : 4);
+        return (
+          bucketId: 'decision:${provider.id}:$decisionOrigin',
+          maxConcurrent: limit,
+          isDedicated: true,
+        );
+      }
+    }
+
+    if (decision.maxConcurrency != null && decision.maxConcurrency! > 0) {
+      return (
+        bucketId: 'decision:${provider.id}',
+        maxConcurrent: decision.maxConcurrency!,
+        isDedicated: true,
+      );
+    }
+
+    final sharedLimit = modelsConfig != null
+        ? modelsConfig.forProvider(provider).effectiveMaxConcurrentRequests
+        : ProviderModelsConfig.defaultMaxConcurrentRequests(provider);
+    return (
+      bucketId: provider.id,
+      maxConcurrent: sharedLimit,
+      isDedicated: false,
+    );
+  }
+
   /// Updates configured limits from merged [ModelsConfig] without dropping active leases or waiters.
-  void applyModelsConfig(ModelsConfig config) {
+  void applyModelsConfig(
+    ModelsConfig config, {
+    LlmEnvLoader? envLoader,
+    Map<String, String>? processEnvironment,
+  }) {
     for (final provider in LlmProviderId.values) {
       final cfg = config.forProvider(provider);
-      final limit = _sanitizeConcurrencyLimit(
-        provider.id,
-        cfg.effectiveMaxConcurrentRequests,
+      configureBucket(provider.id, cfg.effectiveMaxConcurrentRequests);
+    }
+    final decisionCfg = config.decision;
+    if (decisionCfg != null && decisionCfg.enable) {
+      final resolved = resolveDecisionQueueBucket(
+        decision: decisionCfg,
+        modelsConfig: config,
+        envLoader: envLoader,
+        processEnvironment: processEnvironment,
       );
-      final bucket = _buckets.putIfAbsent(
-        provider.id,
-        () => _ProviderBucket(
-          providerId: provider.id,
-          maxConcurrent: limit,
-        ),
-      );
-      bucket.maxConcurrent = limit;
-      _drainBucket(bucket);
+      if (resolved.isDedicated) {
+        configureBucket(resolved.bucketId, resolved.maxConcurrent);
+      }
     }
   }
 
@@ -257,6 +354,43 @@ class ProviderExecutionQueue {
       }
     }
     waiters.insert(insertIdx, incoming);
+  }
+
+  static Uri? _tryParseNormalizedOriginUri(
+    String rawBaseUrl, {
+    required LlmProviderId provider,
+  }) {
+    final trimmed = rawBaseUrl.trim();
+    if (trimmed.isEmpty) {
+      return null;
+    }
+    if (provider == LlmProviderId.localOllama ||
+        provider == LlmProviderId.ollamaCloud) {
+      try {
+        return ProviderEndpointRegistry.normalizeOllamaRootUri(trimmed);
+      } catch (_) {
+        return null;
+      }
+    }
+    final withScheme = trimmed.contains('://') ? trimmed : 'http://$trimmed';
+    final uri = Uri.tryParse(withScheme);
+    if (uri == null || !uri.hasScheme || uri.host.isEmpty) {
+      return null;
+    }
+    return uri;
+  }
+
+  static bool _isLocalOrPrivateOrigin(Uri uri) {
+    final host = IpAddressGuard.normalizeHost(uri.host);
+    if (IpAddressGuard.isDisallowedHostname(host)) {
+      return true;
+    }
+    final ip = InternetAddress.tryParse(host);
+    if (ip != null) {
+      return IpAddressGuard.isLoopbackAddress(ip) ||
+          IpAddressGuard.isPrivateNetworkAddress(ip);
+    }
+    return false;
   }
 
   static int _sanitizeConcurrencyLimit(String providerId, int configured) {

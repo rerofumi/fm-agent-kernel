@@ -133,6 +133,7 @@ class ConferenceSystemService implements SystemService, GroupChatRpcDelegate {
         sessionManager: runtime.actorManager,
         clock: effectiveClock,
         onEvent: _forwardGroupChatEvent,
+        decisionPortProvider: () => runtime.decisionEvaluationPort,
       );
     }
 

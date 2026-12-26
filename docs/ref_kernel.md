@@ -11,7 +11,7 @@
 # 単体起動（stdin/stdout で JSON-RPC 2.0 NDJSON を送受信、診断ログは stderr へ出力）
 build\agent_os_daemon.exe --model local-ollama/gemma4:12b
 
-# 協調ボード＋観測＋MCP Hub あり・自律成長（growth）および合議（conference）非マウント（4 サービス・裏側 LLM 内省ゼロ）
+# 協調ボード＋観測＋MCP Hub＋Decisions 評価あり・自律成長（growth）および合議（conference）非マウント（5 サービス・裏側 LLM 内省ゼロ）
 build\agent_os_daemon.exe --profile coding
 
 # Ring 1 サービス全非マウント（コア 43 syscall・コア常設 RPC のみ公開）
@@ -24,9 +24,11 @@ build\agent_os_daemon.exe --no-kanban
 build\agent_os_daemon.exe --profile core --enable-service shared_board
 build\agent_os_daemon.exe --profile core --enable-service conference
 build\agent_os_daemon.exe --profile core --enable-service mcp_hub
+build\agent_os_daemon.exe --profile core --enable-service decision
 build\agent_os_daemon.exe --profile full --disable-service growth
 build\agent_os_daemon.exe --profile full --disable-service conference
 build\agent_os_daemon.exe --profile full --disable-service mcp_hub
+build\agent_os_daemon.exe --profile full --disable-service decision
 
 # Observer テレメトリサービスのみ無効化（_fm_agent_os/observer/* は -32601）
 build\agent_os_daemon.exe --disable-service observer
@@ -64,9 +66,9 @@ build\agent_os_daemon.exe `
 | `--system-file <path>` | | なし | Segment 0 システムプロンプト末尾へ追記する UTF-8 ファイル |
 | `--max-steps <n>` | | `64` | チャットセッション 1 ターンあたりの最大 ReAct ステップ数（`1..1000`） |
 | `--kanban-max-steps <n>` | | `max(200, maxSteps)` | カンバンタスク／レビュー 1 ターンあたりの最大 ReAct ステップ数（`1..1000`。Kanban マウント時のみ有効） |
-| `--profile <full\|coding\|core>` | | `full` | 組み込み Ring 1 サービス起動プロファイル（`full`: `kanban` + `shared_board` + `observer` + `growth` + `conference` + `mcp_hub` 全 6 種, `coding`: `kanban` + `shared_board` + `observer` + `mcp_hub` 4 種［`growth` / `conference` なし］, `core`: 0 件）。未知値は `exitCode = 64` |
-| `--enable-service <id>` | | なし | 組み込み Ring 1 サービス ID（`kanban`, `shared_board`, `observer`, `growth`, `conference`, `mcp_hub`）を有効化（複数指定可、左から右の後勝ち増減）。未知値は `exitCode = 64` |
-| `--disable-service <id>` | | なし | 組み込み Ring 1 サービス ID（`kanban`, `shared_board`, `observer`, `growth`, `conference`, `mcp_hub`）を無効化（複数指定可、左から右の後勝ち増減）。未知値は `exitCode = 64` |
+| `--profile <full\|coding\|core>` | | `full` | 組み込み Ring 1 サービス起動プロファイル（`full`: `kanban` + `shared_board` + `observer` + `growth` + `conference` + `mcp_hub` + `decision` 全 7 種, `coding`: `kanban` + `shared_board` + `observer` + `mcp_hub` + `decision` 5 種［`growth` / `conference` なし］, `core`: 0 件）。未知値は `exitCode = 64` |
+| `--enable-service <id>` | | なし | 組み込み Ring 1 サービス ID（`kanban`, `shared_board`, `observer`, `growth`, `conference`, `mcp_hub`, `decision`）を有効化（複数指定可、左から右の後勝ち増減）。未知値は `exitCode = 64` |
+| `--disable-service <id>` | | なし | 組み込み Ring 1 サービス ID（`kanban`, `shared_board`, `observer`, `growth`, `conference`, `mcp_hub`, `decision`）を無効化（複数指定可、左から右の後勝ち増減）。未知値は `exitCode = 64` |
 | `--no-kanban` | | 無効 | `--disable-service kanban` の後方互換エイリアス。未マウント時の `_fm_agent_os/board_*` / `stack_*` は `-32601 Method not found`、`taskId` 指定 `session/prompt` は `-32602 (EINVAL: TASK_SERVICE_NOT_MOUNTED)` を返す |
 | `--max-syscalls <n>` | | `max(256, effectiveMaxSteps * 8)` | 1 ターンあたりの最大総システムコール数（正の整数、ループ上限に応じて自動連動） |
 | `--skills-dir <path>` | | なし | 外部 `<skill>/SKILL.md` ディレクトリ（複数指定可、先指定優先） |
@@ -91,12 +93,12 @@ build\agent_os_daemon.exe `
 
 ### FM Agent OS 拡張 RPC メソッド（`_fm_agent_os/*`）
 
-下記のうち **`カンバンボード`** の `board_*` 15 種・**`VCS・Stacked Changes`** の `stack_*` 5 種は Ring 1 `KanbanSystemService` マウント時のみ有効で、非マウント時は `-32601 Method not found` を返します。**`shared_board_*`** の 5 種は Ring 1 `SharedBoardSystemService` マウント時のみ、**`observer/*`** の 2 種は Ring 1 `ObserverSystemService` マウント時のみ、**自律成長の 5 種**（`reflect`, `growth_status`, `growth_timeline`, `growth_revert`, `skill_promote_shared`）は Ring 1 `GrowthSystemService` マウント時のみ、**マルチペルソナ合議の 2 種**（`group_chat_send`, `group_chat_cancel`）は Ring 1 `ConferenceSystemService` マウント時のみ、**外部 MCP ブローカの 4 種**（`mcp_hub/{status,servers,reload,disconnect}`）は Ring 1 `McpHubSystemService` マウント時のみ有効で、いずれも非マウント時は `-32601 Method not found` を返します（`growth` 非マウント時は裏側 LLM 推論・`ws-retro-*` 作成・テレメトリ書込も 0 回。一方 `_fm_agent_os/skills_list`・`chat_history`・`chat_new_session` はコア常設）。フル構成の `AcpServer` リクエスト登録総数は **64 RPC ルート** です（コア 26 ＋ Ring 1 38［`kanban` 20 + `shared_board` 5 + `observer` 2 + `growth` 5 + `conference` 2 + `mcp_hub` 4］、加えて通知 `session/cancel`）。`_meta["fm_agent_os/taskId"]` を指定した `session/prompt`、および `params["taskId"]` を指定した `jj_diff` / `tx_squash` / `signal` は `kanban` 未マウント時に `-32602 (EINVAL: TASK_SERVICE_NOT_MOUNTED)` を、コア常設の `chat_history` / `chat_new_session` に対する `mode: "group"` は `conference` 未マウント時に `-32602 (EINVAL: CONFERENCE_SERVICE_NOT_MOUNTED)` を返して Fail-Closed 応答します（`mode: "single"` は `conference` 非マウント時も 100% 正常動作）。
+下記のうち **`カンバンボード`** の `board_*` 15 種・**`VCS・Stacked Changes`** の `stack_*` 5 種は Ring 1 `KanbanSystemService` マウント時のみ有効で、非マウント時は `-32601 Method not found` を返します。**`shared_board_*`** の 5 種は Ring 1 `SharedBoardSystemService` マウント時のみ、**`observer/*`** の 2 種は Ring 1 `ObserverSystemService` マウント時のみ、**自律成長の 5 種**（`reflect`, `growth_status`, `growth_timeline`, `growth_revert`, `skill_promote_shared`）は Ring 1 `GrowthSystemService` マウント時のみ、**マルチペルソナ合議の 2 種**（`group_chat_send`, `group_chat_cancel`）は Ring 1 `ConferenceSystemService` マウント時のみ、**外部 MCP ブローカの 4 種**（`mcp_hub/{status,servers,reload,disconnect}`）は Ring 1 `McpHubSystemService` マウント時のみ、**Decisions 評価の 1 種**（`decision/status`）は Ring 1 `DecisionSystemService` マウント時のみ有効で、いずれも非マウント時は `-32601 Method not found` を返します（`growth` 非マウント時は裏側 LLM 推論・`ws-retro-*` 作成・テレメトリ書込も 0 回。一方 `_fm_agent_os/skills_list`・`chat_history`・`chat_new_session` はコア常設）。フル構成の `AcpServer` リクエスト登録総数は **65 RPC ルート** です（コア 26 ＋ Ring 1 39［`kanban` 20 + `shared_board` 5 + `observer` 2 + `growth` 5 + `conference` 2 + `mcp_hub` 4 + `decision` 1］、加えて通知 `session/cancel`）。`_meta["fm_agent_os/taskId"]` を指定した `session/prompt`、および `params["taskId"]` を指定した `jj_diff` / `tx_squash` / `signal` は `kanban` 未マウント時に `-32602 (EINVAL: TASK_SERVICE_NOT_MOUNTED)` を、コア常設の `chat_history` / `chat_new_session` に対する `mode: "group"` は `conference` 未マウント時に `-32602 (EINVAL: CONFERENCE_SERVICE_NOT_MOUNTED)` を返して Fail-Closed 応答します（`mode: "single"` は `conference` 非マウント時も 100% 正常動作）。
 
 | ドメイン | メソッド | 説明 |
 | :--- | :--- | :--- |
 | **セッション・プロセス制御** | `_fm_agent_os/session_resume` | 構造化停止・サスペンド済みセッションへの回答投入・再開 |
-| | `_fm_agent_os/status` | セッション ID・モデル・推論強度・`jjChange`/`jjOp`・トークン統計・`mountedServices`（既存互換キー維持）・`backgroundJobs`（デーモン全体時: `pending`/`running`/`conflictPending`）・`serviceStatus`（ディープマージ済み。`observer` / `growth` / `mcp_hub` マウント時は `serviceStatus.observer` / `serviceStatus.growth` / `serviceStatus.mcp_hub` を含む）取得 |
+| | `_fm_agent_os/status` | セッション ID・モデル・推論強度・`jjChange`/`jjOp`・トークン統計・`mountedServices`（既存互換キー維持）・`backgroundJobs`（デーモン全体時: `pending`/`running`/`conflictPending`）・`serviceStatus`（ディープマージ済み。`observer` / `growth` / `mcp_hub` / `decision` マウント時は `serviceStatus.observer` / `serviceStatus.growth` / `serviceStatus.mcp_hub` / `serviceStatus.decision` を含む）取得 |
 | | `_fm_agent_os/runtime_settings_get` / `runtime_settings_set` | チャット／カンバン分離ループ上限（`chatMaxStepsPerTurn` / `kanbanMaxStepsPerTurn`、`1..1000`）の取得・無再起動更新 |
 | | `_fm_agent_os/signal` | ワーカーへの `SIGSTOP` / `SIGCONT`（制約注入可） / `SIGKILL` 送信 |
 | | `_fm_agent_os/processes` | 稼働プロセスツリーと Heartbeat 進捗（`step`/`idle`）取得 |
@@ -136,6 +138,7 @@ build\agent_os_daemon.exe `
 | | `_fm_agent_os/mcp_hub/servers` | 統合済み MCP サーバー一覧（`source`, `transportType`, `status`, `cachedToolCount`, `idleTimeoutSeconds`, `approvalPolicy`, `env`/`headers` 秘密マスク済み `spec`）取得（非マウント時 `-32601`） |
 | | `_fm_agent_os/mcp_hub/reload` | 宣言的設定ファイル（`.agent_os/services/mcp_hub/servers.json` & Bot Home `services/mcp_hub/servers.json`）の再読込・変更／削除サーバーの切断（Lazy 維持のため新規起動 0 件、不正設定は `-32602 EINVAL: INVALID_MCP_HUB_CONFIG`。非マウント時 `-32601`） |
 | | `_fm_agent_os/mcp_hub/disconnect` | 指定サーバー（`server`）または全接続中サーバー（`all: true` / 省略時）のクリーン切断（`stdio` 0 残留 / `http` `HTTP DELETE`。未知サーバーは `-32602 ENOENT: MCP_SERVER_NOT_FOUND`。非マウント時 `-32601`） |
+| **Decisions 評価（Ring 1 `agent_decision` マウント時のみ、計 1 種）** | `_fm_agent_os/decision/status` | 読み取り専用・HTTP 通信 0 回・秘密情報ゼロの Decision 状態診断（`configured`, `enabled`, `available`, `unavailableReason`, `model`, `provider`, `wireFormat`, `effectiveWireFormat`, `baseUrlOrigin`, `apiKeyEnv`, `hasApiKey`, `maxQuestionsPerCall`, `queueBucketId`, `stats`）。非マウント時は `-32601 Method not found` |
 
 ---
 
@@ -156,9 +159,9 @@ build\agent_os_daemon.exe `
 
 デーモンプロセス全体で以下のシングルトンを共有し、複数セッション・子ワーカー・内省ジョブ間の安全性を保証します。
 
-- **`ProviderExecutionQueue`**: プロバイダ別の並列度セマフォ（既定: ローカル/互換 `1`、クラウド `4`）とステップ境界優先割り込み。
+- **`ProviderExecutionQueue`**: プロバイダ別の並列度セマフォ（既定: ローカル/互換 `1`、クラウド `4`）とステップ境界優先割り込み。Decision 呼び出しでは 1 HTTP チャンク単位の Lease 調停を行い、チャット側と別 origin のカスタム `baseUrl` 指定時は専用バケット `'decision:<provider>:<origin>'` に分離し、同一 origin 時は既存バケットを共有して単一ローカル GPU を直列保護します。
 - **`JjRepositoryLockRegistry`**: `.jj/repo` 実体単位の共有ロックで `jj op log` の競合を防止。
-- **`SystemEventBus`（Plane 3）**: `AcpRuntimeContainer` が単一インスタンスを所有・解放し、各 Ring 1 サービスには `_ScopedSystemServiceHost` 経由で `<serviceId>.*` 所有権を強制する `ScopedEventBus` を注入します。`EventBusAuditLogSink`（`kernel.syscall.audited` / `kernel.llm.io`。Hook 介入発生時は秘密マスク済みの `hookInterventions` を透過配信し、0 件時はキー省略で後方互換を維持）・`ProcessRunner.onTurnCompleted`（`kernel.turn.completed`）・`ActorSessionManager` / `ChatWorkspaceRebindService` / `VcsRpcHandlers` / `SessionPromptRpcHandlers`（`kernel.bot_home.attached` / `kernel.session.{prompt_started,turn_settled,evicted,rollback_completed,persona_bootstrapped}`）・`kanban.*`（`kanban.learning_confirmed` 含む）・`shared_board.*`・`conference.round.{started,completed}`・`mcp_hub.{server.connected,server.disconnected,server.error,tools_refreshed}` が同一バスへ配信され、購読者例外は `stderr` へ隔離されます。
+- **`SystemEventBus`（Plane 3）**: `AcpRuntimeContainer` が単一インスタンスを所有・解放し、各 Ring 1 サービスには `_ScopedSystemServiceHost` 経由で `<serviceId>.*` 所有権を強制する `ScopedEventBus` を注入します。`EventBusAuditLogSink`（`kernel.syscall.audited` / `kernel.llm.io`。Hook 介入発生時は秘密マスク済みの `hookInterventions` を透過配信し、0 件時はキー省略で後方互換を維持）・`ProcessRunner.onTurnCompleted`（`kernel.turn.completed`）・`ActorSessionManager` / `ChatWorkspaceRebindService` / `VcsRpcHandlers` / `SessionPromptRpcHandlers`（`kernel.bot_home.attached` / `kernel.session.{prompt_started,turn_settled,evicted,rollback_completed,persona_bootstrapped}`）・`kanban.*`（`kanban.learning_confirmed` 含む）・`shared_board.*`・`conference.round.{started,completed}`・`mcp_hub.{server.connected,server.disconnected,server.error,tools_refreshed}`・`decision.{evaluated,error}` が同一バスへ配信され、購読者例外は `stderr` へ隔離されます。
 - **`BackgroundJobEngine` / `ActorSessionManager`**: `AcpRuntimeContainer` が単一の汎用 `BackgroundJobEngine` を所有し、各 Ring 1 サービスには `_ScopedSystemServiceHost` 経由でサービス分離された `ScopedBackgroundJobPort`（`ServiceHostRuntime.backgroundJobs`）を注入します。永続ストア `BackgroundJobStore`（`<agentHomeDir>/.agent_os/jobs/job_<jobId>.json`）は汎用 **`schemaVersion: 2`**（`serviceId`, `jobType`, `scopeKey`, `payload`, `result`）で原子書込しつつ既存 **`schemaVersion: 1`** をロスレス読込でき、ハンドラ未登録サービス所有ジョブは復旧時に非破壊で保持します。終了時は各サービスポートの `dispose()` が実行中ジョブを中断して `pending` へ原子復帰します。永続カンバンボード（`BoardCoordinatorRegistry` / `KanbanSystemService`）は Ring 1 `agent_kanban` が、自律成長コーディネータ（`GrowthCoordinator` / `GrowthSystemService`）は Ring 1 `agent_growth` がそれぞれマウント時に所有します。
 
 `stdin` が閉じられる（EOF）と、実行中ターンのキャンセル・バックグラウンドジョブの安全な停止・アクターセッションのスナップショット永続化・監査ログのフラッシュを行ったうえで終了コード `0` でクリーン終了します（未完了カードのワークスペースは保持されます）。
@@ -208,7 +211,7 @@ Ring 1 サービスおよびセッション固有 Hook がシステムコール�
   - `ServiceAttributedSyscallHook` / `ServiceAttributedTxHook` / `ServiceAttributedLlmHook`（および `resolveHookServiceId` / `unwrapAttributed*Hook`）により、Ring 1 サービス寄与 Hook の所有 `serviceId` を機械的に帰属させる。
   - `SyscallAuditRecord`（`syscalls.jsonl`）および `LlmIoAuditRecord`（`llm_io.jsonl`）はオプショナル配列 `hookInterventions`（`HookInterventionRecord`: `hookName`, `serviceId?`, `hookPoint`, `action`, `reason?`）を記録する。介入 0 件時は `hookInterventions` キー自体を JSON から省略し、既存監査パーサーと 100% 後方互換を維持する。
 
-### 6.4 6 本番サービス構成（`kanban` / `shared_board` / `observer` / `growth` / `conference` / `mcp_hub`）と推定トークン消費量
+### 6.4 7 本番サービス構成（`kanban` / `shared_board` / `observer` / `growth` / `conference` / `mcp_hub` / `decision`）と推定トークン消費量
 
 - **`kanban`**（`ServiceManifest(serviceId: 'kanban', version: '1.0.0')`・重量: 全 4 狭小ファサード利用）:
   - `direct`（6 種）: `kanban_board_get`, `kanban_board_list`, `kanban_board_transition`, `kanban_board_update`, `kanban_dispatch_card`, `kanban_task_stack`
@@ -239,9 +242,16 @@ Ring 1 サービスおよびセッション固有 Hook がシステムコール�
   - 宣言的設定ファイル（`.agent_os/services/mcp_hub/servers.json` & Bot Home `services/mcp_hub/servers.json`、`botHomeReadOnlySubpaths: ['services/mcp_hub']`）＋ `--mcp-server` / `session/new` 統合、ペルソナ別 ACL・Ring 3/グループ/相談/Bootstrap/Retrospective 遮断
   - RPC 4 種（`_fm_agent_os/mcp_hub/{status,servers,reload,disconnect}`）＋ `_fm_agent_os/status` `serviceStatus.mcp_hub` ＋ EventBus `mcp_hub.*` ＋ ACP `initialize` `mcpCapabilities: {"http": true, "sse": false}` ＋ CLI `/mcp`
   - 非マウント時（`--profile core` / `--disable-service mcp_hub`）は 4 管理 RPC が `-32601`、`initialize` `mcpCapabilities` 非宣伝、旧 `sys_mcp_list_tools` / `sys_mcp_call` も未知 syscall として Fail-Closed
+- **`decision`**（`ServiceManifest(serviceId: 'decision', version: '1.0.0')`・最小権限: `ServiceHostCore` + `ServiceHostWorkspace` + `ServiceHostRuntime`、`ServiceHostExtensions` 非参照）:
+  - `direct`（0 種） / **`discoverable`（2 種）**: `evaluate`, `rank`（`CapRight.read` / `'svc:decision'`、無承認 Read-Only、意味的データダイオード応答［自由記述テキスト 0 文字］） / `hidden`（0 種） / `legacyAliases`（0 種）
+  - `.agent_os/models.json` `"decision"` 未設定・`"enable": false`・資格情報欠落・`nous-portal` 指定時は `ServiceSessionContribution.empty`（HTTP 0 回・Segment 0 増分 `0 tok`・`sys_service_list` 非露出・直接呼出 `EPERM`）。実行時到達不能／5xx／タイムアウト時は `recoverable: true` ＋標準探索ツールへのフォールバック `hint` を返却
+  - VFS Path ACL（`checkProtected: true` 不変）・自セッション専用 `io_spill` リーダー（非 symlink 厳格一致）・`jj diff`・VFS 静止画（PNG/JPEG/WebP、EXIF 除去）／自セッション `mediaId` 所属検証。許可 Ring／セッション範囲は `agent_runtime` の汎用 Read-Only `'svc:*'` 減衰派生により Ring 0 差分 0 行で実現（Ring 2 + 非 `WebResearcher` Ring 3 + `chat:group`/`conference:*` + `consult:*` を許可、`WebResearcher`/`Bootstrap`/`Retrospective`/`MemoryConsolidate` を遮断）
+  - トークン・コストは `QuotaLedger` にのみ計上し、メイン会話アンカー（`pcb.memory.recordActualPromptTokensAnchor`）は一切更新しない
+  - RPC 1 種（`_fm_agent_os/decision/status`）＋ `_fm_agent_os/status` `serviceStatus.decision` ＋ EventBus `decision.{evaluated,error}` ＋ `ServiceHostRuntime.decisionEvaluationPort`（`Conference` `brainstorm` ラウンドロビン発言者意図ゲート＆`Growth` 自動内省トリアージ［必須 3 系統強制バイパス＆完全 Fail-Open］）
+  - 非マウント時（`--profile core` / `--disable-service decision`）は `_fm_agent_os/decision/status` が `-32601` で Fail-Closed、`decisionEvaluationPort` は `null`（0 HTTP）
 - **Segment 0 推定トークン消費量（`context inspect` / `_fm_agent_os/context_inspect`）**:
-  - `buildMountedServicesReport` が `estimatedToolSchemaTokens`, `estimatedServiceIndexTokens`, `estimatedSegment0Tokens` を出力します（`TokenEstimator` 再利用）。
-  - ゼロ HTTP `context inspect`（クリーン `PATH` 実測）において、`--profile full`（6 サービス）では `conference` が **`estimatedToolSchemaTokens: 0`・`estimatedServiceIndexTokens: 129`**、`mcp_hub` が **`estimatedToolSchemaTokens: 0`・`estimatedServiceIndexTokens: 71`** として報告され、`--profile coding`（4 サービス：`kanban`, `shared_board`, `observer`, `mcp_hub`）では `conference` / `growth` が非マウント、`--profile core`（0 サービス）では `Mounted Services: none` であることを確認済みです。
+  - `buildMountedServicesReport` が CSpace 可視性と同期して `estimatedToolSchemaTokens`, `estimatedServiceIndexTokens`, `estimatedSegment0Tokens` を出力します（`TokenEstimator` 再利用）。
+  - ゼロ HTTP `context inspect`（クリーン `PATH` 実測）において、`--profile full`（**7** サービス）では `conference` が **`estimatedToolSchemaTokens: 0`・`estimatedServiceIndexTokens: 129`**、`mcp_hub` が **`estimatedToolSchemaTokens: 0`・`estimatedServiceIndexTokens: 71`**、`decision` が **未設定時 `estimatedToolSchemaTokens: 0`・`estimatedServiceIndexTokens: 0`**（有効設定時は `direct: 0, discoverable: 2, estimatedToolSchemaTokens: 0, estimatedServiceIndexTokens > 0`）として報告され、`--profile coding`（**5** サービス：`decision`, `kanban`, `mcp_hub`, `observer`, `shared_board`）では `conference` / `growth` が非マウント、`--profile core`（0 サービス）では `Mounted Services: none` であることを確認済みです。
 - `_fm_agent_os/status` の `mountedServices` 出力例（`--profile full` 時。`--profile core` 時は `[]`）:
 
 ```json

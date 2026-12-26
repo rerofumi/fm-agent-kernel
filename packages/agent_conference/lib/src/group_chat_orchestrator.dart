@@ -108,6 +108,9 @@ class GroupChatOrchestrator {
     DateTime Function()? clock,
     this.onEvent,
     this.extraGroupChatActionHints = const <String>[],
+    this.decisionPortProvider,
+    this.roundRobinIntentThreshold = defaultRoundRobinIntentThreshold,
+    this.decisionGateTimeout = defaultDecisionGateTimeout,
   })  : _redactor = redactor ?? SecretRedactor(),
         _clock = clock ?? DateTime.now;
 
@@ -116,6 +119,10 @@ class GroupChatOrchestrator {
   static const int defaultMaxBotTurns = 6;
   static const int minMaxBotTurns = 1;
   static const int maxAllowedBotTurns = 30;
+  static const double defaultRoundRobinIntentThreshold = 0.35;
+  static const Duration defaultDecisionGateTimeout = Duration(seconds: 4);
+  static const int _maxGatePersonaSummaryChars = 1200;
+  static const int _maxGateTranscriptChars = 6000;
 
   static final RegExp _mentionPattern = RegExp(
     r'(?:^|[^\w/@])@([a-zA-Z0-9][a-zA-Z0-9_-]{0,63})',
@@ -131,6 +138,17 @@ class GroupChatOrchestrator {
   /// Optional test-injected action hints; when empty, falls back to
   /// `session.bootstrap.extraGroupChatActionHints` ([D-2705]).
   final List<String> extraGroupChatActionHints;
+
+  /// Optional decoupled internal Decision evaluation port provider ([D-3012], [D-3013]).
+  /// Evaluated lazily per round-robin intent check so mount order does not matter.
+  final RuntimeDecisionEvaluationPort? Function()? decisionPortProvider;
+
+  /// Probability threshold below which `brainstorm` round-robin intent checks
+  /// return a lightweight `[PASS]` without invoking the generative LLM ([D-3013]).
+  final double roundRobinIntentThreshold;
+
+  /// Timeout applied to each internal Decision intent gate call ([D-3013]).
+  final Duration decisionGateTimeout;
 
   final StreamController<GroupChatEvent> _eventController =
       StreamController<GroupChatEvent>.broadcast();
@@ -1324,6 +1342,21 @@ class GroupChatOrchestrator {
       maxBotTurns: ctx.maxBotTurns,
     );
 
+    // Optional decoupled Decision intent gate strictly for `brainstorm`
+    // round-robin intent checks (`!isMention`, `addressedByMention == false`)
+    // before opening/invoking the generative LLM session ([D-3013]).
+    if (!isMention &&
+        !addressedByMention &&
+        ctx.protocol == ConferenceProtocol.brainstorm) {
+      final gateOutcome = await _tryRoundRobinDecisionGate(
+        speakerPersonaId: speakerPersonaId,
+        ctx: ctx,
+      );
+      if (gateOutcome != null) {
+        return gateOutcome;
+      }
+    }
+
     final openRes = await sessionManager.openOrRestoreSession(
       cwd: ctx.normCwd,
       agentHomeDir: ctx.normHome,
@@ -1526,6 +1559,192 @@ class GroupChatOrchestrator {
       ctx.mentionQueue.add(target);
     }
     return _ParticipantTurnOutcome.spoke;
+  }
+
+  /// Runs the optional decoupled Decision intent gate for `brainstorm`
+  /// round-robin checks (`[D-3013]`).
+  ///
+  /// Returns `_ParticipantTurnOutcome.passed` on low probability (0 generative
+  /// LLM calls, keeping `lastCommittedImageIndexByPersona` untouched per
+  /// `[D-1713]`), `_ParticipantTurnOutcome.halt` if cancelled, or `null` to
+  /// continue to the normal generative LLM turn (including Fail-Open fallback).
+  Future<_ParticipantTurnOutcome?> _tryRoundRobinDecisionGate({
+    required String speakerPersonaId,
+    required _GroupRoundContext ctx,
+  }) async {
+    final port = decisionPortProvider?.call();
+    if (port == null) {
+      return null;
+    }
+    var available = false;
+    try {
+      available = port.isAvailableForScope(
+        cwd: ctx.normCwd,
+        agentHomeDir: ctx.normHome,
+      );
+    } catch (_) {
+      return null;
+    }
+    if (!available) {
+      return null;
+    }
+
+    final unseenStart = ctx.lastSeenIndexByPersona[speakerPersonaId] ??
+        (ctx.transcript.length > 10 ? ctx.transcript.length - 10 : 0);
+    final unseenEntries = ctx.transcript.sublist(unseenStart);
+    final stateText = _buildRoundRobinIntentGateStateText(
+      ctx: ctx,
+      speakerPersonaId: speakerPersonaId,
+      unseenEntries: unseenEntries,
+    );
+
+    RuntimeDecisionPredicateOutcome? outcome;
+    try {
+      outcome = await port.evaluatePredicateOrNull(
+        RuntimeDecisionPredicateQuery(
+          callerTag: 'conference.round_robin_intent',
+          cwd: ctx.normCwd,
+          agentHomeDir: ctx.normHome,
+          stateText: stateText,
+          questionId: 'should_speak',
+          instructions:
+              'Should persona @$speakerPersonaId speak up now with a distinct, non-redundant specialist contribution to this brainstorm discussion instead of passing ([PASS])?',
+          trueDescription:
+              'The persona has a distinct specialist insight, answer, or correction not yet covered in the recent transcript.',
+          falseDescription:
+              'Recent messages already cover the point or do not need input from this persona right now.',
+          priority: ExecutionPriority.high,
+          timeout: decisionGateTimeout,
+          cancelToken: ctx.round.cancelSource.token,
+        ),
+      );
+    } catch (_) {
+      // Fail-Open: fall through to existing generative [PASS] check flow.
+      outcome = null;
+    }
+
+    if (ctx.round.cancelSource.token.isCancelled) {
+      ctx.stopReason = 'cancelled';
+      return _ParticipantTurnOutcome.halt;
+    }
+
+    if (outcome != null && outcome.probability < roundRobinIntentThreshold) {
+      // Lightweight [PASS]: zero generative LLM calls, zero timeline writes,
+      // zero botTurnCount consumption, and `lastCommittedImageIndexByPersona`
+      // intentionally untouched ([D-1713], RV-002, [D-3013]).
+      ctx.passCount += 1;
+      ctx.lastSeenIndexByPersona[speakerPersonaId] = ctx.transcript.length;
+      _emitSpeakingState(
+        agentHomeDir: ctx.normHome,
+        protocol: ctx.protocol.wireValue,
+        personaId: speakerPersonaId,
+        activity: 'passed',
+        botTurnCount: ctx.botTurnCount,
+        maxBotTurns: ctx.maxBotTurns,
+      );
+      return _ParticipantTurnOutcome.passed;
+    }
+    return null;
+  }
+
+  String _buildRoundRobinIntentGateStateText({
+    required _GroupRoundContext ctx,
+    required String speakerPersonaId,
+    required List<ChatTimelineEntry> unseenEntries,
+  }) {
+    final personaSummary = _loadOfflinePersonaSummary(
+      normCwd: ctx.normCwd,
+      normHome: ctx.normHome,
+      personaId: speakerPersonaId,
+    );
+
+    var attachedImageCount = 0;
+    for (final entry in unseenEntries) {
+      final rawImgs = entry.metadata['images'];
+      if (rawImgs is List) {
+        attachedImageCount += rawImgs.length;
+      }
+    }
+
+    var formattedTranscript = _formatTranscript(unseenEntries);
+    if (formattedTranscript.length > _maxGateTranscriptChars) {
+      const prefix = '...[truncated]\n';
+      final keepChars = _maxGateTranscriptChars - prefix.length;
+      formattedTranscript =
+          '$prefix${formattedTranscript.substring(formattedTranscript.length - keepChars)}';
+    }
+
+    final buf = StringBuffer()
+      ..writeln('Candidate persona: @$speakerPersonaId')
+      ..writeln(
+        'Participants: ${ctx.participants.map((id) => '@$id').join(', ')}',
+      );
+    if (personaSummary.isNotEmpty) {
+      buf
+        ..writeln()
+        ..writeln('Persona profile summary:')
+        ..writeln(personaSummary);
+    }
+    if (attachedImageCount > 0) {
+      buf
+        ..writeln()
+        ..writeln(
+          'Unseen timeline image attachments count: $attachedImageCount',
+        );
+    }
+    buf
+      ..writeln()
+      ..writeln('Recent unseen brainstorm transcript:')
+      ..writeln(formattedTranscript.isEmpty ? '(none)' : formattedTranscript);
+
+    return _redactor.redactString(buf.toString().trimRight());
+  }
+
+  static String _loadOfflinePersonaSummary({
+    required String normCwd,
+    required String normHome,
+    required String personaId,
+  }) {
+    try {
+      final personaDir = personaId.toLowerCase() == 'default'
+          ? normHome
+          : p.normalize(p.join(normHome, 'profiles', personaId));
+      final roots = ExecutionRoots(
+        targetWorkspaceDir: normCwd,
+        agentHomeDir: normHome,
+        personaId: personaId,
+        personaDir: personaDir,
+        isTargetDerivedFromAgentHome: HostPathUtils.pathsEqual(
+          normCwd,
+          normHome,
+          makeAbsolute: true,
+        ),
+      );
+      final res = const PersonaContextLoader().load(roots);
+      if (!res.ok || res.value == null) {
+        return '';
+      }
+      final bundle = res.value!;
+      final parts = <String>[];
+      final soul = bundle.personaIdentity.content?.trim();
+      if (soul != null && soul.isNotEmpty) {
+        parts.add(soul);
+      }
+      final role = bundle.personaRole.content?.trim();
+      if (role != null && role.isNotEmpty) {
+        parts.add(role);
+      }
+      if (parts.isEmpty) {
+        return '';
+      }
+      final combined = parts.join('\n\n');
+      if (combined.length <= _maxGatePersonaSummaryChars) {
+        return combined;
+      }
+      return combined.substring(0, _maxGatePersonaSummaryChars);
+    } catch (_) {
+      return '';
+    }
   }
 
   List<String> _resolveActionHints(ManagedActorSession session) {

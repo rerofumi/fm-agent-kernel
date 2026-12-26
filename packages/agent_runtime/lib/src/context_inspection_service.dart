@@ -5,6 +5,7 @@ import 'kernel_bootstrap.dart';
 import 'model_resolver.dart';
 import 'services/service_registry.dart';
 import 'services/system_service.dart';
+import 'syscalls/syscall_catalog.dart';
 
 /// Input parameters for zero-HTTP offline context inspection ([D-807] §6.3, `TA-05`, [D-1302]).
 class ContextInspectionRequest {
@@ -228,11 +229,20 @@ class ContextInspectionService {
     }
     final roots = rootsRes.value!;
 
-    // 2. Load exec_policy & compile Segment 0 / CSpace / tool schemas via shared SessionContextCompiler.
+    // 2. Load exec_policy, offline env/models config, & compile Segment 0 / CSpace / tool schemas via shared SessionContextCompiler.
     final execPolicyLoad = ExecPolicyConfigLoader(
       sessionCwd: roots.targetWorkspaceDir,
       agentHomeDir: roots.agentHomeDir,
       isTargetDerivedFromAgentHome: roots.isTargetDerivedFromAgentHome,
+    ).load();
+    final envLoader = LlmEnvLoader(
+      sessionCwd: roots.targetWorkspaceDir,
+      agentHomeDir: roots.agentHomeDir,
+      processEnvironment: request.environment,
+    );
+    final modelsLoad = ModelsConfigLoader(
+      sessionCwd: roots.targetWorkspaceDir,
+      agentHomeDir: roots.agentHomeDir,
     ).load();
 
     final compiler = SessionContextCompiler(
@@ -241,7 +251,7 @@ class ContextInspectionService {
       contextAssembler: contextAssembler,
       tokenEstimator: tokenEstimator,
     );
-    // Merge Ring 1 service contributions via ServiceRegistry ([D-2011], [D-2217]).
+    // Merge Ring 1 service contributions via ServiceRegistry ([D-2011], [D-2217], [D-3010]).
     final serviceRegistry = ServiceRegistry(request.services);
     final serviceCapabilities = <CapabilityEntry>[];
     final serviceReadOnlySubpaths = <String>[];
@@ -253,6 +263,9 @@ class ContextInspectionService {
       isGroupChatSession: false,
       isConsultSession: false,
       isOfflineInspection: true,
+      environment: request.environment,
+      envLoader: envLoader,
+      modelsConfig: modelsLoad.config,
     );
     for (final service in serviceRegistry.sortedServices) {
       final contribution = service.contributeToSession(compilationContext);
@@ -293,15 +306,6 @@ class ContextInspectionService {
         : 0;
 
     // 4. Resolve effective model via 7-stage ModelResolver & 2-layer ModelPolicy (zero HTTP calls; [D-1501]).
-    final envLoader = LlmEnvLoader(
-      sessionCwd: roots.targetWorkspaceDir,
-      agentHomeDir: roots.agentHomeDir,
-      processEnvironment: request.environment,
-    );
-    final modelsLoad = ModelsConfigLoader(
-      sessionCwd: roots.targetWorkspaceDir,
-      agentHomeDir: roots.agentHomeDir,
-    ).load();
     final modelPolicy = ModelPolicy(
       config: modelsLoad.config,
       envLoader: envLoader,
@@ -373,6 +377,17 @@ class ContextInspectionService {
             ? const <Map<String, dynamic>>[]
             : serviceRegistry.buildMountedServicesReport(
                 cspace: compiled.cspace,
+                schemaContext: SyscallSchemaBuildContext(
+                  roots: roots,
+                  phase: compiled.runPhase,
+                  isStage2Multiprocess: request.stage >= 2,
+                  isStage3Team: request.stage >= 3,
+                  execPolicy: execPolicyLoad.config,
+                  skillRegistry: compiled.skillRegistry,
+                  enableStructuredStop: compiled.enableStructuredStop,
+                  isConsultSession: false,
+                  isGroupChatSession: false,
+                ),
                 leadToolSchemas: compiled.pinnedSystemInstruction.tools,
                 tokenEstimator: tokenEstimator,
               ),
@@ -460,6 +475,18 @@ class ContextInspectionService {
             ? const <Map<String, dynamic>>[]
             : bootstrap.serviceRegistry!.buildMountedServicesReport(
                 cspace: bootstrap.pcb.cspace,
+                schemaContext: SyscallSchemaBuildContext(
+                  roots: bootstrap.executionRoots,
+                  phase: bootstrap.runPhase,
+                  isStage2Multiprocess: bootstrap.stage >= 2,
+                  isStage3Team: bootstrap.stage >= 3,
+                  execPolicy: bootstrap.execPolicy,
+                  skillRegistry: bootstrap.skillRegistry,
+                  enableStructuredStop: bootstrap.enableStructuredStopSyscalls,
+                  isConsultSession: bootstrap.isConsultSession,
+                  isGroupChatSession: bootstrap.isGroupChatSession,
+                  extensionEntries: bootstrap.extensionCatalogEntries,
+                ),
                 leadToolSchemas: pinned.tools,
                 tokenEstimator: tokenEstimator,
               ),

@@ -236,6 +236,15 @@ final class ProviderEndpointRegistry {
     );
 
     var path = _stripTrailingSlashes(uri.path);
+    if (path.endsWith('/v1/systemone')) {
+      path = _stripTrailingSlashes(
+        path.substring(0, path.length - '/v1/systemone'.length),
+      );
+    } else if (path.endsWith('/systemone')) {
+      path = _stripTrailingSlashes(
+        path.substring(0, path.length - '/systemone'.length),
+      );
+    }
     if (path.endsWith('/api/chat')) {
       path = _stripTrailingSlashes(
         path.substring(0, path.length - '/api/chat'.length),
@@ -435,6 +444,130 @@ final class ProviderEndpointRegistry {
       targetPath = '$path/v1beta/models';
     }
     return _stripKeyQueryParam(uri, targetPath);
+  }
+
+  /// Resolves the Ollama `/v1/systemone` Decisions endpoint URI without `/v1/v1` duplication ([D-3004]).
+  static Uri normalizeOllamaDecisionsUri(String rawBaseUrl) {
+    return normalizeOllamaEndpoint(rawBaseUrl, '/v1/systemone');
+  }
+
+  /// Resolves the Gemini `v1beta/decisions` endpoint URI without any `?key=` query parameter ([D-3004]).
+  static Uri normalizeGeminiDecisionsUri(String rawBaseUrl) {
+    final uri = _parseGeminiBaseUri(rawBaseUrl);
+    final path = _stripTrailingSlashes(uri.path);
+    final String targetPath;
+    if (path.endsWith('/v1beta/decisions') || path.endsWith('/decisions')) {
+      targetPath = path;
+    } else if (path.endsWith('/v1beta')) {
+      targetPath = '$path/decisions';
+    } else {
+      targetPath = '$path/v1beta/decisions';
+    }
+    return _stripKeyQueryParam(uri, targetPath);
+  }
+
+  /// Resolves the OpenAI `/v1/decisions` endpoint URI ([D-3004]).
+  static Uri normalizeOpenAiDecisionsUri(String rawBaseUrl) {
+    final raw =
+        rawBaseUrl.trim().isEmpty ? defaultOpenAiBaseUrl : rawBaseUrl.trim();
+    final uri = Uri.parse(raw);
+    var path = _stripTrailingSlashes(uri.path);
+    if (path.endsWith('/decisions')) {
+      return uri.replace(path: path);
+    }
+    if (path.endsWith('/chat/completions')) {
+      path = path.substring(0, path.length - '/chat/completions'.length);
+    } else if (path.endsWith('/responses')) {
+      path = path.substring(0, path.length - '/responses'.length);
+    }
+    if (path.endsWith('/v1')) {
+      return uri.replace(path: '$path/decisions');
+    }
+    return uri.replace(path: '$path/v1/decisions');
+  }
+
+  /// Resolves the OpenRouter `/api/v1/decisions` endpoint URI ([D-3004]).
+  static Uri normalizeOpenRouterDecisionsUri(String rawBaseUrl) {
+    final raw =
+        rawBaseUrl.trim().isEmpty ? defaultOpenRouterBaseUrl : rawBaseUrl.trim();
+    final uri = Uri.parse(raw);
+    var path = _stripTrailingSlashes(uri.path);
+    if (path.endsWith('/decisions')) {
+      return uri.replace(path: path);
+    }
+    if (path.endsWith('/chat/completions')) {
+      path = path.substring(0, path.length - '/chat/completions'.length);
+    }
+    if (path.endsWith('/api/v1') || path.endsWith('/v1')) {
+      return uri.replace(path: '$path/decisions');
+    }
+    return uri.replace(path: '$path/api/v1/decisions');
+  }
+
+  /// Resolves an `openai-compat` Decisions endpoint URI for either the `systemone`
+  /// (`POST <base>/v1/systemone`) or `openai_decisions` (`POST <base>/v1/decisions`)
+  /// dialect without duplicating `/v1` or altering explicit model-run paths ([D-3004]).
+  static Uri normalizeOpenAiCompatDecisionsUri(
+    String rawBaseUrl, {
+    bool openAiDecisionsDialect = false,
+    bool normalizeLoopback = false,
+  }) {
+    var trimmed = rawBaseUrl.trim();
+    if (trimmed.isEmpty) {
+      throw const LlmDriverException(
+        SyscallError(
+          code: SyscallErrorCode.einval,
+          reason: 'MISSING_BASE_URL',
+          message: 'Base URL is not configured for openai-compat Decisions.',
+          recoverable: false,
+        ),
+      );
+    }
+    if (normalizeLoopback && !trimmed.contains('://')) {
+      if (trimmed == '::') {
+        trimmed = '[::]';
+      }
+      trimmed = 'http://$trimmed';
+    }
+    var uri = Uri.tryParse(trimmed);
+    if (uri == null || !uri.hasScheme || uri.host.isEmpty) {
+      throw LlmDriverException(
+        SyscallError(
+          code: SyscallErrorCode.einval,
+          reason: 'INVALID_BASE_URL',
+          message: 'Invalid openai-compat Decisions base URL: "$rawBaseUrl".',
+          recoverable: false,
+        ),
+      );
+    }
+    if (normalizeLoopback) {
+      uri = _normalizeLoopbackHost(uri);
+    }
+
+    var path = _stripTrailingSlashes(uri.path);
+    final suffix = openAiDecisionsDialect ? '/decisions' : '/systemone';
+    if (path.endsWith('/systemone') ||
+        path.endsWith('/decisions') ||
+        path.contains('/ai/run/')) {
+      return uri.replace(path: path);
+    }
+    if (path.endsWith('/chat/completions')) {
+      path = path.substring(0, path.length - '/chat/completions'.length);
+    } else if (path.endsWith('/responses')) {
+      path = path.substring(0, path.length - '/responses'.length);
+    }
+    if (path.endsWith('/v1') || path.endsWith('/api/v1')) {
+      return uri.replace(path: '$path$suffix');
+    }
+    return uri.replace(path: '$path/v1$suffix');
+  }
+
+  /// Computes a canonical `scheme://host:effectivePort` origin key for [uri] ([D-3005]).
+  static String normalizeOriginKey(Uri uri) {
+    final scheme = uri.scheme.toLowerCase();
+    final host = uri.host.toLowerCase();
+    final port = uri.hasPort ? uri.port : (scheme == 'https' ? 443 : 80);
+    return '$scheme://$host:$port';
   }
 
   /// Resolves the model catalog/listing URI for [provider] from [rawBaseUrl].

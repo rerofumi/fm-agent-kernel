@@ -258,6 +258,13 @@ void main() {
         equals('_fm_agent_os/mcp_hub/disconnect'),
       );
     });
+
+    test('AcpMethods defines the Decision status RPC constant [D-3015]', () {
+      expect(
+        AcpMethods.decisionStatus,
+        equals('_fm_agent_os/decision/status'),
+      );
+    });
   });
 
   group('reasoning_effort_wire [D-1317]', () {

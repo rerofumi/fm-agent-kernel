@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:agent_conference/agent_conference.dart'
     show ConferenceSystemService;
+import 'package:agent_decision/agent_decision.dart' show DecisionSystemService;
 import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_growth/agent_growth.dart' show GrowthSystemService;
 import 'package:agent_kernel/agent_kernel.dart';
@@ -138,6 +139,8 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
             clock: config.clock,
             cliMcpServers: config.mcpServers,
           ),
+        if (ids.contains('decision'))
+          DecisionSystemService(clock: config.clock),
         ...config.extraServices,
       ];
     } else {
@@ -157,6 +160,7 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
           clock: config.clock,
           cliMcpServers: config.mcpServers,
         ),
+        DecisionSystemService(clock: config.clock),
         ...config.extraServices,
       ];
     }
@@ -256,6 +260,7 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
   bool _hostJobPortCreated = false;
   TaskBoundRpcDelegate? _taskBoundRpcDelegate;
   GroupChatRpcDelegate? _groupChatRpcDelegate;
+  RuntimeDecisionEvaluationPort? _decisionEvaluationPort;
 
   bool _disposed = false;
 
@@ -484,6 +489,15 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
   @override
   void emitChatTaskNotification(ChatTimelineEntry entry) =>
       _broadcaster.emitChatTaskNotification(entry);
+
+  @override
+  RuntimeDecisionEvaluationPort? get decisionEvaluationPort =>
+      _decisionEvaluationPort;
+
+  @override
+  void setDecisionEvaluationPort(RuntimeDecisionEvaluationPort? port) {
+    _decisionEvaluationPort = port;
+  }
 
   @override
   void registerPersonaUsageGuard(PersonaUsageGuard guard) =>
@@ -828,6 +842,14 @@ final class _ScopedSystemServiceHost implements SystemServiceHost {
   @override
   void emitChatTaskNotification(ChatTimelineEntry entry) =>
       _delegate.emitChatTaskNotification(entry);
+
+  @override
+  RuntimeDecisionEvaluationPort? get decisionEvaluationPort =>
+      _delegate.decisionEvaluationPort;
+
+  @override
+  void setDecisionEvaluationPort(RuntimeDecisionEvaluationPort? port) =>
+      _delegate.setDecisionEvaluationPort(port);
 
   // ServiceHostExtensions
   @override

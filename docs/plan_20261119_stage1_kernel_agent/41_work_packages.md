@@ -1,7 +1,7 @@
 # 41_work_packages.md — Stage 1 作業パッケージ分解・依存関係・段階確認計画
 
 関連文書:
-- 進行原則（3 Stage × 3 Step）: [docs/02_development_step.md](../02_development_step.md)
+- 進行原則（3 Stage × 3 Step）: [docs/02_development_step.md](./02_development_step.md)
 - 利用場面・対象環境・範囲境界: [20_app_requirement.md](./20_app_requirement.md)
 - 要求・受け入れ条件（正本）: [30_requirement.md](./30_requirement.md)
 - 全体設計・優先順位・副作用境界（一元正本）: [40_specification.md](./40_specification.md)

@@ -622,4 +622,393 @@ void main() {
       blocker.complete();
     });
   });
+
+  group('Generic Ring 3 & isolated consult/conference read-only service attenuation ([D-3010])', () {
+    ServiceCommandSpec buildSpec({
+      required String name,
+      required bool allowedInRing3,
+      required bool allowedInConsultSession,
+      bool allowedInGroupChat = true,
+      bool allowedInWebResearcher = false,
+      ServiceCommandEffect effect = ServiceCommandEffect.read,
+      CapRight requiredRight = CapRight.read,
+    }) {
+      return ServiceCommandSpec(
+        name: name,
+        description: 'Command $name',
+        effect: effect,
+        requiredRight: requiredRight,
+        displayKind: 'read',
+        formatDisplayTitle: (_) => name,
+        exposureTier: ServiceExposureTier.discoverable,
+        exposurePolicy: SyscallExposurePolicy(
+          minStage: 1,
+          allowedInBootstrapPhase: false,
+          allowedInRing2: true,
+          allowedInRing3: allowedInRing3,
+          allowedInWebResearcher: allowedInWebResearcher,
+          allowedInConsultSession: allowedInConsultSession,
+          allowedInGroupChat: allowedInGroupChat,
+          opensPassGateOnMutation: false,
+        ),
+        inputSchema: const <String, dynamic>{
+          'type': 'object',
+          'properties': <String, dynamic>{},
+          'additionalProperties': false,
+        },
+        example: const <String, dynamic>{},
+        handler: (_, _) async => const SyscallResult<Map<String, dynamic>>.success(
+          <String, dynamic>{'ok': true},
+        ),
+      );
+    }
+
+    SystemService buildService({
+      required String serviceId,
+      required List<ServiceCommandSpec> commands,
+      required ServiceSessionContribution contribution,
+    }) {
+      return _ManifestContributingService(
+        manifest: ServiceManifest(
+          serviceId: serviceId,
+          version: '1.0.0',
+          description: 'Generic test service $serviceId',
+          whenToUse: 'Testing attenuation.',
+          commands: commands,
+        ),
+        contribution: contribution,
+      );
+    }
+
+    test('deriveAttenuatedChildServiceCapabilities grants read-only Ring 3 capabilities to non-WebResearcher children only and never leaks Ring 2-only services', () {
+      final readOnlySvc = buildService(
+        serviceId: 'alpha_eval',
+        commands: <ServiceCommandSpec>[
+          buildSpec(
+            name: 'score',
+            allowedInRing3: true,
+            allowedInConsultSession: true,
+            allowedInWebResearcher: false,
+          ),
+        ],
+        contribution: ServiceSessionContribution.empty,
+      );
+      final ring2OnlySvc = buildService(
+        serviceId: 'beta_board',
+        commands: <ServiceCommandSpec>[
+          buildSpec(
+            name: 'list',
+            allowedInRing3: false,
+            allowedInConsultSession: false,
+          ),
+        ],
+        contribution: ServiceSessionContribution.empty,
+      );
+      final registry = ServiceRegistry(<SystemService>[readOnlySvc, ring2OnlySvc]);
+
+      final parentCspace = CapabilityTable.stage3LeadAgent()
+        ..grant(
+          CapabilityEntry(
+            handle: const CapHandle('cap_svc_alpha'),
+            resourceScope: 'svc:alpha_eval',
+            rights: const <CapRight>{CapRight.read, CapRight.writeCow},
+          ),
+        )
+        ..grant(
+          CapabilityEntry(
+            handle: const CapHandle('cap_svc_beta'),
+            resourceScope: 'svc:beta_board',
+            rights: const <CapRight>{CapRight.read},
+          ),
+        );
+      final parentPcb = ProcessControlBlock(
+        pid: 1,
+        name: 'lead',
+        ring: ProtectionRing.ring2,
+        cspace: parentCspace,
+        quota: ResourceQuota.stage2Default,
+        namespace: const VfsNamespace.empty(),
+        memory: VirtualContextMemory(
+          sessionId: 's_parent',
+          systemInstruction: PinnedSystemInstruction(
+            instruction: '',
+            tools: const <SyscallToolSchema>[],
+          ),
+        ),
+      );
+
+      for (final profile in const <ProcessProfileId>[
+        ProcessProfileId.explorer,
+        ProcessProfileId.workspaceWorker,
+        ProcessProfileId.conflictResolver,
+      ]) {
+        final derived = registry.deriveAttenuatedChildServiceCapabilities(
+          parent: parentPcb,
+          profile: profile,
+        );
+        expect(derived, hasLength(1), reason: 'profile=$profile');
+        expect(derived.single.resourceScope, equals('svc:alpha_eval'));
+        expect(derived.single.rights, equals(const <CapRight>{CapRight.read}));
+      }
+
+      // WebResearcher is strictly excluded.
+      final webDerived = registry.deriveAttenuatedChildServiceCapabilities(
+        parent: parentPcb,
+        profile: ProcessProfileId.webResearcher,
+      );
+      expect(webDerived, isEmpty);
+    });
+
+    test('applyReadOnlyIsolatedSessionContributions grants strictly CapRight.read for consult/conference while preserving Hook V2 [D-2910] isolation', () {
+      final consultReadSvc = buildService(
+        serviceId: 'alpha_eval',
+        commands: <ServiceCommandSpec>[
+          buildSpec(
+            name: 'score',
+            allowedInRing3: true,
+            allowedInConsultSession: true,
+            allowedInGroupChat: true,
+          ),
+        ],
+        contribution: ServiceSessionContribution(
+          extraServiceCapabilities: <CapabilityEntry>[
+            CapabilityEntry(
+              handle: const CapHandle('cap_svc_alpha'),
+              resourceScope: 'svc:alpha_eval',
+              rights: const <CapRight>{CapRight.read, CapRight.writeCow},
+            ),
+          ],
+          extraSyscallHooks: <SyscallHook>[_NoOpSyscallHook('alpha_hook')],
+          extraTxHooks: <TxHook>[_NoOpTxHook('alpha_tx')],
+          extraLlmHooks: <LlmHook>[_NoOpLlmHook('alpha_llm')],
+        ),
+      );
+      final nonConsultSvc = buildService(
+        serviceId: 'beta_board',
+        commands: <ServiceCommandSpec>[
+          buildSpec(
+            name: 'list',
+            allowedInRing3: false,
+            allowedInConsultSession: false,
+          ),
+        ],
+        contribution: ServiceSessionContribution(
+          extraServiceCapabilities: <CapabilityEntry>[
+            CapabilityEntry(
+              handle: const CapHandle('cap_svc_beta'),
+              resourceScope: 'svc:beta_board',
+              rights: const <CapRight>{CapRight.read},
+            ),
+          ],
+        ),
+      );
+      final registry = ServiceRegistry(<SystemService>[
+        consultReadSvc,
+        nonConsultSvc,
+      ]);
+
+      final leadCspace = CapabilityTable(
+        initialEntries: <CapabilityEntry>[
+          CapabilityEntry(
+            handle: const CapHandle('cap_workspace_rw'),
+            resourceScope: '/workspace',
+            rights: const <CapRight>{CapRight.read, CapRight.llmInfer},
+          ),
+        ],
+      );
+      final base = KernelBootstrapConfig(
+        workspaceHostRoot: '/tmp/ws',
+        isConsultSession: true,
+        isGroupChatSession: true,
+        leadCspace: leadCspace,
+      );
+      final ctx = const ServiceSessionCompilationContext(
+        roots: ExecutionRoots(
+          targetWorkspaceDir: '/tmp/ws',
+          isTargetDerivedFromAgentHome: false,
+        ),
+        stage: 1,
+        isGroupChatSession: true,
+        isConsultSession: true,
+      );
+
+      final updated =
+          registry.applyReadOnlyIsolatedSessionContributions(base, ctx);
+      expect(updated.serviceRegistry, same(registry));
+      expect(updated.extraServiceCapabilities, hasLength(1));
+      expect(
+        updated.extraServiceCapabilities.single.resourceScope,
+        equals('svc:alpha_eval'),
+      );
+      expect(
+        updated.extraServiceCapabilities.single.rights,
+        equals(const <CapRight>{CapRight.read}),
+      );
+      expect(
+        leadCspace.allowsScopedRight(
+          CapRight.read,
+          requiredScope: 'svc:alpha_eval',
+        ),
+        isTrue,
+      );
+      expect(
+        leadCspace.allowsScopedRight(
+          CapRight.writeCow,
+          requiredScope: 'svc:alpha_eval',
+        ),
+        isFalse,
+      );
+      expect(
+        leadCspace.allowsScopedRight(
+          CapRight.read,
+          requiredScope: 'svc:beta_board',
+        ),
+        isFalse,
+      );
+      // Hook V2 [D-2910] isolation: zero service hooks attached.
+      expect(updated.serviceSyscallHooks, isEmpty);
+      expect(updated.serviceTxHooks, isEmpty);
+      expect(updated.serviceLlmHooks, isEmpty);
+
+      // When no service qualifies, base is returned untouched (serviceRegistry remains null).
+      final onlyNonConsult = ServiceRegistry(<SystemService>[nonConsultSvc]);
+      final untouched =
+          onlyNonConsult.applyReadOnlyIsolatedSessionContributions(base, ctx);
+      expect(untouched.serviceRegistry, isNull);
+    });
+
+    test('SessionContextCompiler appends serviceIndexBlock to custom consult instruction when read-only service capability is granted', () {
+      final tmp = Directory.systemTemp.createTempSync('consult_svc_idx_');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      Directory(p.join(tmp.path, '.jj', 'repo', 'store'))
+          .createSync(recursive: true);
+
+      final consultReadSvc = buildService(
+        serviceId: 'alpha_eval',
+        commands: <ServiceCommandSpec>[
+          buildSpec(
+            name: 'score',
+            allowedInRing3: true,
+            allowedInConsultSession: true,
+          ),
+        ],
+        contribution: ServiceSessionContribution.empty,
+      );
+      final registry = ServiceRegistry(<SystemService>[consultReadSvc]);
+      const compiler = SessionContextCompiler();
+      final roots = ExecutionRoots(
+        targetWorkspaceDir: tmp.path,
+        isTargetDerivedFromAgentHome: false,
+      );
+
+      final withCap = compiler.compile(
+        roots: roots,
+        stage: 1,
+        execPolicy: ExecPolicyConfig(),
+        customSystemInstruction: 'Custom consult prompt.',
+        isConsultSession: true,
+        extraServiceCapabilities: <CapabilityEntry>[
+          CapabilityEntry(
+            handle: const CapHandle('cap_svc_alpha_ro'),
+            resourceScope: 'svc:alpha_eval',
+            rights: const <CapRight>{CapRight.read, CapRight.writeCow},
+          ),
+        ],
+        serviceRegistry: registry,
+      );
+      expect(withCap.ok, isTrue, reason: withCap.error?.message);
+      expect(
+        withCap.value!.cspace.allowsScopedRight(
+          CapRight.read,
+          requiredScope: 'svc:alpha_eval',
+        ),
+        isTrue,
+      );
+      expect(
+        withCap.value!.cspace.allowsScopedRight(
+          CapRight.writeCow,
+          requiredScope: 'svc:alpha_eval',
+        ),
+        isFalse,
+      );
+      expect(
+        withCap.value!.pinnedSystemInstruction.instruction,
+        contains('[Available System Services]'),
+      );
+      expect(
+        withCap.value!.pinnedSystemInstruction.instruction,
+        contains('- alpha_eval:'),
+      );
+
+      final withoutCap = compiler.compile(
+        roots: roots,
+        stage: 1,
+        execPolicy: ExecPolicyConfig(),
+        customSystemInstruction: 'Custom consult prompt.',
+        isConsultSession: true,
+        serviceRegistry: registry,
+      );
+      expect(withoutCap.ok, isTrue, reason: withoutCap.error?.message);
+      expect(
+        withoutCap.value!.pinnedSystemInstruction.instruction,
+        isNot(contains('[Available System Services]')),
+      );
+    });
+  });
+}
+
+final class _ManifestContributingService implements SystemService {
+  const _ManifestContributingService({
+    required this.manifest,
+    required this.contribution,
+  });
+
+  @override
+  final ServiceManifest manifest;
+
+  final ServiceSessionContribution contribution;
+
+  @override
+  String get serviceId => manifest.serviceId;
+
+  @override
+  void onMount(SystemServiceHost host) {}
+
+  @override
+  void registerRpcRoutes(ServiceRpcRegistrar registrar) {}
+
+  @override
+  SessionLifecyclePolicy? resolveSessionPolicy(
+    SessionKey sessionKey,
+    ExecutionRoots roots,
+  ) =>
+      null;
+
+  @override
+  ServiceSessionContribution contributeToSession(
+    ServiceSessionCompilationContext ctx,
+  ) =>
+      contribution;
+
+  @override
+  Map<String, dynamic> contributeStatus({ManagedActorSession? session}) =>
+      const <String, dynamic>{};
+
+  @override
+  FutureOr<bool> hasActiveBotHomeJobs(
+    String previousAgentHomeDir, {
+    String? activeWorkspaceCwd,
+  }) =>
+      false;
+
+  @override
+  Future<SyscallError?> onBeforeWorkspaceSwitch({
+    required String newCwd,
+    required String? newAgentHomeDir,
+    required bool detachBotHome,
+  }) async =>
+      null;
+
+  @override
+  Future<void> dispose() async {}
 }

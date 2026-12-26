@@ -99,7 +99,7 @@
    - Stage 1 全機能維持、マルチ `Isolate` 稼働下でのプロセス識別付き監査ログと Zed ACP `stdio` 純度 100% 維持、`dart compile exe` 単体完結。
 
 ### 5.2 今回省くもの（Out-of-Scope：Stage 3 以降および非目標）
-以下の機能は [02_development_step.md](../02_development_step.md) の段階分割・Stage 2 安全ロック・利用者合意に従い、**今回の対象外** とする（拡張境界のみ壊さないよう維持する）。
+以下の機能は [02_development_step.md](../plan_20261119_stage1_kernel_agent/02_development_step.md) の段階分割・Stage 2 安全ロック・利用者合意に従い、**今回の対象外** とする（拡張境界のみ壊さないよう維持する）。
 
 1. **Stage 3 領域（次回以降）**:
    - 子プロセスへのファイル書き込み権限付与および `jj workspace add / forget` による並列ワークスペース払い出し（Step 3-1）。

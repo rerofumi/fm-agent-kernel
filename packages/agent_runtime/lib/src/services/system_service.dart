@@ -11,6 +11,7 @@ import '../persona_management_service.dart';
 import '../process_signal_dispatcher.dart';
 import '../session/session_lifecycle_policy.dart';
 import 'background_job_engine.dart';
+import 'decision_evaluation_port.dart';
 import 'service_manifest.dart';
 import 'system_event_bus.dart';
 
@@ -39,6 +40,10 @@ class ServiceSessionCompilationContext {
     this.jjWorkspaceName,
     this.isOfflineInspection = false,
     this.sessionMcpServers = const <McpServerSpec>[],
+    this.environment,
+    this.envLoader,
+    this.modelsConfig,
+    this.runPhaseOverride,
   });
 
   final ExecutionRoots roots;
@@ -50,6 +55,10 @@ class ServiceSessionCompilationContext {
   final String? jjWorkspaceName;
   final bool isOfflineInspection;
   final List<McpServerSpec> sessionMcpServers;
+  final Map<String, String>? environment;
+  final LlmEnvLoader? envLoader;
+  final ModelsConfig? modelsConfig;
+  final SessionRunPhase? runPhaseOverride;
 }
 
 /// Bundle of capabilities, ACLs, lifecycle policy, hooks, and prompt hints
@@ -240,6 +249,12 @@ abstract interface class ServiceHostRuntime {
 
   /// Emits `_fm_agent_os/chat_event` (`eventKind: 'task_notification'`) for [entry].
   void emitChatTaskNotification(ChatTimelineEntry entry);
+
+  /// Optional decoupled internal Decision evaluation port ([D-3012]).
+  RuntimeDecisionEvaluationPort? get decisionEvaluationPort;
+
+  /// Registers or clears (`null`) the optional decoupled internal Decision evaluation port ([D-3012]).
+  void setDecisionEvaluationPort(RuntimeDecisionEvaluationPort? port);
 }
 
 /// Optional extension registration hooks for Ring 1 [SystemService]s ([D-2307], [D-2703]).

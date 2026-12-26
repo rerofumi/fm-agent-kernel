@@ -59,6 +59,9 @@ abstract final class AcpMethods {
   static const String mcpHubServers = '_fm_agent_os/mcp_hub/servers';
   static const String mcpHubReload = '_fm_agent_os/mcp_hub/reload';
   static const String mcpHubDisconnect = '_fm_agent_os/mcp_hub/disconnect';
+
+  // Decision `_fm_agent_os/*` methods ([D-3015])
+  static const String decisionStatus = '_fm_agent_os/decision/status';
 }
 
 /// ACP standard and `_fm_agent_os/*` JSON-RPC notification names ([D-1901]).

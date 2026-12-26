@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:agent_conference/agent_conference.dart';
+import 'package:agent_decision/agent_decision.dart';
 import 'package:agent_growth/agent_growth.dart';
 import 'package:agent_kanban/agent_kanban.dart';
 import 'package:agent_kernel/agent_kernel.dart';
@@ -148,7 +149,7 @@ void main() {
   group('Stage 3 E3 Automated Architecture & Purity Checks [D-301]..[D-324]',
       () {
     test(
-        'E3-1 [D-301], [D-1316], [D-1320], [D-1321], [D-1328], [D-2312], [D-2411], [D-2513], [D-2714], [D-2815]: 13-package workspace & agent_wire, agent_kernel & agent_domain enforce purity boundaries',
+        'E3-1 [D-301], [D-1316], [D-1320], [D-1321], [D-1328], [D-2312], [D-2411], [D-2513], [D-2714], [D-2815], [D-3016]: 14-package workspace & agent_wire, agent_kernel & agent_domain enforce purity boundaries',
         () {
       final rootPubspec =
           File(p.join(repoRoot, 'pubspec.yaml')).readAsStringSync();
@@ -164,13 +165,14 @@ void main() {
         'packages/agent_growth',
         'packages/agent_conference',
         'packages/agent_mcp_hub',
+        'packages/agent_decision',
         'packages/agent_acp',
         'packages/agent_workbench',
       ]) {
         expect(
           rootPubspec,
           contains(pkg),
-          reason: 'Root pubspec.yaml workspace must include $pkg ([D-1328], [D-2714], [D-2815])',
+          reason: 'Root pubspec.yaml workspace must include $pkg ([D-1328], [D-2714], [D-2815], [D-3016])',
         );
       }
 
@@ -195,6 +197,7 @@ void main() {
         'agent_growth:',
         'agent_conference:',
         'agent_mcp_hub:',
+        'agent_decision:',
       ]) {
         expect(
           wirePubspec,
@@ -223,6 +226,7 @@ void main() {
         'agent_growth:',
         'agent_conference:',
         'agent_mcp_hub:',
+        'agent_decision:',
       ]) {
         expect(
           kernelPubspec,
@@ -250,6 +254,7 @@ void main() {
         'agent_growth:',
         'agent_conference:',
         'agent_mcp_hub:',
+        'agent_decision:',
       ]) {
         expect(
           domainPubspec,
@@ -273,6 +278,7 @@ void main() {
         RegExp(r"import\s+'package:agent_growth/"),
         RegExp(r"import\s+'package:agent_conference/"),
         RegExp(r"import\s+'package:agent_mcp_hub/"),
+        RegExp(r"import\s+'package:agent_decision/"),
         RegExp(r"import\s+'package:agent_acp/"),
         RegExp(r"import\s+'package:agent_workbench/"),
         RegExp(r'\bHttpClient\b|\bHttpServer\b'),
@@ -401,7 +407,7 @@ void main() {
     });
 
     test(
-        'E3-3 [D-324], [D-1316], [D-2815]: daemon/engine path (including agent_mcp_hub) has 0 direct stdout refs outside agent_wire JsonRpcPeer',
+        'E3-3 [D-324], [D-1316], [D-2815], [D-3016]: daemon/engine path (including agent_mcp_hub & agent_decision) has 0 direct stdout refs outside agent_wire JsonRpcPeer',
         () {
       final allowedStdoutFiles = <String>{
         p.normalize(
@@ -431,6 +437,7 @@ void main() {
         Directory(p.join(repoRoot, 'packages', 'agent_growth', 'lib')),
         Directory(p.join(repoRoot, 'packages', 'agent_conference', 'lib')),
         Directory(p.join(repoRoot, 'packages', 'agent_mcp_hub', 'lib')),
+        Directory(p.join(repoRoot, 'packages', 'agent_decision', 'lib')),
       ];
 
       final acpEngineFiles = <File>[
@@ -475,7 +482,7 @@ void main() {
     });
 
     test(
-        'E3-4 [D-322], [D-323], [D-1318], [D-1319], [D-2815]: agent_workbench has 0 engine/Ring 1 deps/imports, no agent_acp shim, 0 external CDN URLs, loopbackIPv4 only',
+        'E3-4 [D-322], [D-323], [D-1318], [D-1319], [D-2815], [D-3016]: agent_workbench has 0 engine/Ring 1 deps/imports, no agent_acp shim, 0 external CDN URLs, loopbackIPv4 only',
         () {
       final acpPkgRoot = p.join(repoRoot, 'packages', 'agent_acp');
       final wirePkgRoot = p.join(repoRoot, 'packages', 'agent_wire');
@@ -496,6 +503,7 @@ void main() {
         'agent_growth:',
         'agent_conference:',
         'agent_mcp_hub:',
+        'agent_decision:',
       ]) {
         expect(
           workbenchPubspec,
@@ -558,6 +566,7 @@ void main() {
               uri.startsWith('package:agent_growth') ||
               uri.startsWith('package:agent_conference') ||
               uri.startsWith('package:agent_mcp_hub') ||
+              uri.startsWith('package:agent_decision') ||
               uri.startsWith('package:agent_acp')) {
             forbiddenHits.add('${p.relative(current, from: repoRoot)} -> $uri');
             continue;
@@ -696,7 +705,7 @@ void main() {
       expect(hits, isEmpty, reason: 'Backdoor flags detected: $hits');
     });
     test(
-        'E3-6 [D-2312], [D-2411], [D-2513], [D-2714], [D-2815]: Core 5 + agent_workbench have zero Ring 1 dependencies/symbols/wire literals & 6 Ring 1 mutual imports are 0 (30 ordered pairs)',
+        'E3-6 [D-2312], [D-2411], [D-2513], [D-2714], [D-2815], [D-3016]: Core 5 + agent_workbench have zero Ring 1 dependencies/symbols/wire literals & 7 Ring 1 mutual imports are 0 (42 ordered pairs)',
         () {
       const corePackages = <String>[
         'agent_wire',
@@ -712,12 +721,13 @@ void main() {
         'agent_growth',
         'agent_conference',
         'agent_mcp_hub',
+        'agent_decision',
       ];
 
       // Check 1: pubspec.yaml (core 5 + agent_workbench) has zero Ring 1 deps.
       final pubspecViolations = <String>[];
       final ring1PubspecRe = RegExp(
-        r'\b(agent_kanban|agent_shared_board|agent_observer|agent_growth|agent_conference|agent_mcp_hub)\s*:',
+        r'\b(agent_kanban|agent_shared_board|agent_observer|agent_growth|agent_conference|agent_mcp_hub|agent_decision)\s*:',
       );
       for (final pkg in <String>[...corePackages, 'agent_workbench']) {
         final pubspec = File(
@@ -758,7 +768,7 @@ void main() {
       // Check 3: comment-stripped forbidden imports/identifiers/wire literals.
       final forbiddenPatterns = <String, RegExp>{
         'import': RegExp(
-          r'''package:(agent_kanban|agent_shared_board|agent_observer|agent_growth|agent_conference|agent_mcp_hub)\b''',
+          r'''package:(agent_kanban|agent_shared_board|agent_observer|agent_growth|agent_conference|agent_mcp_hub|agent_decision)\b''',
         ),
         'domain/runtime': RegExp(
           r'\b(BoardCard\w*|BoardColumn\w*|BoardIntegrationStatus|BoardActorType|BoardStateMachine|BoardTransition\w*|BoardDiscussion\w*|PendingInputPrompt|CardBudget|AoDevCard\w*|MainlineMerge\w*|RebaseUnstartedCardResult|StackedTask\w*|StackedCascade\w*|WorkspaceTaskLedger|BoardCoordinator\w*|BoardEvent\w*|BoardMainline\w*|PlanSquash\w*|PlanStatusMainline\w*|BoardCardStore|FileSystemBoardCardStore|BoardCardMarkdownCodec|BoardCardFrontmatter\w*|JjMainline\w*|JjPlanSquash\w*|TaskDecompositionService|TaskBoundTurnRunner|ChatNotificationBridge|KanbanSystemService|KanbanRpc\w*|KanbanPrompts|kanbanMaxSteps\w*|SharedBoardDocument|SharedBoardStore|SharedBoardCoordinator\w*|SharedBoardEvent\w*|SharedBoardRpcHandlers|SharedBoardSystemService|sysSharedBoard\w*|sharedBoardCoordinator\w*|sharedBoardRegistry|ObserverSystemService|ObserverAggregator|ObserverRpc\w*)\b',
@@ -771,6 +781,11 @@ void main() {
         ),
         'mcp-hub-domain/runtime': RegExp(
           r'\b(McpHubSystemService|McpHubBroker|McpHubConfigLoader|McpHubEffectiveConfig|McpHubAclEvaluator|McpHubRpcHandlers|McpOutputQuarantine)\b',
+        ),
+        // Ring 1 Decision service symbols only; intentionally excludes core-layer
+        // DecisionDriver / DecisionModelConfig / RuntimeDecisionEvaluationPort ([D-3016]).
+        'decision-domain/runtime': RegExp(
+          r'\b(DecisionSystemService|DecisionAvailabilityResolver|DecisionTargetResolver|OwnSessionIoSpillReader|DecisionRankBatcher|DecisionCommandSpecs|DecisionRpcHandlers)\b',
         ),
         'old-methods': RegExp(
           r'\b(allocateCardWorkspace|reattachCardWorkspace|removeCardWorkspace|allocateTaskWorkspace|removeTaskWorkspace|syncTaskWorkspaceAndCascade|integrateWorkerChangesIntoTask|diffForTask|cardWorkspaceName|cardWorkspaceRoot|taskWorkspaceName|taskWorkspaceRoot)\b',
@@ -790,12 +805,15 @@ void main() {
         'mcp-hub-wire': RegExp(
           r'(svc:mcp_hub|cap_svc_mcp_hub)',
         ),
+        'decision-wire': RegExp(
+          r'(svc:decision|cap_svc_decision)',
+        ),
         'kanban-word': RegExp(r'kanban', caseSensitive: false),
       };
       // agent_wire legitimately defines AcpMethods.sharedBoard* / AcpNotifications.sharedBoardEvent,
       // AcpMethods.{reflect,growth*,skillPromoteShared} / AcpNotifications.growthEvent,
       // AcpMethods.{groupChatSend,groupChatCancel} / AcpNotifications.chatEvent,
-      // and AcpMethods.mcpHub* constants.
+      // AcpMethods.mcpHub*, and AcpMethods.decisionStatus constants.
       final sharedBoardWireCore4 = RegExp(r'''['"]_fm_agent_os/shared_board_''');
       final growthRpcWireCore4 = RegExp(
         r'''['"](_fm_agent_os/(reflect|growth_status|growth_timeline|growth_revert|skill_promote_shared|growth_event))['"]''',
@@ -804,6 +822,7 @@ void main() {
         r'''['"]_fm_agent_os/group_chat_(send|cancel)['"]''',
       );
       final mcpHubRpcWireCore4 = RegExp(r'''['"]_fm_agent_os/mcp_hub/''');
+      final decisionRpcWireCore4 = RegExp(r'''['"]_fm_agent_os/decision/''');
       final violations = <String>[];
       for (final pkg in corePackages) {
         for (final file
@@ -837,10 +856,15 @@ void main() {
               '${p.relative(file.path, from: repoRoot)}: mcp-hub-rpc-wire (${mcpHubRpcWireCore4.pattern})',
             );
           }
+          if (pkg != 'agent_wire' && decisionRpcWireCore4.hasMatch(stripped)) {
+            violations.add(
+              '${p.relative(file.path, from: repoRoot)}: decision-rpc-wire (${decisionRpcWireCore4.pattern})',
+            );
+          }
         }
       }
 
-      // Check 3b: agent_workbench/lib must also have zero conference & mcp_hub domain/runtime/wire references.
+      // Check 3b: agent_workbench/lib must also have zero conference, mcp_hub & decision domain/runtime/wire references.
       final workbenchConferencePatterns = <String, RegExp>{
         'import': forbiddenPatterns['import']!,
         'conference-domain/runtime':
@@ -848,6 +872,9 @@ void main() {
         'conference-wire': forbiddenPatterns['conference-wire']!,
         'mcp-hub-domain/runtime': forbiddenPatterns['mcp-hub-domain/runtime']!,
         'mcp-hub-wire': forbiddenPatterns['mcp-hub-wire']!,
+        'decision-domain/runtime': forbiddenPatterns['decision-domain/runtime']!,
+        'decision-wire': forbiddenPatterns['decision-wire']!,
+        'decision-rpc-wire': decisionRpcWireCore4,
       };
       for (final file in _dartFilesIn(
         Directory(p.join(repoRoot, 'packages', 'agent_workbench', 'lib')),
@@ -863,7 +890,7 @@ void main() {
         }
       }
 
-      // Check 4: Ring 1 packages (6 services -> 30 ordered pairs) have zero mutual pubspec dependencies or package: imports.
+      // Check 4: Ring 1 packages (7 services -> 42 ordered pairs) have zero mutual pubspec dependencies or package: imports.
       final mutualViolations = <String>[];
       var checkedPairs = 0;
       for (final pkgA in ring1Packages) {
@@ -894,8 +921,8 @@ void main() {
       }
       expect(
         checkedPairs,
-        equals(30),
-        reason: 'Must check all 30 ordered pairs across 6 Ring 1 packages ([D-2815])',
+        equals(42),
+        reason: 'Must check all 42 ordered pairs across 7 Ring 1 packages ([D-3016])',
       );
       expect(violations, isEmpty, reason: 'E3-6 violations: $violations');
       expect(
@@ -906,7 +933,7 @@ void main() {
     });
 
     test(
-        'E3-7 [D-2219], [D-2312], [D-2411], [D-2513], [D-2714], [D-2815], [REQ-08.2]: ServiceManifest contract & JSON round-trip checks pass for KanbanSystemService, SharedBoardSystemService, ObserverSystemService, GrowthSystemService, ConferenceSystemService, McpHubSystemService, and test services',
+        'E3-7 [D-2219], [D-2312], [D-2411], [D-2513], [D-2714], [D-2815], [D-3016], [REQ-08.2]: ServiceManifest contract & JSON round-trip checks pass for KanbanSystemService, SharedBoardSystemService, ObserverSystemService, GrowthSystemService, ConferenceSystemService, McpHubSystemService, DecisionSystemService, and test services',
         () async {
       final serviceIdRe = RegExp(r'^[a-z][a-z0-9_]{1,31}$');
 
@@ -1019,6 +1046,8 @@ void main() {
       final conferenceService = ConferenceSystemService();
       final mcpHubService = McpHubSystemService();
       addTearDown(mcpHubService.dispose);
+      final decisionService = DecisionSystemService();
+      addTearDown(decisionService.dispose);
       final testEchoService = _ManifestContractEchoService();
 
       verifyManifestContract(kanbanService.manifest);
@@ -1027,6 +1056,7 @@ void main() {
       verifyManifestContract(growthService.manifest);
       verifyManifestContract(conferenceService.manifest);
       verifyManifestContract(mcpHubService.manifest);
+      verifyManifestContract(decisionService.manifest);
       verifyManifestContract(testEchoService.manifest);
 
       // ObserverSystemService must expose zero LLM commands (hidden read-only telemetry service, [D-2407]/[D-2411]).
@@ -1217,6 +1247,42 @@ void main() {
         reason: 'McpHubSystemService hidden command count must be 0',
       );
 
+      // DecisionSystemService contract: 2 discoverable commands (`evaluate`, `rank`),
+      // direct: 0, hidden: 0, 1 Plane 2 read-only status RPC (`_fm_agent_os/decision/status`) ([D-3006], [D-3007], [D-3015], [D-3016]).
+      final decisionManifest = decisionService.manifest;
+      expect(decisionManifest.serviceId, equals('decision'));
+      expect(
+        decisionManifest.rpcMethods,
+        equals(const <String>{'_fm_agent_os/decision/status'}),
+      );
+      assertJsonRoundTrip(
+        decisionManifest.rpcMethods.toList()..sort(),
+        'decision.manifest.rpcMethods',
+      );
+      expect(
+        decisionManifest.commands
+            .where((c) => c.exposureTier == ServiceExposureTier.direct)
+            .length,
+        equals(0),
+        reason: 'DecisionSystemService direct command count must be 0',
+      );
+      final decisionDiscoverable = decisionManifest.commands
+          .where((c) => c.exposureTier == ServiceExposureTier.discoverable)
+          .toList(growable: false);
+      expect(
+        decisionDiscoverable.map((c) => c.name).toList(),
+        equals(const <String>['evaluate', 'rank']),
+        reason:
+            'DecisionSystemService must expose exactly 2 discoverable commands: evaluate, rank',
+      );
+      expect(
+        decisionManifest.commands
+            .where((c) => c.exposureTier == ServiceExposureTier.hidden)
+            .length,
+        equals(0),
+        reason: 'DecisionSystemService hidden command count must be 0',
+      );
+
       final registry = ServiceRegistry(<SystemService>[
         kanbanService,
         sharedBoardService,
@@ -1224,6 +1290,7 @@ void main() {
         growthService,
         conferenceService,
         mcpHubService,
+        decisionService,
         testEchoService,
       ]);
 
@@ -1258,6 +1325,11 @@ void main() {
             handle: const CapHandle('cap_svc_mcp_hub'),
             resourceScope: 'svc:mcp_hub',
             rights: const <CapRight>{CapRight.read, CapRight.mcpCall},
+          ),
+          CapabilityEntry(
+            handle: const CapHandle('cap_svc_decision'),
+            resourceScope: 'svc:decision',
+            rights: const <CapRight>{CapRight.read},
           ),
           CapabilityEntry(
             handle: const CapHandle('cap_svc_echo_check'),
@@ -1298,6 +1370,7 @@ void main() {
         listedIds,
         containsAll(<String>[
           'conference',
+          'decision',
           'echo_check',
           'kanban',
           'mcp_hub',
@@ -1329,6 +1402,7 @@ void main() {
         sharedBoardService,
         conferenceService,
         mcpHubService,
+        decisionService,
         testEchoService,
       ]) {
         final sid = svc.manifest.serviceId;
@@ -1438,6 +1512,58 @@ void main() {
       );
       assertJsonRoundTrip(
         <String, dynamic>{
+          'model': 'local-ollama/d3:4b',
+          'provider': 'local-ollama',
+          'wireFormat': 'systemone',
+          'targetSummary': <String, dynamic>{
+            'kind': 'vfs_file',
+            'path': '/workspace/lib/main.dart',
+            'charCount': 128,
+            'imageCount': 0,
+            'truncated': false,
+          },
+          'answers': <String, dynamic>{
+            'has_issue': <String, dynamic>{
+              'kind': 'predicate',
+              'probability': 0.87,
+              'verdict': true,
+              'confidence': 0.74,
+            },
+          },
+          'usage': <String, dynamic>{
+            'httpRequests': 1,
+            'promptTokens': 64,
+            'costMicroUsd': 0,
+          },
+        },
+        'decision.evaluate representative response',
+      );
+      assertJsonRoundTrip(
+        <String, dynamic>{
+          'model': 'local-ollama/d3:4b',
+          'provider': 'local-ollama',
+          'wireFormat': 'systemone',
+          'totalCandidates': 2,
+          'evaluatedCandidates': 2,
+          'ranked': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'rank': 1,
+              'candidateId': 'c0',
+              'ref': '/workspace/lib/a.dart',
+              'score': 0.91,
+              'verdict': true,
+            },
+          ],
+          'usage': <String, dynamic>{
+            'httpRequests': 1,
+            'promptTokens': 96,
+            'costMicroUsd': 0,
+          },
+        },
+        'decision.rank representative response',
+      );
+      assertJsonRoundTrip(
+        <String, dynamic>{
           'service': 'echo_check',
           'id': testEchoService.manifest.commands
               .firstWhere((c) => c.name == 'item_get')
@@ -1498,12 +1624,15 @@ void main() {
       expect(helpOutputs[daemonExe], contains('growth'));
       expect(helpOutputs[daemonExe], contains('conference'));
       expect(helpOutputs[daemonExe], contains('mcp_hub'));
+      expect(helpOutputs[daemonExe], contains('decision'));
       expect(helpOutputs[daemonExe], contains('coding'));
       expect(helpOutputs[cliExe], contains('--no-kanban'));
       expect(helpOutputs[cliExe], contains('conference'));
       expect(helpOutputs[cliExe], contains('mcp_hub'));
+      expect(helpOutputs[cliExe], contains('decision'));
       expect(helpOutputs[kanbanExe], contains('conference'));
       expect(helpOutputs[kanbanExe], contains('mcp_hub'));
+      expect(helpOutputs[kanbanExe], contains('decision'));
 
       final ctxInspectHelpRes = Process.runSync(
         cliExe,
@@ -1521,6 +1650,7 @@ void main() {
       expect(ctxInspectHelpText, contains('growth'));
       expect(ctxInspectHelpText, contains('conference'));
       expect(ctxInspectHelpText, contains('mcp_hub'));
+      expect(ctxInspectHelpText, contains('decision'));
       expect(ctxInspectHelpText, contains('coding'));
 
       // 2. agent_os_daemon.exe initialize -> board_list roundtrip (default mount)
@@ -1555,15 +1685,36 @@ void main() {
           },
         }),
       );
+      daemonProc.stdin.writeln(
+        jsonEncode(<String, dynamic>{
+          'jsonrpc': '2.0',
+          'id': 3,
+          'method': '_fm_agent_os/decision/status',
+          'params': <String, dynamic>{
+            'cwd': tempProbeDir.path,
+          },
+        }),
+      );
       await daemonProc.stdin.flush();
       await daemonProc.stdin.close();
       expect(
         await daemonProc.exitCode.timeout(const Duration(seconds: 10)),
         equals(0),
       );
-      expect(daemonStdout, hasLength(2));
-      final initFrame = jsonDecode(daemonStdout[0]) as Map<String, dynamic>;
-      final initResult = initFrame['result'] as Map<String, dynamic>;
+      expect(daemonStdout, hasLength(3));
+      final daemonFramesById = <Object?, Map<String, dynamic>>{};
+      for (final line in daemonStdout) {
+        final frame = jsonDecode(line) as Map<String, dynamic>;
+        expect(frame['jsonrpc'], equals('2.0'));
+        daemonFramesById[frame['id']] = frame;
+      }
+      final initFrame = daemonFramesById[1];
+      expect(
+        initFrame,
+        isNotNull,
+        reason: 'Missing initialize (id=1) response: $daemonStdout',
+      );
+      final initResult = initFrame!['result'] as Map<String, dynamic>;
       expect(initResult['protocolVersion'], 1);
       final initCapabilities =
           initResult['agentCapabilities'] as Map<String, dynamic>;
@@ -1573,10 +1724,14 @@ void main() {
         reason:
             'Default daemon with mcp_hub mounted must advertise mcpCapabilities {http: true, sse: false} ([D-2813], [D-2815])',
       );
-      final boardFrame = jsonDecode(daemonStdout[1]) as Map<String, dynamic>;
-      expect(boardFrame['id'], 2);
+      final boardFrame = daemonFramesById[2];
       expect(
-        boardFrame['error'],
+        boardFrame,
+        isNotNull,
+        reason: 'Missing board_list (id=2) response: $daemonStdout',
+      );
+      expect(
+        boardFrame!['error'],
         isNull,
         reason: 'Default daemon must serve Ring 1 board_list RPC: $boardFrame',
       );
@@ -1584,6 +1739,23 @@ void main() {
         (boardFrame['result'] as Map<String, dynamic>)['cards'],
         isA<List<dynamic>>(),
       );
+      final decisionStatusFrame = daemonFramesById[3];
+      expect(
+        decisionStatusFrame,
+        isNotNull,
+        reason: 'Missing _fm_agent_os/decision/status (id=3) response: $daemonStdout',
+      );
+      expect(
+        decisionStatusFrame!['error'],
+        isNull,
+        reason:
+            'Default daemon must serve Ring 1 _fm_agent_os/decision/status RPC: $decisionStatusFrame',
+      );
+      final decisionStatusResult =
+          decisionStatusFrame['result'] as Map<String, dynamic>;
+      expect(decisionStatusResult['serviceId'], equals('decision'));
+      expect(decisionStatusResult['configured'], isFalse);
+      expect(decisionStatusResult['available'], isFalse);
 
       // 2b. --no-kanban daemon fails closed with -32601 for board/stack RPCs.
       final noKanbanProc = await Process.start(
@@ -1823,6 +1995,91 @@ void main() {
         equals(mcpHubEntry['estimatedServiceIndexTokens']),
       );
 
+      final decisionUnconfiguredEntry = mountedServices.firstWhere(
+        (m) => m['id'] == 'decision',
+        orElse: () => throw StateError(
+          'Expected decision in mountedServices: $mountedServices',
+        ),
+      );
+      expect(decisionUnconfiguredEntry['estimatedToolSchemaTokens'], equals(0));
+      expect(decisionUnconfiguredEntry['estimatedServiceIndexTokens'], equals(0));
+      expect(decisionUnconfiguredEntry['estimatedSegment0Tokens'], equals(0));
+
+      // Configured decision in .agent_os/models.json reports discoverable: 2, index > 0, toolSchema: 0 (0 HTTP, [D-3011], [D-3016]).
+      final tempDecisionConfiguredDir =
+          createTempTestDir('fm_wp4b_decision_cfg_probe_');
+      addTearDown(() => safeDeleteDir(tempDecisionConfiguredDir));
+      final decisionCfgJjInit = Process.runSync(
+        'jj',
+        const <String>['--no-pager', 'git', 'init', '--colocate'],
+        workingDirectory: tempDecisionConfiguredDir.path,
+        environment: sdkExcludedEnv,
+        includeParentEnvironment: false,
+      );
+      expect(
+        decisionCfgJjInit.exitCode,
+        equals(0),
+        reason: '${decisionCfgJjInit.stderr}',
+      );
+      File(p.join(tempDecisionConfiguredDir.path, 'SOUL.md'))
+          .writeAsStringSync('# Decision Probe Bot\n');
+      File(p.join(tempDecisionConfiguredDir.path, '.agent_os', 'models.json'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync(jsonEncode(<String, dynamic>{
+          'decision': 'local-ollama/d3:4b',
+        }));
+
+      final ctxInspectDecisionCfgRes = Process.runSync(
+        cliExe,
+        <String>[
+          'context',
+          'inspect',
+          '--cwd',
+          tempDecisionConfiguredDir.path,
+          '--bot-home',
+          tempDecisionConfiguredDir.path,
+          '--model',
+          'local-ollama/test-model',
+          '--profile',
+          'full',
+          '--json',
+        ],
+        environment: sdkExcludedEnv,
+        includeParentEnvironment: false,
+      );
+      expect(
+        ctxInspectDecisionCfgRes.exitCode,
+        equals(0),
+        reason:
+            'context inspect (configured decision) failed: ${ctxInspectDecisionCfgRes.stderr}',
+      );
+      final ctxInspectDecisionCfgJson =
+          jsonDecode(ctxInspectDecisionCfgRes.stdout as String)
+              as Map<String, dynamic>;
+      final decisionCfgMounted =
+          (ctxInspectDecisionCfgJson['mountedServices'] as List<dynamic>)
+              .cast<Map<String, dynamic>>();
+      final decisionConfiguredEntry = decisionCfgMounted.firstWhere(
+        (m) => m['id'] == 'decision',
+        orElse: () => throw StateError(
+          'Expected decision in configured mountedServices: $decisionCfgMounted',
+        ),
+      );
+      final decisionCounts =
+          decisionConfiguredEntry['commandCounts'] as Map<String, dynamic>;
+      expect(decisionCounts['direct'], equals(0));
+      expect(decisionCounts['discoverable'], equals(2));
+      expect(decisionCounts['hidden'], equals(0));
+      expect(decisionConfiguredEntry['estimatedToolSchemaTokens'], equals(0));
+      expect(
+        decisionConfiguredEntry['estimatedServiceIndexTokens'],
+        greaterThan(0),
+      );
+      expect(
+        decisionConfiguredEntry['estimatedSegment0Tokens'],
+        equals(decisionConfiguredEntry['estimatedServiceIndexTokens']),
+      );
+
       final ctxInspectCodingRes = Process.runSync(
         cliExe,
         <String>[
@@ -1859,7 +2116,13 @@ void main() {
         codingMountedServices.any((m) => m['id'] == 'mcp_hub'),
         isTrue,
         reason:
-            'mcp_hub must be mounted in --profile coding (4 services): $codingMountedServices',
+            'mcp_hub must be mounted in --profile coding (5 services): $codingMountedServices',
+      );
+      expect(
+        codingMountedServices.any((m) => m['id'] == 'decision'),
+        isTrue,
+        reason:
+            'decision must be mounted in --profile coding (5 services): $codingMountedServices',
       );
 
       final ctxInspectCoreRes = Process.runSync(
@@ -2048,6 +2311,78 @@ void main() {
                 'Unmounted mcp_hub RPC #${i + 1} with $daemonFlags must return -32601: $mcpErrFrame',
           );
         }
+      }
+
+      // 2g. --disable-service decision and --profile core fail closed with -32601
+      // for _fm_agent_os/decision/status while keeping stdout 100% pure NDJSON ([D-3015], [D-3016]).
+      for (final daemonFlags in const <List<String>>[
+        <String>['--disable-service', 'decision'],
+        <String>['--profile', 'core'],
+      ]) {
+        final noDecisionProc = await Process.start(
+          daemonExe,
+          daemonFlags,
+          environment: sdkExcludedEnv,
+          includeParentEnvironment: false,
+        );
+        final noDecisionStdout = <String>[];
+        noDecisionProc.stdout
+            .transform(const Utf8Decoder())
+            .transform(const LineSplitter())
+            .listen(noDecisionStdout.add);
+        noDecisionProc.stdin.writeln(
+          jsonEncode(<String, dynamic>{
+            'jsonrpc': '2.0',
+            'id': 1,
+            'method': 'initialize',
+            'params': <String, dynamic>{'protocolVersion': 1},
+          }),
+        );
+        noDecisionProc.stdin.writeln(
+          jsonEncode(<String, dynamic>{
+            'jsonrpc': '2.0',
+            'id': 2,
+            'method': '_fm_agent_os/decision/status',
+            'params': <String, dynamic>{
+              'cwd': tempGrowthProbeRepo.path,
+            },
+          }),
+        );
+        await noDecisionProc.stdin.flush();
+        await noDecisionProc.stdin.close();
+        expect(
+          await noDecisionProc.exitCode.timeout(const Duration(seconds: 10)),
+          equals(0),
+          reason: 'daemon $daemonFlags exited non-zero',
+        );
+        expect(noDecisionStdout, hasLength(2));
+        final noDecisionFramesById = <Object?, Map<String, dynamic>>{};
+        for (final line in noDecisionStdout) {
+          final decoded = jsonDecode(line);
+          expect(decoded, isA<Map<String, dynamic>>());
+          final frame = decoded as Map<String, dynamic>;
+          expect(frame['jsonrpc'], equals('2.0'));
+          noDecisionFramesById[frame['id']] = frame;
+        }
+        expect(
+          noDecisionFramesById[1],
+          isNotNull,
+          reason:
+              'Missing initialize (id=1) response with $daemonFlags: $noDecisionStdout',
+        );
+        final decisionErrFrame = noDecisionFramesById[2];
+        expect(
+          decisionErrFrame,
+          isNotNull,
+          reason:
+              'Missing _fm_agent_os/decision/status (id=2) response with $daemonFlags: $noDecisionStdout',
+        );
+        expect(
+          (decisionErrFrame!['error'] as Map<String, dynamic>)['code'],
+          equals(-32601),
+          reason:
+              'Unmounted _fm_agent_os/decision/status with $daemonFlags must return -32601: $decisionErrFrame',
+        );
       }
 
       // 3. acp_kanban_app.exe KANBAN_READY roundtrip with sibling agent_os_daemon.exe

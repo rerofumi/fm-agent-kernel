@@ -474,6 +474,7 @@ void main() {
               'growth',
               'conference',
               'mcp_hub',
+              'decision',
             ],
           ),
           'services:[]': (

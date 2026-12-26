@@ -2,7 +2,7 @@
 
 関連文書:
 - 構想原典: [01_idea.md](../01_idea.md)
-- 段階計画原典: [02_development_step.md](../02_development_step.md)（§Stage 3: Step 3-1 〜 Step 3-3）
+- 段階計画原典: [02_development_step.md](../plan_20261119_stage1_kernel_agent/02_development_step.md)（§Stage 3: Step 3-1 〜 Step 3-3）
 - 設計検討資料:
   - [00_index.md](../references/agent_kernel_plan/00_index.md)
   - [01_kernel_and_process_architecture.md](../references/agent_kernel_plan/01_kernel_and_process_architecture.md)
@@ -30,7 +30,7 @@
 - **Stage 2 基盤**: Prefix 保持 3 セグメント構造＋High Watermark 連動の Clean Page 機械的スタブ退避・`[STALE]` 鮮度検知・小窓モデル切替時の自動フレーム縮小、Dart `Isolate` マルチプロセス＋有界メールボックス IPC、ケーパビリティ単調減少＋CSpace 連動 Tool Schema 隠蔽＋TTY 独占原則（承認混線ゼロ）、階層クオータ寄贈と `EDQUOT` 局所停止、SSRF 完全遮断の無菌室 `WebResearcher`、外部 `SKILL.md` 動的マウント＋Pre/Post Hook。
 
 ### 1.2 今回の要望
-[01_idea.md](../01_idea.md) が最終目標に掲げる **「bot・AI チーム・カンバンタスク」** を支えるエンジン基盤を完成させるため、開発ステップ計画（[02_development_step.md](../02_development_step.md)）の最終段階である **Stage 3：`jj workspace` 並列編集・多親マージ・AI チーム基盤の完成（Step 3-1 〜 Step 3-3）** を Full tier で計画・実装する。
+[01_idea.md](../01_idea.md) が最終目標に掲げる **「bot・AI チーム・カンバンタスク」** を支えるエンジン基盤を完成させるため、開発ステップ計画（[02_development_step.md](../plan_20261119_stage1_kernel_agent/02_development_step.md)）の最終段階である **Stage 3：`jj workspace` 並列編集・多親マージ・AI チーム基盤の完成（Step 3-1 〜 Step 3-3）** を Full tier で計画・実装する。
 
 さらに計画策定時の利用者判断（`B-03` / `B-03b`）により、[01_idea.md](../01_idea.md) の「ACP による上位 UI 部分の切り離し」原則を保ったまま AI チーム・Stacked Changes カンバン運用を視覚的に体験・検証できるよう、**`agent_os_daemon.exe` へ ACP `stdio` 経由で接続する自己完結・単一 `.exe` の簡易ローカル Web カンバン GUI アプリ（`acp_kanban_app.exe` 相当）** もあわせて同梱作成することが合意された。
 
@@ -38,7 +38,7 @@
 
 ## 2. Stage 3 が解決する中核課題（第 3 の暗礁の突破と「AI チーム OS」の完成）
 
-Stage 2 では問題の組み合わせ爆発を防ぐため、「子プロセスはすべて Read-Only（またはファイル権限ゼロ）に固定する」という意図的な安全ロックをかけていた。しかし、複数の実装タスクや依存関係のあるカンバンカードを AI チームとして自律進行させるには、先行試作で最大の座礁要因となった **第 3 の暗礁「同時ファイル編集の衝突」** と長期・並列運用の課題を突破しなければならない（根拠: [02_development_step.md](../02_development_step.md) §Stage 3、[05_three_walls_and_step_plan.md](../references/agent_kernel_plan/05_three_walls_and_step_plan.md) §5.1〜5.2）。
+Stage 2 では問題の組み合わせ爆発を防ぐため、「子プロセスはすべて Read-Only（またはファイル権限ゼロ）に固定する」という意図的な安全ロックをかけていた。しかし、複数の実装タスクや依存関係のあるカンバンカードを AI チームとして自律進行させるには、先行試作で最大の座礁要因となった **第 3 の暗礁「同時ファイル編集の衝突」** と長期・並列運用の課題を突破しなければならない（根拠: [02_development_step.md](../plan_20261119_stage1_kernel_agent/02_development_step.md) §Stage 3、[05_three_walls_and_step_plan.md](../references/agent_kernel_plan/05_three_walls_and_step_plan.md) §5.1〜5.2）。
 
 1. **第 3 の暗礁：「同時ファイル編集の衝突」と「VCS マージ停止・Op-Head 分岐」**
    - 単一ワーキングコピー上で複数のサブエージェントにファイル編集や `dart test` を許すと、ビルドキャッシュや編集中ファイルが互いに破壊される。
@@ -68,7 +68,7 @@ Stage 2 では問題の組み合わせ爆発を防ぐため、「子プロセス
 
 ## 4. 初期範囲（Stage 3 = Step 3-1 〜 3-3 ＋ ローカル Web カンバン GUI）と維持する防波堤原則
 
-本計画は [02_development_step.md](../02_development_step.md) の **Stage 3 全体（Step 3-1・Step 3-2・Step 3-3）** および合意された **簡易ローカル Web カンバン GUI アプリ** を対象とし、Step 単位の完了ゲートで段階的に複雑さを検証・統合する。
+本計画は [02_development_step.md](../plan_20261119_stage1_kernel_agent/02_development_step.md) の **Stage 3 全体（Step 3-1・Step 3-2・Step 3-3）** および合意された **簡易ローカル Web カンバン GUI アプリ** を対象とし、Step 単位の完了ゲートで段階的に複雑さを検証・統合する。
 
 - **Step 3-1（`jj workspace` 並列払い出し ＋ `JjDriver` Op 直列化キュー）**:
   - 実装サブエージェント `WorkspaceWorker`（Ring 3）起動時の `jj workspace add .agent_os/ws/<pid> -r <base_change>` による独立作業ディレクトリ・無名 `Change ID` 自動払い出し、終了・破棄時の自動クリーンアップ、および `JjDriver` 内メタデータ更新ミューテックス直列化（各ワークスペース内の編集・`dart test` は完全並列、`jj op log` は一本道維持）。

@@ -135,6 +135,17 @@ class _FakeRuntimeHost implements ServiceHostRuntime {
 
   @override
   void emitChatTaskNotification(ChatTimelineEntry entry) {}
+
+  RuntimeDecisionEvaluationPort? _decisionEvaluationPort;
+
+  @override
+  RuntimeDecisionEvaluationPort? get decisionEvaluationPort =>
+      _decisionEvaluationPort;
+
+  @override
+  void setDecisionEvaluationPort(RuntimeDecisionEvaluationPort? port) {
+    _decisionEvaluationPort = port;
+  }
 }
 
 class _MapRpcRegistrar implements ServiceRpcRegistrar {
@@ -179,6 +190,72 @@ class _ControllableExecutor implements RetrospectiveJobExecutor {
       status: BackgroundJobStatus.noop,
       action: 'noop',
       noopReason: 'test noop',
+    );
+  }
+}
+
+class _FakeDecisionEvaluationPort implements RuntimeDecisionEvaluationPort {
+  _FakeDecisionEvaluationPort({
+    this.available = true,
+    this.outcome,
+    this.onEvaluate,
+  });
+
+  bool available;
+  RuntimeDecisionPredicateOutcome? outcome;
+  Future<RuntimeDecisionPredicateOutcome?> Function(
+    RuntimeDecisionPredicateQuery query,
+  )? onEvaluate;
+
+  int availabilityChecks = 0;
+  final List<RuntimeDecisionPredicateQuery> queries =
+      <RuntimeDecisionPredicateQuery>[];
+
+  @override
+  bool isAvailableForScope({
+    required String cwd,
+    String? agentHomeDir,
+  }) {
+    availabilityChecks += 1;
+    return available;
+  }
+
+  @override
+  Future<RuntimeDecisionPredicateOutcome?> evaluatePredicateOrNull(
+    RuntimeDecisionPredicateQuery query,
+  ) async {
+    queries.add(query);
+    if (onEvaluate != null) {
+      return onEvaluate!(query);
+    }
+    return outcome;
+  }
+}
+
+class _SuspectTentativeInjectingDistiller extends TrajectoryDistiller {
+  const _SuspectTentativeInjectingDistiller(this.suspectSkillName);
+
+  final String suspectSkillName;
+
+  @override
+  DistilledTrajectory distill(
+    TrajectoryDistillInput input, {
+    SecretRedactor? redactor,
+  }) {
+    final base = super.distill(input, redactor: redactor);
+    return DistilledTrajectory(
+      initialUserPrompt: base.initialUserPrompt,
+      finalResponseSummary: base.finalResponseSummary,
+      outcome: base.outcome,
+      activatedSkills: base.activatedSkills,
+      suspectTentativeSkills: <String>[
+        ...base.suspectTentativeSkills,
+        suspectSkillName,
+      ],
+      frictionEvents: base.frictionEvents,
+      editedFiles: base.editedFiles,
+      jjDiffStat: base.jjDiffStat,
+      estimatedTokens: base.estimatedTokens,
     );
   }
 }
@@ -615,5 +692,435 @@ void main() {
         );
       },
     );
+
+    group('retrospective triage via RuntimeDecisionEvaluationPort ([D-3012], [D-3014])', () {
+      test(
+        'low probability skips auto retrospective (idle/evict and card_done) while preserving non-LLM skill telemetry & tentative->verified auto-promotion, and resolves port dynamically after mount',
+        () async {
+          final executor = _ControllableExecutor();
+          final service = GrowthSystemService(
+            executor: executor,
+            retrospectiveIdleDelay: const Duration(milliseconds: 50),
+          );
+          // Mount BEFORE decision port is attached (mount-order independence).
+          service.mountWith(
+            core: coreHost,
+            workspace: workspaceHost,
+            runtime: runtimeHost,
+          );
+          addTearDown(service.dispose);
+
+          final fakePort = _FakeDecisionEvaluationPort(
+            available: true,
+            outcome: const RuntimeDecisionPredicateOutcome(
+              probability: 0.12,
+              confidence: 0.91,
+              resolvedModel: 'local-ollama/d3:4b',
+              promptTokens: 120,
+            ),
+          );
+          runtimeHost.setDecisionEvaluationPort(fakePort);
+
+          // Seed a tentative skill one successful use away from verified promotion.
+          final promoSkillFile = File(
+            p.join(
+              botHome,
+              'profiles',
+              'implementer',
+              'skills',
+              'auto-promo-skill',
+              'SKILL.md',
+            ),
+          )..parent.createSync(recursive: true);
+          promoSkillFile.writeAsStringSync(
+            SkillFrontmatterCodec.encode(
+              name: 'auto-promo-skill',
+              description: 'Skill ready for promotion',
+              bodyMarkdown: '# Body\nCheck routine step.',
+              maturity: SkillMaturity.tentative,
+              version: 1,
+              stats: const SkillTelemetryStats(
+                activatedCount: 2,
+                successCount: 2,
+              ),
+            ),
+          );
+
+          const activatedSkill = ActivatedSkillRecord(
+            name: 'auto-promo-skill',
+            version: 1,
+            sha256: 'abc123',
+            maturity: SkillMaturity.tentative,
+            scope: SkillScope.persona,
+            activatedAtUtc: '2026-12-26T00:00:00Z',
+          );
+
+          // 1. Substantive routine turn settled -> telemetry updates + auto-promotes,
+          //    then eviction flush is skipped by low-probability triage.
+          final telemetry = await service.coordinator!.onTurnCompleted(
+            agentHomeDir: botHome,
+            personaId: 'implementer',
+            sessionId: 'sess_trivial_1',
+            turnIndex: 1,
+            userInput: 'Rename local variable foo to bar',
+            finalResponse: 'Renamed foo to bar.',
+            succeeded: true,
+            suspended: false,
+            toolCallsExecuted: 2,
+            mutatingOrExecCount: 1,
+            activatedSkills: const <ActivatedSkillRecord>[activatedSkill],
+            editedFiles: const <String>['lib/foo.dart'],
+            jjDiffStat: '1 file changed',
+          );
+          expect(telemetry, isNotNull);
+          expect(telemetry!.updatedSkills, contains('auto-promo-skill'));
+          expect(telemetry.promotedSkills, contains('auto-promo-skill'));
+
+          final promotedParsed = SkillFrontmatterCodec.parse(
+            promoSkillFile.readAsStringSync(),
+          );
+          expect(promotedParsed.document!.maturity, SkillMaturity.verified);
+          expect(promotedParsed.document!.stats.activatedCount, 3);
+          expect(promotedParsed.document!.stats.successCount, 3);
+
+          final evictedJob = await service.coordinator!
+              .onSessionEndedOrEvicted('sess_trivial_1');
+          await service.coordinator!.waitForAllInFlight();
+          expect(evictedJob, isNull);
+          expect(executor.executedJobs, isEmpty);
+          expect(fakePort.queries, hasLength(1));
+          expect(
+            fakePort.queries.single.callerTag,
+            equals('growth.retrospective_triage'),
+          );
+          expect(
+            fakePort.queries.single.questionId,
+            equals('has_reusable_learning'),
+          );
+          expect(
+            fakePort.queries.single.priority,
+            equals(ExecutionPriority.low),
+          );
+          expect(
+            fakePort.queries.single.stateText,
+            contains('Rename local variable foo to bar'),
+          );
+          expect(service.coordinator!.triageSkippedCount, equals(1));
+
+          // 2. kanban.learning_confirmed (card_done) also skips retrospective on low score
+          //    while still running non-LLM skill telemetry.
+          final cardDoneJob = await service.coordinator!
+              .handleKanbanLearningConfirmedEvent(<String, dynamic>{
+            'agentHomeDir': botHome,
+            'cardId': 'C-202',
+            'cardTitle': 'Routine doc typo fix',
+            'personaId': 'implementer',
+            'originSessionId': 'card:C-202',
+            'outcomeKind': 'card_done',
+            'succeeded': true,
+            'hasImplementerHistory': true,
+            'finalResponseSummary': 'Fixed typo.',
+            'activatedSkills': <Map<String, dynamic>>[
+              activatedSkill.toJson(),
+            ],
+            'editedFiles': const <String>['README.md'],
+          });
+          await service.coordinator!.waitForAllInFlight();
+          expect(cardDoneJob, isNull);
+          expect(executor.executedJobs, isEmpty);
+          expect(fakePort.queries, hasLength(2));
+          expect(service.coordinator!.triageSkippedCount, equals(2));
+
+          final afterCardDone = SkillFrontmatterCodec.parse(
+            promoSkillFile.readAsStringSync(),
+          );
+          expect(afterCardDone.document!.stats.activatedCount, 4);
+          expect(afterCardDone.document!.stats.successCount, 4);
+
+          final status = service.contributeStatus();
+          final growthStatus = (status['serviceStatus']
+              as Map<String, dynamic>)['growth'] as Map<String, dynamic>;
+          expect(growthStatus['triageSkippedCount'], equals(2));
+        },
+      );
+
+      test(
+        'probability >= threshold (including exact boundary 0.35) enqueues automatic retrospective normally',
+        () async {
+          final executor = _ControllableExecutor();
+          final service = GrowthSystemService(executor: executor);
+          service.mountWith(
+            core: coreHost,
+            workspace: workspaceHost,
+            runtime: runtimeHost,
+          );
+          addTearDown(service.dispose);
+
+          final fakePort = _FakeDecisionEvaluationPort(
+            available: true,
+            outcome: const RuntimeDecisionPredicateOutcome(
+              probability: GrowthCoordinator.defaultRetrospectiveTriageThreshold,
+              resolvedModel: 'local-ollama/d3:4b',
+              promptTokens: 150,
+            ),
+          );
+          runtimeHost.setDecisionEvaluationPort(fakePort);
+
+          await service.coordinator!.onTurnCompleted(
+            agentHomeDir: botHome,
+            personaId: 'implementer',
+            sessionId: 'sess_boundary',
+            turnIndex: 1,
+            userInput: 'Resolve race condition in lock registry',
+            finalResponse: 'Fixed deadlock.',
+            succeeded: true,
+            suspended: false,
+            toolCallsExecuted: 4,
+            mutatingOrExecCount: 2,
+          );
+          final job = await service.coordinator!
+              .onSessionEndedOrEvicted('sess_boundary');
+          await service.coordinator!.waitForAllInFlight();
+
+          expect(job, isNotNull);
+          expect(fakePort.queries, hasLength(1));
+          expect(executor.executedJobs, hasLength(1));
+          expect(service.coordinator!.triageSkippedCount, equals(0));
+        },
+      );
+
+      test(
+        'mandatory 3 bypass paths (manual reflect & memory_consolidate, rollback & suspectTentativeSkills, card_rework) never invoke triage and always execute',
+        () async {
+          final executor = _ControllableExecutor();
+          final service = GrowthSystemService(
+            executor: executor,
+            distiller: const _SuspectTentativeInjectingDistiller('suspect-x'),
+          );
+          service.mountWith(
+            core: coreHost,
+            workspace: workspaceHost,
+            runtime: runtimeHost,
+          );
+          addTearDown(service.dispose);
+
+          final fakePort = _FakeDecisionEvaluationPort(
+            available: true,
+            outcome: const RuntimeDecisionPredicateOutcome(
+              probability: 0.01,
+              resolvedModel: 'local-ollama/d3:4b',
+              promptTokens: 50,
+            ),
+          );
+          runtimeHost.setDecisionEvaluationPort(fakePort);
+
+          // (a1) Explicit triggerReflectNow (manual_reflect)
+          await service.coordinator!.triggerReflectNow(
+            agentHomeDir: botHome,
+            personaId: 'implementer',
+            originSessionId: 'sess_manual_1',
+            wait: true,
+          );
+
+          // (a2) Explicit triggerReflectForPersona with memory_consolidate
+          await service.coordinator!.triggerReflectForPersona(
+            agentHomeDir: botHome,
+            personaId: 'implementer',
+            originSessionId: 'sess_consolidate_1',
+            jobType: GrowthJobTypes.memoryConsolidate,
+            wait: true,
+          );
+
+          // (b1) Rollback trigger
+          await service.coordinator!.onRollbackTriggered(
+            agentHomeDir: botHome,
+            personaId: 'implementer',
+            sessionId: 'sess_rollback_1',
+            rollbackReason: 'Reverted bad patch',
+          );
+
+          // (b2) Automatic flush with non-empty suspectTentativeSkills
+          await service.coordinator!.onTurnCompleted(
+            agentHomeDir: botHome,
+            personaId: 'implementer',
+            sessionId: 'sess_suspect_1',
+            turnIndex: 1,
+            userInput: 'Run failing migration',
+            finalResponse: 'Migration failed.',
+            succeeded: false,
+            suspended: false,
+            toolCallsExecuted: 3,
+            mutatingOrExecCount: 1,
+          );
+          await service.coordinator!.onSessionEndedOrEvicted('sess_suspect_1');
+
+          // (c) kanban.learning_confirmed with card_rework
+          await service.coordinator!
+              .handleKanbanLearningConfirmedEvent(<String, dynamic>{
+            'agentHomeDir': botHome,
+            'cardId': 'C-303',
+            'cardTitle': 'Fix auth bug',
+            'personaId': 'implementer',
+            'originSessionId': 'card:C-303',
+            'outcomeKind': 'card_rework',
+            'succeeded': false,
+            'hasImplementerHistory': true,
+            'reviewComment': 'Missed edge case',
+          });
+
+          await service.coordinator!.waitForAllInFlight();
+
+          // Triage must have been called 0 times across all mandatory paths.
+          expect(fakePort.queries, isEmpty);
+          expect(service.coordinator!.triageSkippedCount, equals(0));
+          expect(executor.executedJobs, hasLength(5));
+          expect(
+            executor.executedJobs
+                .map((j) => GrowthJobRecordCodec.triggerReasonOf(j))
+                .toList(),
+            containsAll(<String>[
+              'manual_reflect',
+              'rollback',
+              'session_evicted',
+              'card_rework',
+            ]),
+          );
+          expect(
+            executor.executedJobs.any(
+              (j) => j.jobType == GrowthJobTypes.memoryConsolidate,
+            ),
+            isTrue,
+          );
+        },
+      );
+
+      test(
+        'unmounted port (null) and unavailable scope perform 0 evaluation calls and execute retrospective normally',
+        () async {
+          final executor = _ControllableExecutor();
+          final service = GrowthSystemService(executor: executor);
+          service.mountWith(
+            core: coreHost,
+            workspace: workspaceHost,
+            runtime: runtimeHost,
+          );
+          addTearDown(service.dispose);
+
+          // 1. Port is null (decision service unmounted).
+          expect(runtimeHost.decisionEvaluationPort, isNull);
+          await service.coordinator!.onTurnCompleted(
+            agentHomeDir: botHome,
+            personaId: 'implementer',
+            sessionId: 'sess_unmounted',
+            turnIndex: 1,
+            userInput: 'Task without decision service',
+            finalResponse: 'Done.',
+            succeeded: true,
+            suspended: false,
+            toolCallsExecuted: 2,
+            mutatingOrExecCount: 1,
+          );
+          await service.coordinator!.onSessionEndedOrEvicted('sess_unmounted');
+          await service.coordinator!.waitForAllInFlight();
+          expect(executor.executedJobs, hasLength(1));
+
+          // 2. Port mounted but unavailable for scope (models.json unconfigured).
+          final unavailablePort = _FakeDecisionEvaluationPort(
+            available: false,
+            outcome: const RuntimeDecisionPredicateOutcome(
+              probability: 0.0,
+              resolvedModel: 'unused',
+              promptTokens: 0,
+            ),
+          );
+          runtimeHost.setDecisionEvaluationPort(unavailablePort);
+
+          await service.coordinator!.onTurnCompleted(
+            agentHomeDir: botHome,
+            personaId: 'implementer',
+            sessionId: 'sess_unconfigured',
+            turnIndex: 1,
+            userInput: 'Task without decision config',
+            finalResponse: 'Done.',
+            succeeded: true,
+            suspended: false,
+            toolCallsExecuted: 2,
+            mutatingOrExecCount: 1,
+          );
+          await service.coordinator!
+              .onSessionEndedOrEvicted('sess_unconfigured');
+          await service.coordinator!.waitForAllInFlight();
+
+          expect(unavailablePort.availabilityChecks, equals(1));
+          expect(unavailablePort.queries, isEmpty);
+          expect(executor.executedJobs, hasLength(2));
+          expect(service.coordinator!.triageSkippedCount, equals(0));
+        },
+      );
+
+      test(
+        'Fail-Open: null outcome (timeout/HTTP error) and thrown exception both enqueue retrospective without throwing',
+        () async {
+          final executor = _ControllableExecutor();
+          final service = GrowthSystemService(executor: executor);
+          service.mountWith(
+            core: coreHost,
+            workspace: workspaceHost,
+            runtime: runtimeHost,
+          );
+          addTearDown(service.dispose);
+
+          // 1. Port returns null (timeout / HTTP 500 Fail-Open).
+          final nullPort = _FakeDecisionEvaluationPort(
+            available: true,
+            outcome: null,
+          );
+          runtimeHost.setDecisionEvaluationPort(nullPort);
+
+          await service.coordinator!.onTurnCompleted(
+            agentHomeDir: botHome,
+            personaId: 'implementer',
+            sessionId: 'sess_timeout',
+            turnIndex: 1,
+            userInput: 'Task hitting decision timeout',
+            finalResponse: 'Done.',
+            succeeded: true,
+            suspended: false,
+            toolCallsExecuted: 2,
+            mutatingOrExecCount: 1,
+          );
+          final timeoutJob = await service.coordinator!
+              .onSessionEndedOrEvicted('sess_timeout');
+          await service.coordinator!.waitForAllInFlight();
+          expect(timeoutJob, isNotNull);
+          expect(nullPort.queries, hasLength(1));
+          expect(executor.executedJobs, hasLength(1));
+
+          // 2. Port throws an unexpected exception (Fail-Open).
+          final throwingPort = _FakeDecisionEvaluationPort(
+            available: true,
+            onEvaluate: (_) async => throw StateError('simulated transport error'),
+          );
+          runtimeHost.setDecisionEvaluationPort(throwingPort);
+
+          final cardDoneJob = await service.coordinator!
+              .handleKanbanLearningConfirmedEvent(<String, dynamic>{
+            'agentHomeDir': botHome,
+            'cardId': 'C-404',
+            'cardTitle': 'Task hitting decision exception',
+            'personaId': 'implementer',
+            'originSessionId': 'card:C-404',
+            'outcomeKind': 'card_done',
+            'succeeded': true,
+            'hasImplementerHistory': true,
+          });
+          await service.coordinator!.waitForAllInFlight();
+          expect(cardDoneJob, isNotNull);
+          expect(throwingPort.queries, hasLength(1));
+          expect(executor.executedJobs, hasLength(2));
+          expect(service.coordinator!.triageSkippedCount, equals(0));
+        },
+      );
+    });
   });
 }

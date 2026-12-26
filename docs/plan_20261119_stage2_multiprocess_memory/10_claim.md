@@ -2,7 +2,7 @@
 
 関連文書:
 - 構想原典: [01_idea.md](../01_idea.md)
-- 段階計画原典: [02_development_step.md](../02_development_step.md)（§Stage 2: Step 2-1 〜 Step 2-3）
+- 段階計画原典: [02_development_step.md](../plan_20261119_stage1_kernel_agent/02_development_step.md)（§Stage 2: Step 2-1 〜 Step 2-3）
 - 設計検討資料:
   - [01_kernel_and_process_architecture.md](../references/agent_kernel_plan/01_kernel_and_process_architecture.md)
   - [02_memory_and_context_paging.md](../references/agent_kernel_plan/02_memory_and_context_paging.md)
@@ -20,7 +20,7 @@
 ## 1. 利用者からの要望と現在地（Stage 1 到達点）
 
 ### 1.1 利用者依頼の背景
-先行計画（`plan_20261119_stage1_kernel_agent`、基準ソース版 `jj` commit `d11c47480b41d52b2b43f866b245f2996a874873`）により、[02_development_step.md](../02_development_step.md) の **Stage 1（防波堤カーネルと `jj` ネイティブ・シングルエージェント）** の実装が完了した。
+先行計画（`plan_20261119_stage1_kernel_agent`、基準ソース版 `jj` commit `d11c47480b41d52b2b43f866b245f2996a874873`）により、[02_development_step.md](../plan_20261119_stage1_kernel_agent/02_development_step.md) の **Stage 1（防波堤カーネルと `jj` ネイティブ・シングルエージェント）** の実装が完了した。
 現在、以下の到達点が実機で確認済みである。
 - `SyscallGate` 単一通過点、保護リング（Ring 0 / Ring 2）、I/O ペイロード強制キャップ、`jj` Copy-on-Write 作業チェンジ分離・CAS 編集・`jj op restore` ロールバック、Win32 Job Object による `sys_exec` 子孫一括終了、Anti-Git-Habit Guard Hook、3 プロバイダ（`Local Ollama` / `OpenRouter` / `Ollama Cloud`）毎ターン切替、監査ログ（`syscalls.jsonl` / `llm_io.jsonl`）が単一実行ファイル（`agent_os_daemon.exe` / `acp_cli_client.exe`）として稼働している。
 - 同梱 CLI クライアントだけでなく、**Zed エディタの ACP（Agent Client Protocol: JSON-RPC 2.0 over `stdio`）サーバーとして登録し、日常的なコーディングエージェントとして実用動作すること** も利用者自身によって確認されている。
@@ -32,7 +32,7 @@ Stage 1 の確立を受け、次段階である **Stage 2：マルチプロセ�
 
 ## 2. Stage 2 が解決する中核課題（2大暗礁 ＋ 間接プロンプトインジェクション封じ込め）
 
-Stage 1 は「シングルプロセス固定」の安全ロックによって単一エージェントの安全性を確立したが、実運用でより大規模・長期の調査や外部仕様参照を行うと、先行試作でも座礁要因となった以下の壁に直面する（根拠: [02_development_step.md](../02_development_step.md) §Stage 2、[05_three_walls_and_step_plan.md](../references/agent_kernel_plan/05_three_walls_and_step_plan.md) §5.1〜5.2）。
+Stage 1 は「シングルプロセス固定」の安全ロックによって単一エージェントの安全性を確立したが、実運用でより大規模・長期の調査や外部仕様参照を行うと、先行試作でも座礁要因となった以下の壁に直面する（根拠: [02_development_step.md](../plan_20261119_stage1_kernel_agent/02_development_step.md) §Stage 2、[05_three_walls_and_step_plan.md](../references/agent_kernel_plan/05_three_walls_and_step_plan.md) §5.1〜5.2）。
 
 1. **暗礁 A：「コンテキスト溢れ」と「KV キャッシュ崩壊 / 要約スラッシング」**
    - Stage 1 の I/O キャップ（L1 防衛）により「1 ターン一撃死」は防げるが、数十ターンにわたって多数のファイル読解・差分確認・修正を続けると、追記履歴（Segment 1）が蓄積してコンテキスト窓上限に到達する。
