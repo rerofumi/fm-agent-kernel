@@ -93,11 +93,6 @@ class AcpRuntimeContainer {
       clock: config.clock,
       onEvent: broadcaster.emitPersonaEventNotification,
     );
-    groupChatOrchestrator = GroupChatOrchestrator(
-      sessionManager: actorManager,
-      clock: config.clock,
-      onEvent: broadcaster.emitGroupChatEventNotification,
-    );
     processSignalDispatcher = ProcessSignalDispatcher(
       actorManager: actorManager,
     );
@@ -114,7 +109,6 @@ class AcpRuntimeContainer {
   late final ActorSessionManager actorManager;
   late final PersonaInspectionService personaInspectionService;
   late final PersonaManagementService personaManagementService;
-  late final GroupChatOrchestrator groupChatOrchestrator;
   late final ProcessSignalDispatcher processSignalDispatcher;
 
   /// Disposes runtime services in safe reverse dependency order.
@@ -124,7 +118,6 @@ class AcpRuntimeContainer {
   Future<void> dispose({
     required Future<void> Function() disposeSessions,
   }) async {
-    await groupChatOrchestrator.dispose();
     await personaManagementService.dispose();
     if (_ownsBackgroundJobEngine) {
       await backgroundJobEngine.dispose();

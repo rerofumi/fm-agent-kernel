@@ -1118,5 +1118,35 @@ void main() {
       expect(block['mimeType'], equals('image/png'));
       expect(block['data'], equals(b64));
     });
+
+    test('8.1: index.html, kanbanIndexHtml, and GET / expose #group-protocol with all 3 options [D-2712]', () async {
+      final html = readWebFile('index.html');
+      final anchors = const <String>[
+        'id="group-protocol"',
+        '<option value="brainstorm" selected>Brainstorm (自由議論)</option>',
+        '<option value="delphi">Delphi (独立評価→統合)</option>',
+        '<option value="debate">Debate (賛否議論→裁定)</option>',
+      ];
+      for (final anchor in anchors) {
+        expect(html, contains(anchor), reason: 'index.html missing $anchor');
+        expect(
+          kanbanIndexHtml,
+          contains(anchor),
+          reason: 'kanbanIndexHtml missing $anchor',
+        );
+      }
+
+      final js = readWebFile('js/04_pane_center_chat.js');
+      expect(js, contains("ctx.startsWith('conference:')"));
+      expect(js, contains("document.getElementById('group-protocol')"));
+      expect(kanbanUiScript, contains("ctx.startsWith('conference:')"));
+      expect(kanbanUiScript, contains("document.getElementById('group-protocol')"));
+
+      final res = await call('GET', '/');
+      expect(res.status, equals(200), reason: res.body);
+      for (final anchor in anchors) {
+        expect(res.body, contains(anchor), reason: 'GET / missing $anchor');
+      }
+    });
   });
 }

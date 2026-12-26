@@ -224,6 +224,22 @@ Never throwTaskServiceNotMountedError() {
   );
 }
 
+/// Fail-closed rejection for group-chat core RPCs when no mounted Ring 1
+/// `SystemService` registered a `GroupChatRpcDelegate` ([D-2703]).
+///
+/// Throws JSON-RPC `-32602` (`Invalid params`) with
+/// `data: {code: EINVAL, reason: CONFERENCE_SERVICE_NOT_MOUNTED}`.
+Never throwConferenceServiceNotMountedError() {
+  throw const JsonRpcException(
+    JsonRpcErrorCodes.invalidParams,
+    'EINVAL: CONFERENCE_SERVICE_NOT_MOUNTED: Group chat requires the "conference" Ring 1 service to be mounted.',
+    data: <String, dynamic>{
+      'code': 'EINVAL',
+      'reason': 'CONFERENCE_SERVICE_NOT_MOUNTED',
+    },
+  );
+}
+
 /// Type-safe parameter reader for ACP JSON-RPC 2.0 request handlers ([D-1314], [D-1902], [D-1920]).
 ///
 /// Delegates primitive/collection/enum parsing to [WireJsonParamsReader.jsonRpc] while

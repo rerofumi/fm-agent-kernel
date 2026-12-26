@@ -17,7 +17,7 @@
 - **`--mode single`**: Bot Home ディレクトリ内であっても自動検出を抑止し、強制的に Single Agent モード（`mode_a`, `botHome: null`）で起動します（`--bot-home` または `--persona` との同時指定は終了コード `64` で拒否）。
 - **`--mode bot`**: Multi-Persona Bot モードを強制します（`--bot-home` 未指定かつ `--cwd`／カレントディレクトリも Bot Home でない場合は終了コード `64` で拒否）。
 - **起動時の初期対話ターゲット（Bot モード）**:
-  - `--persona` 未指定時: 初期ターゲットは **`group`（グループチャット）** となり、通常テキスト入力は `_fm_agent_os/group_chat_send` にルーティングされます（代表ペルソナ `default` の基準セッションも保持するため `/context`, `/reload`, `/skills`, `/growth`, `/status` 等の既存バッチコマンドはそのまま動作します）。
+  - `--persona` 未指定時: Ring 1 `conference` サービスが有効な構成（既定 `--profile full` 等）では初期ターゲットは **`group`（グループチャット、初期プロトコル `brainstorm`）** となり、通常テキスト入力は `_fm_agent_os/group_chat_send` にルーティングされます（代表ペルソナ `default` の基準セッションも保持するため `/context`, `/reload`, `/skills`, `/growth`, `/status` 等の既存バッチコマンドはそのまま動作します）。一方、`conference` 非有効構成（`--profile coding`, `--profile core`, `--disable-service conference` 等）では初期ターゲットが安全に **`direct:@default`（1:1 対話）** へ自動フォールバックし、起動直後の通常発話が `-32601` で破綻しません。
   - `--persona <id>`（先頭 `@` 付き可）指定時: 初期ターゲットは **`direct:@<canonicalId>`（1:1 対話）** となり、通常テキスト入力は該当ペルソナの 1:1 セッションに対する `session/prompt` にルーティングされます。
 - **プロンプトとバナーの分離**:
   - Single モード: バナーに `Mode : single (mode_a)`、REPL プロンプトは `> `。
@@ -70,26 +70,27 @@ build\acp_cli_client.exe context inspect `
   --json
 ```
 
-`context inspect` で利用できるオプション: `--mode`（既定 `auto`）, `--cwd` (`-c`), `--bot-home`, `--persona`, `--model` (`-m`), `--default-model`, `--reasoning-effort`, `--skills-dir`（複数指定可）, `--json`, `--profile <full|coding|core>`（既定 `full`: 全 4 サービス、`coding`: `kanban` + `shared_board` + `observer`、`core`: 0 件）, `--enable-service <id>`, `--disable-service <id>`（既知 ID: `kanban`, `shared_board`, `observer`, `growth`、左から右後勝ち）, `--no-kanban`（`--disable-service kanban` 互換）, `--help` (`-h`)。未知のプロファイル名またはサービス ID 指定時は `exitCode = 64` で終了します。`--profile core` 指定時は Ring 1 全サービス非マウント状態（コア **45 syscall**）の診断結果を返します。
+`context inspect` で利用できるオプション: `--mode`（既定 `auto`）, `--cwd` (`-c`), `--bot-home`, `--persona`, `--model` (`-m`), `--default-model`, `--reasoning-effort`, `--skills-dir`（複数指定可）, `--json`, `--profile <full|coding|core>`（既定 `full`: 全 5 サービス、`coding`: `kanban` + `shared_board` + `observer`［`growth` / `conference` なし］、`core`: 0 件）, `--enable-service <id>`, `--disable-service <id>`（既知 ID: `kanban`, `shared_board`, `observer`, `growth`, `conference`、左から右後勝ち）, `--no-kanban`（`--disable-service kanban` 互換）, `--help` (`-h`)。未知のプロファイル名またはサービス ID 指定時は `exitCode = 64` で終了します。`--profile core` 指定時は Ring 1 全サービス非マウント状態（コア **45 syscall**）の診断結果を返します。
 
 マウント済みサービス一覧（`mountedServices`）のテキスト出力形式（`id`, `version`, Tier 別件数, **Segment 0 推定トークン内訳**, `'svc:*'` スコープ・権限を表示）：
 
 ```text
-# --profile full（既定起動時・Step 4 構成: growth + kanban + observer + shared_board）
---- Mounted Services (4) ---
+# --profile full（既定起動時・全 5 サービス: conference + growth + kanban + observer + shared_board）
+--- Mounted Services (5) ---
+  * conference v1.0.0 (direct=0, discoverable=1, hidden=0, ~129 tok [tools=0, index=129]) scopes=[svc:conference] rights=[read]
   * growth v1.0.0 (direct=0, discoverable=0, hidden=0, ~0 tok [tools=0, index=0]) scopes=[] rights=[]
   * kanban v1.0.0 (direct=6, discoverable=1, hidden=0, ~<N> tok [tools=<T>, index=<I>]) scopes=[svc:kanban] rights=[read, writeCow]
   * observer v1.0.0 (direct=0, discoverable=0, hidden=0, ~0 tok [tools=0, index=0]) scopes=[] rights=[]
   * shared_board v1.0.0 (direct=3, discoverable=0, hidden=0, ~<M> tok [tools=<M>, index=0]) scopes=[svc:shared_board] rights=[read, writeCow]
 
-# --profile coding（kanban + observer + shared_board: growth 非マウント、Segment 0 合計は full と完全一致）
+# --profile coding（kanban + observer + shared_board: growth / conference 非マウント、増分 0 tok）
 --- Mounted Services (3) ---
 
 # --profile core 指定時
 Mounted Services: none
 ```
 
-> `WP-4A` 実測（`acp_cli_client.exe context inspect --bot-home <tmp> --model local-ollama/test-model`, クリーン `PATH`）では、`--profile full` と `--profile coding` の Segment 0 合計推定トークンは **`2038 tok` 完全一致**し、`growth` の増分は **`0 tok`** です。
+> ゼロ HTTP `context inspect`（クリーン `PATH` 実測）において、`--profile full`（5 サービス）では `conference` が `estimatedToolSchemaTokens: 0`・`estimatedServiceIndexTokens: 129` として報告され、`--profile coding`（3 サービス）では `conference` / `growth` とも非マウントで Segment 0 増分は **`0 tok`** です。
 
 ---
 
@@ -112,9 +113,9 @@ Mounted Services: none
 | `--ollama-url <url>` | | 環境変数 | Local Ollama ベース URL 上書き |
 | `--max-steps <n>` | | `64` | 1 ターンあたりの最大 ReAct ステップ数（正の整数） |
 | `--kanban-max-steps <n>` | | なし | カンバンカード 1 ターンあたりの最大自律 ReAct ステップ数（`1..1000`、子デーモンへ転送） |
-| `--profile <full\|coding\|core>` | | `full` | 組み込み Ring 1 サービス起動プロファイル（`full`: `kanban` + `shared_board` + `observer` + `growth`, `coding`: `kanban` + `shared_board` + `observer`［`growth` なし］, `core`: 0 件。未知値は終了コード `64`） |
-| `--enable-service <id>` | | なし | 組み込み Ring 1 サービス ID（`kanban`, `shared_board`, `observer`, `growth`）を有効化（複数指定可、左から右の後勝ち増減。未知値は終了コード `64`） |
-| `--disable-service <id>` | | なし | 組み込み Ring 1 サービス ID（`kanban`, `shared_board`, `observer`, `growth`）を無効化（複数指定可、左から右の後勝ち増減。未知値は終了コード `64`） |
+| `--profile <full\|coding\|core>` | | `full` | 組み込み Ring 1 サービス起動プロファイル（`full`: `kanban` + `shared_board` + `observer` + `growth` + `conference` 全 5 種, `coding`: `kanban` + `shared_board` + `observer`［`growth` / `conference` なし］, `core`: 0 件。未知値は終了コード `64`） |
+| `--enable-service <id>` | | なし | 組み込み Ring 1 サービス ID（`kanban`, `shared_board`, `observer`, `growth`, `conference`）を有効化（複数指定可、左から右の後勝ち増減。未知値は終了コード `64`） |
+| `--disable-service <id>` | | なし | 組み込み Ring 1 サービス ID（`kanban`, `shared_board`, `observer`, `growth`, `conference`）を無効化（複数指定可、左から右の後勝ち増減。未知値は終了コード `64`） |
 | `--no-kanban` | | 無効 | `--disable-service kanban` の後方互換エイリアス。子デーモンで Ring 1 `agent_kanban` を非マウントにする（コア **45 syscall**）。`/kanban`・`/stack` は Fail-Closed 表示、`/diff <rev>` は `jj` revset へ自動フォールバック |
 | `--max-syscalls <n>` | | 自動算出 | 1 ターンあたりの最大システムコール数（正の整数、既定 `max(256, maxSteps * 8)`） |
 | `--skills-dir <path>` | | なし | 外部 `<skill>/SKILL.md` ディレクトリ（複数指定可、先指定優先、`splitCommas: false`） |
@@ -162,7 +163,7 @@ build\acp_cli_client.exe --cwd <jj_repo> --batch-commands "/attach sample.png`n/
 
 | コマンド | モード | 動作 |
 | :--- | :---: | :--- |
-| `/use [group \| <personaId> \| @<personaId>]` | Bot 専用 | 引数なし時は現在の対話ターゲットとキャッシュ済み 1:1 セッション一覧を表示。`group` でグループチャットへ、`<personaId>` / `@<personaId>` で指定ペルソナの 1:1 セッション（`chat:direct:<id>`、初回遅延作成・往復時キャッシュ再利用）へ切替。不在ペルソナ時は直前のターゲットとセッションを破壊せずエラー |
+| `/use [group [brainstorm\|delphi\|debate] \| <personaId> \| @<personaId>]` | Bot 専用 | 引数なし時は現在の対話ターゲット・選択中グループプロトコル（`protocol=<brainstorm\|delphi\|debate>`）およびキャッシュ済み 1:1 セッション一覧を表示。`group` 指定でグループチャットへ切替（第 2 引数でプロトコル `brainstorm` / `delphi` / `debate` を選択・保持、省略時は既存プロトコル維持・初期値 `brainstorm`、未知プロトコル名は状態無変更で `[Use Error]` 失敗）、グループラウンド完了サマリにも実行 `protocol` を表示。`<personaId>` / `@<personaId>` で指定ペルソナの 1:1 セッション（`chat:direct:<id>`、初回遅延作成・往復時キャッシュ再利用）へ切替。不在ペルソナ時は直前のターゲットとセッションを破壊せずエラー |
 | `/personas [list \| inspect <personaId>]` | Bot 専用 | Bot ホーム内の全ペルソナ一覧（実効モデル・解決層・推論強度・スキル数・`[BOOTSTRAP_REQUIRED]`・選択中マーカー）または指定ペルソナの定義ファイル・マニフェスト・モデル／推論強度・スキル詳細を表示（HTTP 通信ゼロ） |
 | `/history [group \| single [<personaId>]] [--limit <n>]` | 両モード | チャット履歴を表示（省略時は現在のターゲット文脈：`group` / Bot 1:1 / Single `mode_a`）。`--limit` は `1..1000` の整数。`group` および `single <personaId>` は Bot モード専用 |
 | `/workspace [status \| browse [path] \| switch <cwd> [--bot-home <dir> \| --detach-bot-home] [--init-jj]]` | 両モード | `status`: 現在のモード・`cwd`・`botHome`・ターゲット・`jj` 状態を表示。`browse`: 指定ディレクトリ配下の `[jj]`, `[bot]`, `[git]` タグ付き一覧を表示。`switch`: デーモン無再起動で作業対象を切替（Bot Home アタッチ／変更／デタッチに応じてモードとセッションキャッシュを同期更新、失敗時は状態不変） |
@@ -231,9 +232,9 @@ Ring 1 `agent_shared_board` サービスマウント時にのみ利用可能で�
 デーモンから受信する全 9 種の通知（`session/update`, `_fm_agent_os/permission_cancelled`, `growth_event`, `board_event`, `shared_board_event`, `chat_event`, `persona_event`, `workspace_event`, `team_event`）を処理・描画します。
 
 - `group` 対話中は各ペルソナのストリーム出力に `[@<personaId>]` プレフィックスを付与し、`chat_event` との二重出力を抑止します。
-- `_fm_agent_os/board_event` は Ring 1 `agent_kanban` マウント時のみ、`_fm_agent_os/shared_board_event` は Ring 1 `agent_shared_board` マウント時のみ、`_fm_agent_os/growth_event` は Ring 1 `agent_growth` マウント時のみ配信されます。`--profile core` 接続時はコア通知のみを受信します。
+- `_fm_agent_os/board_event` は Ring 1 `agent_kanban` マウント時のみ、`_fm_agent_os/shared_board_event` は Ring 1 `agent_shared_board` マウント時のみ、`_fm_agent_os/growth_event` は Ring 1 `agent_growth` マウント時のみ、グループ進行の `_fm_agent_os/chat_event`（`protocol` 併記）は Ring 1 `agent_conference` マウント時のみ配信されます。`--profile core` 接続時はコア通知のみを受信します。
 - `shared_board_event` の描画ではメタデータ（`eventKind`, `boardId`, `activeBoardId`, `actorType:actorId`, `charCount`）のみを表示し、ボード本文（`contentMarkdown`）は出力しません。
-- `persona_event` で `persona_deleted` を受信した場合は、`--quiet` 指定時であっても対象ペルソナのセッションキャッシュを即座に破棄し、アクティブだった場合は `group` へフォールバックします。
+- `persona_event` で `persona_deleted` を受信した場合は、`--quiet` 指定時であっても対象ペルソナのセッションキャッシュを即座に破棄し、アクティブだった場合は `conference` 有効時 `group` へ、`conference` 非有効時は `@default`（1:1）へフォールバックします。
 - `--quiet`（`-q`）指定時はバックグラウンド通知雑音を抑止します。
 
 ### 3.7 画像添付コマンド（両モード）

@@ -112,7 +112,7 @@ class WorkspaceRpcHandlers implements AcpRpcModule {
     var hasActiveBotJobs = false;
     if (detachBotHome && previousHome != null) {
       // Mounted Ring 1 services veto the detach before any state change
-      // ([D-2010] §6.3/§6.6); core group-chat / job checks below still apply.
+      // ([D-2010] §6.3/§6.6, [D-2703]).
       for (final service in host.mountedServices) {
         if (await service.hasActiveBotHomeJobs(
           previousHome,
@@ -121,10 +121,6 @@ class WorkspaceRpcHandlers implements AcpRpcModule {
           hasActiveBotJobs = true;
           break;
         }
-      }
-      if (!hasActiveBotJobs &&
-          host.groupChatOrchestrator.isDiscussionActive(previousHome)) {
-        hasActiveBotJobs = true;
       }
       if (!hasActiveBotJobs) {
         hasActiveBotJobs = await host.backgroundJobEngine

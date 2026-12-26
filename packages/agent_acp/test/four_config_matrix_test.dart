@@ -74,7 +74,7 @@ Future<void> _expectMethodNotFound(
 }
 
 void main() {
-  group('Profile matrix & AcpServerConfig precedence [D-2309], [D-2512]', () {
+  group('Profile matrix & AcpServerConfig precedence [D-2309], [D-2512], [D-2713]', () {
     final matrix = <({
       String name,
       List<String> cliArgs,
@@ -84,6 +84,7 @@ void main() {
       bool expectSharedBoardRpc,
       bool expectObserverRpc,
       bool expectGrowthRpc,
+      bool expectConferenceRpc,
     })>[
       (
         name: '① core (no Ring 1 services)',
@@ -94,9 +95,10 @@ void main() {
         expectSharedBoardRpc: false,
         expectObserverRpc: false,
         expectGrowthRpc: false,
+        expectConferenceRpc: false,
       ),
       (
-        name: '② coding (--profile coding: kanban + observer + shared_board, no growth)',
+        name: '② coding (--profile coding: kanban + observer + shared_board, no growth/conference)',
         cliArgs: const <String>['--profile', 'coding'],
         expectedMounted: const <String>['kanban', 'observer', 'shared_board'],
         expectedDirectTools: const <String>[
@@ -114,6 +116,7 @@ void main() {
         expectSharedBoardRpc: true,
         expectObserverRpc: true,
         expectGrowthRpc: false,
+        expectConferenceRpc: false,
       ),
       (
         name: '③ kanban only (--profile core --enable-service kanban)',
@@ -131,6 +134,7 @@ void main() {
         expectSharedBoardRpc: false,
         expectObserverRpc: false,
         expectGrowthRpc: false,
+        expectConferenceRpc: false,
       ),
       (
         name: '④ growth only (--profile core --enable-service growth)',
@@ -141,11 +145,17 @@ void main() {
         expectSharedBoardRpc: false,
         expectObserverRpc: false,
         expectGrowthRpc: true,
+        expectConferenceRpc: false,
       ),
       (
-        name: '⑤ growth + observer + shared_board (--no-kanban)',
+        name: '⑤ conference + growth + observer + shared_board (--no-kanban)',
         cliArgs: const <String>['--no-kanban'],
-        expectedMounted: const <String>['growth', 'observer', 'shared_board'],
+        expectedMounted: const <String>[
+          'conference',
+          'growth',
+          'observer',
+          'shared_board',
+        ],
         expectedDirectTools: const <String>[
           'shared_board_list',
           'shared_board_read',
@@ -155,35 +165,16 @@ void main() {
         expectSharedBoardRpc: true,
         expectObserverRpc: true,
         expectGrowthRpc: true,
+        expectConferenceRpc: true,
       ),
       (
-        name: '⑥ full --disable-service growth (equivalent to coding)',
+        name: '⑥ full --disable-service conference (no conference RPCs)',
         cliArgs: const <String>[
           '--profile',
           'full',
           '--disable-service',
-          'growth',
+          'conference',
         ],
-        expectedMounted: const <String>['kanban', 'observer', 'shared_board'],
-        expectedDirectTools: const <String>[
-          'kanban_board_get',
-          'kanban_board_list',
-          'kanban_board_transition',
-          'kanban_board_update',
-          'kanban_dispatch_card',
-          'kanban_task_stack',
-          'shared_board_list',
-          'shared_board_read',
-          'shared_board_write',
-        ],
-        expectKanbanRpc: true,
-        expectSharedBoardRpc: true,
-        expectObserverRpc: true,
-        expectGrowthRpc: false,
-      ),
-      (
-        name: '⑦ full (--profile full: all 4 services)',
-        cliArgs: const <String>['--profile', 'full'],
         expectedMounted: const <String>[
           'growth',
           'kanban',
@@ -205,6 +196,81 @@ void main() {
         expectSharedBoardRpc: true,
         expectObserverRpc: true,
         expectGrowthRpc: true,
+        expectConferenceRpc: false,
+      ),
+      (
+        name: '⑦ coding --enable-service conference',
+        cliArgs: const <String>[
+          '--profile',
+          'coding',
+          '--enable-service',
+          'conference',
+        ],
+        expectedMounted: const <String>[
+          'conference',
+          'kanban',
+          'observer',
+          'shared_board',
+        ],
+        expectedDirectTools: const <String>[
+          'kanban_board_get',
+          'kanban_board_list',
+          'kanban_board_transition',
+          'kanban_board_update',
+          'kanban_dispatch_card',
+          'kanban_task_stack',
+          'shared_board_list',
+          'shared_board_read',
+          'shared_board_write',
+        ],
+        expectKanbanRpc: true,
+        expectSharedBoardRpc: true,
+        expectObserverRpc: true,
+        expectGrowthRpc: false,
+        expectConferenceRpc: true,
+      ),
+      (
+        name: '⑧ conference only (--profile core --enable-service conference)',
+        cliArgs: const <String>[
+          '--profile',
+          'core',
+          '--enable-service',
+          'conference',
+        ],
+        expectedMounted: const <String>['conference'],
+        expectedDirectTools: const <String>[],
+        expectKanbanRpc: false,
+        expectSharedBoardRpc: false,
+        expectObserverRpc: false,
+        expectGrowthRpc: false,
+        expectConferenceRpc: true,
+      ),
+      (
+        name: '⑨ full (--profile full: all 5 services)',
+        cliArgs: const <String>['--profile', 'full'],
+        expectedMounted: const <String>[
+          'conference',
+          'growth',
+          'kanban',
+          'observer',
+          'shared_board',
+        ],
+        expectedDirectTools: const <String>[
+          'kanban_board_get',
+          'kanban_board_list',
+          'kanban_board_transition',
+          'kanban_board_update',
+          'kanban_dispatch_card',
+          'kanban_task_stack',
+          'shared_board_list',
+          'shared_board_read',
+          'shared_board_write',
+        ],
+        expectKanbanRpc: true,
+        expectSharedBoardRpc: true,
+        expectObserverRpc: true,
+        expectGrowthRpc: true,
+        expectConferenceRpc: true,
       ),
     ];
 
@@ -327,6 +393,45 @@ void main() {
               scopeParams,
             );
           }
+        }
+
+        if (c.expectConferenceRpc) {
+          final hist = await started.client.sendRequest(
+            AcpMethods.chatHistory,
+            <String, dynamic>{...scopeParams, 'mode': 'group'},
+          ) as Map<String, dynamic>;
+          expect(hist['mode'], equals('group'));
+          final cancel = await started.client.sendRequest(
+            AcpMethods.groupChatCancel,
+            scopeParams,
+          ) as Map<String, dynamic>;
+          expect(cancel['ok'], isTrue);
+        } else {
+          await _expectMethodNotFound(
+            started.client,
+            AcpMethods.groupChatSend,
+            <String, dynamic>{...scopeParams, 'message': 'hello'},
+          );
+          await _expectMethodNotFound(
+            started.client,
+            AcpMethods.groupChatCancel,
+            scopeParams,
+          );
+          await expectLater(
+            started.client.sendRequest(
+              AcpMethods.chatHistory,
+              <String, dynamic>{...scopeParams, 'mode': 'group'},
+            ),
+            throwsA(
+              isA<JsonRpcException>()
+                  .having((e) => e.code, 'code', JsonRpcErrorCodes.invalidParams)
+                  .having(
+                    (e) => (e.data as Map<String, dynamic>?)?['reason'],
+                    'reason',
+                    'CONFERENCE_SERVICE_NOT_MOUNTED',
+                  ),
+            ),
+          );
         }
       });
     }

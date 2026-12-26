@@ -102,13 +102,43 @@ void main() {
           .cast<Map<String, dynamic>>();
       expect(
         fullServices.map((e) => e['id']).toList(),
-        equals(<String>['growth', 'kanban', 'observer', 'shared_board']),
+        equals(<String>[
+          'conference',
+          'growth',
+          'kanban',
+          'observer',
+          'shared_board',
+        ]),
       );
+      var conferenceIndexTokens = 0;
       for (final svc in fullServices) {
         if (svc['id'] == 'observer' || svc['id'] == 'growth') {
           expect(svc['estimatedToolSchemaTokens'], 0);
           expect(svc['estimatedServiceIndexTokens'], 0);
           expect(svc['estimatedSegment0Tokens'], 0);
+        } else if (svc['id'] == 'conference') {
+          expect(
+            svc['commandCounts'],
+            equals(<String, dynamic>{
+              'direct': 0,
+              'discoverable': 1,
+              'hidden': 0,
+            }),
+          );
+          expect(svc['directTools'], isEmpty);
+          expect(
+            svc['discoverableCommands'],
+            equals(<String>['conference_convene']),
+          );
+          expect(svc['estimatedToolSchemaTokens'], 0);
+          expect(svc['estimatedServiceIndexTokens'], greaterThan(0));
+          expect(
+            svc['estimatedSegment0Tokens'],
+            equals(svc['estimatedServiceIndexTokens']),
+          );
+          expect(svc['grantedScopes'], equals(<String>['svc:conference']));
+          expect(svc['grantedRights'], equals(<String>['read']));
+          conferenceIndexTokens = svc['estimatedServiceIndexTokens'] as int;
         } else {
           expect(svc['estimatedToolSchemaTokens'], greaterThan(0));
         }
@@ -121,7 +151,7 @@ void main() {
         );
       }
 
-      // coding (JSON) -> kanban, observer, shared_board; Segment 0 total matches full (growth adds 0 tok)
+      // coding (JSON) -> kanban, observer, shared_board; Segment 0 total excludes conference index row
       final (codingCode, codingJsonStr, codingErr) =
           await runInspect(<String>['--profile', 'coding', '--json']);
       expect(codingCode, 0, reason: codingErr);
@@ -140,13 +170,19 @@ void main() {
         0,
         (sum, svc) => sum + (svc['estimatedSegment0Tokens'] as int),
       );
-      expect(fullSeg0Total, equals(codingSeg0Total));
+      expect(fullSeg0Total, equals(codingSeg0Total + conferenceIndexTokens));
 
       // full (text) contains token breakdown
       final (textCode, textOut, textErr) =
           await runInspect(<String>['--profile', 'full']);
       expect(textCode, 0, reason: textErr);
-      expect(textOut, contains('--- Mounted Services (4) ---'));
+      expect(textOut, contains('--- Mounted Services (5) ---'));
+      expect(
+        textOut,
+        matches(
+          RegExp(r'\* conference v1\.0\.0 .*~\d+ tok \[tools=0, index=\d+\]'),
+        ),
+      );
       expect(
         textOut,
         matches(RegExp(r'\* growth v1\.0\.0 .*~0 tok \[tools=0, index=0\]')),
@@ -167,7 +203,7 @@ void main() {
       expect(coreCode, 0, reason: coreErr);
       expect(coreOut, contains('Mounted Services: none'));
 
-      // --disable-service shared_board -> growth + kanban + observer
+      // --disable-service shared_board -> conference + growth + kanban + observer
       final (noSbCode, noSbJsonStr, noSbErr) = await runInspect(<String>[
         '--profile',
         'full',
@@ -182,10 +218,10 @@ void main() {
             .cast<Map<String, dynamic>>()
             .map((e) => e['id'])
             .toList(),
-        equals(<String>['growth', 'kanban', 'observer']),
+        equals(<String>['conference', 'growth', 'kanban', 'observer']),
       );
 
-      // --no-kanban -> growth + observer + shared_board
+      // --no-kanban -> conference + growth + observer + shared_board
       final (noKCode, noKJsonStr, noKErr) =
           await runInspect(<String>['--no-kanban', '--json']);
       expect(noKCode, 0, reason: noKErr);
@@ -195,7 +231,7 @@ void main() {
             .cast<Map<String, dynamic>>()
             .map((e) => e['id'])
             .toList(),
-        equals(<String>['growth', 'observer', 'shared_board']),
+        equals(<String>['conference', 'growth', 'observer', 'shared_board']),
       );
 
       // unknown profile / service -> exitCode 64

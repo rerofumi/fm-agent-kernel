@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:agent_conference/agent_conference.dart'
+    show ConferenceSystemService;
 import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_growth/agent_growth.dart' show GrowthSystemService;
 import 'package:agent_kernel/agent_kernel.dart';
@@ -31,6 +33,7 @@ export 'server/acp_rpc_params.dart'
         AcpModelOption,
         AcpRpcParams,
         AcpServerConfig,
+        throwConferenceServiceNotMountedError,
         throwSyscallRpcError,
         throwTaskServiceNotMountedError;
 export 'server/acp_rpc_router.dart'
@@ -127,6 +130,8 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
           ),
         if (ids.contains('observer')) ObserverSystemService(),
         if (ids.contains('growth')) _createBuiltinGrowthService(config),
+        if (ids.contains('conference'))
+          ConferenceSystemService(clock: config.clock),
         ...config.extraServices,
       ];
     } else {
@@ -141,6 +146,7 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
         ),
         ObserverSystemService(),
         _createBuiltinGrowthService(config),
+        ConferenceSystemService(clock: config.clock),
         ...config.extraServices,
       ];
     }
@@ -239,6 +245,7 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
       <String, ScopedBackgroundJobPort>{};
   bool _hostJobPortCreated = false;
   TaskBoundRpcDelegate? _taskBoundRpcDelegate;
+  GroupChatRpcDelegate? _groupChatRpcDelegate;
 
   bool _disposed = false;
 
@@ -260,6 +267,10 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
   /// The registered `taskId`-bound delegate, if any ([D-2010] §6.3).
   @override
   TaskBoundRpcDelegate? get taskBoundRpcDelegate => _taskBoundRpcDelegate;
+
+  /// The registered group-chat delegate, if any ([D-2703]).
+  @override
+  GroupChatRpcDelegate? get groupChatRpcDelegate => _groupChatRpcDelegate;
 
   /// Typed accessor for a mounted [SystemService] (e.g.
   /// `findService<KanbanSystemService>()`; [D-2010]).
@@ -306,10 +317,6 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
   @override
   PersonaManagementService get personaManagementService =>
       _container.personaManagementService;
-
-  @override
-  GroupChatOrchestrator get groupChatOrchestrator =>
-      _container.groupChatOrchestrator;
 
   @override
   ProcessSignalDispatcher get processSignalDispatcher =>
@@ -475,6 +482,16 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
       );
     }
     _taskBoundRpcDelegate = delegate;
+  }
+
+  @override
+  void registerGroupChatRpcDelegate(GroupChatRpcDelegate delegate) {
+    if (_groupChatRpcDelegate != null) {
+      throw StateError(
+        'A GroupChatRpcDelegate is already registered on this AcpServer.',
+      );
+    }
+    _groupChatRpcDelegate = delegate;
   }
 
   // ---------------------------------------------------------------------------
@@ -805,4 +822,8 @@ final class _ScopedSystemServiceHost implements SystemServiceHost {
   @override
   void registerTaskBoundRpcDelegate(TaskBoundRpcDelegate delegate) =>
       _delegate.registerTaskBoundRpcDelegate(delegate);
+
+  @override
+  void registerGroupChatRpcDelegate(GroupChatRpcDelegate delegate) =>
+      _delegate.registerGroupChatRpcDelegate(delegate);
 }

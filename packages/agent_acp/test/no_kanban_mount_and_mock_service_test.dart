@@ -465,12 +465,14 @@ void main() {
               enableKanban: false,
               startupModel: 'local-ollama/test-model',
             ),
-            // Step 4 ([REQ-05], [D-2511]): shared_board, observer, and growth are included
-            // in the default mount (mount order); enableKanban:false excludes only kanban.
+            // Step 4 / Step 2-1 ([REQ-05], [D-2511], [D-2713]): shared_board, observer,
+            // growth, and conference are included in the default mount (mount order);
+            // enableKanban:false excludes only kanban.
             expectedServiceIds: const <String>[
               'shared_board',
               'observer',
               'growth',
+              'conference',
             ],
           ),
           'services:[]': (

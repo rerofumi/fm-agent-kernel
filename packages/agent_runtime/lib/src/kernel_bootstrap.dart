@@ -108,6 +108,15 @@ class KernelBootstrap {
     List<String> extraGroupChatActionHints = const <String>[],
     List<McpServerSpec> initialMcpServers = const <McpServerSpec>[],
     required List<FutureOr<void> Function()> ownedClosers,
+    required KernelBootstrapConfig Function({
+      required ExecutionRoots childRoots,
+      required String childSessionId,
+      required String childContextId,
+      required ResourceQuota quota,
+      required int maxStepsPerTurn,
+      String? systemInstruction,
+      bool isGroupChatSession,
+    }) isolatedReadOnlyChildConfigFactory,
   })  : _runPhase = runPhase,
         _personaManifest = personaManifest,
         _contextSnapshot = contextSnapshot,
@@ -139,7 +148,9 @@ class KernelBootstrap {
         _extraToolSchemas =
             List<SyscallToolSchema>.unmodifiable(extraToolSchemas),
         _initialMcpServers = initialMcpServers,
-        _ownedClosers = ownedClosers;
+        _ownedClosers = ownedClosers,
+        _isolatedReadOnlyChildConfigFactory =
+            isolatedReadOnlyChildConfigFactory;
 
   /// Default immutable Segment 0 instruction for Stage 1 Step 1-1/1-2 execution ([D-007]).
   static const String defaultStep1Instruction =
@@ -229,6 +240,15 @@ class KernelBootstrap {
   List<String> get extraGroupChatActionHints => _extraGroupChatActionHints;
   final List<McpServerSpec> _initialMcpServers;
   final List<FutureOr<void> Function()> _ownedClosers;
+  final KernelBootstrapConfig Function({
+    required ExecutionRoots childRoots,
+    required String childSessionId,
+    required String childContextId,
+    required ResourceQuota quota,
+    required int maxStepsPerTurn,
+    String? systemInstruction,
+    bool isGroupChatSession,
+  }) _isolatedReadOnlyChildConfigFactory;
 
   /// Whether this bootstrap represents a short-lived read-only `sys_ask_persona` session.
   bool get isConsultSession => _isConsultSession;
@@ -507,10 +527,20 @@ class KernelBootstrap {
 
     late final KernelBootstrap bootstrap;
     final boundServiceResolver = effectiveServiceRegistry?.bindSession(
-      () => ServiceCommandBindingContext(
-        bootstrap: bootstrap,
-        sessionId: effectiveSessionId,
-      ),
+      () {
+        final rawContextId = config.sessionContextIdProvider?.call()?.trim();
+        final sessionKey = (rawContextId != null && rawContextId.isNotEmpty)
+            ? SessionKey(
+                personaId: roots.personaId ?? 'default',
+                contextId: rawContextId,
+              )
+            : null;
+        return ServiceCommandBindingContext(
+          bootstrap: bootstrap,
+          sessionId: effectiveSessionId,
+          sessionKey: sessionKey,
+        );
+      },
     );
 
     final syscallGate = SyscallGate(
@@ -753,6 +783,7 @@ class KernelBootstrap {
       runPhaseProvider: () => bootstrap.runPhase,
       workspaceHostRootProvider: () => bootstrap.workspaceHostRoot,
       isConsultSession: config.isConsultSession,
+      isGroupChatSession: config.isGroupChatSession,
       consultBudget: config.consultBudget ?? const PersonaConsultBudget(),
       onTeamEvent: config.onTeamEvent,
       consultConfigCustomizer: (baseConsult) => config
@@ -876,6 +907,56 @@ class KernelBootstrap {
       extraGroupChatActionHints: config.extraGroupChatActionHints,
       initialMcpServers: config.mcpServers,
       ownedClosers: drivers.ownedClosers,
+      isolatedReadOnlyChildConfigFactory: ({
+        required ExecutionRoots childRoots,
+        required String childSessionId,
+        required String childContextId,
+        required ResourceQuota quota,
+        required int maxStepsPerTurn,
+        String? systemInstruction,
+        bool isGroupChatSession = true,
+      }) {
+        const readOnlyCapHandle = CapHandle('cap_workspace_rw');
+        final readOnlyCspace = CapabilityTable()
+          ..grant(
+            CapabilityEntry(
+              handle: readOnlyCapHandle,
+              resourceScope: '/workspace',
+              rights: const <CapRight>{
+                CapRight.read,
+                CapRight.vcsRead,
+                CapRight.llmInfer,
+                CapRight.memManage,
+              },
+            ),
+          );
+        return config
+            .deriveChildSession(
+              kind: DerivedSessionKind.personaConsult,
+              workspaceHostRoot: childRoots.targetWorkspaceDir,
+              agentHomeDir: childRoots.agentHomeDir,
+              personaId: childRoots.personaId,
+              executionRoots: childRoots,
+              runPhaseOverride: SessionRunPhase.task,
+              sessionId: childSessionId,
+              systemInstruction: systemInstruction,
+              leadCspace: readOnlyCspace,
+              quota: quota,
+              maxStepsPerTurn: maxStepsPerTurn,
+              clearStartupReasoningEffort: true,
+              sessionContextIdProvider: () => childContextId,
+            )
+            .copyWith(
+              isGroupChatSession: isGroupChatSession,
+              llmRouter: drivers.llmRouter,
+              envLoader: drivers.envLoader,
+              redactor: effectiveRedactor,
+              execPolicy: effectiveExecPolicy,
+              ollamaMetadataClient: drivers.ollamaMetadataClient,
+              contextWindowSource: drivers.contextWindowSource,
+              clock: effectiveClock,
+            );
+      },
     );
 
     // Runtime syscall builders are evaluated only after construction completes
@@ -1073,6 +1154,30 @@ class KernelBootstrap {
       );
     }
   }
+
+  /// Derives a strictly isolated, read-only child [KernelBootstrapConfig] that
+  /// inherits this session's LLM router, `ProviderExecutionQueue`, `JjRepositoryLockRegistry`,
+  /// model/exec policies, redactor, skills directories, and clock while clearing
+  /// Ring 1 service registrations/capabilities and enforcing `isConsultSession: true`
+  /// plus [isGroupChatSession] (defaults to `true`; [D-2709]).
+  KernelBootstrapConfig deriveIsolatedReadOnlyChildConfig({
+    required ExecutionRoots childRoots,
+    required String childSessionId,
+    required String childContextId,
+    required ResourceQuota quota,
+    required int maxStepsPerTurn,
+    String? systemInstruction,
+    bool isGroupChatSession = true,
+  }) =>
+      _isolatedReadOnlyChildConfigFactory(
+        childRoots: childRoots,
+        childSessionId: childSessionId,
+        childContextId: childContextId,
+        quota: quota,
+        maxStepsPerTurn: maxStepsPerTurn,
+        systemInstruction: systemInstruction,
+        isGroupChatSession: isGroupChatSession,
+      );
 
   /// Registers a Stage 3/6 hook on [syscallGate] ([D-220]).
   void addHook(SyscallHook hook) => syscallGate.addHook(hook);

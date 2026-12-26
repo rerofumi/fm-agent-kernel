@@ -31,6 +31,9 @@ class ChatTimelineStore {
 
   static const int defaultLimit = 200;
 
+  /// Canonical chat timeline stream ID for the human-facing multi-persona group chat ([D-2701], [D-2702]).
+  static const String groupStreamContextId = 'chat:group';
+
   /// Shared per-file mutex registry ensuring safe concurrent access even across
   /// multiple [ChatTimelineStore] instances pointing at the same file.
   static final Map<String, AsyncMutex> _streamMutexes = <String, AsyncMutex>{};
@@ -43,11 +46,11 @@ class ChatTimelineStore {
       p.normalize(p.join(stateRootDir, '.agent_os', 'chat_timelines'));
 
   /// Resolves a canonical chat timeline stream ID, or `null` when the session is
-  /// non-chat (card, retrospective, consult, or task) and must never be mixed into
-  /// chat timelines ([D-1406]).
+  /// non-chat (card, retrospective, consult, task, or conference) and must never
+  /// be mixed into chat timelines ([D-1406], [D-2702]).
   ///
   /// Rules:
-  /// - `hasTaskId == true` or `contextId` starting with `card:`, `retro:`, `consult:`, `task:` -> `null`.
+  /// - `hasTaskId == true` or `contextId` starting with `card:`, `retro:`, `consult:`, `task:`, `conference:` -> `null`.
   /// - Mode A (`isBotMode == false`): `'session:<id>'`, `'chat:main'`, `'chat:direct:mode_a'` -> `'chat:direct:mode_a'`.
   /// - Mode B/C (`isBotMode == true`):
   ///   - `'chat:group'` -> `'chat:group'`
@@ -66,7 +69,8 @@ class ChatTimelineStore {
     if (trimmedContext.startsWith('card:') ||
         trimmedContext.startsWith('retro:') ||
         trimmedContext.startsWith('consult:') ||
-        trimmedContext.startsWith('task:')) {
+        trimmedContext.startsWith('task:') ||
+        trimmedContext.startsWith('conference:')) {
       return null;
     }
 
@@ -74,8 +78,8 @@ class ChatTimelineStore {
       return 'chat:direct:mode_a';
     }
 
-    if (trimmedContext == 'chat:group') {
-      return 'chat:group';
+    if (trimmedContext == groupStreamContextId) {
+      return groupStreamContextId;
     }
 
     final effectivePersona =

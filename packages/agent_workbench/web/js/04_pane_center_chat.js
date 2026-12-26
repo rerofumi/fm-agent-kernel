@@ -59,7 +59,8 @@ function isNonChatContextId(contextId) {
     ctx.startsWith('card:') ||
     ctx.startsWith('retro:') ||
     ctx.startsWith('consult:') ||
-    ctx.startsWith('task:')
+    ctx.startsWith('task:') ||
+    ctx.startsWith('conference:')
   );
 }
 
@@ -935,6 +936,8 @@ async function submitChatMessage() {
     }
     const maxInput = document.getElementById('group-max-turns');
     const maxTurns = Math.min(30, Math.max(1, parseInt(maxInput?.value || '6', 10) || 6));
+    const protocolSelect = document.getElementById('group-protocol');
+    const protocol = (protocolSelect && protocolSelect.value) ? String(protocolSelect.value) : 'brainstorm';
     groupTurnMax = maxTurns;
     groupTurnCurrent = 0;
     const interrupt = groupChatRunning;
@@ -943,6 +946,7 @@ async function submitChatMessage() {
     try {
       const payload = {
         message,
+        protocol,
         maxBotTurns: maxTurns,
         defaultResponderPersonaId: selectedPersonaId || 'default',
         interrupt
@@ -952,7 +956,8 @@ async function submitChatMessage() {
       input.value = '';
       clearChatAttachments();
       groupTurnCurrent = typeof res.botTurnsExecuted === 'number' ? res.botTurnsExecuted : groupTurnCurrent;
-      showToast('グループ議論終了: ' + (res.stopReason || 'done'), 'ok');
+      const usedProtocol = res.protocol || protocol;
+      showToast('グループ議論終了 [' + usedProtocol + ']: ' + (res.stopReason || 'done'), 'ok');
     } catch (err) {
       showToast('グループチャットエラー: ' + err.message, 'error');
     } finally {

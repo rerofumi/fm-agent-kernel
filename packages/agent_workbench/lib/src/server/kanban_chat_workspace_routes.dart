@@ -101,6 +101,24 @@ void registerKanbanChatWorkspaceRoutes(KanbanApiRouter router) {
     if (message.isEmpty && images.isEmpty) {
       throw const FormatException('Missing required "message" or "images".');
     }
+    var protocol = 'brainstorm';
+    if (ctx.body.containsKey('protocol') && ctx.body.raw['protocol'] != null) {
+      final rawProtocol = ctx.body.raw['protocol'];
+      if (rawProtocol is! String) {
+        throw const FormatException(
+          'Field "protocol" must be one of: brainstorm, delphi, debate.',
+        );
+      }
+      final normalized = rawProtocol.trim().toLowerCase();
+      if (normalized != 'brainstorm' &&
+          normalized != 'delphi' &&
+          normalized != 'debate') {
+        throw const FormatException(
+          'Field "protocol" must be one of: brainstorm, delphi, debate.',
+        );
+      }
+      protocol = normalized;
+    }
     var maxBotTurns = 6;
     if (ctx.body.containsKey('maxBotTurns') &&
         ctx.body.raw['maxBotTurns'] != null) {
@@ -118,6 +136,7 @@ void registerKanbanChatWorkspaceRoutes(KanbanApiRouter router) {
     return ctx.bridge.sendGroupChat(
       message: message,
       images: images,
+      protocol: protocol,
       maxBotTurns: maxBotTurns,
       defaultResponderPersonaId:
           ctx.body.optionalString('defaultResponderPersonaId'),

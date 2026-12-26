@@ -126,7 +126,13 @@ void main() {
       expect(kAcpSyscallCatalog.length, 44);
       expect(
         started.server.mountedServices.map((s) => s.serviceId).toList(),
-        equals(<String>['kanban', 'shared_board', 'observer', 'growth']),
+        equals(<String>[
+          'kanban',
+          'shared_board',
+          'observer',
+          'growth',
+          'conference',
+        ]),
       );
       expect(started.server.findService<GrowthSystemService>(), isNotNull);
       expect(

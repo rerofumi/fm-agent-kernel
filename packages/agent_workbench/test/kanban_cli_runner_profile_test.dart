@@ -37,12 +37,17 @@ void main() {
         'coding',
         '--enable-service',
         'growth',
+        '--enable-service',
+        'conference',
         '--disable-service',
         'observer',
         '--no-kanban',
       ]);
       expect(parsed.option('profile'), equals('coding'));
-      expect(parsed.multiOption('enable-service'), equals(<String>['growth']));
+      expect(
+        parsed.multiOption('enable-service'),
+        equals(<String>['growth', 'conference']),
+      );
       expect(
         parsed.multiOption('disable-service'),
         equals(<String>['observer']),
@@ -64,6 +69,9 @@ void main() {
         '--enable-service',
         'shared_board',
         '--disable-service=growth',
+        '--enable-service',
+        'conference',
+        '--disable-service=conference',
         '--',
         '--profile',
         'bogus',
@@ -85,6 +93,9 @@ void main() {
           '--enable-service',
           'shared_board',
           '--disable-service=growth',
+          '--enable-service',
+          'conference',
+          '--disable-service=conference',
         ]),
       );
     });
@@ -168,6 +179,7 @@ void main() {
         '--enable-service=shared_board',
         '--disable-service',
         'growth',
+        '--disable-service=conference',
         '--',
         '--profile',
         'bogus',
@@ -189,6 +201,7 @@ void main() {
           '--enable-service=shared_board',
           '--disable-service',
           'growth',
+          '--disable-service=conference',
         ]),
       );
       expect(forwarded, isNot(contains('bogus')));
@@ -254,6 +267,8 @@ void main() {
       expect(out.toString(), contains('--enable-service'));
       expect(out.toString(), contains('--disable-service'));
       expect(out.toString(), contains('--no-kanban'));
+      expect(out.toString(), contains('conference'));
+      expect(out.toString(), contains('full (all 5)'));
     });
   });
 }

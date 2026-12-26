@@ -273,6 +273,7 @@ class KanbanAcpBridge {
   Future<Map<String, dynamic>> sendGroupChat({
     required String message,
     List<Map<String, dynamic>> images = const <Map<String, dynamic>>[],
+    String protocol = 'brainstorm',
     int maxBotTurns = 6,
     String? defaultResponderPersonaId,
     bool interrupt = false,
@@ -280,6 +281,7 @@ class KanbanAcpBridge {
       _chatWorkspaceRpc.sendGroupChat(
         message: message,
         images: images,
+        protocol: protocol,
         maxBotTurns: maxBotTurns,
         defaultResponderPersonaId: defaultResponderPersonaId,
         interrupt: interrupt,

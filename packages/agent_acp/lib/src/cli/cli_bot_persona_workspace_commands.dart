@@ -19,7 +19,7 @@ class CliBotPersonaWorkspaceCommands {
   final JsonRpcPeer peer;
   final CliSessionState state;
 
-  /// Handles `/use [group | <personaId> | @<personaId>]` ([D-1604]).
+  /// Handles `/use [group [brainstorm|delphi|debate] | <personaId> | @<personaId>]` ([D-1604], [D-2711]).
   Future<CliLineAction> handleUse(String trimmed) async {
     if (!state.isBotMode) {
       out.writeln(
@@ -36,9 +36,9 @@ class CliBotPersonaWorkspaceCommands {
       return const CliLineAction(failed: true);
     }
     final args = tokens.skip(1).toList(growable: false);
-    if (args.length > 1) {
+    if (args.length > 2) {
       out.writeln(
-        '[Use Error] Usage: /use [group | <personaId> | @<personaId>]',
+        '[Use Error] Usage: /use [group [brainstorm|delphi|debate] | <personaId> | @<personaId>]',
       );
       return const CliLineAction(failed: true);
     }
@@ -46,7 +46,7 @@ class CliBotPersonaWorkspaceCommands {
     // `/use` with no arguments: display current target and cached 1:1 sessions.
     if (args.isEmpty) {
       out.writeln(
-        '[Target] current=${state.targetSummary} session=${state.sessionId ?? '(none)'}',
+        '[Target] current=${state.targetSummary} protocol=${state.groupProtocol} session=${state.sessionId ?? '(none)'}',
       );
       final keys = state.directSessionsByLowerPersona.keys.toList()..sort();
       if (keys.isEmpty) {
@@ -67,6 +67,17 @@ class CliBotPersonaWorkspaceCommands {
 
     final rawTarget = args.first.trim();
     if (rawTarget.toLowerCase() == 'group') {
+      String? nextProtocol;
+      if (args.length == 2) {
+        final candidateProto = args[1].trim().toLowerCase();
+        if (!CliSessionState.allowedGroupProtocols.contains(candidateProto)) {
+          out.writeln(
+            '[Use Error] Unknown group protocol "${args[1]}". Expected one of: brainstorm, delphi, debate.',
+          );
+          return const CliLineAction(failed: true);
+        }
+        nextProtocol = candidateProto;
+      }
       if (state.baselineDefaultSession == null) {
         final opened = await _openPersonaDirectSession('default');
         if (opened == null) {
@@ -74,9 +85,21 @@ class CliBotPersonaWorkspaceCommands {
         }
         state.registerDirectSession(opened);
       }
+      if (nextProtocol != null) {
+        state.groupProtocol = nextProtocol;
+      }
       state.activateGroupTarget();
-      out.writeln('[Target] Switched to group chat (chat:group).');
+      out.writeln(
+        '[Target] Switched to group chat (chat:group). [protocol=${state.groupProtocol}]',
+      );
       return const CliLineAction();
+    }
+
+    if (args.length > 1) {
+      out.writeln(
+        '[Use Error] Usage: /use [group [brainstorm|delphi|debate] | <personaId> | @<personaId>]',
+      );
+      return const CliLineAction(failed: true);
     }
 
     final String? candidate;
@@ -88,7 +111,7 @@ class CliBotPersonaWorkspaceCommands {
     }
     if (candidate == null) {
       out.writeln(
-        '[Use Error] Usage: /use [group | <personaId> | @<personaId>]',
+        '[Use Error] Usage: /use [group [brainstorm|delphi|debate] | <personaId> | @<personaId>]',
       );
       return const CliLineAction(failed: true);
     }
@@ -815,8 +838,10 @@ class CliBotPersonaWorkspaceCommands {
       state.cliMode = ResolvedCliMode.bot;
       state.agentHomeDir = effectiveNewHome;
       state.cwd = effectiveNewCwd;
-      state.targetKind = CliTargetKind.group;
-      state.activeDirectPersonaId = null;
+      state.targetKind =
+          state.conferenceEnabled ? CliTargetKind.group : CliTargetKind.direct;
+      state.activeDirectPersonaId =
+          state.conferenceEnabled ? null : 'default';
       if (state.sessionId != null && state.sessionId!.isNotEmpty) {
         final defaultEntry = CliPersonaSessionEntry(
           personaId: 'default',

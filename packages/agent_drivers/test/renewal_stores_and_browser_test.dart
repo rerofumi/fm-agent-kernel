@@ -141,11 +141,14 @@ void main() {
         ),
         isNull,
       );
+      expect(ChatTimelineStore.groupStreamContextId, 'chat:group');
       for (final nonChat in const <String>[
         'card:card_01',
         'retro:job_01',
         'consult:ask_01',
         'task:task_01',
+        'conference:convene:conv_01',
+        'conference:room_01',
       ]) {
         expect(
           ChatTimelineStore.resolveStreamContextId(

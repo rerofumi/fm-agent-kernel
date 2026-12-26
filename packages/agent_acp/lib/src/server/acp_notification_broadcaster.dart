@@ -52,10 +52,6 @@ class AcpNotificationBroadcaster {
     _peer.sendNotification(AcpNotifications.chatEvent, payload);
   }
 
-  void emitGroupChatEventNotification(GroupChatEvent event) {
-    emitChatEventNotification(event.toJson());
-  }
-
   void emitChatTaskNotification(ChatTimelineEntry entry) {
     emitChatEventNotification(<String, dynamic>{
       'eventKind': 'task_notification',

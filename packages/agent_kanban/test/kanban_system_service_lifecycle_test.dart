@@ -128,6 +128,9 @@ class _MockSystemServiceHost implements SystemServiceHost {
   void registerTaskBoundRpcDelegate(TaskBoundRpcDelegate delegate) {
     this.delegate = delegate;
   }
+
+  @override
+  void registerGroupChatRpcDelegate(GroupChatRpcDelegate delegate) {}
 }
 
 BoardCard _sampleCard({

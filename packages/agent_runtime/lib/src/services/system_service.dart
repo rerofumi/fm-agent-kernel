@@ -154,6 +154,19 @@ abstract interface class TaskBoundRpcDelegate {
   });
 }
 
+/// Optional narrow RPC delegate registered by a mounted group-discussion Ring 1
+/// [SystemService] (`ConferenceSystemService`) to coordinate core `chat_history`
+/// and `chat_new_session` endpoints ([D-2703]).
+abstract interface class GroupChatRpcDelegate {
+  /// Returns `true` if a human-facing `chat:group` discussion round is currently
+  /// active for [agentHomeDir].
+  bool isGroupDiscussionActive(String agentHomeDir);
+
+  /// Hook invoked after `chat_new_session(mode: 'group')` resets group sessions
+  /// and clears the `chat:group` timeline for [agentHomeDir].
+  FutureOr<void> onGroupChatSessionReset(String agentHomeDir) {}
+}
+
 /// Core host capabilities required by every mounted Ring 1 [SystemService] ([D-2307], [D-2402]).
 abstract interface class ServiceHostCore {
   DateTime Function() get clock;
@@ -221,13 +234,16 @@ abstract interface class ServiceHostRuntime {
   void emitChatTaskNotification(ChatTimelineEntry entry);
 }
 
-/// Optional extension registration hooks for Ring 1 [SystemService]s ([D-2307]).
+/// Optional extension registration hooks for Ring 1 [SystemService]s ([D-2307], [D-2703]).
 abstract interface class ServiceHostExtensions {
   /// Registers a [PersonaUsageGuard] onto `PersonaManagementService`.
   void registerPersonaUsageGuard(PersonaUsageGuard guard);
 
   /// Registers the single optional [TaskBoundRpcDelegate] (throws [StateError] on duplicate).
   void registerTaskBoundRpcDelegate(TaskBoundRpcDelegate delegate);
+
+  /// Registers the single optional [GroupChatRpcDelegate] (throws [StateError] on duplicate).
+  void registerGroupChatRpcDelegate(GroupChatRpcDelegate delegate);
 }
 
 /// Role-scoped facade bundle for services that only need a subset of host capabilities ([D-2307]).

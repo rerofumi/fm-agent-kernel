@@ -293,7 +293,8 @@ class CliSessionRenderer {
               ? (params['speakers'] as List).map((e) => e.toString()).join(', ')
               : '';
           out.writeln(
-            '[Group Round] turns=${params['botTurnCount'] ?? params['botTurnsExecuted'] ?? 0}/'
+            '[Group Round] protocol=${params['protocol'] ?? state.groupProtocol} '
+            'turns=${params['botTurnCount'] ?? params['botTurnsExecuted'] ?? 0}/'
             '${params['maxBotTurns'] ?? 6} '
             'stopReason=${params['stopReason'] ?? 'unknown'} '
             'speakers=[$speakers]',

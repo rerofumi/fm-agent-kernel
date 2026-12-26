@@ -17,7 +17,6 @@ abstract interface class AcpRuntimeServicesHost {
   ActorSessionManager get actorManager;
   PersonaInspectionService get personaInspectionService;
   PersonaManagementService get personaManagementService;
-  GroupChatOrchestrator get groupChatOrchestrator;
   ProcessSignalDispatcher get processSignalDispatcher;
   bool get isDisposed;
 
@@ -30,6 +29,10 @@ abstract interface class AcpRuntimeServicesHost {
   /// The single `taskId`-bound delegate registered by a mounted service,
   /// or `null` when no task-capable service is mounted ([D-2010] §6.3).
   TaskBoundRpcDelegate? get taskBoundRpcDelegate;
+
+  /// The single group-chat delegate registered by a mounted conference service,
+  /// or `null` when no conference service is mounted ([D-2703]).
+  GroupChatRpcDelegate? get groupChatRpcDelegate;
 }
 
 /// Role-segregated host interface exposing active workspace / Bot Home scope and runtime settings ([D-1920]).

@@ -11,7 +11,6 @@ export 'src/bootstrap/bootstrap_driver_wiring.dart';
 export 'src/bootstrap/event_bus_audit_log_sink.dart';
 export 'src/bootstrap/llm_runtime_factory.dart';
 export 'src/bootstrap/session_context_compiler.dart';
-export 'src/chat/group_chat_orchestrator.dart';
 export 'src/common/drainable_async_queue.dart';
 export 'src/common/workspace_scoped_registry.dart';
 export 'src/context_inspection_service.dart';

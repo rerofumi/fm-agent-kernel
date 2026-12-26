@@ -330,19 +330,20 @@ void main() {
             isTrue,
           );
 
-          // (2) Group Chat: uses each persona's profile model without 1on1 GUI leakage.
+          // (2) Group Chat session: uses each persona's profile model without 1on1 GUI leakage.
           calls.clear();
-          final groupOrchestrator = GroupChatOrchestrator(
-            sessionManager: actorManager,
-          );
-          addTearDown(groupOrchestrator.dispose);
-          final groupRes = await groupOrchestrator.sendGroupMessage(
+          final groupSessionRes = await actorManager.openOrRestoreSession(
             cwd: targetRepo,
             agentHomeDir: botHome,
-            userText: '@architect please review the plan',
-            maxBotTurns: 3,
+            personaId: 'architect',
+            contextId: ChatTimelineStore.groupStreamContextId,
           );
-          expect(groupRes.ok, isTrue, reason: '${groupRes.error}');
+          expect(groupSessionRes.ok, isTrue, reason: '${groupSessionRes.error}');
+          final groupTurn = await actorManager.runPrompt(
+            sessionId: groupSessionRes.value!.session.sessionId,
+            userInput: '@architect please review the plan',
+          );
+          expect(groupTurn.ok, isTrue, reason: '${groupTurn.error}');
           expect(
             calls.any((c) => c.model == 'local-ollama/gui-override:7b'),
             isFalse,

@@ -386,7 +386,7 @@ class ActorSessionManager {
 
     // 3. Create fresh session sharing daemon providerQueue & repoLockRegistry.
     final collector = TrajectoryCollectorHook();
-    final isGroupChat = sessionKey.contextId == 'chat:group';
+    final isGroupChat = sessionKey.isGroupChatContext;
     final baseConfig = KernelBootstrapConfig(
       workspaceHostRoot: roots.targetWorkspaceDir,
       agentHomeDir: roots.agentHomeDir,

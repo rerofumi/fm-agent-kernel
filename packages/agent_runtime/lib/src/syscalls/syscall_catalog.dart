@@ -525,6 +525,7 @@ final class SyscallCatalog {
       exposure: const SyscallExposurePolicy(
         allowedInRing3: false,
         allowedInConsultSession: false,
+        allowedInGroupChat: false,
         requiresBotModeTaskPhase: true,
       ),
       schemaBuilder: (_) => _staticAskPersonaSchema,

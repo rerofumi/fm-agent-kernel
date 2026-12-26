@@ -301,10 +301,11 @@ class BridgeChatWorkspaceRpcClient {
           };
   }
 
-  /// Sends a group chat turn via `_fm_agent_os/group_chat_send` ([D-1415], [D-1416]).
+  /// Sends a group chat turn via `_fm_agent_os/group_chat_send` ([D-1415], [D-1416], [D-2712]).
   Future<Map<String, dynamic>> sendGroupChat({
     required String message,
     List<Map<String, dynamic>> images = const <Map<String, dynamic>>[],
+    String protocol = 'brainstorm',
     int maxBotTurns = 6,
     String? defaultResponderPersonaId,
     bool interrupt = false,
@@ -327,6 +328,7 @@ class BridgeChatWorkspaceRpcClient {
           if (_state.isBotMode) 'agentHomeDir': _state.botHome,
           'cwd': _state.cwd,
           'message': trimmedMessage,
+          'protocol': protocol,
           if (images.isNotEmpty)
             'images': <Map<String, dynamic>>[
               for (final img in images)

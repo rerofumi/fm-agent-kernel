@@ -52,6 +52,16 @@ final class SessionKey {
   /// Canonical string form `<personaId>::<contextId>`.
   String get canonicalKey => '$personaId::$contextId';
 
+  /// Returns `true` when [contextId] identifies a multi-persona group/conference
+  /// discussion session (`'chat:group'` or `'conference:*'`; [D-2702]).
+  static bool isGroupChatContextId(String contextId) {
+    final normalized = contextId.trim();
+    return normalized == 'chat:group' || normalized.startsWith('conference:');
+  }
+
+  /// Whether this session key belongs to a group/conference discussion context ([D-2702]).
+  bool get isGroupChatContext => isGroupChatContextId(contextId);
+
   /// Encodes [contextId] into a deterministic, collision-free, single directory segment
   /// `<safeContextPrefix>__<sha256_12>` (only `[a-zA-Z0-9_-]`, never `.` or `..` or separators; [D-1702]).
   static String encodeContextDirectoryName(String contextId) {

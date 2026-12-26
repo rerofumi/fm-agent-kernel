@@ -323,18 +323,45 @@ void main() {
         )),
       );
 
-      // 7. Owned prefix overlap (core reserved & cross-service)
+      // 7. Owned prefix overlap (core reserved & cross-service; [D-2702])
+      for (final collidingPrefix in const <String>[
+        'chat:direct:sub',
+        'chat:',
+        'chat:main',
+        'consult:sub',
+        'default',
+      ]) {
+        expect(
+          () => ServiceRegistry(<SystemService>[
+            _TestManifestService(
+              _manifest(
+                id: 'pfx_core',
+                ownedSessionKeyPrefixes: <String>{collidingPrefix},
+              ),
+            ),
+          ]),
+          throwsA(isA<ServiceRegistrationError>().having(
+            (e) => e.reason,
+            'reason',
+            'OWNED_PREFIX_COLLISION',
+          )),
+          reason: 'Prefix "$collidingPrefix" must collide with core reserved prefixes',
+        );
+      }
+      // Ring 1 conference service may own 'chat:group' and 'conference:' without colliding with core 1:1 prefixes.
       expect(
         () => ServiceRegistry(<SystemService>[
           _TestManifestService(
-            _manifest(id: 'pfx_core', ownedSessionKeyPrefixes: const <String>{'chat:sub'}),
+            _manifest(
+              id: 'conference',
+              ownedSessionKeyPrefixes: const <String>{
+                'chat:group',
+                'conference:',
+              },
+            ),
           ),
         ]),
-        throwsA(isA<ServiceRegistrationError>().having(
-          (e) => e.reason,
-          'reason',
-          'OWNED_PREFIX_COLLISION',
-        )),
+        returnsNormally,
       );
       expect(
         () => ServiceRegistry(<SystemService>[

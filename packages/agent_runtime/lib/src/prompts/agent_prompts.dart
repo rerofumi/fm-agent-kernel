@@ -70,7 +70,7 @@ Available Stage 3 team, signal, dirty-swap, and MCP syscalls:
 
   /// Appended to Segment 0 when running in a multi-persona group chat session (`chat:group`).
   /// Clarifies that external execution/mutation is intentionally disabled in group chat
-  /// by security isolation, and should be delegated to task execution (e.g. Kanban cards)
+  /// by security isolation, and should be delegated to task execution (e.g. task/board cards)
   /// so the group chat can consume the resulting output.
   static const String groupChatExecutionPolicyNote =
       '[Group Chat Execution Policy]\n'
@@ -81,7 +81,7 @@ Available Stage 3 team, signal, dirty-swap, and MCP syscalls:
       'even if mentioned in the base instruction above.\n'
       'This does NOT mean those operations are impossible: whenever code edits, command '
       'execution, web research, or real-device verification are needed, delegate them as a '
-      'task via the available task/board service tools (such as Kanban cards), let the task '
+      'task via the available task/board service tools (such as task/board cards), let the task '
       'execution session run them under its granted permissions/approvals, and review the '
       'results back in this room.';
 
@@ -297,90 +297,4 @@ You have read-only access to `/workspace` and `/skills` only (`sys_read_lines`, 
 You CANNOT modify files, run shell commands, spawn sub-agents, or recursively consult another persona.
 Inspect only the relevant files or skills needed to give a concise, structured, evidence-backed specialist recommendation, then reply directly.
 ''';
-
-  /// Builds the user-turn prompt delivered to a directly addressed or initial speaker
-  /// in a `chat:group` multi-persona discussion room ([D-1407]).
-  static String buildGroupMentionTurnPrompt({
-    required String speakerPersonaId,
-    required List<String> participants,
-    required String recentTranscript,
-    required bool addressedByMention,
-    List<String> extraGroupChatActionHints = const <String>[],
-  }) {
-    final extraHints = extraGroupChatActionHints
-        .map((h) => h.trim())
-        .where((h) => h.isNotEmpty)
-        .join(' ');
-    final extraSentence = extraHints.isEmpty ? '' : '$extraHints ';
-    final others = participants
-        .where((id) => id.toLowerCase() != speakerPersonaId.toLowerCase())
-        .map((id) => '@$id')
-        .join(', ');
-    final buf = StringBuffer()
-      ..writeln('[Group Chat Room: chat:group]')
-      ..writeln('Your personaId: @$speakerPersonaId')
-      ..writeln(
-        others.isEmpty
-            ? 'Other participants: (none)'
-            : 'Other participants: $others',
-      )
-      ..writeln()
-      ..writeln('## New messages since your last turn')
-      ..writeln(
-        recentTranscript.trim().isEmpty
-            ? '(no new messages)'
-            : recentTranscript.trim(),
-      )
-      ..writeln()
-      ..writeln(
-        addressedByMention
-            ? 'You were explicitly addressed in the group discussion. Respond concisely from your specialist perspective. '
-                'You may inspect `/workspace` read-only. '
-                '$extraSentence'
-                'To hand off directly to another teammate, mention them with `@<personaId>`.'
-            : 'Respond concisely from your specialist perspective to move the group discussion forward. '
-                'You may inspect `/workspace` read-only. '
-                '$extraSentence'
-                'To ask a specific teammate to weigh in next, mention them with `@<personaId>`.',
-      );
-    return buf.toString().trimRight();
-  }
-
-  /// Builds the round-robin intent-check prompt used when a group-chat mention chain pauses ([D-1407]).
-  static String buildGroupRoundRobinIntentPrompt(
-    String recentTranscript, {
-    String? candidatePersonaId,
-    List<String> participants = const <String>[],
-  }) {
-    final buf = StringBuffer()
-      ..writeln('[Group Chat Round-Robin Check: chat:group]');
-    if (candidatePersonaId != null && candidatePersonaId.trim().isNotEmpty) {
-      buf.writeln('Your personaId: @${candidatePersonaId.trim()}');
-    }
-    if (participants.isNotEmpty) {
-      final others = candidatePersonaId == null
-          ? participants
-          : participants.where(
-              (id) => id.toLowerCase() != candidatePersonaId.toLowerCase(),
-            );
-      final formatted = others.map((id) => '@$id').join(', ');
-      if (formatted.isNotEmpty) {
-        buf.writeln('Other participants: $formatted');
-      }
-    }
-    buf
-      ..writeln()
-      ..writeln('## Recent group discussion')
-      ..writeln(
-        recentTranscript.trim().isEmpty
-            ? '(no recent messages)'
-            : recentTranscript.trim(),
-      )
-      ..writeln()
-      ..writeln(
-        '直前の議論に対し、あなたの専門役割から補足・異論・リスク指摘・共有ボード更新・タスク整理など口を挟むべき実質的貢献があればそのまま発言してください。'
-        '追加すべき点がない場合は、他の語を一切付けず `[PASS]` とだけ返してください。',
-      );
-    return buf.toString().trimRight();
-  }
 }

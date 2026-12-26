@@ -145,7 +145,7 @@ class SessionSnapshotMapper {
     }
 
     final collector = TrajectoryCollectorHook();
-    final isGroupChat = header.sessionKey.contextId == 'chat:group';
+    final isGroupChat = header.sessionKey.isGroupChatContext;
     final baseConfig = KernelBootstrapConfig(
       workspaceHostRoot: header.workspaceBinding.jjWorkspaceRoot,
       agentHomeDir: header.executionRoots.agentHomeDir,

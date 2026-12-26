@@ -315,12 +315,15 @@ class AcpCliRunner {
       return 0;
     }
 
+    final ResolvedServiceProfile resolvedProfile;
     try {
-      ServiceProfileResolver.resolveFromArgs(args);
+      resolvedProfile = ServiceProfileResolver.resolveFromArgs(args);
     } on FormatException catch (e) {
       _err.writeln('Argument error: ${e.message}');
       return 64;
     }
+    final isConferenceEnabled =
+        resolvedProfile.enabledServiceIdSet.contains('conference');
     final profileArgs = extractProfileArgs(args);
 
     final CliModeOption requestedModeOption;
@@ -588,12 +591,15 @@ class AcpCliRunner {
       cwd: resolved.cwd,
       agentHomeDir: resolved.botHome,
       quiet: quiet,
+      conferenceEnabled: isConferenceEnabled,
       targetKind: resolved.isBotMode
-          ? (resolved.personaId != null
+          ? ((resolved.personaId != null || !isConferenceEnabled)
               ? CliTargetKind.direct
               : CliTargetKind.group)
           : CliTargetKind.single,
-      activeDirectPersonaId: resolved.isBotMode ? resolved.personaId : null,
+      activeDirectPersonaId: resolved.isBotMode
+          ? (resolved.personaId ?? (isConferenceEnabled ? null : 'default'))
+          : null,
       explicitContextId: contextId,
       maxContextTokens: maxContextTokens,
       mcpServersWire: mcpServersWire,
@@ -826,7 +832,7 @@ class AcpCliRunner {
           contextId: resolvedContext,
           sessionId: newSessionId,
         );
-        if (resolved.personaId == null) {
+        if (resolved.personaId == null && isConferenceEnabled) {
           state.registerDirectSession(entry);
           state.activateGroupTarget();
         } else {

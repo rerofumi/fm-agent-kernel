@@ -111,6 +111,7 @@ void main() {
           'sys_request_input',
           'sys_report_blocked',
           'sys_persona_bootstrap_commit',
+          'sys_ask_persona',
         }),
       );
 

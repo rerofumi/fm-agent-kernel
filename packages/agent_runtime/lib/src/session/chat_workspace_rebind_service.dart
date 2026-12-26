@@ -384,7 +384,7 @@ class ChatWorkspaceRebindService {
 
     // 9. Cleanly construct new KernelBootstrap bound to new ExecutionRoots & coordinators.
     final collector = TrajectoryCollectorHook();
-    final isGroupChat = nextSessionKey.contextId == 'chat:group';
+    final isGroupChat = nextSessionKey.isGroupChatContext;
     final baseConfig = KernelBootstrapConfig(
       workspaceHostRoot: nextRoots.targetWorkspaceDir,
       agentHomeDir: nextRoots.agentHomeDir,

@@ -92,18 +92,30 @@ Map<String, dynamic> cliAsStringMap(Object? value) {
 /// Shared mutable CLI mode, target routing, and multi-session cache state
 /// tracked across ACP requests and notifications ([D-1603], [D-1604], [D-1606], [D-1610], [D-1611]).
 class CliSessionState {
+  /// Supported group-chat discussion protocols for `/use group <protocol>` ([D-2711]).
+  static const Set<String> allowedGroupProtocols = <String>{
+    'brainstorm',
+    'delphi',
+    'debate',
+  };
+
   CliSessionState({
     required this.cliMode,
     required this.cwd,
     this.agentHomeDir,
     this.quiet = false,
+    this.conferenceEnabled = true,
     CliTargetKind? targetKind,
     this.activeDirectPersonaId,
     this.explicitContextId,
     this.maxContextTokens,
     List<Map<String, dynamic>> mcpServersWire = const <Map<String, dynamic>>[],
   })  : targetKind = targetKind ??
-            (cliMode.isBotMode ? CliTargetKind.group : CliTargetKind.single),
+            (cliMode.isBotMode
+                ? (conferenceEnabled
+                    ? CliTargetKind.group
+                    : CliTargetKind.direct)
+                : CliTargetKind.single),
         mcpServersWire =
             List<Map<String, dynamic>>.unmodifiable(mcpServersWire);
 
@@ -111,6 +123,12 @@ class CliSessionState {
   String cwd;
   String? agentHomeDir;
   bool quiet;
+
+  /// Whether the Ring 1 `conference` service is enabled for this CLI session ([D-2711]).
+  bool conferenceEnabled;
+
+  /// Active group-chat discussion protocol (`brainstorm` | `delphi` | `debate`; [D-2711]).
+  String groupProtocol = 'brainstorm';
 
   CliTargetKind targetKind;
   String? activeDirectPersonaId;
@@ -332,10 +350,19 @@ class CliSessionState {
         activeDirectPersonaId != null &&
         activeDirectPersonaId!.toLowerCase() == key;
     if (wasActiveDirect) {
-      targetKind = CliTargetKind.group;
-      activeDirectPersonaId = null;
-      if (baselineDefaultSession != null) {
-        loadProjectedFromEntry(baselineDefaultSession!);
+      if (conferenceEnabled) {
+        targetKind = CliTargetKind.group;
+        activeDirectPersonaId = null;
+        if (baselineDefaultSession != null) {
+          loadProjectedFromEntry(baselineDefaultSession!);
+        }
+      } else {
+        targetKind = CliTargetKind.direct;
+        activeDirectPersonaId =
+            baselineDefaultSession?.personaId ?? 'default';
+        if (baselineDefaultSession != null) {
+          loadProjectedFromEntry(baselineDefaultSession!);
+        }
       }
       return true;
     }

@@ -136,7 +136,7 @@ void main() {
       // 4 visual feedback locations
       expect(leftHeaderJs, contains('activity-subprocess'));
       expect(leftHeaderJs, contains('activity-tool'));
-      expect(chatJs, contains('is-active-turn'));
+      // Note: .group-participant-chip.is-active-turn was removed in commit 7d512ba.
       expect(html, contains('id="chat-activity-bar"'));
       expect(chatJs, contains('renderChatStreamIndicator()'));
       expect(kanbanJs, contains('card-live-tool'));

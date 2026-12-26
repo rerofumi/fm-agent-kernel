@@ -1,17 +1,15 @@
-import 'dart:math';
-
 import 'package:agent_drivers/agent_drivers.dart';
-import 'package:agent_kernel/agent_kernel.dart';
 import 'package:agent_runtime/agent_runtime.dart';
 import 'package:agent_wire/agent_wire.dart';
 
 import 'acp_rpc_params.dart';
 import 'acp_rpc_router.dart';
 
-/// Handles persistent chat history retrieval and `U-01` group chat orchestration RPCs ([D-1415], [D-1921]).
+/// Handles persistent chat history retrieval and session reset RPCs ([D-1415], [D-1921], [D-2703]).
 ///
-/// Covers: `_fm_agent_os/chat_history`, `_fm_agent_os/group_chat_send`,
-/// and `_fm_agent_os/group_chat_cancel`.
+/// Covers: `_fm_agent_os/chat_history` and `_fm_agent_os/chat_new_session`.
+/// Group chat execution (`_fm_agent_os/group_chat_send`, `_fm_agent_os/group_chat_cancel`)
+/// is owned by the Ring 1 `ConferenceSystemService`.
 class ChatRpcHandlers implements AcpRpcModule {
   const ChatRpcHandlers(this.host);
 
@@ -21,8 +19,6 @@ class ChatRpcHandlers implements AcpRpcModule {
   void registerRoutes(AcpRpcRouter router) {
     router.registerRequest(AcpMethods.chatHistory, onChatHistory);
     router.registerRequest(AcpMethods.chatNewSession, onChatNewSession);
-    router.registerRequest(AcpMethods.groupChatSend, onGroupChatSend);
-    router.registerRequest(AcpMethods.groupChatCancel, onGroupChatCancel);
   }
 
   /// Loads persistent chat timeline entries for single (`chat:direct:<personaId>` or
@@ -50,6 +46,10 @@ class ChatRpcHandlers implements AcpRpcModule {
     final explicitCwd = reader.optionalNonEmptyString('cwd');
 
     if (mode == 'group') {
+      final delegate = host.groupChatRpcDelegate;
+      if (delegate == null) {
+        throwConferenceServiceNotMountedError();
+      }
       if (homeDir == null || homeDir.trim().isEmpty) {
         throw const JsonRpcException(
           JsonRpcErrorCodes.invalidParams,
@@ -62,14 +62,14 @@ class ChatRpcHandlers implements AcpRpcModule {
       }
       final store = ChatTimelineStore(stateRootDir: homeDir);
       final entries = await store.loadRecent(
-        GroupChatOrchestrator.groupStreamContextId,
+        ChatTimelineStore.groupStreamContextId,
         limit: limit,
       );
       return <String, dynamic>{
-        'streamContextId': GroupChatOrchestrator.groupStreamContextId,
+        'streamContextId': ChatTimelineStore.groupStreamContextId,
         'mode': 'group',
         'personaId': null,
-        'isGroupActive': host.groupChatOrchestrator.isDiscussionActive(homeDir),
+        'isGroupActive': delegate.isGroupDiscussionActive(homeDir),
         'entries': entries.map((e) => e.toJson()).toList(growable: false),
       };
     }
@@ -91,7 +91,9 @@ class ChatRpcHandlers implements AcpRpcModule {
         'streamContextId': streamContextId,
         'mode': 'single',
         'personaId': canonicalPersona,
-        'isGroupActive': host.groupChatOrchestrator.isDiscussionActive(homeDir),
+        'isGroupActive':
+            host.groupChatRpcDelegate?.isGroupDiscussionActive(homeDir) ??
+                false,
         'entries': entries.map((e) => e.toJson()).toList(growable: false),
       };
     }
@@ -116,127 +118,8 @@ class ChatRpcHandlers implements AcpRpcModule {
     };
   }
 
-  /// Runs a `U-01` hybrid multi-persona group chat discussion round ([D-1407], [D-1415]).
-  Future<Map<String, dynamic>> onGroupChatSend(
-    Map<String, dynamic> params,
-  ) async {
-    final homeDir = await host.resolveRequiredAgentHomeDir(
-      params,
-      missingReason: 'GROUP_CHAT_REQUIRES_BOT_HOME',
-    );
-    final reader = AcpRpcParams(params);
-    final cwd =
-        reader.optionalNonEmptyString('cwd') ?? host.activeWorkspaceCwd ?? homeDir;
-    final message = reader.optionalString(
-          'message',
-          trim: false,
-          message: 'Invalid params: message must be a string.',
-        ) ??
-        '';
-    final rawImagesParam = reader.optionalList(
-      'images',
-      message: 'Invalid params: images must be a list of image objects.',
-    );
-    final rawImages = <Map<String, dynamic>>[];
-    if (rawImagesParam != null) {
-      for (final item in rawImagesParam) {
-        if (item is! Map) {
-          throw const JsonRpcException(
-            JsonRpcErrorCodes.invalidParams,
-            'Invalid params: each images entry must be an object.',
-          );
-        }
-        rawImages.add(Map<String, dynamic>.from(item));
-      }
-    }
-    final maxBotTurns = reader.optionalInt(
-      'maxBotTurns',
-      defaultValue: GroupChatOrchestrator.defaultMaxBotTurns,
-    )!;
-    final defaultResponderPersonaId =
-        reader.optionalNonEmptyString('defaultResponderPersonaId');
-    final interrupt = reader.optionalBool('interrupt', defaultValue: false);
-    final modelOverride = reader.optionalModelId(
-      'modelOverride',
-      rejectEmpty: true,
-    );
-    final parsedEffort = reader.optionalReasoningEffort(
-      'reasoningEffortOverride',
-      emptyAsNull: true,
-      fieldName: 'reasoningEffortOverride',
-    );
-    final hasReasoningEffortOverride = parsedEffort != null;
-    final reasoningEffortOverride = parsedEffort == null
-        ? null
-        : (parsedEffort.isExplicitDefault
-            ? ReasoningEffort.defaultToken
-            : parsedEffort.effort?.wireValue);
-
-    final res = await host.groupChatOrchestrator.sendGroupMessage(
-      cwd: cwd,
-      agentHomeDir: homeDir,
-      userText: message,
-      rawImages: rawImages,
-      maxBotTurns: maxBotTurns,
-      defaultResponderPersonaId: defaultResponderPersonaId,
-      interrupt: interrupt,
-      modelOverride: modelOverride,
-      reasoningEffortOverride: reasoningEffortOverride,
-      hasReasoningEffortOverride: hasReasoningEffortOverride,
-    );
-    if (!res.ok) {
-      throwSyscallRpcError(res.error!, mapEnoentToInvalidParams: true);
-    }
-
-    final result = res.value!;
-    final now = (host.config.clock ?? DateTime.now)().toUtc();
-    final rand = Random.secure()
-        .nextInt(0xFFFF)
-        .toRadixString(16)
-        .padLeft(4, '0');
-    final groupRunId = 'grp_${now.millisecondsSinceEpoch}_$rand';
-
-    final speakers = result.appendedEntries
-        .where(
-          (e) =>
-              e.kind == ChatTimelineEntryKind.botMessage &&
-              e.personaId != null &&
-              e.personaId!.isNotEmpty,
-        )
-        .map((e) => e.personaId!)
-        .toList(growable: false);
-
-    host.emitChatEventNotification(<String, dynamic>{
-      'eventKind': 'group_round_finished',
-      'agentHomeDir': homeDir,
-      'streamContextId': GroupChatOrchestrator.groupStreamContextId,
-      'groupRunId': groupRunId,
-      'botTurnsExecuted': result.botTurnCount,
-      'maxBotTurns': result.maxBotTurns,
-      'stopReason': result.stopReason,
-      'passCount': result.passCount,
-      'speakers': speakers,
-      if (result.error != null) 'error': result.error!.toJson(),
-      'timestampUtc': now.toIso8601String(),
-    });
-
-    return <String, dynamic>{
-      'ok': true,
-      'groupRunId': groupRunId,
-      'botTurnsExecuted': result.botTurnCount,
-      'maxBotTurns': result.maxBotTurns,
-      'stopReason': result.stopReason,
-      'passCount': result.passCount,
-      'speakers': speakers,
-      if (result.error != null) 'error': result.error!.toJson(),
-      'appendedEntries': result.appendedEntries
-          .map((e) => e.toJson())
-          .toList(growable: false),
-    };
-  }
-
   /// Starts a new chat session for 1on1, group chat, or Mode A by clearing the
-  /// target timeline and session context ([D-2112]〜[D-2115], [D-2120]).
+  /// target timeline and session context ([D-2112]〜[D-2115], [D-2120], [D-2703]).
   Future<Map<String, dynamic>> onChatNewSession(
     Map<String, dynamic> params,
   ) async {
@@ -252,6 +135,10 @@ class ChatRpcHandlers implements AcpRpcModule {
     final homeDir = await host.resolveOptionalAgentHomeDir(params);
 
     if (mode == 'group') {
+      final delegate = host.groupChatRpcDelegate;
+      if (delegate == null) {
+        throwConferenceServiceNotMountedError();
+      }
       if (homeDir == null || homeDir.trim().isEmpty) {
         throw const JsonRpcException(
           JsonRpcErrorCodes.invalidParams,
@@ -262,7 +149,7 @@ class ChatRpcHandlers implements AcpRpcModule {
           },
         );
       }
-      if (host.groupChatOrchestrator.isDiscussionActive(homeDir)) {
+      if (delegate.isGroupDiscussionActive(homeDir)) {
         throw const JsonRpcException(
           JsonRpcErrorCodes.serverError,
           'ECONFLICT: GROUP_CHAT_ALREADY_ACTIVE: A group discussion is already active.',
@@ -272,7 +159,7 @@ class ChatRpcHandlers implements AcpRpcModule {
           },
         );
       }
-      final streamId = GroupChatOrchestrator.groupStreamContextId;
+      const streamId = ChatTimelineStore.groupStreamContextId;
       final resetRes = await host.actorManager.resetChatSessions(
         stateRootDir: homeDir,
         contextId: streamId,
@@ -289,6 +176,7 @@ class ChatRpcHandlers implements AcpRpcModule {
       for (final sid in reset.evictedSessionIds) {
         await host.removeSessionEntry(sid);
       }
+      await delegate.onGroupChatSessionReset(homeDir);
       return <String, dynamic>{
         'ok': true,
         'mode': 'group',
@@ -393,22 +281,6 @@ class ChatRpcHandlers implements AcpRpcModule {
       'deletedSnapshotCount': reset.deletedSnapshotCount,
       'clearedTimeline': true,
       'requiresPrimaryReopen': true,
-    };
-  }
-
-  /// Cooperatively cancels any active group chat discussion for the active Bot Home ([D-1415]).
-  Future<Map<String, dynamic>> onGroupChatCancel(
-    Map<String, dynamic> params,
-  ) async {
-    final homeDir = await host.resolveRequiredAgentHomeDir(
-      params,
-      missingReason: 'GROUP_CHAT_REQUIRES_BOT_HOME',
-    );
-    final cancelled =
-        host.groupChatOrchestrator.cancelActiveDiscussion(homeDir);
-    return <String, dynamic>{
-      'ok': true,
-      'cancelled': cancelled,
     };
   }
 }

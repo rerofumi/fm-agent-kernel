@@ -149,6 +149,8 @@ void main() {
         '--enable-service',
         'growth',
         '--disable-service=growth',
+        '--enable-service',
+        'conference',
         '--',
         '--profile',
         'bogus',
@@ -171,6 +173,8 @@ void main() {
           '--enable-service',
           'growth',
           '--disable-service=growth',
+          '--enable-service',
+          'conference',
         ]),
       );
       expect(forwarded, isNot(contains('bogus')));
@@ -180,7 +184,10 @@ void main() {
       // Verify daemon-side ServiceProfileResolver resolves the forwarded args as expected.
       final daemonResolved = ServiceProfileResolver.resolveFromArgs(forwarded);
       expect(daemonResolved.profile, equals(ServiceProfile.core));
-      expect(daemonResolved.enabledServiceIds, equals(<String>['kanban']));
+      expect(
+        daemonResolved.enabledServiceIds,
+        equals(<String>['conference', 'kanban']),
+      );
     });
 
     test('run() exits with 64 on invalid profile, invalid service ID, empty value, or missing value', () async {
@@ -264,6 +271,7 @@ void main() {
       expect(helpOut.toString(), contains('--enable-service'));
       expect(helpOut.toString(), contains('--disable-service'));
       expect(helpOut.toString(), contains('--no-kanban'));
+      expect(helpOut.toString(), contains('conference'));
 
       // 4. `acp_cli_client context` (missing subcommand) Usage line matches ContextInspectSubcommand.
       final ctxOut = StringBuffer();

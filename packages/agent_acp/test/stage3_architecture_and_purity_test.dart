@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
+import 'package:agent_conference/agent_conference.dart';
 import 'package:agent_growth/agent_growth.dart';
 import 'package:agent_kanban/agent_kanban.dart';
 import 'package:agent_kernel/agent_kernel.dart';
@@ -146,7 +147,7 @@ void main() {
   group('Stage 3 E3 Automated Architecture & Purity Checks [D-301]..[D-324]',
       () {
     test(
-        'E3-1 [D-301], [D-1316], [D-1320], [D-1321], [D-1328], [D-2312], [D-2411], [D-2513]: 11-package workspace & agent_wire, agent_kernel & agent_domain enforce purity boundaries',
+        'E3-1 [D-301], [D-1316], [D-1320], [D-1321], [D-1328], [D-2312], [D-2411], [D-2513], [D-2714]: 12-package workspace & agent_wire, agent_kernel & agent_domain enforce purity boundaries',
         () {
       final rootPubspec =
           File(p.join(repoRoot, 'pubspec.yaml')).readAsStringSync();
@@ -160,13 +161,14 @@ void main() {
         'packages/agent_shared_board',
         'packages/agent_observer',
         'packages/agent_growth',
+        'packages/agent_conference',
         'packages/agent_acp',
         'packages/agent_workbench',
       ]) {
         expect(
           rootPubspec,
           contains(pkg),
-          reason: 'Root pubspec.yaml workspace must include $pkg ([D-1328])',
+          reason: 'Root pubspec.yaml workspace must include $pkg ([D-1328], [D-2714])',
         );
       }
 
@@ -189,6 +191,7 @@ void main() {
         'agent_shared_board:',
         'agent_observer:',
         'agent_growth:',
+        'agent_conference:',
       ]) {
         expect(
           wirePubspec,
@@ -215,6 +218,7 @@ void main() {
         'agent_shared_board:',
         'agent_observer:',
         'agent_growth:',
+        'agent_conference:',
       ]) {
         expect(
           kernelPubspec,
@@ -240,6 +244,7 @@ void main() {
         'agent_shared_board:',
         'agent_observer:',
         'agent_growth:',
+        'agent_conference:',
       ]) {
         expect(
           domainPubspec,
@@ -261,6 +266,7 @@ void main() {
         RegExp(r"import\s+'package:agent_shared_board/"),
         RegExp(r"import\s+'package:agent_observer/"),
         RegExp(r"import\s+'package:agent_growth/"),
+        RegExp(r"import\s+'package:agent_conference/"),
         RegExp(r"import\s+'package:agent_acp/"),
         RegExp(r"import\s+'package:agent_workbench/"),
         RegExp(r'\bHttpClient\b|\bHttpServer\b'),
@@ -417,6 +423,7 @@ void main() {
         Directory(p.join(repoRoot, 'packages', 'agent_shared_board', 'lib')),
         Directory(p.join(repoRoot, 'packages', 'agent_observer', 'lib')),
         Directory(p.join(repoRoot, 'packages', 'agent_growth', 'lib')),
+        Directory(p.join(repoRoot, 'packages', 'agent_conference', 'lib')),
       ];
 
       final acpEngineFiles = <File>[
@@ -477,8 +484,10 @@ void main() {
         'agent_runtime:',
         'agent_acp:',
         'agent_kanban:',
+        'agent_shared_board:',
         'agent_observer:',
         'agent_growth:',
+        'agent_conference:',
       ]) {
         expect(
           workbenchPubspec,
@@ -536,8 +545,10 @@ void main() {
               uri.startsWith('package:agent_drivers') ||
               uri.startsWith('package:agent_runtime') ||
               uri.startsWith('package:agent_kanban') ||
+              uri.startsWith('package:agent_shared_board') ||
               uri.startsWith('package:agent_observer') ||
               uri.startsWith('package:agent_growth') ||
+              uri.startsWith('package:agent_conference') ||
               uri.startsWith('package:agent_acp')) {
             forbiddenHits.add('${p.relative(current, from: repoRoot)} -> $uri');
             continue;
@@ -674,7 +685,7 @@ void main() {
       expect(hits, isEmpty, reason: 'Backdoor flags detected: $hits');
     });
     test(
-        'E3-6 [D-2312], [D-2411], [D-2513]: Core 5 + agent_workbench have zero Ring 1 dependencies/symbols/wire literals & Ring 1 mutual imports are 0',
+        'E3-6 [D-2312], [D-2411], [D-2513], [D-2714]: Core 5 + agent_workbench have zero Ring 1 dependencies/symbols/wire literals & 5 Ring 1 mutual imports are 0',
         () {
       const corePackages = <String>[
         'agent_wire',
@@ -688,12 +699,13 @@ void main() {
         'agent_shared_board',
         'agent_observer',
         'agent_growth',
+        'agent_conference',
       ];
 
       // Check 1: pubspec.yaml (core 5 + agent_workbench) has zero Ring 1 deps.
       final pubspecViolations = <String>[];
       final ring1PubspecRe = RegExp(
-        r'\b(agent_kanban|agent_shared_board|agent_observer|agent_growth)\s*:',
+        r'\b(agent_kanban|agent_shared_board|agent_observer|agent_growth|agent_conference)\s*:',
       );
       for (final pkg in <String>[...corePackages, 'agent_workbench']) {
         final pubspec = File(
@@ -709,7 +721,7 @@ void main() {
         reason: 'Ring 1 dependency found: $pubspecViolations',
       );
 
-      // Check 2: legacy lib/src/{board,shared_board,growth} directories are gone.
+      // Check 2: legacy lib/src/{board,shared_board,growth,chat} directories are gone.
       for (final pkg in const <String>[
         'agent_domain',
         'agent_drivers',
@@ -719,6 +731,7 @@ void main() {
           'board',
           'shared_board',
           'growth',
+          'chat',
         ]) {
           expect(
             Directory(
@@ -733,13 +746,16 @@ void main() {
       // Check 3: comment-stripped forbidden imports/identifiers/wire literals.
       final forbiddenPatterns = <String, RegExp>{
         'import': RegExp(
-          r'''package:(agent_kanban|agent_shared_board|agent_observer|agent_growth)\b''',
+          r'''package:(agent_kanban|agent_shared_board|agent_observer|agent_growth|agent_conference)\b''',
         ),
         'domain/runtime': RegExp(
           r'\b(BoardCard\w*|BoardColumn\w*|BoardIntegrationStatus|BoardActorType|BoardStateMachine|BoardTransition\w*|BoardDiscussion\w*|PendingInputPrompt|CardBudget|AoDevCard\w*|MainlineMerge\w*|RebaseUnstartedCardResult|StackedTask\w*|StackedCascade\w*|WorkspaceTaskLedger|BoardCoordinator\w*|BoardEvent\w*|BoardMainline\w*|PlanSquash\w*|PlanStatusMainline\w*|BoardCardStore|FileSystemBoardCardStore|BoardCardMarkdownCodec|BoardCardFrontmatter\w*|JjMainline\w*|JjPlanSquash\w*|TaskDecompositionService|TaskBoundTurnRunner|ChatNotificationBridge|KanbanSystemService|KanbanRpc\w*|KanbanPrompts|kanbanMaxSteps\w*|SharedBoardDocument|SharedBoardStore|SharedBoardCoordinator\w*|SharedBoardEvent\w*|SharedBoardRpcHandlers|SharedBoardSystemService|sysSharedBoard\w*|sharedBoardCoordinator\w*|sharedBoardRegistry|ObserverSystemService|ObserverAggregator|ObserverRpc\w*)\b',
         ),
         'growth-domain/runtime': RegExp(
           r'\b(GrowthSystemService|GrowthCoordinator|GrowthRpcHandlers|GrowthStatusInspector|GrowthEvent|GrowthTimelineEntry|GrowthTimelineSnapshot|GrowthRevertDriver|GrowthRevertResult|SharedSkillPromoter|SkillTelemetryUpdater|SkillMaturityEvaluator|SkillMutationDriver|SkillMutationValidator|SkillMemoryOps|RetrospectiveRunner|RetrospectiveJobExecutor|RetrospectiveRunResult|RetroVcsIntegrator|RetroJobRecoveryService|RetroWorkspaceNaming|TrajectoryDistiller|DistilledTrajectory|TrajectoryDistillInput|DistilledActivatedSkill|BackgroundJobScheduler|BackgroundJobKind|GrowthPrompts)\b',
+        ),
+        'conference-domain/runtime': RegExp(
+          r'\b(ConferenceSystemService|ConferenceCoordinator|ConferenceRpcHandlers|ConferencePrompts|ConferenceProtocol|ConferenceConvene\w*|GroupChatOrchestrator|GroupChatEvent|GroupChatResult|buildGroupMentionTurnPrompt|buildGroupRoundRobinIntentPrompt)\b',
         ),
         'old-methods': RegExp(
           r'\b(allocateCardWorkspace|reattachCardWorkspace|removeCardWorkspace|allocateTaskWorkspace|removeTaskWorkspace|syncTaskWorkspaceAndCascade|integrateWorkerChangesIntoTask|diffForTask|cardWorkspaceName|cardWorkspaceRoot|taskWorkspaceName|taskWorkspaceRoot)\b',
@@ -753,13 +769,20 @@ void main() {
         'growth-wire': RegExp(
           r'(ws-retro-|svc:growth|cap_svc_growth)',
         ),
+        'conference-wire': RegExp(
+          r'''(['"]conference_convene['"]|svc:conference|cap_svc_conference)''',
+        ),
         'kanban-word': RegExp(r'kanban', caseSensitive: false),
       };
-      // agent_wire legitimately defines AcpMethods.sharedBoard* / AcpNotifications.sharedBoardEvent constants
-      // and AcpMethods.{reflect,growth*,skillPromoteShared} / AcpNotifications.growthEvent constants.
+      // agent_wire legitimately defines AcpMethods.sharedBoard* / AcpNotifications.sharedBoardEvent,
+      // AcpMethods.{reflect,growth*,skillPromoteShared} / AcpNotifications.growthEvent,
+      // and AcpMethods.{groupChatSend,groupChatCancel} / AcpNotifications.chatEvent constants.
       final sharedBoardWireCore4 = RegExp(r'''['"]_fm_agent_os/shared_board_''');
       final growthRpcWireCore4 = RegExp(
         r'''['"](_fm_agent_os/(reflect|growth_status|growth_timeline|growth_revert|skill_promote_shared|growth_event))['"]''',
+      );
+      final conferenceRpcWireCore4 = RegExp(
+        r'''['"]_fm_agent_os/group_chat_(send|cancel)['"]''',
       );
       final violations = <String>[];
       for (final pkg in corePackages) {
@@ -782,6 +805,32 @@ void main() {
           if (pkg != 'agent_wire' && growthRpcWireCore4.hasMatch(stripped)) {
             violations.add(
               '${p.relative(file.path, from: repoRoot)}: growth-rpc-wire (${growthRpcWireCore4.pattern})',
+            );
+          }
+          if (pkg != 'agent_wire' && conferenceRpcWireCore4.hasMatch(stripped)) {
+            violations.add(
+              '${p.relative(file.path, from: repoRoot)}: conference-rpc-wire (${conferenceRpcWireCore4.pattern})',
+            );
+          }
+        }
+      }
+
+      // Check 3b: agent_workbench/lib must also have zero conference domain/runtime/wire references.
+      final workbenchConferencePatterns = <String, RegExp>{
+        'import': forbiddenPatterns['import']!,
+        'conference-domain/runtime':
+            forbiddenPatterns['conference-domain/runtime']!,
+        'conference-wire': forbiddenPatterns['conference-wire']!,
+      };
+      for (final file in _dartFilesIn(
+        Directory(p.join(repoRoot, 'packages', 'agent_workbench', 'lib')),
+      )) {
+        final stripped =
+            _stripDartCommentsPreservingStrings(file.readAsStringSync());
+        for (final entry in workbenchConferencePatterns.entries) {
+          if (entry.value.hasMatch(stripped)) {
+            violations.add(
+              '${p.relative(file.path, from: repoRoot)}: ${entry.key} (${entry.value.pattern})',
             );
           }
         }
@@ -823,7 +872,7 @@ void main() {
     });
 
     test(
-        'E3-7 [D-2219], [D-2312], [D-2411], [D-2513], [REQ-08.2]: ServiceManifest contract & JSON round-trip checks pass for KanbanSystemService, SharedBoardSystemService, ObserverSystemService, GrowthSystemService, and test services',
+        'E3-7 [D-2219], [D-2312], [D-2411], [D-2513], [D-2714], [REQ-08.2]: ServiceManifest contract & JSON round-trip checks pass for KanbanSystemService, SharedBoardSystemService, ObserverSystemService, GrowthSystemService, ConferenceSystemService, and test services',
         () async {
       final serviceIdRe = RegExp(r'^[a-z][a-z0-9_]{1,31}$');
 
@@ -929,12 +978,14 @@ void main() {
       );
       final observerService = ObserverSystemService();
       final growthService = GrowthSystemService();
+      final conferenceService = ConferenceSystemService();
       final testEchoService = _ManifestContractEchoService();
 
       verifyManifestContract(kanbanService.manifest);
       verifyManifestContract(sharedBoardService.manifest);
       verifyManifestContract(observerService.manifest);
       verifyManifestContract(growthService.manifest);
+      verifyManifestContract(conferenceService.manifest);
       verifyManifestContract(testEchoService.manifest);
 
       // ObserverSystemService must expose zero LLM commands (hidden read-only telemetry service, [D-2407]/[D-2411]).
@@ -1023,11 +1074,63 @@ void main() {
         'growth.manifest.rpcNotifications',
       );
 
+      // ConferenceSystemService contract: 1 discoverable command (`conference_convene`),
+      // ownedSessionKeyPrefixes {'chat:group', 'conference:'}, 2 RPC methods, 1 notification ([D-2704], [D-2714]).
+      final conferenceManifest = conferenceService.manifest;
+      expect(conferenceManifest.serviceId, equals('conference'));
+      expect(
+        conferenceManifest.ownedSessionKeyPrefixes,
+        equals(const <String>{'chat:group', 'conference:'}),
+      );
+      expect(
+        conferenceManifest.rpcMethods,
+        equals(const <String>{
+          '_fm_agent_os/group_chat_send',
+          '_fm_agent_os/group_chat_cancel',
+        }),
+      );
+      assertJsonRoundTrip(
+        conferenceManifest.rpcMethods.toList()..sort(),
+        'conference.manifest.rpcMethods',
+      );
+      expect(
+        conferenceManifest.rpcNotifications,
+        equals(const <String>{'_fm_agent_os/chat_event'}),
+      );
+      assertJsonRoundTrip(
+        conferenceManifest.rpcNotifications.toList()..sort(),
+        'conference.manifest.rpcNotifications',
+      );
+      expect(
+        conferenceManifest.commands
+            .where((c) => c.exposureTier == ServiceExposureTier.direct)
+            .length,
+        equals(0),
+        reason: 'ConferenceSystemService direct command count must be 0',
+      );
+      final conferenceDiscoverable = conferenceManifest.commands
+          .where((c) => c.exposureTier == ServiceExposureTier.discoverable)
+          .toList(growable: false);
+      expect(
+        conferenceDiscoverable.map((c) => c.name).toList(),
+        equals(const <String>['conference_convene']),
+        reason:
+            'ConferenceSystemService must expose exactly 1 discoverable command: conference_convene',
+      );
+      expect(
+        conferenceManifest.commands
+            .where((c) => c.exposureTier == ServiceExposureTier.hidden)
+            .length,
+        equals(0),
+        reason: 'ConferenceSystemService hidden command count must be 0',
+      );
+
       final registry = ServiceRegistry(<SystemService>[
         kanbanService,
         sharedBoardService,
         observerService,
         growthService,
+        conferenceService,
         testEchoService,
       ]);
 
@@ -1052,6 +1155,11 @@ void main() {
             handle: const CapHandle('cap_svc_growth'),
             resourceScope: 'svc:growth',
             rights: const <CapRight>{CapRight.read, CapRight.writeCow},
+          ),
+          CapabilityEntry(
+            handle: const CapHandle('cap_svc_conference'),
+            resourceScope: 'svc:conference',
+            rights: const <CapRight>{CapRight.read},
           ),
           CapabilityEntry(
             handle: const CapHandle('cap_svc_echo_check'),
@@ -1090,7 +1198,7 @@ void main() {
       final listedIds = listedServices.map((s) => s.id).toList();
       expect(
         listedIds,
-        containsAll(<String>['echo_check', 'kanban', 'shared_board']),
+        containsAll(<String>['conference', 'echo_check', 'kanban', 'shared_board']),
       );
       expect(
         listedIds,
@@ -1115,6 +1223,7 @@ void main() {
       for (final svc in <SystemService>[
         kanbanService,
         sharedBoardService,
+        conferenceService,
         testEchoService,
       ]) {
         final sid = svc.manifest.serviceId;
@@ -1171,6 +1280,32 @@ void main() {
           ],
         },
         'shared_board.shared_board_list representative response',
+      );
+      assertJsonRoundTrip(
+        <String, dynamic>{
+          'ok': true,
+          'conveneId': 'conv_probe_1',
+          'protocol': 'delphi',
+          'participants': <String>['architect', 'reviewer'],
+          'speakers': <String>['architect', 'reviewer'],
+          'botTurnsExecuted': 3,
+          'maxBotTurns': 4,
+          'stopReason': 'completed',
+          'conclusion': 'Recommend SQLite WAL for indexed queries.',
+          'transcript': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'stage': 'stage1_independent',
+              'personaId': 'architect',
+              'text': 'SQLite WAL supports concurrent reads.',
+            },
+          ],
+          'usage': <String, dynamic>{
+            'promptTokens': 120,
+            'completionTokens': 45,
+            'totalTokens': 165,
+          },
+        },
+        'conference.conference_convene representative response',
       );
       assertJsonRoundTrip(
         <String, dynamic>{
@@ -1232,8 +1367,11 @@ void main() {
       }
       expect(helpOutputs[daemonExe], contains('--no-kanban'));
       expect(helpOutputs[daemonExe], contains('growth'));
+      expect(helpOutputs[daemonExe], contains('conference'));
       expect(helpOutputs[daemonExe], contains('coding'));
       expect(helpOutputs[cliExe], contains('--no-kanban'));
+      expect(helpOutputs[cliExe], contains('conference'));
+      expect(helpOutputs[kanbanExe], contains('conference'));
 
       final ctxInspectHelpRes = Process.runSync(
         cliExe,
@@ -1249,6 +1387,7 @@ void main() {
       final ctxInspectHelpText =
           '${ctxInspectHelpRes.stdout}\n${ctxInspectHelpRes.stderr}';
       expect(ctxInspectHelpText, contains('growth'));
+      expect(ctxInspectHelpText, contains('conference'));
       expect(ctxInspectHelpText, contains('coding'));
 
       // 2. agent_os_daemon.exe initialize -> board_list roundtrip (default mount)
@@ -1466,7 +1605,8 @@ void main() {
       );
       expect(skillsListFrame['result'], isA<Map<String, dynamic>>());
 
-      // 2d. context inspect --profile full --json reports growth with estimatedSegment0Tokens == 0 ([D-2514]).
+      // 2d. context inspect --profile full --json vs --profile coding --json reports
+      // growth (0 tokens) and conference (discoverable 1, index-only tokens in full; absent in coding) ([D-2514], [D-2714]).
       final ctxInspectRes = Process.runSync(
         cliExe,
         <String>[
@@ -1501,6 +1641,137 @@ void main() {
       expect(growthEntry['estimatedSegment0Tokens'], equals(0));
       expect(growthEntry['estimatedToolSchemaTokens'], equals(0));
       expect(growthEntry['estimatedServiceIndexTokens'], equals(0));
+
+      final conferenceEntry = mountedServices.firstWhere(
+        (m) => m['id'] == 'conference',
+        orElse: () => throw StateError(
+          'Expected conference in mountedServices: $mountedServices',
+        ),
+      );
+      final confCounts =
+          conferenceEntry['commandCounts'] as Map<String, dynamic>;
+      expect(confCounts['direct'], equals(0));
+      expect(confCounts['discoverable'], equals(1));
+      expect(confCounts['hidden'], equals(0));
+      expect(conferenceEntry['estimatedToolSchemaTokens'], equals(0));
+      expect(
+        conferenceEntry['estimatedServiceIndexTokens'],
+        greaterThan(0),
+      );
+      expect(
+        conferenceEntry['estimatedSegment0Tokens'],
+        equals(conferenceEntry['estimatedServiceIndexTokens']),
+      );
+
+      final ctxInspectCodingRes = Process.runSync(
+        cliExe,
+        <String>[
+          'context',
+          'inspect',
+          '--bot-home',
+          tempGrowthProbeRepo.path,
+          '--model',
+          'local-ollama/test-model',
+          '--profile',
+          'coding',
+          '--json',
+        ],
+        environment: sdkExcludedEnv,
+        includeParentEnvironment: false,
+      );
+      expect(
+        ctxInspectCodingRes.exitCode,
+        equals(0),
+        reason: 'context inspect --profile coding failed: ${ctxInspectCodingRes.stderr}',
+      );
+      final ctxInspectCodingJson =
+          jsonDecode(ctxInspectCodingRes.stdout as String) as Map<String, dynamic>;
+      final codingMountedServices =
+          (ctxInspectCodingJson['mountedServices'] as List<dynamic>)
+              .cast<Map<String, dynamic>>();
+      expect(
+        codingMountedServices.any((m) => m['id'] == 'conference'),
+        isFalse,
+        reason:
+            'conference must not be mounted in --profile coding: $codingMountedServices',
+      );
+
+      // 2e. --disable-service conference and --profile coding fail closed with -32601
+      // for group_chat_send / group_chat_cancel while keeping stdout 100% pure NDJSON ([D-2714]).
+      for (final daemonFlags in const <List<String>>[
+        <String>['--disable-service', 'conference'],
+        <String>['--profile', 'coding'],
+      ]) {
+        final noConfProc = await Process.start(
+          daemonExe,
+          daemonFlags,
+          environment: sdkExcludedEnv,
+          includeParentEnvironment: false,
+        );
+        final noConfStdout = <String>[];
+        noConfProc.stdout
+            .transform(const Utf8Decoder())
+            .transform(const LineSplitter())
+            .listen(noConfStdout.add);
+        noConfProc.stdin.writeln(
+          jsonEncode(<String, dynamic>{
+            'jsonrpc': '2.0',
+            'id': 1,
+            'method': 'initialize',
+            'params': <String, dynamic>{'protocolVersion': 1},
+          }),
+        );
+        noConfProc.stdin.writeln(
+          jsonEncode(<String, dynamic>{
+            'jsonrpc': '2.0',
+            'id': 2,
+            'method': '_fm_agent_os/group_chat_send',
+            'params': <String, dynamic>{
+              'agentHomeDir': tempGrowthProbeRepo.path,
+              'message': 'hello group',
+            },
+          }),
+        );
+        noConfProc.stdin.writeln(
+          jsonEncode(<String, dynamic>{
+            'jsonrpc': '2.0',
+            'id': 3,
+            'method': '_fm_agent_os/group_chat_cancel',
+            'params': <String, dynamic>{
+              'agentHomeDir': tempGrowthProbeRepo.path,
+            },
+          }),
+        );
+        await noConfProc.stdin.flush();
+        await noConfProc.stdin.close();
+        expect(
+          await noConfProc.exitCode.timeout(const Duration(seconds: 10)),
+          equals(0),
+          reason: 'daemon $daemonFlags exited non-zero',
+        );
+        expect(noConfStdout, hasLength(3));
+        for (final line in noConfStdout) {
+          final decoded = jsonDecode(line);
+          expect(decoded, isA<Map<String, dynamic>>());
+          expect((decoded as Map<String, dynamic>)['jsonrpc'], equals('2.0'));
+        }
+        final sendErrFrame =
+            jsonDecode(noConfStdout[1]) as Map<String, dynamic>;
+        expect(
+          (sendErrFrame['error'] as Map<String, dynamic>)['code'],
+          equals(-32601),
+          reason:
+              'group_chat_send with $daemonFlags must return -32601: $sendErrFrame',
+        );
+        final cancelErrFrame =
+            jsonDecode(noConfStdout[2]) as Map<String, dynamic>;
+        expect(
+          (cancelErrFrame['error'] as Map<String, dynamic>)['code'],
+          equals(-32601),
+          reason:
+              'group_chat_cancel with $daemonFlags must return -32601: $cancelErrFrame',
+        );
+      }
 
       // 3. acp_kanban_app.exe KANBAN_READY roundtrip with sibling agent_os_daemon.exe
       final tempRepo = createTempTestDir('fm_wp9_sdk_excl_');

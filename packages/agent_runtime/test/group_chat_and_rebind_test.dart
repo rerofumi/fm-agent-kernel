@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:io';
 
 import 'package:agent_drivers/agent_drivers.dart';
@@ -74,52 +73,6 @@ void _initBotHome(
     botHomePath,
     const <String>['commit', '-m', '[genesis:default] init'],
   );
-}
-
-class _ScriptedLlmDriver implements LlmDriver {
-  _ScriptedLlmDriver(this._responder);
-
-  final Future<List<LlmStreamEvent>> Function(
-    LlmChatRequest request,
-    CancellationToken? cancelToken,
-  ) _responder;
-
-  int callCount = 0;
-
-  @override
-  LlmProviderId get providerId => LlmProviderId.localOllama;
-
-  @override
-  Stream<LlmStreamEvent> chatStream(
-    LlmChatRequest request, {
-    CancellationToken? cancelToken,
-  }) async* {
-    callCount += 1;
-    final events = await _responder(request, cancelToken);
-    for (final event in events) {
-      if (cancelToken?.isCancelled ?? false) {
-        return;
-      }
-      yield event;
-    }
-  }
-}
-
-List<LlmStreamEvent> _textEvents(List<String> chunks) {
-  final full = chunks.join();
-  return <LlmStreamEvent>[
-    for (final c in chunks) LlmTextDelta(c),
-    LlmDoneEvent(
-      LlmChatResponse(
-        content: full,
-        usage: const LlmUsageTelemetry(
-          promptTokens: 20,
-          completionTokens: 10,
-          durationMs: 5,
-        ),
-      ),
-    ),
-  ];
 }
 
 void main() {
@@ -496,244 +449,241 @@ void main() {
     });
   });
 
-  group('WP-3 GroupChatOrchestrator (U-01) & Single-Layer [PASS] Gate ([D-1407])', () {
+  group('WP-1A Conference Read-Only Isolation, sys_ask_persona Denial & deriveIsolatedReadOnlyChildConfig ([D-2702], [D-2709])', () {
     late Directory tempRoot;
     late String botHome;
+    late String repoB;
     late ActorSessionManager sessionManager;
-    late GroupChatOrchestrator orchestrator;
+    late JjRepositoryLockRegistry lockRegistry;
+    late ProviderExecutionQueue queue;
 
     setUp(() {
-      tempRoot = Directory.systemTemp.createTempSync('fm_wp3_group_');
+      tempRoot = Directory.systemTemp.createTempSync('fm_wp1a_conf_iso_');
       botHome = p.join(tempRoot.path, 'bot_home');
+      repoB = p.join(tempRoot.path, 'repo_b');
       _initBotHome(
         botHome,
-        subPersonas: const <String>['architect', 'implementer', 'reviewer'],
+        subPersonas: const <String>['architect', 'implementer'],
       );
-      final lockRegistry = JjRepositoryLockRegistry();
-      final queue = ProviderExecutionQueue();
+      _initJjRepo(repoB);
+      lockRegistry = JjRepositoryLockRegistry();
+      queue = ProviderExecutionQueue();
       sessionManager = ActorSessionManager(
         providerQueue: queue,
         repoLockRegistry: lockRegistry,
-        sessionPolicyResolver: (sessionKey, roots) =>
-            sessionKey.contextId.startsWith('card:') ||
-                    sessionKey.contextId.startsWith('task:')
-                ? const SessionLifecyclePolicy(
-                    preserveOnWorkspaceSwitch: true,
-                  )
-                : SessionLifecyclePolicy.interactiveDefault,
       );
-      orchestrator = GroupChatOrchestrator(sessionManager: sessionManager);
     });
 
     tearDown(() async {
-      await orchestrator.dispose();
       await sessionManager.dispose();
       if (tempRoot.existsSync()) {
         tempRoot.deleteSync(recursive: true);
       }
     });
 
-    test('pre-validation rejects Mode A and out-of-range maxBotTurns', () async {
-      final modeARes = await orchestrator.sendGroupMessage(
-        cwd: botHome,
-        agentHomeDir: null,
-        userText: 'Hello team',
-      );
-      expect(modeARes.ok, isFalse);
-      expect(modeARes.error!.reason, 'GROUP_CHAT_REQUIRES_BOT_HOME');
-
-      final lowTurns = await orchestrator.sendGroupMessage(
+    test('conference:* sessions enforce Read-Only group isolation on open, snapshot restore, and workspace rebind, and deny sys_ask_persona', () async {
+      final openRes = await sessionManager.openOrRestoreSession(
         cwd: botHome,
         agentHomeDir: botHome,
-        userText: 'Hello team',
-        maxBotTurns: 0,
+        personaId: 'architect',
+        contextId: 'conference:convene:conv_001',
       );
-      expect(lowTurns.ok, isFalse);
-      expect(lowTurns.error!.reason, 'INVALID_MAX_BOT_TURNS');
+      expect(openRes.ok, isTrue, reason: '${openRes.error}');
+      final session = openRes.value!.session;
+      expect(session.bootstrap.isGroupChatSession, isTrue);
 
-      final highTurns = await orchestrator.sendGroupMessage(
-        cwd: botHome,
-        agentHomeDir: botHome,
-        userText: 'Hello team',
-        maxBotTurns: 31,
-      );
-      expect(highTurns.ok, isFalse);
-      expect(highTurns.error!.reason, 'INVALID_MAX_BOT_TURNS');
-    });
-
-    test('hybrid @mention chain -> round-robin chunked [PASS] suppression (0 chunks, memory rollback) -> substantive interjection -> converged_all_pass', () async {
-      var architectTurns = 0;
-      var reviewerTurns = 0;
-      final emittedStreamChunksByPersona = <String, List<String>>{};
-
-      final driver = _ScriptedLlmDriver((req, _) async {
-        final userMsg = req.prompt.messages.last.content;
-        if (userMsg.contains('Your personaId: @architect')) {
-          architectTurns += 1;
-          if (architectTurns == 1) {
-            return _textEvents(const <String>[
-              'Design proposal: ',
-              'use isolated VFS cache.',
-            ]);
-          }
-          return _textEvents(const <String>[
-            'Good catch, I will add TTL invalidation.',
-          ]);
-        }
-        if (userMsg.contains('Your personaId: @implementer')) {
-          // Streamed chunk-by-chunk [PASS]: must emit 0 downstream chunks and roll back memory.
-          return _textEvents(const <String>['[PA', 'SS]']);
-        }
-        if (userMsg.contains('Your personaId: @reviewer')) {
-          reviewerTurns += 1;
-          if (reviewerTurns == 1) {
-            return _textEvents(const <String>[
-              '@architect please address cache invalidation edge cases.',
-            ]);
-          }
-          return _textEvents(const <String>['PASS']);
-        }
-        // default persona passes during round-robin.
-        return _textEvents(const <String>['[PASS]']);
-      });
-
-      final events = <GroupChatEvent>[];
-      final sub = orchestrator.events.listen(events.add);
-      addTearDown(sub.cancel);
-
-      final res = await orchestrator.sendGroupMessage(
-        cwd: botHome,
-        agentHomeDir: botHome,
-        userText: '@architect please propose caching architecture',
-        maxBotTurns: 10,
-        customizeConfig: (base) => base.copyWith(
-          llmDrivers: <LlmProviderId, LlmDriver>{
-            LlmProviderId.localOllama: driver,
-          },
-          onLlmStreamEvent: (sid, turnIndex, ev) {
-            if (ev is LlmTextDelta) {
-              final persona = base.personaId ?? 'default';
-              emittedStreamChunksByPersona
-                  .putIfAbsent(persona, () => <String>[])
-                  .add(ev.text);
-            }
-          },
-        ),
-      );
-
-      expect(res.ok, isTrue);
-      final outcome = res.value!;
-      expect(outcome.stopReason, 'converged_all_pass');
-      // Substantive turns: architect(1) -> reviewer(1) -> architect(2) = 3 turns.
-      expect(outcome.botTurnCount, 3);
-      expect(outcome.passCount, greaterThanOrEqualTo(3));
-
-      // Implementer only returned [PASS]: 0 chunks emitted, 0 timeline entries, 0 memory turns kept.
-      expect(emittedStreamChunksByPersona['implementer'], isNull);
-      final implSession = sessionManager.getActiveByKey(
-        SessionKey(personaId: 'implementer', contextId: 'chat:group'),
-        stateRootDir: botHome,
-      );
-      expect(implSession, isNotNull);
-      expect(implSession!.bootstrap.pcb.memory.historySegment.turns, isEmpty);
-
-      // Timeline contains user message + 3 substantive bot messages, ZERO [PASS] entries.
-      final timeline = await ChatTimelineStore(stateRootDir: botHome)
-          .loadRecent('chat:group');
-      expect(timeline.length, 4);
-      expect(
-        timeline.any((e) => e.text.toUpperCase().contains('PASS')),
-        isFalse,
-      );
-
-      // Final speaking_state event must reset to idle.
-      final speakingEvents =
-          events.where((e) => e.eventKind == 'speaking_state').toList();
-      expect(speakingEvents.last.activity, 'idle');
-      expect(speakingEvents.last.personaId, isNull);
-    });
-
-    test('mutual @mention infinite loop stops strictly at maxBotTurns=1 and maxBotTurns=3 with system_notice', () async {
-      final driver = _ScriptedLlmDriver((req, _) async {
-        final userMsg = req.prompt.messages.last.content;
-        if (userMsg.contains('Your personaId: @architect')) {
-          return _textEvents(const <String>['Handing to @implementer']);
-        }
-        return _textEvents(const <String>['Handing back to @architect']);
-      });
-
-      KernelBootstrapConfig customizer(KernelBootstrapConfig base) =>
-          base.copyWith(
-            llmDrivers: <LlmProviderId, LlmDriver>{
-              LlmProviderId.localOllama: driver,
+      Future<void> expectGroupChatSyscallsBlocked(
+        KernelBootstrap bootstrap,
+      ) async {
+        final ctx = SyscallContext(
+          pid: bootstrap.pcb.pid,
+          capHandle: bootstrap.capHandle,
+          sessionId: bootstrap.sessionId,
+        );
+        final askRes = await bootstrap.syscallGate.invoke(
+          ctx,
+          SyscallRequest(
+            name: sysAskPersonaName,
+            args: const <String, dynamic>{
+              'personaId': 'implementer',
+              'question': 'Should be blocked',
             },
-          );
+          ),
+        );
+        expect(askRes.ok, isFalse);
+        expect(askRes.error!.reason, 'UNKNOWN_SYSCALL');
 
-      final res1 = await orchestrator.sendGroupMessage(
+        final writeRes = await bootstrap.syscallGate.invoke(
+          ctx,
+          SyscallRequest(
+            name: 'sys_write_file',
+            args: const <String, dynamic>{
+              'path': '/workspace/blocked.txt',
+              'content': 'blocked',
+            },
+          ),
+        );
+        expect(writeRes.ok, isFalse);
+        expect(writeRes.error!.reason, 'UNKNOWN_SYSCALL');
+      }
+
+      await expectGroupChatSyscallsBlocked(session.bootstrap);
+
+      // Direct PersonaConsultRunner invocation with isGroupChatSession: true fails closed with GROUP_CHAT_SYSCALL_DENIED.
+      final runner = PersonaConsultRunner(
+        executionRoots: session.bootstrap.executionRoots,
+        runPhaseProvider: () => SessionRunPhase.task,
+        workspaceHostRootProvider: () => session.bootstrap.workspaceHostRoot,
+        isConsultSession: false,
+        isGroupChatSession: true,
+      );
+      final execRes = await runner.execute(
+        SyscallExecutionContext(
+          syscallName: sysAskPersonaName,
+          pcb: session.bootstrap.pcb,
+          context: SyscallContext(
+            pid: session.bootstrap.pcb.pid,
+            capHandle: session.bootstrap.capHandle,
+            sessionId: session.sessionId,
+          ),
+          args: const <String, dynamic>{
+            'personaId': 'implementer',
+            'question': 'Should be blocked',
+          },
+          syscallSeq: 1,
+        ),
+      );
+      expect(execRes.ok, isFalse);
+      expect(execRes.error!.code, SyscallErrorCode.eperm);
+      expect(execRes.error!.reason, 'GROUP_CHAT_SYSCALL_DENIED');
+
+      // Persist snapshot and restore via a fresh ActorSessionManager -> isGroupChatSession remains true.
+      await sessionManager.saveSessionSnapshot(session);
+      final restoredManager = ActorSessionManager(
+        providerQueue: queue,
+        repoLockRegistry: lockRegistry,
+      );
+      addTearDown(restoredManager.dispose);
+
+      final restoredRes = await restoredManager.openOrRestoreSession(
         cwd: botHome,
         agentHomeDir: botHome,
-        userText: '@architect start loop',
-        maxBotTurns: 1,
-        customizeConfig: customizer,
+        personaId: 'architect',
+        contextId: 'conference:convene:conv_001',
       );
-      expect(res1.ok, isTrue);
-      expect(res1.value!.stopReason, 'max_bot_turns_reached');
-      expect(res1.value!.botTurnCount, 1);
-      expect(
-        res1.value!.appendedEntries
-            .any((e) => e.kind == ChatTimelineEntryKind.systemNotice),
-        isTrue,
+      expect(restoredRes.ok, isTrue, reason: '${restoredRes.error}');
+      expect(restoredRes.value!.restored, isTrue);
+      expect(restoredRes.value!.session.bootstrap.isGroupChatSession, isTrue);
+      await expectGroupChatSyscallsBlocked(
+        restoredRes.value!.session.bootstrap,
       );
 
-      final res3 = await orchestrator.sendGroupMessage(
-        cwd: botHome,
-        agentHomeDir: botHome,
-        userText: '@architect start loop 3',
-        maxBotTurns: 3,
-        customizeConfig: customizer,
+      // Rebind workspace -> isGroupChatSession remains true.
+      final rebindRes = await restoredManager.rebindChatSessionsWorkspace(
+        primarySessionId: restoredRes.value!.session.sessionId,
+        newCwd: repoB,
+        newAgentHomeDir: botHome,
       );
-      expect(res3.ok, isTrue);
-      expect(res3.value!.stopReason, 'max_bot_turns_reached');
-      expect(res3.value!.botTurnCount, 3);
+      expect(rebindRes.ok, isTrue, reason: '${rebindRes.error}');
+      final rebound = rebindRes.value!.reboundPrimarySession;
+      expect(rebound, isNotNull);
+      expect(rebound!.bootstrap.isGroupChatSession, isTrue);
+      await expectGroupChatSyscallsBlocked(rebound.bootstrap);
     });
 
-    test('cancelActiveDiscussion halts an in-flight group round cleanly and emits idle state', () async {
-      final started = Completer<void>();
-      final gate = Completer<void>();
-
-      final driver = _ScriptedLlmDriver((req, cancelToken) async {
-        if (!started.isCompleted) {
-          started.complete();
-        }
-        if (cancelToken != null) {
-          await Future.any<void>(<Future<void>>[
-            gate.future,
-            cancelToken.onCancel,
-          ]);
-        }
-        return _textEvents(const <String>['late response']);
-      });
-
-      final future = orchestrator.sendGroupMessage(
+    test('KernelBootstrap.deriveIsolatedReadOnlyChildConfig enforces consult+group isolation and inherits runtime dependencies', () async {
+      final parentRes = await sessionManager.openOrRestoreSession(
         cwd: botHome,
         agentHomeDir: botHome,
-        userText: '@architect wait for cancel',
-        maxBotTurns: 6,
-        customizeConfig: (base) => base.copyWith(
-          llmDrivers: <LlmProviderId, LlmDriver>{
-            LlmProviderId.localOllama: driver,
+        personaId: 'default',
+        contextId: 'chat:direct:default',
+      );
+      expect(parentRes.ok, isTrue, reason: '${parentRes.error}');
+      final parentBootstrap = parentRes.value!.session.bootstrap;
+
+      final childRootsRes = ExecutionRootsResolver.resolve(
+        cwd: botHome,
+        agentHomeDir: botHome,
+        personaId: 'architect',
+      );
+      expect(childRootsRes.ok, isTrue, reason: '${childRootsRes.error}');
+      final childRoots = childRootsRes.value!;
+
+      final childConfig = parentBootstrap.deriveIsolatedReadOnlyChildConfig(
+        childRoots: childRoots,
+        childSessionId: 'conv_child_1',
+        childContextId: 'conference:convene:conv_child_1',
+        quota: const ResourceQuota(
+          maxChildProcesses: 0,
+          maxSyscallCountPerTurn: 24,
+          maxTotalSyscalls: 24,
+          maxTotalTokens: 16384,
+          maxWallTimeMs: 120000,
+        ),
+        maxStepsPerTurn: 6,
+      );
+
+      expect(childConfig.isConsultSession, isTrue);
+      expect(childConfig.isGroupChatSession, isTrue);
+      expect(childConfig.enableStage2Multiprocess, isFalse);
+      expect(childConfig.enableStage3Team, isFalse);
+      expect(childConfig.enableStructuredStopSyscalls, isFalse);
+      expect(childConfig.serviceRegistry, isNull);
+      expect(childConfig.extraServiceCapabilities, isEmpty);
+      expect(identical(childConfig.llmRouter, parentBootstrap.llmRouter), isTrue);
+      expect(identical(childConfig.providerExecutionQueue, queue), isTrue);
+      expect(identical(childConfig.repoLockRegistry, lockRegistry), isTrue);
+      expect(
+        childConfig.sessionContextIdProvider?.call(),
+        equals('conference:convene:conv_child_1'),
+      );
+
+      final cspaceEntries = childConfig.leadCspace!.entries;
+      expect(cspaceEntries, hasLength(1));
+      expect(cspaceEntries.single.resourceScope, '/workspace');
+      expect(
+        cspaceEntries.single.rights,
+        equals(const <CapRight>{
+          CapRight.read,
+          CapRight.vcsRead,
+          CapRight.llmInfer,
+          CapRight.memManage,
+        }),
+      );
+
+      final childBootstrap = KernelBootstrap.create(childConfig);
+      addTearDown(childBootstrap.dispose);
+      expect(childBootstrap.isConsultSession, isTrue);
+      expect(childBootstrap.isGroupChatSession, isTrue);
+      final childCtx = SyscallContext(
+        pid: childBootstrap.pcb.pid,
+        capHandle: childBootstrap.capHandle,
+        sessionId: childBootstrap.sessionId,
+      );
+      final childAsk = await childBootstrap.syscallGate.invoke(
+        childCtx,
+        SyscallRequest(
+          name: sysAskPersonaName,
+          args: const <String, dynamic>{
+            'personaId': 'implementer',
+            'question': 'Should be blocked',
           },
         ),
       );
-
-      await started.future;
-      expect(orchestrator.isDiscussionActive(botHome), isTrue);
-      expect(orchestrator.cancelActiveDiscussion(botHome), isTrue);
-
-      final res = await future;
-      expect(res.ok, isTrue);
-      expect(res.value!.stopReason, 'cancelled');
-      expect(orchestrator.isDiscussionActive(botHome), isFalse);
+      expect(childAsk.ok, isFalse);
+      expect(childAsk.error!.reason, 'UNKNOWN_SYSCALL');
+      final childWrite = await childBootstrap.syscallGate.invoke(
+        childCtx,
+        SyscallRequest(
+          name: 'sys_write_file',
+          args: const <String, dynamic>{
+            'path': '/workspace/blocked.txt',
+            'content': 'blocked',
+          },
+        ),
+      );
+      expect(childWrite.ok, isFalse);
+      expect(childWrite.error!.reason, 'UNKNOWN_SYSCALL');
     });
   });
 

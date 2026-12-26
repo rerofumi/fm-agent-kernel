@@ -19,6 +19,7 @@ class PersonaConsultRunner {
     required this.runPhaseProvider,
     required this.workspaceHostRootProvider,
     required this.isConsultSession,
+    this.isGroupChatSession = false,
     this.consultBudget = const PersonaConsultBudget(),
     this.onTeamEvent,
     this.consultBootstrapFactory,
@@ -30,6 +31,7 @@ class PersonaConsultRunner {
   final SessionRunPhase Function() runPhaseProvider;
   final String Function() workspaceHostRootProvider;
   final bool isConsultSession;
+  final bool isGroupChatSession;
   final PersonaConsultBudget consultBudget;
   final void Function(TeamEvent event)? onTeamEvent;
   final KernelBootstrap Function(KernelBootstrapConfig config)?
@@ -401,6 +403,15 @@ class PersonaConsultRunner {
         reason: 'RECURSIVE_PERSONA_CONSULT_DENIED',
         message:
             'Recursive sys_ask_persona calls inside a consultation session are strictly forbidden.',
+        recoverable: false,
+      );
+    }
+    if (isGroupChatSession) {
+      return const SyscallError(
+        code: SyscallErrorCode.eperm,
+        reason: 'GROUP_CHAT_SYSCALL_DENIED',
+        message:
+            'sys_ask_persona is strictly forbidden inside group chat and conference sessions.',
         recoverable: false,
       );
     }

@@ -275,7 +275,8 @@ final class ServiceRegistry implements ServiceCommandResolver {
   }
 
   static const Set<String> _reservedSessionKeyPrefixes = <String>{
-    'chat:',
+    'chat:direct:',
+    'chat:main',
     'consult:',
     'default',
   };
@@ -545,13 +546,16 @@ final class ServiceRegistry implements ServiceCommandResolver {
     if (spec == null) {
       return null;
     }
+    final bindingCtx = bindingContextProvider?.call();
     // Check exposure policy (ring/session) here; Stage 2 CSpace capability check
     // ('svc:$serviceId' + requiredRight) is enforced mechanically by Ring 0 so
-    // unauthorized callers get EPERM: CAPABILITY_DENIED rather than ENOENT ([D-2203]).
+    // unauthorized callers get EPERM: CAPABILITY_DENIED rather than ENOENT ([D-2203], [D-2702]).
     if (!isCommandExecutableForPcb(
       serviceId: serviceId,
       spec: spec,
       callerPcb: callerPcb,
+      isConsultSession: bindingCtx?.bootstrap.isConsultSession ?? false,
+      isGroupChatSession: bindingCtx?.bootstrap.isGroupChatSession ?? false,
       checkCapability: false,
     )) {
       return null;

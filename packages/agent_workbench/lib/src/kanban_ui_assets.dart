@@ -3224,7 +3224,8 @@ function isNonChatContextId(contextId) {
     ctx.startsWith('card:') ||
     ctx.startsWith('retro:') ||
     ctx.startsWith('consult:') ||
-    ctx.startsWith('task:')
+    ctx.startsWith('task:') ||
+    ctx.startsWith('conference:')
   );
 }
 
@@ -4100,6 +4101,8 @@ async function submitChatMessage() {
     }
     const maxInput = document.getElementById('group-max-turns');
     const maxTurns = Math.min(30, Math.max(1, parseInt(maxInput?.value || '6', 10) || 6));
+    const protocolSelect = document.getElementById('group-protocol');
+    const protocol = (protocolSelect && protocolSelect.value) ? String(protocolSelect.value) : 'brainstorm';
     groupTurnMax = maxTurns;
     groupTurnCurrent = 0;
     const interrupt = groupChatRunning;
@@ -4108,6 +4111,7 @@ async function submitChatMessage() {
     try {
       const payload = {
         message,
+        protocol,
         maxBotTurns: maxTurns,
         defaultResponderPersonaId: selectedPersonaId || 'default',
         interrupt
@@ -4117,7 +4121,8 @@ async function submitChatMessage() {
       input.value = '';
       clearChatAttachments();
       groupTurnCurrent = typeof res.botTurnsExecuted === 'number' ? res.botTurnsExecuted : groupTurnCurrent;
-      showToast('グループ議論終了: ' + (res.stopReason || 'done'), 'ok');
+      const usedProtocol = res.protocol || protocol;
+      showToast('グループ議論終了 [' + usedProtocol + ']: ' + (res.stopReason || 'done'), 'ok');
     } catch (err) {
       showToast('グループチャットエラー: ' + err.message, 'error');
     } finally {
@@ -9134,6 +9139,13 @@ dialog.wb-dialog h3 { margin: 0 0 10px 0; font-size: 15px; }
         <div id="chat-activity-bar" class="chat-activity-bar hidden" aria-live="polite"></div>
 
         <div id="group-controls-bar" class="group-controls-bar hidden">
+          <label class="ctrl-label" for="group-protocol">議論方式:
+            <select id="group-protocol">
+              <option value="brainstorm" selected>Brainstorm (自由議論)</option>
+              <option value="delphi">Delphi (独立評価→統合)</option>
+              <option value="debate">Debate (賛否議論→裁定)</option>
+            </select>
+          </label>
           <label class="ctrl-label" for="group-max-turns">Bot 最大発言回数:
             <input id="group-max-turns" type="number" min="1" max="30" value="6" class="num-narrow" />
           </label>
@@ -11635,7 +11647,8 @@ function isNonChatContextId(contextId) {
     ctx.startsWith('card:') ||
     ctx.startsWith('retro:') ||
     ctx.startsWith('consult:') ||
-    ctx.startsWith('task:')
+    ctx.startsWith('task:') ||
+    ctx.startsWith('conference:')
   );
 }
 
@@ -12511,6 +12524,8 @@ async function submitChatMessage() {
     }
     const maxInput = document.getElementById('group-max-turns');
     const maxTurns = Math.min(30, Math.max(1, parseInt(maxInput?.value || '6', 10) || 6));
+    const protocolSelect = document.getElementById('group-protocol');
+    const protocol = (protocolSelect && protocolSelect.value) ? String(protocolSelect.value) : 'brainstorm';
     groupTurnMax = maxTurns;
     groupTurnCurrent = 0;
     const interrupt = groupChatRunning;
@@ -12519,6 +12534,7 @@ async function submitChatMessage() {
     try {
       const payload = {
         message,
+        protocol,
         maxBotTurns: maxTurns,
         defaultResponderPersonaId: selectedPersonaId || 'default',
         interrupt
@@ -12528,7 +12544,8 @@ async function submitChatMessage() {
       input.value = '';
       clearChatAttachments();
       groupTurnCurrent = typeof res.botTurnsExecuted === 'number' ? res.botTurnsExecuted : groupTurnCurrent;
-      showToast('グループ議論終了: ' + (res.stopReason || 'done'), 'ok');
+      const usedProtocol = res.protocol || protocol;
+      showToast('グループ議論終了 [' + usedProtocol + ']: ' + (res.stopReason || 'done'), 'ok');
     } catch (err) {
       showToast('グループチャットエラー: ' + err.message, 'error');
     } finally {

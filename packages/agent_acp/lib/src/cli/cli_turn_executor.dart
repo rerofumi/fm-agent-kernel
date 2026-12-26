@@ -104,6 +104,7 @@ class CliTurnExecutor {
           if (state.agentHomeDir != null) 'agentHomeDir': state.agentHomeDir,
           'cwd': state.cwd,
           'message': message,
+          'protocol': state.groupProtocol,
           if (imagePayload.blocks.isNotEmpty)
             'images': <Map<String, dynamic>>[
               for (final b in imagePayload.blocks)
@@ -140,7 +141,8 @@ class CliTurnExecutor {
           : const <String>[];
       if (!state.quiet) {
         out.writeln(
-          '[Group Round] turns=${map['botTurnsExecuted'] ?? 0}/${map['maxBotTurns'] ?? 6} '
+          '[Group Round] protocol=${map['protocol'] ?? state.groupProtocol} '
+          'turns=${map['botTurnsExecuted'] ?? 0}/${map['maxBotTurns'] ?? 6} '
           'pass=${map['passCount'] ?? 0} '
           'stopReason=$stopReason '
           'speakers=[${speakers.join(', ')}]',

@@ -120,6 +120,9 @@ class _CapturingSystemServiceHost implements SystemServiceHost {
 
   @override
   void registerTaskBoundRpcDelegate(TaskBoundRpcDelegate delegate) {}
+
+  @override
+  void registerGroupChatRpcDelegate(GroupChatRpcDelegate delegate) {}
 }
 
 void main() {

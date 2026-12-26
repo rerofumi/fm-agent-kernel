@@ -75,4 +75,54 @@ void main() {
       );
     });
   });
+
+  group('SessionKey.isGroupChatContextId [D-2702]', () {
+    test('returns true for chat:group and conference:* contexts only', () {
+      expect(SessionKey.isGroupChatContextId('chat:group'), isTrue);
+      expect(SessionKey.isGroupChatContextId('  chat:group  '), isTrue);
+      expect(
+        SessionKey.isGroupChatContextId('conference:convene:conv_1'),
+        isTrue,
+      );
+      expect(
+        SessionKey.isGroupChatContextId('  conference:room_alpha  '),
+        isTrue,
+      );
+
+      expect(
+        SessionKey(personaId: 'architect', contextId: 'chat:group')
+            .isGroupChatContext,
+        isTrue,
+      );
+      expect(
+        SessionKey(
+          personaId: 'architect',
+          contextId: 'conference:convene:conv_1',
+        ).isGroupChatContext,
+        isTrue,
+      );
+
+      for (final nonGroup in const <String>[
+        'chat:direct:architect',
+        'chat:main',
+        'chat:group:sub',
+        'conference',
+        'consult:ask_1',
+        'card:01',
+        'task:t1',
+        'default',
+      ]) {
+        expect(
+          SessionKey.isGroupChatContextId(nonGroup),
+          isFalse,
+          reason: '"$nonGroup" must not be classified as a group chat context',
+        );
+        expect(
+          SessionKey(personaId: 'default', contextId: nonGroup)
+              .isGroupChatContext,
+          isFalse,
+        );
+      }
+    });
+  });
 }

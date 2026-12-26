@@ -170,7 +170,7 @@ class CliSlashCommandHandler {
         name: '/use',
         botModeOnly: true,
         helpCategory: 'Target & Chat',
-        usage: '/use [group|<personaId>|@<personaId>]',
+        usage: '/use [group [brainstorm|delphi|debate]|<personaId>|@<personaId>]',
         summary: 'Switch active chat target or inspect cached 1:1 sessions.',
         execute: (trimmed, _) => _botPersonaWorkspace.handleUse(trimmed),
       ),

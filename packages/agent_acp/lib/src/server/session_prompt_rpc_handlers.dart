@@ -534,7 +534,7 @@ class SessionPromptRpcHandlers {
       hasTaskId: taskId != null,
     );
     if (timelineStreamId == null ||
-        timelineStreamId == GroupChatOrchestrator.groupStreamContextId) {
+        timelineStreamId == ChatTimelineStore.groupStreamContextId) {
       return (store: null, streamId: null, personaId: effectivePersonaId);
     }
     final stateRootDir = effectiveRoots.isBotMode
