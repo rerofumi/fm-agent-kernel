@@ -776,7 +776,7 @@ final class ServiceRegistry implements ServiceCommandResolver {
   }
 
   /// Idempotently applies per-service session contributions onto [base] using
-  /// `base.appliedServiceIds` (zero marker heuristics; [D-2212]).
+  /// `base.appliedServiceIds` (zero marker heuristics; [D-2212], [D-2908]).
   KernelBootstrapConfig applyContributionsToConfig(
     KernelBootstrapConfig base,
     ServiceSessionCompilationContext ctx,
@@ -787,6 +787,9 @@ final class ServiceRegistry implements ServiceCommandResolver {
     final nextWritable = <String>[...base.extraBotHomeWritableExceptionSubpaths];
     final nextStage3Bullets = <String>[...base.extraStage3ToolBullets];
     final nextGroupChatHints = <String>[...base.extraGroupChatActionHints];
+    final nextServiceSyscallHooks = <SyscallHook>[...base.serviceSyscallHooks];
+    final nextServiceTxHooks = <TxHook>[...base.serviceTxHooks];
+    final nextServiceLlmHooks = <LlmHook>[...base.serviceLlmHooks];
     var nextPostWorkerHint = base.customPostWorkerHint;
     var nextCustomSync = base.customWorkingCopySyncForPcb;
     var suppressDefaultTeamEventForwarding = false;
@@ -810,6 +813,30 @@ final class ServiceRegistry implements ServiceCommandResolver {
       );
       nextStage3Bullets.addAll(contribution.extraStage3ToolBullets);
       nextGroupChatHints.addAll(contribution.extraGroupChatActionHints);
+      for (final hook in contribution.extraSyscallHooks) {
+        nextServiceSyscallHooks.add(
+          ServiceAttributedSyscallHook(
+            serviceId: sid,
+            delegate: unwrapAttributedSyscallHook(hook),
+          ),
+        );
+      }
+      for (final txHook in contribution.extraTxHooks) {
+        nextServiceTxHooks.add(
+          ServiceAttributedTxHook(
+            serviceId: sid,
+            delegate: unwrapAttributedTxHook(txHook),
+          ),
+        );
+      }
+      for (final llmHook in contribution.extraLlmHooks) {
+        nextServiceLlmHooks.add(
+          ServiceAttributedLlmHook(
+            serviceId: sid,
+            delegate: unwrapAttributedLlmHook(llmHook),
+          ),
+        );
+      }
       if (nextPostWorkerHint == null &&
           contribution.customPostWorkerHint != null) {
         nextPostWorkerHint = contribution.customPostWorkerHint;
@@ -833,6 +860,10 @@ final class ServiceRegistry implements ServiceCommandResolver {
       customPostWorkerHint: nextPostWorkerHint,
       extraGroupChatActionHints: nextGroupChatHints,
       customWorkingCopySyncForPcb: nextCustomSync,
+      serviceSyscallHooks:
+          List<SyscallHook>.unmodifiable(nextServiceSyscallHooks),
+      serviceTxHooks: List<TxHook>.unmodifiable(nextServiceTxHooks),
+      serviceLlmHooks: List<LlmHook>.unmodifiable(nextServiceLlmHooks),
       onTeamEvent: suppressDefaultTeamEventForwarding ? null : base.onTeamEvent,
       clearOnTeamEvent: suppressDefaultTeamEventForwarding,
     );

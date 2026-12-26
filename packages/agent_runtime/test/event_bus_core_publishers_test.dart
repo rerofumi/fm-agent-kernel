@@ -93,11 +93,132 @@ void main() {
       expect(events[0].payload['syscallName'], 'sys_service_call');
       expect(events[0].payload['serviceId'], 'kanban');
       expect(events[0].payload['decision'], 'ALLOWED');
+      expect(events[0].payload.containsKey('hookInterventions'), isFalse);
       expect(events[1].payload['personaId'], 'architect');
       expect(events[1].payload['promptTokens'], 100);
       expect(events[1].payload['cachedTokens'], 80);
       expect(events[1].payload['evictedCleanPages'], 2);
       expect(events[1].payload['stalePagesCount'], 1);
+      expect(events[1].payload.containsKey('hookInterventions'), isFalse);
+    });
+
+    test('forwards non-empty hookInterventions for syscall and llm_io events with redaction and omits when empty ([D-2911])', () async {
+      final secret = 'sk-hook-secret-abcdef1234567890';
+      final redactor = SecretRedactor(initialSecrets: <String>[secret]);
+      final bus = SystemEventBus();
+      final events = <SystemEvent>[];
+      bus.subscribe('kernel.*', events.add);
+
+      final sink = EventBusAuditLogSink(
+        delegate: _RecordingAuditLogSink(),
+        eventBus: bus,
+        defaultPersonaId: 'coder',
+      );
+      final logger = AuditLogger(
+        workspaceHostRoot: '/tmp/ws',
+        sessionId: 'sess-hook-int',
+        redactor: redactor,
+        sink: sink,
+      );
+
+      await logger.logSyscall(
+        SyscallAuditRecord(
+          seq: 1,
+          timestamp: DateTime.utc(2026, 12, 26, 12, 0, 0),
+          sessionId: 'sess-hook-int',
+          pid: 1,
+          ring: ProtectionRing.ring2,
+          syscallName: 'sys_exec',
+          argsSummary: const <String, dynamic>{'cmd': 'dart test'},
+          approvalRequired: false,
+          decision: AuditDecision.allowed,
+          ok: false,
+          errorCode: 'EXIT_1',
+          truncated: false,
+          hookInterventions: <HookInterventionRecord>[
+            HookInterventionRecord(
+              hookName: 'tool_assist_hook',
+              serviceId: 'mock_tool_assist',
+              hookPoint: 'transformAfterSyscall',
+              action: 'enrich_error',
+              reason: 'hint for $secret',
+            ),
+          ],
+        ),
+      );
+      await logger.logLlmIo(
+        LlmIoAuditRecord(
+          seq: 2,
+          turnIndex: 1,
+          timestamp: DateTime.utc(2026, 12, 26, 12, 0, 1),
+          sessionId: 'sess-hook-int',
+          provider: 'ollama',
+          model: 'qwen3:8b',
+          ok: true,
+          promptTokens: 50,
+          completionTokens: 10,
+          totalTokens: 60,
+          durationMs: 120,
+          toolCallsCount: 0,
+          hookInterventions: const <HookInterventionRecord>[
+            HookInterventionRecord(
+              hookName: 'governor_hook',
+              serviceId: 'mock_governor',
+              hookPoint: 'beforeLlmRequest',
+              action: 'append_tail_note',
+              reason: 'SOFT_CAP_WARNING',
+            ),
+          ],
+        ),
+      );
+      // Empty hookInterventions list must omit the key.
+      await logger.logSyscall(
+        SyscallAuditRecord(
+          seq: 3,
+          timestamp: DateTime.utc(2026, 12, 26, 12, 0, 2),
+          sessionId: 'sess-hook-int',
+          pid: 1,
+          ring: ProtectionRing.ring2,
+          syscallName: 'sys_read',
+          argsSummary: const <String, dynamic>{},
+          approvalRequired: false,
+          decision: AuditDecision.allowed,
+          ok: true,
+          truncated: false,
+          hookInterventions: const <HookInterventionRecord>[],
+        ),
+      );
+      await logger.flush();
+
+      expect(events, hasLength(3));
+
+      final syscallPayload = events[0].payload;
+      expect(events[0].topic, 'kernel.syscall.audited');
+      expect(syscallPayload['hookInterventions'], isA<List<dynamic>>());
+      final syscallInterventions =
+          syscallPayload['hookInterventions'] as List<dynamic>;
+      expect(syscallInterventions, hasLength(1));
+      final syscallFirst = syscallInterventions.single as Map<String, dynamic>;
+      expect(syscallFirst['hookName'], 'tool_assist_hook');
+      expect(syscallFirst['serviceId'], 'mock_tool_assist');
+      expect(syscallFirst['hookPoint'], 'transformAfterSyscall');
+      expect(syscallFirst['action'], 'enrich_error');
+      expect(jsonEncode(syscallPayload), isNot(contains(secret)));
+
+      final llmPayload = events[1].payload;
+      expect(events[1].topic, 'kernel.llm.io');
+      expect(llmPayload['hookInterventions'], isA<List<dynamic>>());
+      final llmInterventions = llmPayload['hookInterventions'] as List<dynamic>;
+      expect(llmInterventions, hasLength(1));
+      final llmFirst = llmInterventions.single as Map<String, dynamic>;
+      expect(llmFirst['hookName'], 'governor_hook');
+      expect(llmFirst['serviceId'], 'mock_governor');
+      expect(llmFirst['hookPoint'], 'beforeLlmRequest');
+      expect(llmFirst['action'], 'append_tail_note');
+      expect(llmFirst['reason'], 'SOFT_CAP_WARNING');
+
+      expect(events[2].topic, 'kernel.syscall.audited');
+      expect(events[2].payload.containsKey('hookInterventions'), isFalse);
     });
 
     test('propagates delegate failure without emitting any event', () async {

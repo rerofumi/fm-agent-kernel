@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'approval_gate.dart';
 import 'approval_ticket_syscalls.dart';
 import 'audit_logger.dart';
@@ -26,6 +28,7 @@ class SyscallGate {
     List<TxHook> txHooks = const <TxHook>[],
     this.jjAuditInfoProvider,
     this.onAuditError,
+    this.onHookError,
     this.serviceCommandResolver,
     this.approvalTargetNormalizer,
     bool enableRequestApprovalSyscall = true,
@@ -40,6 +43,7 @@ class SyscallGate {
       hooks: _hooks,
       txHooks: _txHooks,
       serviceCommandResolver: serviceCommandResolver,
+      onHookError: onHookError,
     );
     if (enableRequestApprovalSyscall) {
       _registerBuiltinRequestApprovalSyscall();
@@ -47,6 +51,10 @@ class SyscallGate {
   }
 
   static const String requestApprovalSyscallName = 'sys_request_approval';
+  static const int maxEnrichedHintChars = 2048;
+  static const int maxEnrichedDetailsKeys = 16;
+  static const int maxEnrichedDetailValueChars = 1024;
+  static const String _truncationSuffix = '...[truncated]';
 
   final KernelProcessTable processTable;
   final ApprovalGate approvalGate;
@@ -55,6 +63,7 @@ class SyscallGate {
   final SecretRedactor redactor;
   final JjAuditInfoProvider? jjAuditInfoProvider;
   final void Function(Object error, StackTrace stackTrace)? onAuditError;
+  final HookErrorCallback? onHookError;
   final ServiceCommandResolver? serviceCommandResolver;
   final ApprovalTargetNormalizer? approvalTargetNormalizer;
 
@@ -138,6 +147,7 @@ class SyscallGate {
     var approvalRequired = false;
     var decision = AuditDecision.deniedByPolicy;
     var truncated = false;
+    final hookInterventions = <HookInterventionRecord>[];
     var result = const SyscallResult<Map<String, dynamic>>.failure(
       SyscallError(
         code: SyscallErrorCode.eio,
@@ -186,12 +196,21 @@ class SyscallGate {
       serviceId = precheck.serviceId;
       serviceCommand = precheck.serviceCommand;
       resolvedServiceCommand = precheck.resolvedServiceCommand;
+      hookInterventions.addAll(precheck.hookInterventions);
       if (precheck.normalizedArgs != null) {
         currentArgs = precheck.normalizedArgs!;
       }
       if (!precheck.ok) {
         decision = precheck.errorDecision ?? AuditDecision.deniedByPolicy;
         result = SyscallResult<Map<String, dynamic>>.failure(precheck.error!);
+        if (precheck.eligibleForStage6OnEarlyFailure &&
+            precheck.hookContext != null) {
+          result = await _runStage6AfterHooks(
+            hookContext: precheck.hookContext!,
+            initialResult: result,
+            interventions: hookInterventions,
+          );
+        }
         return result;
       }
 
@@ -493,28 +512,12 @@ class SyscallGate {
         }
       }
 
-      // Stage 6: afterSyscall hook chain (FIFO transform + observation; never falsifies failure into success) ([D-202], [D-220], [D-1315]).
-      for (final hook in _hooks) {
-        try {
-          final transformed = await hook.transformAfterSyscall(
-            hookContext,
-            result,
-          );
-          // TCB invariant: HookAfterReplace is only applied when Stage 5 succeeded.
-          if (transformed is HookAfterReplace && result.ok) {
-            result = SyscallResult<Map<String, dynamic>>.success(
-              Map<String, dynamic>.from(transformed.payload),
-            );
-          }
-        } catch (_) {
-          // Do not fail completed syscall on non-critical post-hook transform error.
-        }
-        try {
-          await hook.afterSyscall(hookContext, result);
-        } catch (_) {
-          // Do not fail completed syscall on non-critical post-hook observer error.
-        }
-      }
+      // Stage 6: afterSyscall hook chain (FIFO transform + observation; never falsifies failure into success) ([D-202], [D-220], [D-1315], [D-2901], [D-2903]).
+      result = await _runStage6AfterHooks(
+        hookContext: hookContext,
+        initialResult: result,
+        interventions: hookInterventions,
+      );
 
       // Stage 7: I/O payload output capper (always applied AFTER Stage 6 transformAfterSyscall).
       final shouldApplyIoCap =
@@ -599,6 +602,9 @@ class SyscallGate {
             resultSummary: rawSummary == null
                 ? null
                 : redactor.redactJson(rawSummary) as Map<String, dynamic>,
+            hookInterventions: hookInterventions.isEmpty
+                ? null
+                : List<HookInterventionRecord>.unmodifiable(hookInterventions),
           ),
         );
       } catch (e, st) {
@@ -611,6 +617,208 @@ class SyscallGate {
           }
         }
       }
+    }
+  }
+
+  Future<SyscallResult<Map<String, dynamic>>> _runStage6AfterHooks({
+    required SyscallHookContext hookContext,
+    required SyscallResult<Map<String, dynamic>> initialResult,
+    required List<HookInterventionRecord> interventions,
+  }) async {
+    var result = initialResult;
+    for (final hook in _hooks) {
+      final hookServiceId = resolveHookServiceId(hook);
+      try {
+        final transformed = await hook.transformAfterSyscall(
+          hookContext,
+          result,
+        );
+        // TCB invariant: HookAfterReplace is only applied when Stage 5 succeeded.
+        if (transformed is HookAfterReplace && result.ok) {
+          result = SyscallResult<Map<String, dynamic>>.success(
+            Map<String, dynamic>.from(transformed.payload),
+          );
+          interventions.add(
+            HookInterventionRecord(
+              hookName: hook.name,
+              serviceId: hookServiceId,
+              hookPoint: 'transformAfterSyscall',
+              action: 'replace_output',
+            ),
+          );
+        } else if (transformed is HookAfterEnrichError &&
+            !result.ok &&
+            result.error != null) {
+          final enriched = _applyHookAfterEnrichError(
+            currentError: result.error!,
+            enrichment: transformed,
+          );
+          if (enriched != null) {
+            result = SyscallResult<Map<String, dynamic>>.failure(enriched);
+            interventions.add(
+              HookInterventionRecord(
+                hookName: hook.name,
+                serviceId: hookServiceId,
+                hookPoint: 'transformAfterSyscall',
+                action: 'enrich_error',
+              ),
+            );
+          }
+        }
+      } on Object catch (e, st) {
+        interventions.add(
+          HookInterventionRecord(
+            hookName: hook.name,
+            serviceId: hookServiceId,
+            hookPoint: 'transformAfterSyscall',
+            action: 'error_fail_open',
+            reason: _pipeline.formatRedactedHookException(e),
+          ),
+        );
+        _notifyHookError(
+          hookName: hook.name,
+          serviceId: hookServiceId,
+          hookPoint: 'transformAfterSyscall',
+          failClosed: false,
+          error: e,
+          stackTrace: st,
+        );
+      }
+      try {
+        await hook.afterSyscall(hookContext, result);
+      } on Object catch (e, st) {
+        interventions.add(
+          HookInterventionRecord(
+            hookName: hook.name,
+            serviceId: hookServiceId,
+            hookPoint: 'afterSyscall',
+            action: 'error_fail_open',
+            reason: _pipeline.formatRedactedHookException(e),
+          ),
+        );
+        _notifyHookError(
+          hookName: hook.name,
+          serviceId: hookServiceId,
+          hookPoint: 'afterSyscall',
+          failClosed: false,
+          error: e,
+          stackTrace: st,
+        );
+      }
+    }
+    return result;
+  }
+
+  SyscallError? _applyHookAfterEnrichError({
+    required SyscallError currentError,
+    required HookAfterEnrichError enrichment,
+  }) {
+    final rawHint = enrichment.hint?.trim();
+    final redactedHint = (rawHint != null && rawHint.isNotEmpty)
+        ? redactor.redactString(rawHint)
+        : null;
+    final rawDetails = enrichment.details;
+    final redactedDetails = (rawDetails != null && rawDetails.isNotEmpty)
+        ? redactor.redactJson(rawDetails) as Map<String, dynamic>
+        : null;
+
+    final existingHint = currentError.hint;
+    var nextHint = existingHint;
+    var mutated = false;
+
+    if (redactedHint != null && redactedHint.isNotEmpty) {
+      if (existingHint == null || existingHint.length < maxEnrichedHintChars) {
+        final candidate = (existingHint == null || existingHint.isEmpty)
+            ? redactedHint
+            : '$existingHint\n$redactedHint';
+        if (candidate.length > maxEnrichedHintChars) {
+          final keep = maxEnrichedHintChars - _truncationSuffix.length;
+          nextHint = '${candidate.substring(0, keep)}$_truncationSuffix';
+        } else {
+          nextHint = candidate;
+        }
+        if (nextHint != existingHint) {
+          mutated = true;
+        }
+      }
+    }
+
+    final mergedDetails = currentError.details == null
+        ? <String, dynamic>{}
+        : Map<String, dynamic>.from(currentError.details!);
+
+    if (redactedDetails != null) {
+      for (final entry in redactedDetails.entries) {
+        if (mergedDetails.containsKey(entry.key)) {
+          continue;
+        }
+        if (mergedDetails.length >= maxEnrichedDetailsKeys) {
+          break;
+        }
+        final value = entry.value;
+        Object? safeValue;
+        if (value is String) {
+          if (value.length > maxEnrichedDetailValueChars) {
+            final keep = maxEnrichedDetailValueChars - _truncationSuffix.length;
+            safeValue = '${value.substring(0, keep)}$_truncationSuffix';
+          } else {
+            safeValue = value;
+          }
+        } else {
+          try {
+            final encoded = jsonEncode(value);
+            if (encoded.length > maxEnrichedDetailValueChars) {
+              continue;
+            }
+            safeValue = value;
+          } catch (_) {
+            continue;
+          }
+        }
+        mergedDetails[entry.key] = safeValue;
+        mutated = true;
+      }
+    }
+
+    if (!mutated) {
+      return null;
+    }
+
+    return _pipeline.redactError(
+      SyscallError(
+        code: currentError.code,
+        reason: currentError.reason,
+        message: currentError.message,
+        recoverable: currentError.recoverable,
+        hint: nextHint,
+        details: mergedDetails.isEmpty
+            ? null
+            : Map<String, dynamic>.unmodifiable(mergedDetails),
+      ),
+    );
+  }
+
+  void _notifyHookError({
+    required String hookName,
+    required String? serviceId,
+    required String hookPoint,
+    required bool failClosed,
+    required Object error,
+    required StackTrace stackTrace,
+  }) {
+    final callback = onHookError;
+    if (callback == null) return;
+    try {
+      callback(
+        hookName: hookName,
+        serviceId: serviceId,
+        hookPoint: hookPoint,
+        failClosed: failClosed,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    } catch (_) {
+      // Never let hook error observers break syscall return ([D-2903]).
     }
   }
 }

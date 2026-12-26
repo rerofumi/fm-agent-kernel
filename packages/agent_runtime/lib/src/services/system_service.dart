@@ -52,8 +52,8 @@ class ServiceSessionCompilationContext {
   final List<McpServerSpec> sessionMcpServers;
 }
 
-/// Bundle of capabilities, ACLs, lifecycle policy, and prompt hints
-/// contributed by a [SystemService] to a Ring 2 session ([D-2010], [D-2207]).
+/// Bundle of capabilities, ACLs, lifecycle policy, hooks, and prompt hints
+/// contributed by a [SystemService] to a Ring 2 session ([D-2010], [D-2207], [D-2908]).
 class ServiceSessionContribution {
   const ServiceSessionContribution({
     this.lifecyclePolicy,
@@ -65,6 +65,9 @@ class ServiceSessionContribution {
     this.customPostWorkerHint,
     this.extraGroupChatActionHints = const <String>[],
     this.suppressDefaultTeamEventForwarding = false,
+    this.extraSyscallHooks = const <SyscallHook>[],
+    this.extraTxHooks = const <TxHook>[],
+    this.extraLlmHooks = const <LlmHook>[],
   });
 
   static const ServiceSessionContribution empty = ServiceSessionContribution();
@@ -80,6 +83,9 @@ class ServiceSessionContribution {
   final String? customPostWorkerHint;
   final List<String> extraGroupChatActionHints;
   final bool suppressDefaultTeamEventForwarding;
+  final List<SyscallHook> extraSyscallHooks;
+  final List<TxHook> extraTxHooks;
+  final List<LlmHook> extraLlmHooks;
 }
 
 typedef ServiceRpcRequestHandler = FutureOr<Object?> Function(

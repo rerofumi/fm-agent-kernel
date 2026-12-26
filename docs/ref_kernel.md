@@ -158,18 +158,18 @@ build\agent_os_daemon.exe `
 
 - **`ProviderExecutionQueue`**: プロバイダ別の並列度セマフォ（既定: ローカル/互換 `1`、クラウド `4`）とステップ境界優先割り込み。
 - **`JjRepositoryLockRegistry`**: `.jj/repo` 実体単位の共有ロックで `jj op log` の競合を防止。
-- **`SystemEventBus`（Plane 3）**: `AcpRuntimeContainer` が単一インスタンスを所有・解放し、各 Ring 1 サービスには `_ScopedSystemServiceHost` 経由で `<serviceId>.*` 所有権を強制する `ScopedEventBus` を注入します。`EventBusAuditLogSink`（`kernel.syscall.audited` / `kernel.llm.io`）・`ProcessRunner.onTurnCompleted`（`kernel.turn.completed`）・`ActorSessionManager` / `ChatWorkspaceRebindService` / `VcsRpcHandlers` / `SessionPromptRpcHandlers`（`kernel.bot_home.attached` / `kernel.session.{prompt_started,turn_settled,evicted,rollback_completed,persona_bootstrapped}`）・`kanban.*`（`kanban.learning_confirmed` 含む）・`shared_board.*`・`conference.round.{started,completed}`・`mcp_hub.{server.connected,server.disconnected,server.error,tools_refreshed}` が同一バスへ配信され、購読者例外は `stderr` へ隔離されます。
+- **`SystemEventBus`（Plane 3）**: `AcpRuntimeContainer` が単一インスタンスを所有・解放し、各 Ring 1 サービスには `_ScopedSystemServiceHost` 経由で `<serviceId>.*` 所有権を強制する `ScopedEventBus` を注入します。`EventBusAuditLogSink`（`kernel.syscall.audited` / `kernel.llm.io`。Hook 介入発生時は秘密マスク済みの `hookInterventions` を透過配信し、0 件時はキー省略で後方互換を維持）・`ProcessRunner.onTurnCompleted`（`kernel.turn.completed`）・`ActorSessionManager` / `ChatWorkspaceRebindService` / `VcsRpcHandlers` / `SessionPromptRpcHandlers`（`kernel.bot_home.attached` / `kernel.session.{prompt_started,turn_settled,evicted,rollback_completed,persona_bootstrapped}`）・`kanban.*`（`kanban.learning_confirmed` 含む）・`shared_board.*`・`conference.round.{started,completed}`・`mcp_hub.{server.connected,server.disconnected,server.error,tools_refreshed}` が同一バスへ配信され、購読者例外は `stderr` へ隔離されます。
 - **`BackgroundJobEngine` / `ActorSessionManager`**: `AcpRuntimeContainer` が単一の汎用 `BackgroundJobEngine` を所有し、各 Ring 1 サービスには `_ScopedSystemServiceHost` 経由でサービス分離された `ScopedBackgroundJobPort`（`ServiceHostRuntime.backgroundJobs`）を注入します。永続ストア `BackgroundJobStore`（`<agentHomeDir>/.agent_os/jobs/job_<jobId>.json`）は汎用 **`schemaVersion: 2`**（`serviceId`, `jobType`, `scopeKey`, `payload`, `result`）で原子書込しつつ既存 **`schemaVersion: 1`** をロスレス読込でき、ハンドラ未登録サービス所有ジョブは復旧時に非破壊で保持します。終了時は各サービスポートの `dispose()` が実行中ジョブを中断して `pending` へ原子復帰します。永続カンバンボード（`BoardCoordinatorRegistry` / `KanbanSystemService`）は Ring 1 `agent_kanban` が、自律成長コーディネータ（`GrowthCoordinator` / `GrowthSystemService`）は Ring 1 `agent_growth` がそれぞれマウント時に所有します。
 
 `stdin` が閉じられる（EOF）と、実行中ターンのキャンセル・バックグラウンドジョブの安全な停止・アクターセッションのスナップショット永続化・監査ログのフラッシュを行ったうえで終了コード `0` でクリーン終了します（未完了カードのワークスペースは保持されます）。
 
 ---
 
-## 6. Ring 1 汎用 Service IPC・5 不変条件・`mountedServices` 仕様（Step 1〜Step 2-2 確定）
+## 6. Ring 1 汎用 Service IPC・5 不変条件・Hook V2 契約・`mountedServices` 仕様（Step 1〜Step 2-3 確定）
 
 ### 6.1 固定 3 システムコール（コア 43 種固定）
 
-`SyscallCatalog.coreEntries` は **43 種**（`kAcpSyscallCatalog` **42 記述子**［内部 `sys_llm_chat` 除外］）に固定され、Ring 1 サービスの増減で変化しません（旧 `sys_mcp_list_tools` / `sys_mcp_call` はコアから完全撤去され Ring 1 `agent_mcp_hub` へ一本化、`packages/agent_kernel/` Ring 0 差分 0 行維持）。
+`SyscallCatalog.coreEntries` は **43 種**（`kAcpSyscallCatalog` **42 記述子**［内部 `sys_llm_chat` 除外］）に固定され、Ring 1 サービスの増減で変化しません（旧 `sys_mcp_list_tools` / `sys_mcp_call` はコアから完全撤去され Ring 1 `agent_mcp_hub` へ一本化）。
 
 | システムコール | 引数 | 役割 |
 | :--- | :--- | :--- |
@@ -183,9 +183,32 @@ build\agent_os_daemon.exe `
 2. **Stage 3 Hook Target Lock**: `HookModifyArgs` による `service` / `command` 改変は `EPERM: HOOK_TARGET_MUTATION_FORBIDDEN`（監査分類: `HOOK_BLOCKED`）で即時拒否。内側 `args` のみの変更時はロック済み同一 `ResolvedServiceCommand` で再検証。
 3. **`allow_always` 署名名前空間隔離**: 承認署名を `'svc:$serviceId:$command[:$rawSignature]'` へ自動正規化し、別サービス・別コマンドへの流用を防止。
 4. **`sys_request_approval` 共通正規化**: `sys_service_call`・`direct` ツール名・`legacyAliases` のいずれで要求されても `(pid, 'sys_service_call', canonicalArgsJson)` に束縛されたワンタイム `ApprovalGrant` を発行。
-5. **構造化監査ログ（`syscalls.jsonl`）帰属**: `SyscallAuditRecord` にオプショナルフィールド `serviceId`・`serviceCommand`・`invokedViaAlias`（別名経由時のみ）を追加し、全終了経路で `SecretRedactor` 適用済みのレコードを出力。
+5. **構造化監査ログ（`syscalls.jsonl` / `llm_io.jsonl`）帰属**: `SyscallAuditRecord` にオプショナルフィールド `serviceId`・`serviceCommand`・`invokedViaAlias`（別名経由時のみ）に加え、Hook V2 介入記録 `hookInterventions`（`LlmIoAuditRecord` 共通・0 件時はキー省略）を追加し、全終了経路で `SecretRedactor` 適用済みのレコードを出力。
 
-### 6.3 6 本番サービス構成（`kanban` / `shared_board` / `observer` / `growth` / `conference` / `mcp_hub`）と推定トークン消費量
+### 6.3 Ring 0 / Drivers Hook V2 契約（Step 2-3 実装済み）
+
+Ring 1 サービスおよびセッション固有 Hook がシステムコール・トランザクション・LLM 推論へ安全に介入できるよう、Ring 0（`agent_kernel`）および Drivers（`agent_drivers`）で以下の不変契約を強制します（未実装の Phase C 候補サービス `tool_assist` / `verification` / `governor` の実装前段となる共通基盤）。
+
+- **`HookAfterEnrichError` 契約（`SyscallHook.transformAfterSyscall`）**:
+  - 失敗結果（`!result.ok`）に対してのみ有効（`result.ok == true` の成功結果時は無視）。`SyscallGate` は `result.ok`・`SyscallError.code`・`reason`・`message`・`recoverable` を完全不変として保護する。
+  - `hint` は FIFO 順の改行連結で上限 **`2,048` 文字**（`SyscallGate.maxEnrichedHintChars`、超過時は `...[truncated]` 切り詰め）。
+  - `details` は既存キーを上書きしない非破壊追記（上限 **`16` キー**［`maxEnrichedDetailsKeys`］・各値 **`1,024` 文字**［`maxEnrichedDetailValueChars`］）。
+  - マージ結果の `hint` および `details` には `SecretRedactor` を無条件適用する。
+- **Stage 1 `EINVAL` 早期失敗の Stage 6 通知境界**:
+  - `SyscallPolicyPipeline` は Stage 1 引数検証失敗（`EINVAL`・監査分類 `INVALID_ARGS`）に限り Stage 6（`transformAfterSyscall` / `afterSyscall`）へ通知し、`HookAfterEnrichError` による修正ヒント付与を許可する。
+  - Stage 2 権限拒否（`EPERM`）・Stage 3 / 3.5 Hook ブロック・Stage 4 承認拒否・未公開サービスコマンド `ENOENT`（`SERVICE_COMMAND_NOT_AVAILABLE`）は Stage 6 へ一切通知しない。
+- **フェーズ別ハイブリッド例外隔離規約**:
+  - **事前判定系 Fail-Closed**: `SyscallHook.beforeSyscall`（Stage 3）・`TxHook.onTxSquash`（Stage 3.5）・`LlmHook.beforeLlmRequest` の未捕捉例外は即時ブロック（`EPERM: HOOK_ERROR`・監査分類 `HOOK_BLOCKED`）とし、後続フック・承認ハンドラ・ドライバ／LLM プロバイダを呼び出さない。
+  - **事後系 Fail-Open**: `SyscallHook.transformAfterSyscall` / `afterSyscall`（Stage 6）・`LlmHook.afterLlmResponse` の未捕捉例外はフック単位で隔離し、直前の有効結果を保持したまま後続フックへ継続する。
+  - 全例外は `HookErrorCallback`（`onHookError`）を通じて `SecretRedactor` 適用後に `stderr` へ診断出力し、`stdout` の NDJSON 純粋性を保持する。
+- **`LlmChatSyscallExecutor` のクオータ計上保証と `LlmHookAppendTailNote` 保護**:
+  - `afterLlmResponse` で未捕捉例外または `LlmHookAfterBlock` が発生した場合でも、`finally` 先頭の多層防御により `_recordUsageAndAnchor`（クオータ計上）および `llm_io.jsonl` 監査永続化を絶対保証し、クオータ回避を構造的に防止する。
+  - `LlmHookAppendTailNote` は Segment 2 末尾限定で追記し、単一上限 **`2,048` 文字**（`maxTailNoteChars`）・1 リクエスト累積上限 **`4,096` 文字**（`maxTotalTailNoteChars`）・`SecretRedactor` 無条件適用を強制する。Segment 0 / Segment 1 および `tools` 配列のビット不変性は常に維持される。
+- **`ServiceAttributed*Hook` 帰属契約と `HookInterventionRecord` 監査スキーマ**:
+  - `ServiceAttributedSyscallHook` / `ServiceAttributedTxHook` / `ServiceAttributedLlmHook`（および `resolveHookServiceId` / `unwrapAttributed*Hook`）により、Ring 1 サービス寄与 Hook の所有 `serviceId` を機械的に帰属させる。
+  - `SyscallAuditRecord`（`syscalls.jsonl`）および `LlmIoAuditRecord`（`llm_io.jsonl`）はオプショナル配列 `hookInterventions`（`HookInterventionRecord`: `hookName`, `serviceId?`, `hookPoint`, `action`, `reason?`）を記録する。介入 0 件時は `hookInterventions` キー自体を JSON から省略し、既存監査パーサーと 100% 後方互換を維持する。
+
+### 6.4 6 本番サービス構成（`kanban` / `shared_board` / `observer` / `growth` / `conference` / `mcp_hub`）と推定トークン消費量
 
 - **`kanban`**（`ServiceManifest(serviceId: 'kanban', version: '1.0.0')`・重量: 全 4 狭小ファサード利用）:
   - `direct`（6 種）: `kanban_board_get`, `kanban_board_list`, `kanban_board_transition`, `kanban_board_update`, `kanban_dispatch_card`, `kanban_task_stack`

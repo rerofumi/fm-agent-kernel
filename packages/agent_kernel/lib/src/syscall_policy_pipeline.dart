@@ -10,29 +10,33 @@ import 'syscall_contracts.dart';
 import 'syscall_error.dart';
 import 'syscall_hook.dart';
 
-/// Outcome of Stage 1 through Stage 4 pre-approval policy evaluation ([D-1905], [D-2203]).
+/// Outcome of Stage 1 through Stage 4 pre-approval policy evaluation ([D-1905], [D-2203], [D-2902], [D-2905]).
 final class SyscallPolicyEvaluation {
   const SyscallPolicyEvaluation.failure({
     required this.error,
     required this.errorDecision,
     this.definition,
     this.normalizedArgs,
+    this.hookContext,
+    this.eligibleForStage6OnEarlyFailure = false,
+    this.hookInterventions = const <HookInterventionRecord>[],
     this.serviceId,
     this.serviceCommand,
     this.resolvedServiceCommand,
-  }) : hookContext = null,
-       ringDecision = null;
+  }) : ringDecision = null;
 
   const SyscallPolicyEvaluation.success({
     required this.definition,
     required this.normalizedArgs,
     required this.hookContext,
     required this.ringDecision,
+    this.hookInterventions = const <HookInterventionRecord>[],
     this.serviceId,
     this.serviceCommand,
     this.resolvedServiceCommand,
   }) : error = null,
-       errorDecision = null;
+       errorDecision = null,
+       eligibleForStage6OnEarlyFailure = false;
 
   final SyscallError? error;
   final AuditDecision? errorDecision;
@@ -40,6 +44,8 @@ final class SyscallPolicyEvaluation {
   final Map<String, dynamic>? normalizedArgs;
   final SyscallHookContext? hookContext;
   final RingDecision? ringDecision;
+  final bool eligibleForStage6OnEarlyFailure;
+  final List<HookInterventionRecord> hookInterventions;
   final String? serviceId;
   final String? serviceCommand;
   final ResolvedServiceCommand? resolvedServiceCommand;
@@ -65,7 +71,7 @@ class _HookRewriteOutcome {
   final SyscallPolicyEvaluation? failure;
 }
 
-/// Shared pre-execution policy pipeline extracted from `SyscallGate` ([D-1905]).
+/// Shared pre-execution policy pipeline extracted from `SyscallGate` ([D-1905], [D-2902], [D-2903]).
 final class SyscallPolicyPipeline {
   SyscallPolicyPipeline({
     required this.processTable,
@@ -75,14 +81,19 @@ final class SyscallPolicyPipeline {
     required List<SyscallHook> hooks,
     required List<TxHook> txHooks,
     ServiceCommandResolver? serviceCommandResolver,
+    this.onHookError,
   }) : _definitions = definitions,
        _hooks = hooks,
        _txHooks = txHooks,
        _serviceCommandResolver = serviceCommandResolver;
 
+  static const int maxHookExceptionReasonChars = 256;
+  static const String _truncationSuffix = '...[truncated]';
+
   final KernelProcessTable processTable;
   final ApprovalGate approvalGate;
   final SecretRedactor redactor;
+  final HookErrorCallback? onHookError;
   final Map<String, SyscallDefinition> _definitions;
   final List<SyscallHook> _hooks;
   final List<TxHook> _txHooks;
@@ -176,6 +187,14 @@ final class SyscallPolicyPipeline {
         ),
         errorDecision: AuditDecision.invalidArgs,
         normalizedArgs: currentArgs,
+        hookContext: buildHookContext(
+          pcb: pcb,
+          context: context,
+          syscallName: syscallName,
+          args: currentArgs,
+          isApprovalPrecheck: isApprovalPrecheck,
+        ),
+        eligibleForStage6OnEarlyFailure: true,
       );
     }
 
@@ -192,11 +211,22 @@ final class SyscallPolicyPipeline {
 
     final validationError = definition.validateArgs?.call(currentArgs);
     if (validationError != null) {
+      final isEinval = validationError.code == SyscallErrorCode.einval;
       return SyscallPolicyEvaluation.failure(
         error: redactError(validationError),
         errorDecision: AuditDecision.invalidArgs,
         definition: definition,
         normalizedArgs: currentArgs,
+        hookContext: isEinval
+            ? buildHookContext(
+                pcb: pcb,
+                context: context,
+                syscallName: syscallName,
+                args: currentArgs,
+                isApprovalPrecheck: isApprovalPrecheck,
+              )
+            : null,
+        eligibleForStage6OnEarlyFailure: isEinval,
       );
     }
 
@@ -280,6 +310,7 @@ final class SyscallPolicyPipeline {
     }
 
     // Stage 3: beforeSyscall hook chain in FIFO order (MUST execute before Stage 4).
+    final hookInterventions = <HookInterventionRecord>[];
     var hookContext = buildHookContext(
       pcb: pcb,
       context: context,
@@ -289,10 +320,26 @@ final class SyscallPolicyPipeline {
     );
 
     for (final hook in _hooks) {
-      final hookResult = await hook.beforeSyscall(hookContext);
+      final hookServiceId = resolveHookServiceId(hook);
+      final HookBeforeResult hookResult;
+      try {
+        hookResult = await hook.beforeSyscall(hookContext);
+      } on Object catch (e, st) {
+        return _buildFailClosedHookErrorEvaluation(
+          hookName: hook.name,
+          hookServiceId: hookServiceId,
+          hookPoint: 'beforeSyscall',
+          error: e,
+          stackTrace: st,
+          definition: definition,
+          normalizedArgs: currentArgs,
+          interventions: hookInterventions,
+        );
+      }
       final rewriteOutcome = await _applyHookBeforeResult(
         hookResult: hookResult,
         hookName: hook.name,
+        hookServiceId: hookServiceId,
         hookPoint: 'beforeSyscall',
         pcb: pcb,
         context: context,
@@ -301,6 +348,7 @@ final class SyscallPolicyPipeline {
         currentArgs: currentArgs,
         currentHookContext: hookContext,
         isApprovalPrecheck: isApprovalPrecheck,
+        interventions: hookInterventions,
       );
       if (rewriteOutcome.failure != null) {
         return rewriteOutcome.failure!;
@@ -309,13 +357,29 @@ final class SyscallPolicyPipeline {
       hookContext = rewriteOutcome.hookContext!;
     }
 
-    // Stage 3.5: sys_tx_squash dedicated TxHook.onTxSquash chain BEFORE Stage 4 ([D-202], [D-220]).
+    // Stage 3.5: sys_tx_squash dedicated TxHook.onTxSquash chain BEFORE Stage 4 ([D-202], [D-220], [D-2903]).
     if (syscallName == 'sys_tx_squash' && _txHooks.isNotEmpty) {
       for (final txHook in _txHooks) {
-        final txResult = await txHook.onTxSquash(hookContext);
+        final txHookServiceId = resolveHookServiceId(txHook);
+        final HookBeforeResult txResult;
+        try {
+          txResult = await txHook.onTxSquash(hookContext);
+        } on Object catch (e, st) {
+          return _buildFailClosedHookErrorEvaluation(
+            hookName: txHook.name,
+            hookServiceId: txHookServiceId,
+            hookPoint: 'onTxSquash',
+            error: e,
+            stackTrace: st,
+            definition: definition,
+            normalizedArgs: currentArgs,
+            interventions: hookInterventions,
+          );
+        }
         final rewriteOutcome = await _applyHookBeforeResult(
           hookResult: txResult,
           hookName: txHook.name,
+          hookServiceId: txHookServiceId,
           hookPoint: 'onTxSquash',
           pcb: pcb,
           context: context,
@@ -324,6 +388,7 @@ final class SyscallPolicyPipeline {
           currentArgs: currentArgs,
           currentHookContext: hookContext,
           isApprovalPrecheck: isApprovalPrecheck,
+          interventions: hookInterventions,
         );
         if (rewriteOutcome.failure != null) {
           return rewriteOutcome.failure!;
@@ -343,6 +408,9 @@ final class SyscallPolicyPipeline {
       normalizedArgs: currentArgs,
       hookContext: hookContext,
       ringDecision: ringDecision,
+      hookInterventions: List<HookInterventionRecord>.unmodifiable(
+        hookInterventions,
+      ),
     );
   }
 
@@ -397,6 +465,7 @@ final class SyscallPolicyPipeline {
   Future<_HookRewriteOutcome> _applyHookBeforeResult({
     required HookBeforeResult hookResult,
     required String hookName,
+    required String? hookServiceId,
     required String hookPoint,
     required ProcessControlBlock pcb,
     required SyscallContext context,
@@ -405,8 +474,18 @@ final class SyscallPolicyPipeline {
     required Map<String, dynamic> currentArgs,
     required SyscallHookContext currentHookContext,
     required bool isApprovalPrecheck,
+    required List<HookInterventionRecord> interventions,
   }) async {
     if (hookResult is HookBlock) {
+      interventions.add(
+        HookInterventionRecord(
+          hookName: hookName,
+          serviceId: hookServiceId,
+          hookPoint: hookPoint,
+          action: 'block',
+          reason: hookResult.reason,
+        ),
+      );
       return _HookRewriteOutcome.blocked(
         SyscallPolicyEvaluation.failure(
           error: redactError(
@@ -418,6 +497,7 @@ final class SyscallPolicyPipeline {
               hint: hookResult.hint,
               details: <String, dynamic>{
                 'hookName': hookName,
+                'serviceId': ?hookServiceId,
                 'blockReason': hookResult.reason,
                 'hookPoint': hookPoint,
               },
@@ -426,6 +506,9 @@ final class SyscallPolicyPipeline {
           errorDecision: AuditDecision.hookBlocked,
           definition: definition,
           normalizedArgs: currentArgs,
+          hookInterventions: List<HookInterventionRecord>.unmodifiable(
+            interventions,
+          ),
         ),
       );
     }
@@ -440,6 +523,9 @@ final class SyscallPolicyPipeline {
             errorDecision: AuditDecision.invalidArgs,
             definition: definition,
             normalizedArgs: currentArgs,
+            hookInterventions: List<HookInterventionRecord>.unmodifiable(
+              interventions,
+            ),
           ),
         );
       }
@@ -474,6 +560,9 @@ final class SyscallPolicyPipeline {
             errorDecision: AuditDecision.deniedByPolicy,
             definition: definition,
             normalizedArgs: nextArgs,
+            hookInterventions: List<HookInterventionRecord>.unmodifiable(
+              interventions,
+            ),
           ),
         );
       }
@@ -486,10 +575,21 @@ final class SyscallPolicyPipeline {
               errorDecision: decisionForPreconditionError(preError.code),
               definition: definition,
               normalizedArgs: nextArgs,
+              hookInterventions: List<HookInterventionRecord>.unmodifiable(
+                interventions,
+              ),
             ),
           );
         }
       }
+      interventions.add(
+        HookInterventionRecord(
+          hookName: hookName,
+          serviceId: hookServiceId,
+          hookPoint: hookPoint,
+          action: 'modify_args',
+        ),
+      );
       final nextHookContext = buildHookContext(
         pcb: pcb,
         context: context,
@@ -563,6 +663,16 @@ final class SyscallPolicyPipeline {
           errorDecision: AuditDecision.invalidArgs,
           definition: definition,
           normalizedArgs: rawArgs,
+          hookContext: buildHookContext(
+            pcb: pcb,
+            context: context,
+            syscallName: kSysServiceCallName,
+            args: rawArgs,
+            isApprovalPrecheck: isApprovalPrecheck,
+            serviceId: parsedServiceId,
+            serviceCommand: parsedServiceCommand,
+          ),
+          eligibleForStage6OnEarlyFailure: true,
           serviceId: parsedServiceId,
           serviceCommand: parsedServiceCommand,
         );
@@ -582,6 +692,16 @@ final class SyscallPolicyPipeline {
         errorDecision: AuditDecision.invalidArgs,
         definition: definition,
         normalizedArgs: rawArgs,
+        hookContext: buildHookContext(
+          pcb: pcb,
+          context: context,
+          syscallName: kSysServiceCallName,
+          args: rawArgs,
+          isApprovalPrecheck: isApprovalPrecheck,
+          serviceId: parsedServiceId,
+          serviceCommand: parsedServiceCommand,
+        ),
+        eligibleForStage6OnEarlyFailure: true,
         serviceId: parsedServiceId,
         serviceCommand: parsedServiceCommand,
       );
@@ -600,6 +720,16 @@ final class SyscallPolicyPipeline {
         errorDecision: AuditDecision.invalidArgs,
         definition: definition,
         normalizedArgs: rawArgs,
+        hookContext: buildHookContext(
+          pcb: pcb,
+          context: context,
+          syscallName: kSysServiceCallName,
+          args: rawArgs,
+          isApprovalPrecheck: isApprovalPrecheck,
+          serviceId: parsedServiceId,
+          serviceCommand: parsedServiceCommand,
+        ),
+        eligibleForStage6OnEarlyFailure: true,
         serviceId: parsedServiceId,
         serviceCommand: parsedServiceCommand,
       );
@@ -617,6 +747,16 @@ final class SyscallPolicyPipeline {
         errorDecision: AuditDecision.invalidArgs,
         definition: definition,
         normalizedArgs: rawArgs,
+        hookContext: buildHookContext(
+          pcb: pcb,
+          context: context,
+          syscallName: kSysServiceCallName,
+          args: rawArgs,
+          isApprovalPrecheck: isApprovalPrecheck,
+          serviceId: parsedServiceId,
+          serviceCommand: parsedServiceCommand,
+        ),
+        eligibleForStage6OnEarlyFailure: true,
         serviceId: parsedServiceId,
         serviceCommand: parsedServiceCommand,
       );
@@ -659,15 +799,29 @@ final class SyscallPolicyPipeline {
     // 4. Inner args validation & normalization.
     final validationError = resolved.validateArgs?.call(currentInnerArgs);
     if (validationError != null) {
+      final invalidOuterArgs = <String, dynamic>{
+        'service': lockedService,
+        'command': lockedCommand,
+        'args': Map<String, dynamic>.unmodifiable(currentInnerArgs),
+      };
+      final isEinval = validationError.code == SyscallErrorCode.einval;
       return SyscallPolicyEvaluation.failure(
         error: redactError(validationError),
         errorDecision: AuditDecision.invalidArgs,
         definition: definition,
-        normalizedArgs: <String, dynamic>{
-          'service': lockedService,
-          'command': lockedCommand,
-          'args': Map<String, dynamic>.unmodifiable(currentInnerArgs),
-        },
+        normalizedArgs: invalidOuterArgs,
+        hookContext: isEinval
+            ? buildHookContext(
+                pcb: pcb,
+                context: context,
+                syscallName: kSysServiceCallName,
+                args: invalidOuterArgs,
+                isApprovalPrecheck: isApprovalPrecheck,
+                serviceId: lockedService,
+                serviceCommand: lockedCommand,
+              )
+            : null,
+        eligibleForStage6OnEarlyFailure: isEinval,
         serviceId: lockedService,
         serviceCommand: lockedCommand,
         resolvedServiceCommand: resolved,
@@ -756,6 +910,7 @@ final class SyscallPolicyPipeline {
     }
 
     // Stage 3: beforeSyscall hooks with Hook Target Lock (Invariant ②).
+    final hookInterventions = <HookInterventionRecord>[];
     var hookContext = buildHookContext(
       pcb: pcb,
       context: context,
@@ -767,10 +922,29 @@ final class SyscallPolicyPipeline {
     );
 
     for (final hook in _hooks) {
-      final hookResult = await hook.beforeSyscall(hookContext);
+      final hookServiceId = resolveHookServiceId(hook);
+      final HookBeforeResult hookResult;
+      try {
+        hookResult = await hook.beforeSyscall(hookContext);
+      } on Object catch (e, st) {
+        return _buildFailClosedHookErrorEvaluation(
+          hookName: hook.name,
+          hookServiceId: hookServiceId,
+          hookPoint: 'beforeSyscall',
+          error: e,
+          stackTrace: st,
+          definition: definition,
+          normalizedArgs: currentOuterArgs,
+          interventions: hookInterventions,
+          serviceId: lockedService,
+          serviceCommand: lockedCommand,
+          resolvedServiceCommand: resolved,
+        );
+      }
       final rewriteOutcome = await _applyServiceCallHookBeforeResult(
         hookResult: hookResult,
         hookName: hook.name,
+        hookServiceId: hookServiceId,
         pcb: pcb,
         context: context,
         definition: definition,
@@ -782,6 +956,7 @@ final class SyscallPolicyPipeline {
         currentInnerArgs: currentInnerArgs,
         currentHookContext: hookContext,
         isApprovalPrecheck: isApprovalPrecheck,
+        interventions: hookInterventions,
       );
       if (rewriteOutcome.failure != null) {
         return rewriteOutcome.failure!;
@@ -806,6 +981,9 @@ final class SyscallPolicyPipeline {
       normalizedArgs: currentOuterArgs,
       hookContext: hookContext,
       ringDecision: ringDecision,
+      hookInterventions: List<HookInterventionRecord>.unmodifiable(
+        hookInterventions,
+      ),
       serviceId: lockedService,
       serviceCommand: lockedCommand,
       resolvedServiceCommand: resolved,
@@ -815,6 +993,7 @@ final class SyscallPolicyPipeline {
   Future<_HookRewriteOutcome> _applyServiceCallHookBeforeResult({
     required HookBeforeResult hookResult,
     required String hookName,
+    required String? hookServiceId,
     required ProcessControlBlock pcb,
     required SyscallContext context,
     required SyscallDefinition definition,
@@ -826,8 +1005,18 @@ final class SyscallPolicyPipeline {
     required Map<String, dynamic> currentInnerArgs,
     required SyscallHookContext currentHookContext,
     required bool isApprovalPrecheck,
+    required List<HookInterventionRecord> interventions,
   }) async {
     if (hookResult is HookBlock) {
+      interventions.add(
+        HookInterventionRecord(
+          hookName: hookName,
+          serviceId: hookServiceId,
+          hookPoint: 'beforeSyscall',
+          action: 'block',
+          reason: hookResult.reason,
+        ),
+      );
       return _HookRewriteOutcome.blocked(
         SyscallPolicyEvaluation.failure(
           error: redactError(
@@ -839,6 +1028,7 @@ final class SyscallPolicyPipeline {
               hint: hookResult.hint,
               details: <String, dynamic>{
                 'hookName': hookName,
+                'serviceId': ?hookServiceId,
                 'blockReason': hookResult.reason,
                 'hookPoint': 'beforeSyscall',
               },
@@ -847,6 +1037,9 @@ final class SyscallPolicyPipeline {
           errorDecision: AuditDecision.hookBlocked,
           definition: definition,
           normalizedArgs: currentOuterArgs,
+          hookInterventions: List<HookInterventionRecord>.unmodifiable(
+            interventions,
+          ),
           serviceId: lockedService,
           serviceCommand: lockedCommand,
           resolvedServiceCommand: resolved,
@@ -865,6 +1058,15 @@ final class SyscallPolicyPipeline {
           newArgs['command'] != lockedCommand ||
           (newArgs['args'] != null && newArgs['args'] is! Map);
       if (targetMutated) {
+        interventions.add(
+          HookInterventionRecord(
+            hookName: hookName,
+            serviceId: hookServiceId,
+            hookPoint: 'beforeSyscall',
+            action: 'block',
+            reason: 'HOOK_TARGET_MUTATION_FORBIDDEN',
+          ),
+        );
         return _HookRewriteOutcome.blocked(
           SyscallPolicyEvaluation.failure(
             error: SyscallError(
@@ -878,6 +1080,9 @@ final class SyscallPolicyPipeline {
             errorDecision: AuditDecision.hookBlocked,
             definition: definition,
             normalizedArgs: currentOuterArgs,
+            hookInterventions: List<HookInterventionRecord>.unmodifiable(
+              interventions,
+            ),
             serviceId: lockedService,
             serviceCommand: lockedCommand,
             resolvedServiceCommand: resolved,
@@ -897,6 +1102,9 @@ final class SyscallPolicyPipeline {
             errorDecision: AuditDecision.invalidArgs,
             definition: definition,
             normalizedArgs: currentOuterArgs,
+            hookInterventions: List<HookInterventionRecord>.unmodifiable(
+              interventions,
+            ),
             serviceId: lockedService,
             serviceCommand: lockedCommand,
             resolvedServiceCommand: resolved,
@@ -939,6 +1147,9 @@ final class SyscallPolicyPipeline {
             errorDecision: AuditDecision.deniedByPolicy,
             definition: definition,
             normalizedArgs: nextOuterArgs,
+            hookInterventions: List<HookInterventionRecord>.unmodifiable(
+              interventions,
+            ),
             serviceId: lockedService,
             serviceCommand: lockedCommand,
             resolvedServiceCommand: resolved,
@@ -958,6 +1169,9 @@ final class SyscallPolicyPipeline {
               errorDecision: decisionForPreconditionError(preError.code),
               definition: definition,
               normalizedArgs: nextOuterArgs,
+              hookInterventions: List<HookInterventionRecord>.unmodifiable(
+                interventions,
+              ),
               serviceId: lockedService,
               serviceCommand: lockedCommand,
               resolvedServiceCommand: resolved,
@@ -966,6 +1180,14 @@ final class SyscallPolicyPipeline {
         }
       }
 
+      interventions.add(
+        HookInterventionRecord(
+          hookName: hookName,
+          serviceId: hookServiceId,
+          hookPoint: 'beforeSyscall',
+          action: 'modify_args',
+        ),
+      );
       final nextHookContext = buildHookContext(
         pcb: pcb,
         context: context,
@@ -987,6 +1209,100 @@ final class SyscallPolicyPipeline {
       innerArgs: currentInnerArgs,
       hookContext: currentHookContext,
     );
+  }
+
+  SyscallPolicyEvaluation _buildFailClosedHookErrorEvaluation({
+    required String hookName,
+    required String? hookServiceId,
+    required String hookPoint,
+    required Object error,
+    required StackTrace stackTrace,
+    required SyscallDefinition definition,
+    required Map<String, dynamic> normalizedArgs,
+    required List<HookInterventionRecord> interventions,
+    String? serviceId,
+    String? serviceCommand,
+    ResolvedServiceCommand? resolvedServiceCommand,
+  }) {
+    final redactedDetail = formatRedactedHookException(error);
+    interventions.add(
+      HookInterventionRecord(
+        hookName: hookName,
+        serviceId: hookServiceId,
+        hookPoint: hookPoint,
+        action: 'error_fail_closed',
+        reason: redactedDetail,
+      ),
+    );
+    _notifyHookError(
+      hookName: hookName,
+      serviceId: hookServiceId,
+      hookPoint: hookPoint,
+      failClosed: true,
+      error: error,
+      stackTrace: stackTrace,
+    );
+    return SyscallPolicyEvaluation.failure(
+      error: redactError(
+        SyscallError(
+          code: SyscallErrorCode.eperm,
+          reason: 'HOOK_ERROR',
+          message:
+              'Hook "$hookName" failed with an unhandled exception at $hookPoint: $error',
+          recoverable: false,
+          details: <String, dynamic>{
+            'hookName': hookName,
+            'serviceId': ?hookServiceId,
+            'hookPoint': hookPoint,
+            'errorType': error.runtimeType.toString(),
+          },
+        ),
+      ),
+      errorDecision: AuditDecision.hookBlocked,
+      definition: definition,
+      normalizedArgs: normalizedArgs,
+      eligibleForStage6OnEarlyFailure: false,
+      hookInterventions: List<HookInterventionRecord>.unmodifiable(
+        interventions,
+      ),
+      serviceId: serviceId,
+      serviceCommand: serviceCommand,
+      resolvedServiceCommand: resolvedServiceCommand,
+    );
+  }
+
+  void _notifyHookError({
+    required String hookName,
+    required String? serviceId,
+    required String hookPoint,
+    required bool failClosed,
+    required Object error,
+    required StackTrace stackTrace,
+  }) {
+    final callback = onHookError;
+    if (callback == null) return;
+    try {
+      callback(
+        hookName: hookName,
+        serviceId: serviceId,
+        hookPoint: hookPoint,
+        failClosed: failClosed,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    } catch (_) {
+      // Never let hook error observers break kernel execution ([D-2903]).
+    }
+  }
+
+  /// Formats and redacts a hook exception summary, deterministically capped to [maxHookExceptionReasonChars] ([D-2903]).
+  String formatRedactedHookException(Object error) {
+    final redacted = redactor.redactString('${error.runtimeType}: $error');
+    if (redacted.length <= maxHookExceptionReasonChars) {
+      return redacted;
+    }
+    final keep = maxHookExceptionReasonChars - _truncationSuffix.length;
+    return '${redacted.substring(0, keep)}$_truncationSuffix';
   }
 
   static AuditDecision decisionForPreconditionError(SyscallErrorCode code) {

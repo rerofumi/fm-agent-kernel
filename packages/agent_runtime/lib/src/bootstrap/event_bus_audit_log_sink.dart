@@ -81,6 +81,9 @@ final class EventBusAuditLogSink implements AuditLogSink {
       'durationMs': record['durationMs'],
       'truncated': record['truncated'],
       'timestamp': record['timestamp'],
+      if (record['hookInterventions'] is List &&
+          (record['hookInterventions'] as List).isNotEmpty)
+        'hookInterventions': record['hookInterventions'],
     };
   }
 
@@ -111,6 +114,9 @@ final class EventBusAuditLogSink implements AuditLogSink {
       'swappedTurnGroupsInStep': record['swappedTurnGroupsInStep'],
       'cacheMissWarning': record['cacheMissWarning'],
       'timestamp': record['timestamp'],
+      if (record['hookInterventions'] is List &&
+          (record['hookInterventions'] as List).isNotEmpty)
+        'hookInterventions': record['hookInterventions'],
     };
   }
 

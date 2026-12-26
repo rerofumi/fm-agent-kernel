@@ -515,7 +515,32 @@ class KernelBootstrap {
         AntiGitHabitGuardHook(),
       if (existingTracker == null) skillUsageTracker,
       ...config.hooks,
+      ...config.serviceSyscallHooks,
     ];
+    final effectiveTxHooks = <TxHook>[
+      ...config.txHooks,
+      ...config.serviceTxHooks,
+    ];
+    final effectiveLlmHooks = <LlmHook>[
+      ...config.llmHooks,
+      ...config.serviceLlmHooks,
+    ];
+
+    void onHookError({
+      required String hookName,
+      String? serviceId,
+      required String hookPoint,
+      required bool failClosed,
+      required Object error,
+      required StackTrace stackTrace,
+    }) {
+      final owner = serviceId != null ? ' service=$serviceId' : '';
+      final mode = failClosed ? 'fail_closed' : 'fail_open';
+      final safeErr = effectiveRedactor.redactString(error.toString());
+      stderr.writeln(
+        '[hook_error][$mode] hook=$hookName$owner point=$hookPoint: $safeErr',
+      );
+    }
 
     late final KernelBootstrap bootstrap;
     final boundServiceResolver = effectiveServiceRegistry?.bindSession(
@@ -542,7 +567,8 @@ class KernelBootstrap {
       auditLogger: drivers.auditLogger,
       redactor: effectiveRedactor,
       hooks: effectiveHooks,
-      txHooks: config.txHooks,
+      txHooks: effectiveTxHooks,
+      onHookError: onHookError,
       jjAuditInfoProvider: ({pcb}) =>
           drivers.jjDriver.getAuditInfoForProcess(pcb),
       serviceCommandResolver: boundServiceResolver,
@@ -721,7 +747,8 @@ class KernelBootstrap {
         contextWindowSource: drivers.contextWindowSource,
         freshnessChecker: drivers.pageFreshnessChecker,
         contextPager: drivers.contextPager,
-        llmHooks: config.llmHooks,
+        llmHooks: effectiveLlmHooks,
+        onHookError: onHookError,
         executionQueue: config.providerExecutionQueue,
         retryPolicy: config.llmRetryPolicy,
         onRetry: config.onLlmRetry,

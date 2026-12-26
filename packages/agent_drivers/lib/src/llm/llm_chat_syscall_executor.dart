@@ -95,6 +95,8 @@ final class _LlmAuditAttemptState {
   LlmPagingTelemetrySnapshot? paging;
   Map<String, dynamic>? requestDebug;
   Map<String, dynamic>? responseDebug;
+  final List<HookInterventionRecord> hookInterventions =
+      <HookInterventionRecord>[];
 
   bool get shouldEmit => llmSeq != null && paging != null;
 }
@@ -121,6 +123,7 @@ class LlmChatSyscallExecutor {
     DirtySwapBackend? dirtySwapBackend,
     this.onPagingReport,
     List<LlmHook> llmHooks = const <LlmHook>[],
+    this.onHookError,
     ProviderExecutionQueue? executionQueue,
     PromptCacheMissMonitor? cacheMissMonitor,
     this.retryPolicy = const LlmRetryPolicy(),
@@ -169,6 +172,17 @@ class LlmChatSyscallExecutor {
     );
   }
 
+  /// Maximum length (chars) for a single [LlmHookAppendTailNote] contribution ([D-2907]).
+  static const int maxTailNoteChars = 2048;
+
+  /// Maximum cumulative length (chars) across all [LlmHookAppendTailNote] contributions in one request ([D-2907]).
+  static const int maxTotalTailNoteChars = 4096;
+
+  /// Maximum length (chars) for a redacted hook exception summary in audit records ([D-2906]).
+  static const int maxHookExceptionReasonChars = 256;
+
+  static const String _truncationSuffix = '...[truncated]';
+
   final LlmRouter router;
   final AuditLogger auditLogger;
   final CanonicalIrProjector projector;
@@ -179,6 +193,7 @@ class LlmChatSyscallExecutor {
   final ContextPager effectivePager;
   final PagingReportObserver? onPagingReport;
   final List<LlmHook> effectiveLlmHooks;
+  final HookErrorCallback? onHookError;
   final ProviderExecutionQueue? effectiveExecutionQueue;
   final PromptCacheMissMonitor effectiveCacheMissMonitor;
   final LlmRetryPolicy retryPolicy;
@@ -256,6 +271,10 @@ class LlmChatSyscallExecutor {
     final isModelSwitch = _framePreparer.isModelSwitch(pid, parsed.model);
 
     CaseAPageDeltaTransaction? caseATx;
+    LlmUsageTelemetry? completedUsage;
+    var completedUncachedPromptTokens = 0;
+    var completedBaselineEstimatedTokens = 0;
+    var usageRecorded = false;
     final auditState = _LlmAuditAttemptState(
       execContext: execContext,
       parsed: parsed,
@@ -334,6 +353,7 @@ class LlmChatSyscallExecutor {
         execContext: execContext,
         parsed: parsed,
         initialProjected: frame.projected!,
+        interventions: auditState.hookInterventions,
       );
       if (beforeOutcome.isBlocked) {
         final err = beforeOutcome.blockedError!;
@@ -410,6 +430,18 @@ class LlmChatSyscallExecutor {
       final doneResponse = invokeOutcome.response!;
       final usage = doneResponse.usage;
       final uncachedPromptTokens = _computeUncachedPromptTokens(usage);
+      completedUsage = usage;
+      completedUncachedPromptTokens = uncachedPromptTokens;
+      completedBaselineEstimatedTokens = frame.baselineEstimatedTokens;
+
+      // Pre-populate usage/endpoint telemetry immediately after Step 6 so even
+      // an unexpected exception in Steps 7-8 preserves full audit accuracy ([D-2906]).
+      auditState
+        ..endpoint = doneResponse.endpoint
+        ..usage = usage
+        ..durationMs = usage.durationMs
+        ..toolCallsCount = doneResponse.toolCalls.length
+        ..requestDebug = _buildRequestDebug(projected, projectedImages);
 
       // Step 7: Execute afterLlmResponse hooks in FIFO order.
       final afterOutcome = await _runAfterLlmHooks(
@@ -417,6 +449,7 @@ class LlmChatSyscallExecutor {
         parsed: parsed,
         projected: projected,
         doneResponse: doneResponse,
+        interventions: auditState.hookInterventions,
       );
       if (afterOutcome.isBlocked) {
         // Record actual token/cost consumption even when response is blocked (anti quota-evasion).
@@ -427,6 +460,7 @@ class LlmChatSyscallExecutor {
           uncachedPromptTokens: uncachedPromptTokens,
           baselineEstimatedTokens: frame.baselineEstimatedTokens,
         );
+        usageRecorded = true;
         final err = afterOutcome.blockedError!;
         auditState
           ..ok = false
@@ -454,6 +488,7 @@ class LlmChatSyscallExecutor {
         uncachedPromptTokens: uncachedPromptTokens,
         baselineEstimatedTokens: frame.baselineEstimatedTokens,
       );
+      usageRecorded = true;
       await _framePreparer.syncPostLoadLocalOllamaWindow(
         pid: pid,
         model: parsed.model,
@@ -485,6 +520,16 @@ class LlmChatSyscallExecutor {
         ),
       );
     } finally {
+      if (completedUsage != null && !usageRecorded) {
+        _recordUsageAndAnchor(
+          pcb: pcb,
+          model: parsed.model,
+          usage: completedUsage,
+          uncachedPromptTokens: completedUncachedPromptTokens,
+          baselineEstimatedTokens: completedBaselineEstimatedTokens,
+        );
+        usageRecorded = true;
+      }
       caseATx?.disposeRollbackIfUncommitted();
       if (auditState.shouldEmit) {
         await _emitTerminalLlmIoAudit(auditState);
@@ -525,13 +570,16 @@ class LlmChatSyscallExecutor {
     required SyscallExecutionContext execContext,
     required _ParsedLlmChatArgs parsed,
     required ProjectedPrompt initialProjected,
+    required List<HookInterventionRecord> interventions,
   }) async {
     var projected = initialProjected;
     if (effectiveLlmHooks.isEmpty) {
       return _BeforeHookOutcome(projected: projected);
     }
     final pcb = execContext.pcb;
+    var appendedTailNoteChars = 0;
     for (final hook in effectiveLlmHooks) {
+      final serviceId = resolveHookServiceId(hook);
       final hookCtx = LlmHookContext(
         pid: pcb.pid,
         ring: pcb.ring,
@@ -541,13 +589,93 @@ class LlmChatSyscallExecutor {
         prompt: projected,
         reasoningEffort: parsed.reasoningEffort,
       );
-      final beforeRes = await hook.beforeLlmRequest(hookCtx);
+      final LlmHookBeforeResult beforeRes;
+      try {
+        beforeRes = await hook.beforeLlmRequest(hookCtx);
+      } on Object catch (e, st) {
+        final reasonSummary = _formatRedactedHookException(e);
+        interventions.add(
+          HookInterventionRecord(
+            hookName: hook.name,
+            serviceId: serviceId,
+            hookPoint: 'beforeLlmRequest',
+            action: 'error_fail_closed',
+            reason: reasonSummary,
+          ),
+        );
+        _notifyHookError(
+          hookName: hook.name,
+          serviceId: serviceId,
+          hookPoint: 'beforeLlmRequest',
+          failClosed: true,
+          error: e,
+          stackTrace: st,
+        );
+        final err = SyscallError(
+          code: SyscallErrorCode.eperm,
+          reason: 'HOOK_ERROR',
+          message: auditLogger.redactor.redactString(
+            'LlmHook "${hook.name}" failed with an unhandled exception at beforeLlmRequest: $e',
+          ),
+          recoverable: false,
+          details: <String, dynamic>{
+            'hookName': hook.name,
+            'serviceId': ?serviceId,
+            'hookPoint': 'beforeLlmRequest',
+            'errorType': e.runtimeType.toString(),
+          },
+        );
+        return _BeforeHookOutcome(
+          projected: projected,
+          blockedError: err,
+          blockedByHookName: hook.name,
+        );
+      }
       switch (beforeRes) {
         case LlmHookAllow():
           break;
         case LlmHookAppendTailNote(:final note):
-          projected = _appendEphemeralTailNote(projected, note);
+          final redacted = auditLogger.redactor.redactString(note).trim();
+          if (redacted.isEmpty) {
+            break;
+          }
+          final remainingBudget = maxTotalTailNoteChars - appendedTailNoteChars;
+          if (remainingBudget <= 0) {
+            break;
+          }
+          var effectiveNote = _truncateDeterministic(
+            redacted,
+            maxTailNoteChars,
+          );
+          if (effectiveNote.length > remainingBudget) {
+            effectiveNote = _truncateDeterministic(
+              effectiveNote,
+              remainingBudget,
+            );
+          }
+          if (effectiveNote.isEmpty) {
+            break;
+          }
+          projected = _appendEphemeralTailNote(projected, effectiveNote);
+          appendedTailNoteChars += effectiveNote.length;
+          interventions.add(
+            HookInterventionRecord(
+              hookName: hook.name,
+              serviceId: serviceId,
+              hookPoint: 'beforeLlmRequest',
+              action: 'append_tail_note',
+            ),
+          );
         case LlmHookBlock(:final reason, :final message, :final hint):
+          interventions.add(
+            HookInterventionRecord(
+              hookName: hook.name,
+              serviceId: serviceId,
+              hookPoint: 'beforeLlmRequest',
+              action: 'block',
+              reason: reason,
+            ),
+          );
           final err = SyscallError(
             code: SyscallErrorCode.eperm,
             reason: 'HOOK_BLOCKED',
@@ -556,6 +684,7 @@ class LlmChatSyscallExecutor {
             hint: hint == null ? null : auditLogger.redactor.redactString(hint),
             details: <String, dynamic>{
               'hookName': hook.name,
+              'serviceId': ?serviceId,
               'blockReason': reason,
               'hookPoint': 'beforeLlmRequest',
             },
@@ -575,6 +704,7 @@ class LlmChatSyscallExecutor {
     required _ParsedLlmChatArgs parsed,
     required ProjectedPrompt projected,
     required LlmChatResponse doneResponse,
+    required List<HookInterventionRecord> interventions,
   }) async {
     var effectiveResponse = doneResponse;
     if (effectiveLlmHooks.isEmpty) {
@@ -592,10 +722,33 @@ class LlmChatSyscallExecutor {
       reasoningEffort: parsed.reasoningEffort,
     );
     for (final hook in effectiveLlmHooks) {
-      final afterRes = await hook.afterLlmResponse(
-        afterHookCtx,
-        effectiveResponse,
-      );
+      final serviceId = resolveHookServiceId(hook);
+      final LlmHookAfterResult afterRes;
+      try {
+        afterRes = await hook.afterLlmResponse(
+          afterHookCtx,
+          effectiveResponse,
+        );
+      } on Object catch (e, st) {
+        interventions.add(
+          HookInterventionRecord(
+            hookName: hook.name,
+            serviceId: serviceId,
+            hookPoint: 'afterLlmResponse',
+            action: 'error_fail_open',
+            reason: _formatRedactedHookException(e),
+          ),
+        );
+        _notifyHookError(
+          hookName: hook.name,
+          serviceId: serviceId,
+          hookPoint: 'afterLlmResponse',
+          failClosed: false,
+          error: e,
+          stackTrace: st,
+        );
+        continue;
+      }
       switch (afterRes) {
         case LlmHookAfterKeep():
           break;
@@ -609,7 +762,24 @@ class LlmChatSyscallExecutor {
             finishReason: effectiveResponse.finishReason,
             endpoint: effectiveResponse.endpoint,
           );
+          interventions.add(
+            HookInterventionRecord(
+              hookName: hook.name,
+              serviceId: serviceId,
+              hookPoint: 'afterLlmResponse',
+              action: 'replace_text',
+            ),
+          );
         case LlmHookAfterBlock(:final reason, :final message, :final hint):
+          interventions.add(
+            HookInterventionRecord(
+              hookName: hook.name,
+              serviceId: serviceId,
+              hookPoint: 'afterLlmResponse',
+              action: 'block',
+              reason: reason,
+            ),
+          );
           final err = SyscallError(
             code: SyscallErrorCode.eperm,
             reason: 'HOOK_BLOCKED',
@@ -618,6 +788,7 @@ class LlmChatSyscallExecutor {
             hint: hint == null ? null : auditLogger.redactor.redactString(hint),
             details: <String, dynamic>{
               'hookName': hook.name,
+              'serviceId': ?serviceId,
               'blockReason': reason,
               'hookPoint': 'afterLlmResponse',
             },
@@ -630,6 +801,46 @@ class LlmChatSyscallExecutor {
       }
     }
     return _AfterHookOutcome(response: effectiveResponse);
+  }
+
+  void _notifyHookError({
+    required String hookName,
+    required String? serviceId,
+    required String hookPoint,
+    required bool failClosed,
+    required Object error,
+    required StackTrace stackTrace,
+  }) {
+    final callback = onHookError;
+    if (callback == null) return;
+    try {
+      callback(
+        hookName: hookName,
+        serviceId: serviceId,
+        hookPoint: hookPoint,
+        failClosed: failClosed,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    } catch (_) {
+      // Never let hook error observers break executor flow ([D-2906]).
+    }
+  }
+
+  String _formatRedactedHookException(Object error) {
+    final redacted = auditLogger.redactor.redactString(
+      '${error.runtimeType}: $error',
+    );
+    return _truncateDeterministic(redacted, maxHookExceptionReasonChars);
+  }
+
+  static String _truncateDeterministic(String text, int maxChars) {
+    if (maxChars <= 0) return '';
+    if (text.length <= maxChars) return text;
+    if (maxChars <= _truncationSuffix.length) {
+      return text.substring(0, maxChars);
+    }
+    return '${text.substring(0, maxChars - _truncationSuffix.length)}$_truncationSuffix';
   }
 
   void _recordUsageAndAnchor({
@@ -712,6 +923,11 @@ class LlmChatSyscallExecutor {
         cacheMissWarning: usage?.cacheMissWarning,
         requestDebug: state.requestDebug,
         responseDebug: state.responseDebug,
+        hookInterventions: state.hookInterventions.isEmpty
+            ? null
+            : List<HookInterventionRecord>.unmodifiable(
+                state.hookInterventions,
+              ),
       ),
     );
   }
@@ -848,6 +1064,7 @@ SyscallDefinition buildLlmChatSyscallDefinition({
   DirtySwapBackend? dirtySwapBackend,
   PagingReportObserver? onPagingReport,
   List<LlmHook> llmHooks = const <LlmHook>[],
+  HookErrorCallback? onHookError,
   ProviderExecutionQueue? executionQueue,
   PromptCacheMissMonitor? cacheMissMonitor,
   LlmRetryPolicy retryPolicy = const LlmRetryPolicy(),
@@ -869,6 +1086,7 @@ SyscallDefinition buildLlmChatSyscallDefinition({
     dirtySwapBackend: dirtySwapBackend,
     onPagingReport: onPagingReport,
     llmHooks: llmHooks,
+    onHookError: onHookError,
     executionQueue: executionQueue,
     cacheMissMonitor: cacheMissMonitor,
     retryPolicy: retryPolicy,

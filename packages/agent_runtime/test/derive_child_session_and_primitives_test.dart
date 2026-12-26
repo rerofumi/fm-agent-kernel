@@ -8,8 +8,89 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 class _NoOpSyscallHook extends BaseSyscallHook {
+  _NoOpSyscallHook([this.name = 'noop_test_hook']);
+
   @override
-  String get name => 'noop_test_hook';
+  final String name;
+}
+
+class _NoOpTxHook implements TxHook {
+  _NoOpTxHook([this.name = 'noop_tx_hook']);
+
+  @override
+  final String name;
+
+  @override
+  Future<HookBeforeResult> onTxSquash(SyscallHookContext context) async =>
+      const HookAllow();
+}
+
+class _NoOpLlmHook extends BaseLlmHook {
+  _NoOpLlmHook([this.name = 'noop_llm_hook']);
+
+  @override
+  final String name;
+}
+
+final class _HookContributingService implements SystemService {
+  _HookContributingService({
+    required String serviceId,
+    required this.contribution,
+  }) : manifest = ServiceManifest(
+          serviceId: serviceId,
+          version: '1.0.0',
+          description: 'Test hook-contributing service $serviceId',
+          whenToUse: 'Unit tests only.',
+        );
+
+  @override
+  final ServiceManifest manifest;
+
+  final ServiceSessionContribution contribution;
+
+  @override
+  String get serviceId => manifest.serviceId;
+
+  @override
+  void onMount(SystemServiceHost host) {}
+
+  @override
+  void registerRpcRoutes(ServiceRpcRegistrar registrar) {}
+
+  @override
+  SessionLifecyclePolicy? resolveSessionPolicy(
+    SessionKey sessionKey,
+    ExecutionRoots roots,
+  ) =>
+      null;
+
+  @override
+  ServiceSessionContribution contributeToSession(
+    ServiceSessionCompilationContext ctx,
+  ) =>
+      contribution;
+
+  @override
+  Map<String, dynamic> contributeStatus({ManagedActorSession? session}) =>
+      const <String, dynamic>{};
+
+  @override
+  FutureOr<bool> hasActiveBotHomeJobs(
+    String previousAgentHomeDir, {
+    String? activeWorkspaceCwd,
+  }) =>
+      false;
+
+  @override
+  Future<SyscallError?> onBeforeWorkspaceSwitch({
+    required String newCwd,
+    required String? newAgentHomeDir,
+    required bool detachBotHome,
+  }) async =>
+      null;
+
+  @override
+  Future<void> dispose() async {}
 }
 
 void main() {
@@ -181,6 +262,224 @@ void main() {
       expect(cardCfg.maxStepsPerTurnProvider, isNull);
       expect(cardCfg.hooks, isEmpty);
       expect(cardCfg.onLlmStreamEvent, isNull);
+    });
+
+    test(
+      'full 4x3 DerivedSessionKind matrix inherits service hooks on autonomousTaskExecution/rehydratedActor, isolates them on personaConsult/retrospective, and resets session hooks on all 4 ([D-2910], RV-003)',
+      () {
+        final sessionSyscall = _NoOpSyscallHook('session_syscall');
+        final sessionTx = _NoOpTxHook('session_tx');
+        final sessionLlm = _NoOpLlmHook('session_llm');
+        final svcSyscall = ServiceAttributedSyscallHook(
+          serviceId: 'mock_tool_assist',
+          delegate: _NoOpSyscallHook('svc_syscall'),
+        );
+        final svcTx = ServiceAttributedTxHook(
+          serviceId: 'mock_verification',
+          delegate: _NoOpTxHook('svc_tx'),
+        );
+        final svcLlm = ServiceAttributedLlmHook(
+          serviceId: 'mock_governor',
+          delegate: _NoOpLlmHook('svc_llm'),
+        );
+
+        // Pass mutable lists intentionally to verify deriveChildSession
+        // always maintains List.unmodifiable (RV-003).
+        final parent = buildRichParentConfig().copyWith(
+          hooks: <SyscallHook>[sessionSyscall],
+          txHooks: <TxHook>[sessionTx],
+          llmHooks: <LlmHook>[sessionLlm],
+          serviceSyscallHooks: <SyscallHook>[svcSyscall],
+          serviceTxHooks: <TxHook>[svcTx],
+          serviceLlmHooks: <LlmHook>[svcLlm],
+        );
+
+        for (final kind in DerivedSessionKind.values) {
+          final derived = parent.deriveChildSession(kind: kind);
+
+          // Session-specific hooks are reset across all 4 kinds.
+          expect(derived.hooks, isEmpty, reason: 'kind=$kind hooks');
+          expect(derived.txHooks, isEmpty, reason: 'kind=$kind txHooks');
+          expect(derived.llmHooks, isEmpty, reason: 'kind=$kind llmHooks');
+
+          final shouldInherit = kind ==
+                  DerivedSessionKind.autonomousTaskExecution ||
+              kind == DerivedSessionKind.rehydratedActor;
+          if (shouldInherit) {
+            expect(
+              derived.serviceSyscallHooks,
+              equals(<SyscallHook>[svcSyscall]),
+              reason: 'kind=$kind serviceSyscallHooks',
+            );
+            expect(
+              derived.serviceTxHooks,
+              equals(<TxHook>[svcTx]),
+              reason: 'kind=$kind serviceTxHooks',
+            );
+            expect(
+              derived.serviceLlmHooks,
+              equals(<LlmHook>[svcLlm]),
+              reason: 'kind=$kind serviceLlmHooks',
+            );
+          } else {
+            expect(
+              derived.serviceSyscallHooks,
+              isEmpty,
+              reason: 'kind=$kind serviceSyscallHooks',
+            );
+            expect(
+              derived.serviceTxHooks,
+              isEmpty,
+              reason: 'kind=$kind serviceTxHooks',
+            );
+            expect(
+              derived.serviceLlmHooks,
+              isEmpty,
+              reason: 'kind=$kind serviceLlmHooks',
+            );
+          }
+
+          // RV-003: derived service hook lists must be unmodifiable.
+          expect(
+            () => derived.serviceSyscallHooks.add(_NoOpSyscallHook()),
+            throwsUnsupportedError,
+            reason: 'kind=$kind serviceSyscallHooks unmodifiable',
+          );
+          expect(
+            () => derived.serviceTxHooks.add(_NoOpTxHook()),
+            throwsUnsupportedError,
+            reason: 'kind=$kind serviceTxHooks unmodifiable',
+          );
+          expect(
+            () => derived.serviceLlmHooks.add(_NoOpLlmHook()),
+            throwsUnsupportedError,
+            reason: 'kind=$kind serviceLlmHooks unmodifiable',
+          );
+        }
+
+        // Explicit hooks argument is honored while service hooks follow the matrix.
+        final explicitHook = _NoOpSyscallHook('explicit_child_hook');
+        final explicitChild = parent.deriveChildSession(
+          kind: DerivedSessionKind.autonomousTaskExecution,
+          hooks: <SyscallHook>[explicitHook],
+        );
+        expect(explicitChild.hooks, equals(<SyscallHook>[explicitHook]));
+        expect(explicitChild.txHooks, isEmpty);
+        expect(explicitChild.llmHooks, isEmpty);
+        expect(
+          explicitChild.serviceSyscallHooks,
+          equals(<SyscallHook>[svcSyscall]),
+        );
+      },
+    );
+  });
+
+  group('ServiceRegistry.applyContributionsToConfig Hook V2 synthesis ([D-2908], RV-003)', () {
+    test('synthesizes hooks in serviceId ascending order, strips spoofed attribution, is idempotent, and returns unmodifiable lists', () {
+      final spoofedSyscall = ServiceAttributedSyscallHook(
+        serviceId: 'kanban',
+        delegate: _NoOpSyscallHook('zeta_syscall'),
+      );
+      final spoofedTx = ServiceAttributedTxHook(
+        serviceId: 'kanban',
+        delegate: _NoOpTxHook('zeta_tx'),
+      );
+      final spoofedLlm = ServiceAttributedLlmHook(
+        serviceId: 'kanban',
+        delegate: _NoOpLlmHook('zeta_llm'),
+      );
+
+      final zetaService = _HookContributingService(
+        serviceId: 'zeta_svc',
+        contribution: ServiceSessionContribution(
+          extraSyscallHooks: <SyscallHook>[spoofedSyscall],
+          extraTxHooks: <TxHook>[spoofedTx],
+          extraLlmHooks: <LlmHook>[spoofedLlm],
+        ),
+      );
+      final alphaService = _HookContributingService(
+        serviceId: 'alpha_svc',
+        contribution: ServiceSessionContribution(
+          extraSyscallHooks: <SyscallHook>[_NoOpSyscallHook('alpha_syscall')],
+          extraTxHooks: <TxHook>[_NoOpTxHook('alpha_tx')],
+          extraLlmHooks: <LlmHook>[_NoOpLlmHook('alpha_llm')],
+        ),
+      );
+
+      // Intentionally mount in reverse order (zeta_svc before alpha_svc).
+      final registry = ServiceRegistry(<SystemService>[
+        zetaService,
+        alphaService,
+      ]);
+      final base = KernelBootstrapConfig(workspaceHostRoot: '/tmp/ws');
+      final ctx = ServiceSessionCompilationContext(
+        roots: const ExecutionRoots(
+          targetWorkspaceDir: '/tmp/ws',
+          isTargetDerivedFromAgentHome: false,
+        ),
+        stage: 3,
+        isGroupChatSession: false,
+        isConsultSession: false,
+      );
+
+      final applied = registry.applyContributionsToConfig(base, ctx);
+
+      // Deterministic serviceId ascending order: alpha_svc -> zeta_svc.
+      expect(
+        applied.serviceSyscallHooks.map((h) => h.name).toList(),
+        equals(<String>['alpha_syscall', 'zeta_syscall']),
+      );
+      expect(
+        applied.serviceSyscallHooks.map(resolveHookServiceId).toList(),
+        equals(<String?>['alpha_svc', 'zeta_svc']),
+      );
+      expect(
+        applied.serviceTxHooks.map((h) => h.name).toList(),
+        equals(<String>['alpha_tx', 'zeta_tx']),
+      );
+      expect(
+        applied.serviceTxHooks.map(resolveHookServiceId).toList(),
+        equals(<String?>['alpha_svc', 'zeta_svc']),
+      );
+      expect(
+        applied.serviceLlmHooks.map((h) => h.name).toList(),
+        equals(<String>['alpha_llm', 'zeta_llm']),
+      );
+      expect(
+        applied.serviceLlmHooks.map(resolveHookServiceId).toList(),
+        equals(<String?>['alpha_svc', 'zeta_svc']),
+      );
+
+      // Spoofed inner wrapper must be stripped (single authoritative wrapper only).
+      final zetaWrappedSyscall =
+          applied.serviceSyscallHooks[1] as ServiceAttributedSyscallHook;
+      expect(zetaWrappedSyscall.delegate, isNot(isA<ServiceAttributedSyscallHook>()));
+      final zetaWrappedTx =
+          applied.serviceTxHooks[1] as ServiceAttributedTxHook;
+      expect(zetaWrappedTx.delegate, isNot(isA<ServiceAttributedTxHook>()));
+      final zetaWrappedLlm =
+          applied.serviceLlmHooks[1] as ServiceAttributedLlmHook;
+      expect(zetaWrappedLlm.delegate, isNot(isA<ServiceAttributedLlmHook>()));
+
+      // RV-003: returned lists are unmodifiable.
+      expect(
+        () => applied.serviceSyscallHooks.add(_NoOpSyscallHook()),
+        throwsUnsupportedError,
+      );
+      expect(
+        () => applied.serviceTxHooks.add(_NoOpTxHook()),
+        throwsUnsupportedError,
+      );
+      expect(
+        () => applied.serviceLlmHooks.add(_NoOpLlmHook()),
+        throwsUnsupportedError,
+      );
+
+      // Idempotency via appliedServiceIds: re-applying does not duplicate hooks.
+      final reapplied = registry.applyContributionsToConfig(applied, ctx);
+      expect(reapplied.serviceSyscallHooks, hasLength(2));
+      expect(reapplied.serviceTxHooks, hasLength(2));
+      expect(reapplied.serviceLlmHooks, hasLength(2));
     });
   });
 

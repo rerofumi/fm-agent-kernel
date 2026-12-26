@@ -111,7 +111,43 @@ enum AuditDecision {
   final String wireValue;
 }
 
-/// Structured audit record written to `syscalls.jsonl` ([D-010], [D-215]).
+/// Structured record describing a single Hook intervention (block, rewrite,
+/// enrichment, tail note, text replacement, or isolated exception) ([D-2905]).
+class HookInterventionRecord {
+  const HookInterventionRecord({
+    required this.hookName,
+    this.serviceId,
+    required this.hookPoint,
+    required this.action,
+    this.reason,
+  });
+
+  final String hookName;
+  final String? serviceId;
+  final String hookPoint;
+  final String action;
+  final String? reason;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'hookName': hookName,
+        if (serviceId != null) 'serviceId': serviceId,
+        'hookPoint': hookPoint,
+        'action': action,
+        if (reason != null) 'reason': reason,
+      };
+
+  factory HookInterventionRecord.fromJson(Map<String, dynamic> json) {
+    return HookInterventionRecord(
+      hookName: json['hookName'] as String,
+      serviceId: json['serviceId'] as String?,
+      hookPoint: json['hookPoint'] as String,
+      action: json['action'] as String,
+      reason: json['reason'] as String?,
+    );
+  }
+}
+
+/// Structured audit record written to `syscalls.jsonl` ([D-010], [D-215], [D-2905]).
 class SyscallAuditRecord {
   const SyscallAuditRecord({
     required this.seq,
@@ -138,6 +174,7 @@ class SyscallAuditRecord {
     this.resultSummary,
     this.personaId,
     this.targetWorkspaceDir,
+    this.hookInterventions,
   });
 
   final int seq;
@@ -164,6 +201,7 @@ class SyscallAuditRecord {
   final Map<String, dynamic>? resultSummary;
   final String? personaId;
   final String? targetWorkspaceDir;
+  final List<HookInterventionRecord>? hookInterventions;
 
   Map<String, dynamic> toJson() {
     return <String, dynamic>{
@@ -191,6 +229,10 @@ class SyscallAuditRecord {
       if (resultSummary != null) 'resultSummary': resultSummary,
       if (personaId != null) 'personaId': personaId,
       if (targetWorkspaceDir != null) 'targetWorkspaceDir': targetWorkspaceDir,
+      if (hookInterventions != null && hookInterventions!.isNotEmpty)
+        'hookInterventions': hookInterventions!
+            .map((e) => e.toJson())
+            .toList(growable: false),
     };
   }
 
@@ -205,6 +247,21 @@ class SyscallAuditRecord {
       (d) => d.wireValue == decisionWire,
       orElse: () => AuditDecision.deniedByPolicy,
     );
+    final rawInterventions = json['hookInterventions'];
+    List<HookInterventionRecord>? parsedInterventions;
+    if (rawInterventions is List && rawInterventions.isNotEmpty) {
+      final list = rawInterventions
+          .whereType<Map<dynamic, dynamic>>()
+          .map(
+            (e) => HookInterventionRecord.fromJson(
+              Map<String, dynamic>.from(e),
+            ),
+          )
+          .toList(growable: false);
+      if (list.isNotEmpty) {
+        parsedInterventions = list;
+      }
+    }
     return SyscallAuditRecord(
       seq: json['seq'] as int,
       timestamp: DateTime.parse(json['timestamp'] as String).toUtc(),
@@ -234,6 +291,7 @@ class SyscallAuditRecord {
           : null,
       personaId: json['personaId'] as String?,
       targetWorkspaceDir: json['targetWorkspaceDir'] as String?,
+      hookInterventions: parsedInterventions,
     );
   }
 }
@@ -281,6 +339,7 @@ class LlmIoAuditRecord {
     this.effectiveReasoningEffort,
     this.reasoningEffortShifted,
     this.cacheMissWarning,
+    this.hookInterventions,
   });
 
   final int seq;
@@ -323,6 +382,7 @@ class LlmIoAuditRecord {
   final String? effectiveReasoningEffort;
   final bool? reasoningEffortShifted;
   final PromptCacheMissWarning? cacheMissWarning;
+  final List<HookInterventionRecord>? hookInterventions;
 
   Map<String, dynamic> toJson() {
     return <String, dynamic>{
@@ -371,6 +431,10 @@ class LlmIoAuditRecord {
         'reasoningEffortShifted': reasoningEffortShifted,
       if (cacheMissWarning != null)
         'cacheMissWarning': cacheMissWarning!.toJson(),
+      if (hookInterventions != null && hookInterventions!.isNotEmpty)
+        'hookInterventions': hookInterventions!
+            .map((e) => e.toJson())
+            .toList(growable: false),
     };
   }
 }

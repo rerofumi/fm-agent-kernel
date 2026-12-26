@@ -93,6 +93,39 @@ class HookAfterReplace extends HookAfterResult {
   final Map<String, dynamic> payload;
 }
 
+/// Enriches a failed syscall result (`!result.ok`) with recovery hints and/or
+/// non-destructive diagnostic details without altering TCB-protected error fields ([D-2901]).
+///
+/// TCB invariants enforced by [SyscallGate]:
+/// - Ignored when `result.ok == true`.
+/// - Never alters `result.ok`, `SyscallError.code`, `reason`, `message`, or `recoverable`.
+/// - `hint` is appended FIFO (newline-joined) up to `SyscallGate.maxEnrichedHintChars`.
+/// - `details` is merged non-destructively (existing keys are never overwritten) up to
+///   `SyscallGate.maxEnrichedDetailsKeys` and `SyscallGate.maxEnrichedDetailValueChars`.
+/// - `SecretRedactor` is unconditionally enforced after merging.
+class HookAfterEnrichError extends HookAfterResult {
+  HookAfterEnrichError({
+    this.hint,
+    Map<String, dynamic>? details,
+  }) : details = details == null
+           ? null
+           : Map<String, dynamic>.unmodifiable(details);
+
+  final String? hint;
+  final Map<String, dynamic>? details;
+}
+
+/// Diagnostic callback notified when a [SyscallHook], [TxHook], or [LlmHook]
+/// throws an uncaught exception ([D-2903], [D-2906]).
+typedef HookErrorCallback = void Function({
+  required String hookName,
+  String? serviceId,
+  required String hookPoint,
+  required bool failClosed,
+  required Object error,
+  required StackTrace stackTrace,
+});
+
 /// Kernel syscall hook interface executed at Stage 3 and Stage 6 ([D-002], [D-017], [D-220], [D-1315]).
 abstract interface class SyscallHook {
   String get name;
@@ -252,4 +285,126 @@ abstract class BaseLlmHook implements LlmHook {
     LlmChatResponse response,
   ) async =>
       const LlmHookAfterKeep();
+}
+
+/// Wraps a [SyscallHook] with authoritative Ring 1 `serviceId` ownership attribution ([D-2904]).
+final class ServiceAttributedSyscallHook implements SyscallHook {
+  ServiceAttributedSyscallHook({
+    required this.serviceId,
+    required this.delegate,
+  }) {
+    if (serviceId.trim().isEmpty) {
+      throw ArgumentError.value(serviceId, 'serviceId', 'Must be non-empty.');
+    }
+  }
+
+  final String serviceId;
+  final SyscallHook delegate;
+
+  @override
+  String get name => delegate.name;
+
+  @override
+  Future<HookBeforeResult> beforeSyscall(SyscallHookContext context) =>
+      delegate.beforeSyscall(context);
+
+  @override
+  Future<HookAfterResult> transformAfterSyscall(
+    SyscallHookContext context,
+    SyscallResult<Map<String, dynamic>> result,
+  ) =>
+      delegate.transformAfterSyscall(context, result);
+
+  @override
+  Future<void> afterSyscall(
+    SyscallHookContext context,
+    SyscallResult<Map<String, dynamic>> result,
+  ) =>
+      delegate.afterSyscall(context, result);
+}
+
+/// Wraps a [TxHook] with authoritative Ring 1 `serviceId` ownership attribution ([D-2904]).
+final class ServiceAttributedTxHook implements TxHook {
+  ServiceAttributedTxHook({
+    required this.serviceId,
+    required this.delegate,
+  }) {
+    if (serviceId.trim().isEmpty) {
+      throw ArgumentError.value(serviceId, 'serviceId', 'Must be non-empty.');
+    }
+  }
+
+  final String serviceId;
+  final TxHook delegate;
+
+  @override
+  String get name => delegate.name;
+
+  @override
+  Future<HookBeforeResult> onTxSquash(SyscallHookContext context) =>
+      delegate.onTxSquash(context);
+}
+
+/// Wraps an [LlmHook] with authoritative Ring 1 `serviceId` ownership attribution ([D-2904]).
+final class ServiceAttributedLlmHook implements LlmHook {
+  ServiceAttributedLlmHook({
+    required this.serviceId,
+    required this.delegate,
+  }) {
+    if (serviceId.trim().isEmpty) {
+      throw ArgumentError.value(serviceId, 'serviceId', 'Must be non-empty.');
+    }
+  }
+
+  final String serviceId;
+  final LlmHook delegate;
+
+  @override
+  String get name => delegate.name;
+
+  @override
+  Future<LlmHookBeforeResult> beforeLlmRequest(LlmHookContext context) =>
+      delegate.beforeLlmRequest(context);
+
+  @override
+  Future<LlmHookAfterResult> afterLlmResponse(
+    LlmHookContext context,
+    LlmChatResponse response,
+  ) =>
+      delegate.afterLlmResponse(context, response);
+}
+
+/// Resolves the authoritative owning `serviceId` of a wrapped hook, or `null` if unattributed ([D-2904]).
+String? resolveHookServiceId(Object hook) {
+  if (hook is ServiceAttributedSyscallHook) return hook.serviceId;
+  if (hook is ServiceAttributedTxHook) return hook.serviceId;
+  if (hook is ServiceAttributedLlmHook) return hook.serviceId;
+  return null;
+}
+
+/// Strips any nested [ServiceAttributedSyscallHook] wrappers to return the innermost hook ([D-2904]).
+SyscallHook unwrapAttributedSyscallHook(SyscallHook hook) {
+  var current = hook;
+  while (current is ServiceAttributedSyscallHook) {
+    current = current.delegate;
+  }
+  return current;
+}
+
+/// Strips any nested [ServiceAttributedTxHook] wrappers to return the innermost hook ([D-2904]).
+TxHook unwrapAttributedTxHook(TxHook hook) {
+  var current = hook;
+  while (current is ServiceAttributedTxHook) {
+    current = current.delegate;
+  }
+  return current;
+}
+
+/// Strips any nested [ServiceAttributedLlmHook] wrappers to return the innermost hook ([D-2904]).
+LlmHook unwrapAttributedLlmHook(LlmHook hook) {
+  var current = hook;
+  while (current is ServiceAttributedLlmHook) {
+    current = current.delegate;
+  }
+  return current;
 }

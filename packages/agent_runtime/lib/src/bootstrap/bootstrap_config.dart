@@ -473,6 +473,9 @@ class RuntimeCollaboratorsConfig {
     this.hooks = const <SyscallHook>[],
     this.llmHooks = const <LlmHook>[],
     this.txHooks = const <TxHook>[],
+    this.serviceSyscallHooks = const <SyscallHook>[],
+    this.serviceTxHooks = const <TxHook>[],
+    this.serviceLlmHooks = const <LlmHook>[],
     this.approvalHandler,
     this.webSearchBackend,
     @visibleForTesting this.webFetchTransport,
@@ -506,6 +509,15 @@ class RuntimeCollaboratorsConfig {
 
   /// Stage 3.5 transaction hooks invoked in FIFO order before `sys_tx_squash` approval ([D-202], [D-220]).
   final List<TxHook> txHooks;
+
+  /// Service-contributed syscall hooks synthesized in deterministic `serviceId` ascending order ([D-2909]).
+  final List<SyscallHook> serviceSyscallHooks;
+
+  /// Service-contributed Stage 3.5 transaction hooks synthesized in `serviceId` ascending order ([D-2909]).
+  final List<TxHook> serviceTxHooks;
+
+  /// Service-contributed pre/post LLM hooks synthesized in `serviceId` ascending order ([D-2909]).
+  final List<LlmHook> serviceLlmHooks;
 
   final ApprovalHandler? approvalHandler;
 
@@ -559,6 +571,9 @@ class RuntimeCollaboratorsConfig {
     List<SyscallHook>? hooks,
     List<LlmHook>? llmHooks,
     List<TxHook>? txHooks,
+    List<SyscallHook>? serviceSyscallHooks,
+    List<TxHook>? serviceTxHooks,
+    List<LlmHook>? serviceLlmHooks,
     ApprovalHandler? approvalHandler,
     WebSearchBackend? webSearchBackend,
     WebFetchTransport? webFetchTransport,
@@ -588,6 +603,9 @@ class RuntimeCollaboratorsConfig {
       hooks: hooks ?? this.hooks,
       llmHooks: llmHooks ?? this.llmHooks,
       txHooks: txHooks ?? this.txHooks,
+      serviceSyscallHooks: serviceSyscallHooks ?? this.serviceSyscallHooks,
+      serviceTxHooks: serviceTxHooks ?? this.serviceTxHooks,
+      serviceLlmHooks: serviceLlmHooks ?? this.serviceLlmHooks,
       approvalHandler: approvalHandler ?? this.approvalHandler,
       webSearchBackend: webSearchBackend ?? this.webSearchBackend,
       // ignore: invalid_use_of_visible_for_testing_member
@@ -685,6 +703,9 @@ class KernelBootstrapConfig {
     String? skillsDirEnv,
     List<LlmHook> llmHooks = const <LlmHook>[],
     List<TxHook> txHooks = const <TxHook>[],
+    List<SyscallHook> serviceSyscallHooks = const <SyscallHook>[],
+    List<TxHook> serviceTxHooks = const <TxHook>[],
+    List<LlmHook> serviceLlmHooks = const <LlmHook>[],
     WebSearchBackend? webSearchBackend,
     JjRepositoryLockRegistry? repoLockRegistry,
     ProviderExecutionQueue? providerExecutionQueue,
@@ -803,6 +824,9 @@ class KernelBootstrapConfig {
           hooks: hooks,
           llmHooks: llmHooks,
           txHooks: txHooks,
+          serviceSyscallHooks: serviceSyscallHooks,
+          serviceTxHooks: serviceTxHooks,
+          serviceLlmHooks: serviceLlmHooks,
           approvalHandler: approvalHandler,
           webSearchBackend: webSearchBackend,
           // ignore: invalid_use_of_visible_for_testing_member
@@ -941,6 +965,10 @@ class KernelBootstrapConfig {
   List<SyscallHook> get hooks => collaborators.hooks;
   List<LlmHook> get llmHooks => collaborators.llmHooks;
   List<TxHook> get txHooks => collaborators.txHooks;
+  List<SyscallHook> get serviceSyscallHooks =>
+      collaborators.serviceSyscallHooks;
+  List<TxHook> get serviceTxHooks => collaborators.serviceTxHooks;
+  List<LlmHook> get serviceLlmHooks => collaborators.serviceLlmHooks;
   ApprovalHandler? get approvalHandler => collaborators.approvalHandler;
   WebSearchBackend? get webSearchBackend => collaborators.webSearchBackend;
   @visibleForTesting
@@ -1055,6 +1083,9 @@ class KernelBootstrapConfig {
     List<SyscallHook>? hooks,
     List<LlmHook>? llmHooks,
     List<TxHook>? txHooks,
+    List<SyscallHook>? serviceSyscallHooks,
+    List<TxHook>? serviceTxHooks,
+    List<LlmHook>? serviceLlmHooks,
     ApprovalHandler? approvalHandler,
     WebSearchBackend? webSearchBackend,
     @visibleForTesting WebFetchTransport? webFetchTransport,
@@ -1171,6 +1202,9 @@ class KernelBootstrapConfig {
         hooks: hooks,
         llmHooks: llmHooks,
         txHooks: txHooks,
+        serviceSyscallHooks: serviceSyscallHooks,
+        serviceTxHooks: serviceTxHooks,
+        serviceLlmHooks: serviceLlmHooks,
         approvalHandler: approvalHandler,
         webSearchBackend: webSearchBackend,
         webFetchTransport: webFetchTransport,
@@ -1353,6 +1387,15 @@ class KernelBootstrapConfig {
       hooks: hooks ?? const <SyscallHook>[],
       llmHooks: const <LlmHook>[],
       txHooks: const <TxHook>[],
+      serviceSyscallHooks: inheritsServiceContributions
+          ? List<SyscallHook>.unmodifiable(collaborators.serviceSyscallHooks)
+          : const <SyscallHook>[],
+      serviceTxHooks: inheritsServiceContributions
+          ? List<TxHook>.unmodifiable(collaborators.serviceTxHooks)
+          : const <TxHook>[],
+      serviceLlmHooks: inheritsServiceContributions
+          ? List<LlmHook>.unmodifiable(collaborators.serviceLlmHooks)
+          : const <LlmHook>[],
       approvalHandler: approvalHandler ??
           (isIsolatedStage1 ? null : collaborators.approvalHandler),
       webSearchBackend: collaborators.webSearchBackend,
