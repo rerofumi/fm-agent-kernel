@@ -7,6 +7,7 @@ import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_growth/agent_growth.dart' show GrowthSystemService;
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:agent_kanban/agent_kanban.dart' show KanbanSystemService;
+import 'package:agent_mcp_hub/agent_mcp_hub.dart' show McpHubSystemService;
 import 'package:agent_observer/agent_observer.dart' show ObserverSystemService;
 import 'package:agent_runtime/agent_runtime.dart';
 import 'package:agent_shared_board/agent_shared_board.dart'
@@ -132,6 +133,11 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
         if (ids.contains('growth')) _createBuiltinGrowthService(config),
         if (ids.contains('conference'))
           ConferenceSystemService(clock: config.clock),
+        if (ids.contains('mcp_hub'))
+          McpHubSystemService(
+            clock: config.clock,
+            cliMcpServers: config.mcpServers,
+          ),
         ...config.extraServices,
       ];
     } else {
@@ -147,6 +153,10 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
         ObserverSystemService(),
         _createBuiltinGrowthService(config),
         ConferenceSystemService(clock: config.clock),
+        McpHubSystemService(
+          clock: config.clock,
+          cliMcpServers: config.mcpServers,
+        ),
         ...config.extraServices,
       ];
     }
@@ -258,6 +268,11 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
   /// Registry owning all mounted Ring 1 services ([D-2208]).
   @override
   ServiceRegistry get serviceRegistry => _serviceRegistry;
+
+  /// Returns `true` when the Ring 1 service with [serviceId] is mounted ([D-2813]).
+  @override
+  bool isServiceMounted(String serviceId) =>
+      _serviceRegistry.mountOrderServices.any((s) => s.serviceId == serviceId);
 
   /// Ring 1 services mounted on this server, in mount order ([D-2010]).
   @override

@@ -109,9 +109,9 @@ Future<void> _expectMethodNotFound(
 
 void main() {
   group('GrowthSystemService integration [REQ-04], [REQ-05]', () {
-    test('full profile registers 60 RPC routes and preserves 45 core syscalls', () async {
+    test('full profile registers 64 RPC routes and preserves 43 core syscalls', () async {
       final botHome = initTempJjRepo(
-        prefix: 'fm_growth_60rpc_',
+        prefix: 'fm_growth_64rpc_',
         initialFiles: const <String, String>{'SOUL.md': '# Full Bot\n'},
         initialCommit: true,
       );
@@ -122,8 +122,8 @@ void main() {
         ),
       );
 
-      expect(SyscallCatalog.coreEntries.length, 45);
-      expect(kAcpSyscallCatalog.length, 44);
+      expect(SyscallCatalog.coreEntries.length, 43);
+      expect(kAcpSyscallCatalog.length, 42);
       expect(
         started.server.mountedServices.map((s) => s.serviceId).toList(),
         equals(<String>[
@@ -132,12 +132,13 @@ void main() {
           'observer',
           'growth',
           'conference',
+          'mcp_hub',
         ]),
       );
       expect(started.server.findService<GrowthSystemService>(), isNotNull);
       expect(
         started.server.rpcRouter.registeredRequestMethods.length,
-        equals(60),
+        equals(64),
       );
     });
 
@@ -324,7 +325,7 @@ void main() {
       );
       expect(
         resolved.enabledServiceIds,
-        equals(<String>['kanban', 'observer', 'shared_board']),
+        equals(<String>['kanban', 'mcp_hub', 'observer', 'shared_board']),
       );
 
       final started = await _startAcpServer(

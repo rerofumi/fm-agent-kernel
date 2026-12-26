@@ -303,9 +303,9 @@ void main() {
       expect(started.server.findService<ConferenceSystemService>(), isNotNull);
       expect(
         started.server.rpcRouter.registeredRequestMethods.length,
-        equals(60),
+        equals(64),
       );
-      expect(SyscallCatalog.coreEntries.length, equals(45));
+      expect(SyscallCatalog.coreEntries.length, equals(43));
 
       // 1. Invalid protocol -> -32602 INVALID_CONFERENCE_PROTOCOL, zero side effects.
       await expectLater(

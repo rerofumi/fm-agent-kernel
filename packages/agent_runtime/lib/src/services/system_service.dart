@@ -38,6 +38,7 @@ class ServiceSessionCompilationContext {
     this.sessionKey,
     this.jjWorkspaceName,
     this.isOfflineInspection = false,
+    this.sessionMcpServers = const <McpServerSpec>[],
   });
 
   final ExecutionRoots roots;
@@ -48,6 +49,7 @@ class ServiceSessionCompilationContext {
   final SessionKey? sessionKey;
   final String? jjWorkspaceName;
   final bool isOfflineInspection;
+  final List<McpServerSpec> sessionMcpServers;
 }
 
 /// Bundle of capabilities, ACLs, lifecycle policy, and prompt hints

@@ -32,6 +32,11 @@ class SessionLifecycleRpcHandlers {
           'embeddedContext': true,
           'image': true,
         },
+        if (host.isServiceMounted('mcp_hub'))
+          'mcpCapabilities': <String, dynamic>{
+            'http': true,
+            'sse': false,
+          },
       },
       'authMethods': const <Object>[],
     };
@@ -50,10 +55,6 @@ class SessionLifecycleRpcHandlers {
       message: 'Invalid params: mcpServers must be a list.',
     );
     final sessionMcpSpecs = parseSessionMcpServers(rawMcpServers);
-    final mergedMcpServers = mergeMcpServers(
-      cliSpecs: host.config.mcpServers,
-      sessionSpecs: sessionMcpSpecs,
-    );
 
     int? sessionMaxContextTokens;
     String? metaAgentHomeDir;
@@ -201,7 +202,7 @@ class SessionLifecycleRpcHandlers {
       resume: resumeExisting,
       effectivePolicy: effectivePolicy,
       effectiveMaxContextTokens: effectiveMaxContextTokens,
-      mergedMcpServers: mergedMcpServers,
+      mergedMcpServers: sessionMcpSpecs,
       binding: binding,
     );
 
@@ -215,16 +216,6 @@ class SessionLifecycleRpcHandlers {
     final opened = openRes.value!;
     final managed = opened.session;
     final bootstrap = managed.bootstrap;
-
-    if (!opened.restored && mergedMcpServers.isNotEmpty) {
-      final mcpConnRes = await bootstrap.connectMcpServers(mergedMcpServers);
-      if (!mcpConnRes.ok) {
-        throwSyscallRpcError(
-          mcpConnRes.error!,
-          redactor: bootstrap.redactor,
-        );
-      }
-    }
 
     final session = host.ensureAcpSession(
       managed,
@@ -386,10 +377,10 @@ class SessionLifecycleRpcHandlers {
       final transportType = rawType == null
           ? 'stdio'
           : (rawType is String ? rawType.trim().toLowerCase() : '');
-      if (transportType != 'stdio') {
+      if (transportType != 'stdio' && transportType != 'http') {
         throw JsonRpcException(
           JsonRpcErrorCodes.invalidParams,
-          'Invalid params: unsupported MCP transport "$rawType"; only "stdio" is supported.',
+          'Invalid params: unsupported MCP transport "$rawType"; supported transports are "stdio" and "http".',
           data: const <String, dynamic>{
             'code': 'EINVAL',
             'reason': 'UNSUPPORTED_MCP_TRANSPORT',
@@ -398,13 +389,7 @@ class SessionLifecycleRpcHandlers {
       }
       final name = entryParams.requireString(
         'name',
-        message:
-            'Invalid params: mcpServers entries require non-empty "name" and "command".',
-      );
-      final command = entryParams.requireString(
-        'command',
-        message:
-            'Invalid params: mcpServers entries require non-empty "name" and "command".',
+        message: 'Invalid params: mcpServers entries require non-empty "name".',
       );
       if (!seenNames.add(name)) {
         throw JsonRpcException(
@@ -416,6 +401,74 @@ class SessionLifecycleRpcHandlers {
           },
         );
       }
+      final idleTimeoutSeconds = entryParams.optionalInt(
+        'idleTimeoutSeconds',
+        min: 1,
+        message:
+            'Invalid params: mcpServers[].idleTimeoutSeconds must be a positive integer.',
+      );
+
+      if (transportType == 'http') {
+        final url = entryParams.requireString(
+          'url',
+          message:
+              'Invalid params: http mcpServers entries require non-empty "url".',
+        );
+        final allowPrivateNetwork = entryParams.optionalBool(
+          'allowPrivateNetwork',
+          defaultValue: false,
+        );
+        final headers = <McpHttpHeader>[];
+        final rawHeaders = entryParams.optionalList(
+          'headers',
+          message: 'Invalid params: mcpServers[].headers must be a list.',
+        );
+        if (rawHeaders != null) {
+          for (final entry in rawHeaders) {
+            if (entry is! Map) {
+              throw const JsonRpcException(
+                JsonRpcErrorCodes.invalidParams,
+                'Invalid params: mcpServers[].headers entries must be objects.',
+              );
+            }
+            final headerParams = AcpRpcParams(Map<String, dynamic>.from(entry));
+            final hName = headerParams.requireString(
+              'name',
+              message:
+                  'Invalid params: mcpServers[].headers entries require non-empty "name" and string "value".',
+            );
+            final hVal = headerParams.requireString(
+              'value',
+              trim: false,
+              allowEmpty: true,
+              message:
+                  'Invalid params: mcpServers[].headers entries require non-empty "name" and string "value".',
+            );
+            headers.add(McpHttpHeader(name: hName, value: hVal));
+          }
+        }
+        specs.add(
+          McpServerSpec.http(
+            name: name,
+            url: url,
+            headers: headers,
+            allowPrivateNetwork: allowPrivateNetwork,
+            idleTimeoutSeconds: idleTimeoutSeconds,
+          ),
+        );
+        continue;
+      }
+
+      final command = entryParams.requireString(
+        'command',
+        message:
+            'Invalid params: mcpServers entries require non-empty "name" and "command".',
+      );
+      final cwd = entryParams.optionalString(
+        'cwd',
+        trim: true,
+        rejectEmpty: true,
+      );
       final args = entryParams.optionalStringList(
             'args',
             message:
@@ -457,6 +510,8 @@ class SessionLifecycleRpcHandlers {
           command: command,
           args: args,
           env: env,
+          cwd: cwd,
+          idleTimeoutSeconds: idleTimeoutSeconds,
         ),
       );
     }

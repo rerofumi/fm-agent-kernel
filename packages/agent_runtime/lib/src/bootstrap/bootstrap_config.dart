@@ -343,7 +343,6 @@ class McpAndSkillsConfig {
     this.skillsDirs = const <String>[],
     this.skillsDirEnv,
     this.mcpServers = const <McpServerSpec>[],
-    this.mcpServerManager,
     this.execPolicy,
     this.onExecPolicyWarning,
     this.systemInstruction,
@@ -369,7 +368,6 @@ class McpAndSkillsConfig {
   final String? skillsDirEnv;
 
   final List<McpServerSpec> mcpServers;
-  final McpServerManager? mcpServerManager;
   final ExecPolicyConfig? execPolicy;
   final void Function(String message)? onExecPolicyWarning;
   final String? systemInstruction;
@@ -407,14 +405,10 @@ class McpAndSkillsConfig {
   /// (replaces marker heuristics; [D-2212]).
   final Set<String> appliedServiceIds;
 
-  /// Convenience alias matching `[D-1303]` naming.
-  McpServerManager? get mcpManager => mcpServerManager;
-
   McpAndSkillsConfig copyWith({
     List<String>? skillsDirs,
     String? skillsDirEnv,
     List<McpServerSpec>? mcpServers,
-    McpServerManager? mcpServerManager,
     ExecPolicyConfig? execPolicy,
     void Function(String message)? onExecPolicyWarning,
     String? systemInstruction,
@@ -438,7 +432,6 @@ class McpAndSkillsConfig {
       skillsDirs: skillsDirs ?? this.skillsDirs,
       skillsDirEnv: skillsDirEnv ?? this.skillsDirEnv,
       mcpServers: mcpServers ?? this.mcpServers,
-      mcpServerManager: mcpServerManager ?? this.mcpServerManager,
       execPolicy: execPolicy ?? this.execPolicy,
       onExecPolicyWarning: onExecPolicyWarning ?? this.onExecPolicyWarning,
       systemInstruction: systemInstruction ?? this.systemInstruction,
@@ -684,7 +677,6 @@ class KernelBootstrapConfig {
     ModelCatalogService? modelCatalogService,
     VisionCapabilityResolver? visionCapabilityResolver,
     List<McpServerSpec> mcpServers = const <McpServerSpec>[],
-    McpServerManager? mcpServerManager,
     ChildWorkerBackend? childWorkerBackend,
     QuotaLedger? quotaLedger,
     CapabilityTable? leadCspace,
@@ -786,7 +778,6 @@ class KernelBootstrapConfig {
           skillsDirs: skillsDirs,
           skillsDirEnv: skillsDirEnv,
           mcpServers: mcpServers,
-          mcpServerManager: mcpServerManager,
           execPolicy: execPolicy,
           onExecPolicyWarning: onExecPolicyWarning,
           systemInstruction: systemInstruction,
@@ -916,7 +907,6 @@ class KernelBootstrapConfig {
   List<String> get skillsDirs => mcpAndSkills.skillsDirs;
   String? get skillsDirEnv => mcpAndSkills.skillsDirEnv;
   List<McpServerSpec> get mcpServers => mcpAndSkills.mcpServers;
-  McpServerManager? get mcpServerManager => mcpAndSkills.mcpServerManager;
   ExecPolicyConfig? get execPolicy => mcpAndSkills.execPolicy;
   void Function(String message)? get onExecPolicyWarning =>
       mcpAndSkills.onExecPolicyWarning;
@@ -1040,7 +1030,6 @@ class KernelBootstrapConfig {
     List<String>? skillsDirs,
     String? skillsDirEnv,
     List<McpServerSpec>? mcpServers,
-    McpServerManager? mcpServerManager,
     ExecPolicyConfig? execPolicy,
     void Function(String message)? onExecPolicyWarning,
     String? systemInstruction,
@@ -1155,7 +1144,6 @@ class KernelBootstrapConfig {
         skillsDirs: skillsDirs,
         skillsDirEnv: skillsDirEnv,
         mcpServers: mcpServers,
-        mcpServerManager: mcpServerManager,
         execPolicy: execPolicy,
         onExecPolicyWarning: onExecPolicyWarning,
         systemInstruction: systemInstruction,
@@ -1317,8 +1305,6 @@ class KernelBootstrapConfig {
       skillsDirEnv: mcpAndSkills.skillsDirEnv,
       mcpServers:
           isIsolatedStage1 ? const <McpServerSpec>[] : mcpAndSkills.mcpServers,
-      mcpServerManager:
-          isIsolatedStage1 ? null : mcpAndSkills.mcpServerManager,
       execPolicy: mcpAndSkills.execPolicy,
       onExecPolicyWarning: mcpAndSkills.onExecPolicyWarning,
       systemInstruction:

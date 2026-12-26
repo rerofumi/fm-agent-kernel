@@ -6,8 +6,8 @@
 
 > [!IMPORTANT]
 > **本書のステータス（Living Document）**:
-> **Step 1（Ring 0 汎用 IPC 基盤 ＋ `agent_kanban` 完全移行）、Step 2（`agent_shared_board` 分離 ＋ 狭小ファサード ＋ マルチサービス CLI プロファイル ＋ トークン診断 ＋ `E3-6` 相互 import ゼロ検査）、Step 3（`SystemEventBus` Plane 3 ＋ `packages/agent_observer` / `ObserverSystemService` ＋ 実 LLM `direct` vs `discoverable` 計測定着）、Step 4（`packages/agent_growth` / `GrowthSystemService` 分離 ＋ 汎用 `BackgroundJobStore` v2 / `BackgroundJobEngine` ＋ `SystemEventBus` 疎結合化）、および Step 2-1（`packages/agent_conference` / `ConferenceSystemService` 分離 ＋ 3 議論プロトコル `brainstorm`/`delphi`/`debate` ＋ エージェント起点 `discoverable` コマンド `conference_convene` ＋ `GroupChatRpcDelegate` 共有 RPC 委譲境界 ＋ `hasActiveBotHomeJobs` デタッチ保護一本化 ＋ 12 パッケージ `E3-1` / `E3-3` / `E3-4` / `E3-6` / `E3-7` 拡張）は実装済み（As-Built）** です（**12 パッケージ構成・226 テストファイル**・コア **45 syscall** 固定［`kAcpSyscallCatalog` 44］・Ring 0 差分 0 行・AcpServer フル構成 **60 RPC ルート**［新コア 26 ＋ Ring 1 34: `kanban` 20 + `shared_board` 5 + `observer` 2 + `growth` 5 + `conference` 2］・4 狭小ファサード＋`ServiceHostContext`・`ScopedEventBus` トピック所有権強制・`ScopedBackgroundJobPort` 汎用永続ジョブ基盤・`Observer` / `Growth` は `hidden`［LLM ツール 0 件／Segment 0 増分 0］、`Conference` は `discoverable` 1 件 `conference_convene`［`estimatedToolSchemaTokens: 0` / `estimatedServiceIndexTokens: 129`、`coding` 増分 `0`］）。
-> **後続の次世代候補**（`agent_mcp_hub`, `Kernel & Runtime Hook V2`, `tool_assist`, `verification` 等）は**未実装の任意拡張候補（Target Architecture）**として明確に区別しています。全体の確定仕様は [docs/architect.md](./architect.md) および [docs/ref_kernel.md](./ref_kernel.md) も併せて参照してください。
+> **Step 1（Ring 0 汎用 IPC 基盤 ＋ `agent_kanban` 完全移行）、Step 2（`agent_shared_board` 分離 ＋ 狭小ファサード ＋ マルチサービス CLI プロファイル ＋ トークン診断 ＋ `E3-6` 相互 import ゼロ検査）、Step 3（`SystemEventBus` Plane 3 ＋ `packages/agent_observer` / `ObserverSystemService` ＋ 実 LLM `direct` vs `discoverable` 計測定着）、Step 4（`packages/agent_growth` / `GrowthSystemService` 分離 ＋ 汎用 `BackgroundJobStore` v2 / `BackgroundJobEngine` ＋ `SystemEventBus` 疎結合化）、Step 2-1（`packages/agent_conference` / `ConferenceSystemService` 分離 ＋ 3 議論プロトコル `brainstorm`/`delphi`/`debate` ＋ エージェント起点 `discoverable` コマンド `conference_convene` ＋ `GroupChatRpcDelegate` 共有 RPC 委譲境界 ＋ `hasActiveBotHomeJobs` デタッチ保護一本化）、および Step 2-2（`packages/agent_mcp_hub` / `McpHubSystemService` 新設 ＋ `stdio` / `Streamable HTTP`［4 層 SSRF 防御・JSON/SSE・`MCP-Protocol-Version`/`Mcp-Session-Id`・`HTTP DELETE`］＋ Lazy Spawn/Connect・Clock DI アイドル回収・透過復旧・`tools/list_changed` ＋ Progressive Disclosure `discoverable` 4 コマンド［`list_servers`/`search_tools`/`describe_tool`/`call_tool`, `direct: 0`］＋ 宣言的設定ファイル＆VFS Read-Only 保護・ペルソナ別 ACL・出力検疫 ＋ コア `sys_mcp_*` 完全撤去［43 syscall 純化］＋ 13 パッケージ・6 Ring 1［30 順序対］`E3-1`〜`E3-7` 拡張）は実装済み（As-Built）** です（**13 パッケージ構成・231 テストファイル**・コア **43 syscall** 固定［`kAcpSyscallCatalog` 42］・Ring 0 差分 0 行・AcpServer フル構成 **64 RPC ルート**［コア 26 ＋ Ring 1 38: `kanban` 20 + `shared_board` 5 + `observer` 2 + `growth` 5 + `conference` 2 + `mcp_hub` 4］・4 狭小ファサード＋`ServiceHostContext`・`ScopedEventBus` トピック所有権強制・`ScopedBackgroundJobPort` 汎用永続ジョブ基盤・`Observer` / `Growth` は `hidden`［LLM ツール 0 件／Segment 0 増分 0］、`Conference` は `discoverable` 1 件 `conference_convene`［`estimatedToolSchemaTokens: 0` / `estimatedServiceIndexTokens: 129`、`coding` 増分 `0`］、`MCP Hub` は `discoverable` 4 件［`estimatedToolSchemaTokens: 0` / `estimatedServiceIndexTokens: 71`、`full`/`coding` 双方に既定組み込み］）。
+> **後続の次世代候補**（`Kernel & Runtime Hook V2`, `tool_assist`, `verification`, MCP Resources/Prompts/Sampling, Web UI MCP 管理パネル等）は**未実装の任意拡張候補（Target Architecture）**として明確に区別しています。全体の確定仕様は [docs/architect.md](./architect.md) および [docs/ref_kernel.md](./ref_kernel.md) も併せて参照してください。
 
 ---
 
@@ -23,7 +23,7 @@ L4 マイクロカーネルの最小性原則と Framekernel（単一アドレ�
 | :--- | :--- | :--- |
 | **Ring 0 (Kernel / TCB)** | プロセス管理、単一システムコール検問（`SyscallGate`）、`svc:*` スコープ分離 Capability、Quota 会計、承認ゲート、VFS 境界、出力上限・秘密マスク、構造化監査 | `packages/agent_kernel` |
 | **Drivers & Core Runtime** | OS / VCS (`jj`) / LLM / Web / MCP ドライバ、基本 ReAct ループ、3 セグメントコンテキスト合成・ページング、Ring 1 ホスト契約 | `packages/agent_drivers`, `packages/agent_runtime` |
-| **Ring 1 (System Services)** | 特定ドメインの状態管理・業務ルール・ワークフロー制御・協調基盤・観測・自律成長・マルチペルソナ合議（着脱可能なシステムサービス群） | `packages/agent_kanban`, `packages/agent_shared_board`, `packages/agent_observer`, `packages/agent_growth`, `packages/agent_conference` |
+| **Ring 1 (System Services)** | 特定ドメインの状態管理・業務ルール・ワークフロー制御・協調基盤・観測・自律成長・マルチペルソナ合議・外部 MCP ブローカ（着脱可能なシステムサービス群） | `packages/agent_kanban`, `packages/agent_shared_board`, `packages/agent_observer`, `packages/agent_growth`, `packages/agent_conference`, `packages/agent_mcp_hub` |
 | **Ring 2 / Ring 3 (Agents)** | 与えられた権限と公開ツールの範囲内で行う計画・探索・編集・サービス呼び出し（非信頼 LLM プロセス） | `LeadAgent` (Ring 2), `WorkspaceWorker` / `Explorer` / `WebResearcher` (Ring 3) |
 
 ### 1.2 単一実行ファイル（1-exe）内部区切り方針
@@ -42,7 +42,7 @@ FM Agent OS の Ring 1 サービスは、別 `.exe`（外部 OS プロセス）�
 | プロセス安全境界・権限・承認・クオータ・監査の **強制機構** か？ | **Ring 0 (`agent_kernel`)** | `SyscallGate`, `CapabilityTable`, `ServiceCommandResolver` |
 | OS・ファイル・`jj`・LLM・HTTP・MCP の **低レベル I/O プリミティブ** か？ | **Driver (`agent_drivers`)** | `HostFsDriver`, `JjDriver`, 7 LLM ドライバ |
 | あらゆるエージェントの実行に必須の **基本ランタイム制御** か？ | **Core Runtime (`agent_runtime`)** | `ProcessRunner`, `SessionContextCompiler`, `ActorSessionManager` |
-| 特定分野の状態管理・業務進行ルール・着脱可能な補助／観測／学習／合議機能か？ | **Ring 1 Service (`packages/agent_*`)** | `kanban`, `shared_board`, `observer`, `growth`, `conference` |
+| 特定分野の状態管理・業務進行ルール・着脱可能な補助／観測／学習／合議／外部ツール連携機能か？ | **Ring 1 Service (`packages/agent_*`)** | `kanban`, `shared_board`, `observer`, `growth`, `conference`, `mcp_hub` |
 | 既存ツールの組み合わせ手順・開発規約・プロンプト上の行動指針か？ | **Skill (`.agent_os/skills/`)** | `ao-dev-kanban`, `ao-dev-plan`, `ao-dev-reviewer` |
 
 ---
@@ -67,6 +67,7 @@ graph TD
         observer["agent_observer<br/>(観測・集計 / hidden・ツール 0 件)"]
         growth["agent_growth<br/>(自律成長・内省 / hidden・ツール 0 件)"]
         conference["agent_conference<br/>(マルチペルソナ合議・3 プロトコル / discoverable 1 件)"]
+        mcp_hub["agent_mcp_hub<br/>(オンデマンド MCP ブローカ・検疫 / discoverable 4 件)"]
     end
 
     subgraph Root["Composition Root（1-exe 組み立て点）"]
@@ -89,6 +90,7 @@ graph TD
     observer --> runtime
     growth --> runtime
     conference --> runtime
+    mcp_hub --> runtime
 
     acp --> runtime
     acp --> kanban
@@ -96,13 +98,14 @@ graph TD
     acp --> observer
     acp --> growth
     acp --> conference
+    acp --> mcp_hub
     workbench --> wire
 ```
 
 ### 構造上の必須ルール（`mise run check` 自動検査対象）
 
 1. **コアから Ring 1 への逆依存禁止**: コア 5 パッケージ（`agent_wire`, `agent_kernel`, `agent_domain`, `agent_drivers`, `agent_runtime`）は、いかなる Ring 1 サービスパッケージも import してはなりません（`E3-6`）。
-2. **Ring 1 サービス間の相互依存禁止**: ある Ring 1 サービスが別の Ring 1 サービスを直接 import することを禁止します（`E3-6` Check 4 で `agent_kanban` ⇄ `agent_shared_board` ⇄ `agent_observer` ⇄ `agent_growth` ⇄ `agent_conference` 全 5 サービス間・全 20 順序対の `pubspec.yaml` 依存・`lib/` 配下 `package:` import **0 件**を自動検証済み）。サービス間の連携は後述する Plane 3（`SystemEventBus`）を介して疎結合に行います。
+2. **Ring 1 サービス間の相互依存禁止**: ある Ring 1 サービスが別の Ring 1 サービスを直接 import することを禁止します（`E3-6` Check 4 で `agent_kanban` ⇄ `agent_shared_board` ⇄ `agent_observer` ⇄ `agent_growth` ⇄ `agent_conference` ⇄ `agent_mcp_hub` 全 6 サービス間・全 30 順序対の `pubspec.yaml` 依存・`lib/` 配下 `package:` import **0 件**を自動検証済み）。サービス間の連携は後述する Plane 3（`SystemEventBus`）を介して疎結合に行います。
 3. **Pure-Wire クライアント境界の維持**: `agent_workbench` は `agent_wire` のみに依存し、Ring 1 サービスパッケージへ直接依存しません（`E3-4`）。
 4. **単一 Composition Root**: どの Ring 1 サービスをバイナリに組み込み、起動時にマウントするかは `agent_acp`（`AcpServer`）のみが決定します。
 
@@ -128,7 +131,7 @@ graph TD
 | :--- | :--- | :--- |
 | **Plane 1: Agent IPC (`Service Call`)** | Ring 2/3 → `SyscallGate` → Ring 1 | **LLM からの要求・応答**。非信頼入力として扱い、必ず Ring 0 `SyscallGate` で宛先解決・`svc:<id>` 権限・Quota・Hook・承認・出力上限・秘密マスク・監査を通過させる。ペイロードは JSON 互換値のみ。 |
 | **Plane 2: External RPC** | CLI / Workbench / Zed → `AcpRpcRouter` → Ring 1 | **人間・外部クライアント向けの管理／UI 操作**。LLM のターン Quota を消費しない。新規サービスは `_fm_agent_os/<serviceId>/*` 名前空間を使用する（既存の `board_*` / `stack_*` 等はワイヤ互換を維持）。 |
-| **Plane 3: Service Event (`SystemEventBus`)** | Ring 0（`EventBusAuditLogSink`） / Runtime・ACP / Ring 1 → 購読サービス | **発生した事実の一方向通知（Pub/Sub・Step 3〜2-1 実装済み）**。`ScopedEventBus` で `<serviceId>.*` 所有権を強制し（`kernel.*` はコア専用）、`kernel.syscall.audited` / `kernel.llm.io` / `kernel.turn.completed` / `kernel.bot_home.attached` / `kernel.session.{prompt_started,turn_settled,evicted,rollback_completed,persona_bootstrapped}` / `kanban.*`（`kanban.learning_confirmed` 含む） / `shared_board.*` / `conference.round.{started,completed}` トピックを JSON 互換ペイロード（ディープコピー）・同期 FIFO 順で配信する。購読者ごとの例外は隔離して `stderr` へ記録する。 |
+| **Plane 3: Service Event (`SystemEventBus`)** | Ring 0（`EventBusAuditLogSink`） / Runtime・ACP / Ring 1 → 購読サービス | **発生した事実の一方向通知（Pub/Sub・Step 3〜2-2 実装済み）**。`ScopedEventBus` で `<serviceId>.*` 所有権を強制し（`kernel.*` はコア専用）、`kernel.syscall.audited` / `kernel.llm.io` / `kernel.turn.completed` / `kernel.bot_home.attached` / `kernel.session.{prompt_started,turn_settled,evicted,rollback_completed,persona_bootstrapped}` / `kanban.*`（`kanban.learning_confirmed` 含む） / `shared_board.*` / `conference.round.{started,completed}` / `mcp_hub.{server.connected,server.disconnected,server.error,tools_refreshed}` トピックを JSON 互換ペイロード（ディープコピー）・同期 FIFO 順で配信する。購読者ごとの例外は隔離して `stderr` へ記録する。 |
 | **Plane 4: Lifecycle & Signal / Job** | Host → Ring 1 | 起動時 `onMount`、セッションへの権限・VFS ACL 寄与、`workspace_switch` 事前検査（`hasActiveBotHomeJobs` 等）、ペルソナ削除ガード、終了時の逆順 `dispose()`、および汎用永続バックグラウンドジョブ実行基盤（`BackgroundJobEngine` / `BackgroundJobPort` / `ScopedBackgroundJobPort`、`BackgroundJobStore` `schemaVersion: 2` + `schemaVersion: 1` ロスレス互換・Step 4 実装済み）。 |
 
 ---
@@ -144,7 +147,7 @@ graph TD
 | **`ServiceManifest`**（サービス単位） | `serviceId`（`^[a-z][a-z0-9_]{1,31}$`）、`version`、`description`（概要）、`whenToUse`（利用場面）、`commands`、排他所有プレフィックス（`ownedSessionKeyPrefixes`, `ownedWorkspacePrefixes`）、Bot ホーム VFS 保護パス（`botHomeReadOnlySubpaths`, `botHomeWritableExceptions`） |
 | **`ServiceCommandSpec`**（コマンド単位） | `name`（サービス内一意）、`description`、`inputSchema`、`example`、`effect`（`read` / `write` / `admin`）、`requiredRight`（`CapRight`）、`exposureTier`（`direct` / `discoverable` / `hidden`）、公開条件（Ring 3 / 相談 / グループチャット / Bot Mode 制約）、`opensPassGateOnMutation`、`applyIoCap` / `cappedTextFields`、`legacyAliases`、検証・承認プレビュー・ACP 表示記述子、`handler` |
 
-- **Capability スコープの自動導出**: サービスの権限スコープは `serviceId` から機械的に **`svc:<serviceId>`**（例: `svc:kanban`, `svc:shared_board`, `svc:conference`）と決定されます。`'svc:*'` スコープは通常の `/workspace` アンビエント権限から完全に分離されており、明示的に付与されたセッションでのみ有効です。
+- **Capability スコープの自動導出**: サービスの権限スコープは `serviceId` から機械的に **`svc:<serviceId>`**（例: `svc:kanban`, `svc:shared_board`, `svc:conference`, `svc:mcp_hub`）と決定されます。`'svc:*'` スコープは通常の `/workspace` アンビエント権限から完全に分離されており、明示的に付与されたセッションでのみ有効です。
 - **起動時 Fail-Fast 衝突検査**: `serviceId`、同一サービス内の `command`、公開ツール名、`legacyAliases`、RPC メソッド名、排他所有プレフィックスの重複はすべてデーモン起動時に検出し、暗黙の先勝ち上書き（シャドーイング）を許さず即座にエラーとします。コア予約セッションプレフィックスは 1:1 保護向けに `{'chat:direct:', 'chat:main', 'consult:', 'default'}` へ精緻化されており、`conference` が `{'chat:group', 'conference:'}` を衝突なく排他所有できます。
 - **決定論的合成**: 複数サービスがセッションに寄与する VFS サブパス・プロンプトヒント・ツール定義は `serviceId` 昇順（ツールスキーマは最終辞書順）で合成し、マウント順に依存しない Prefix KV キャッシュ安定性を保証します。
 
@@ -158,7 +161,7 @@ graph TD
 - **`ServiceHostExtensions`（3 メンバー）**: `registerPersonaUsageGuard`, `registerTaskBoundRpcDelegate`, `registerGroupChatRpcDelegate`（ホスト拡張フック登録）
 - **`ServiceHostContext`**: `{required core, workspace?, runtime?, extensions?}`（`ServiceHostContext.fromHost(host)` 提供）
 
-> **実例（最小権限の適用）**: **`ObserverSystemService`** は **`ServiceHostCore` のみ**を `mountWith(core:)` で受領し、軽量な `SharedBoardSystemService` は **`ServiceHostCore` + `ServiceHostWorkspace` のみ**を `mountWith(...)` で受領して `ServiceHostRuntime` / `ServiceHostExtensions` を一切参照しません。**`GrowthSystemService`** は **`ServiceHostCore` + `ServiceHostWorkspace` + `ServiceHostRuntime`** を `mountWith(...)` で受領し、`ServiceHostExtensions` を参照しません。重量な `KanbanSystemService` と **`ConferenceSystemService`** は 4 ファサードすべてを利用します（`ConferenceSystemService` は `GroupChatRpcDelegate` と `PersonaUsageGuard` を登録し、`hasActiveBotHomeJobs` で `workspace_switch` デタッチ保護へ統合されます）。
+> **実例（最小権限の適用）**: **`ObserverSystemService`** は **`ServiceHostCore` のみ**を `mountWith(core:)` で受領し、軽量な `SharedBoardSystemService` および **`McpHubSystemService`** は **`ServiceHostCore` + `ServiceHostWorkspace` のみ**を `mountWith(...)` で受領して `ServiceHostRuntime` / `ServiceHostExtensions` を一切参照しません。**`GrowthSystemService`** は **`ServiceHostCore` + `ServiceHostWorkspace` + `ServiceHostRuntime`** を `mountWith(...)` で受領し、`ServiceHostExtensions` を参照しません。重量な `KanbanSystemService` と **`ConferenceSystemService`** は 4 ファサードすべてを利用します（`ConferenceSystemService` は `GroupChatRpcDelegate` と `PersonaUsageGuard` を登録し、`hasActiveBotHomeJobs` で `workspace_switch` デタッチ保護へ統合されます）。
 
 ---
 
@@ -166,7 +169,7 @@ graph TD
 
 ### 5.1 固定する 3 種類のコアシステムコール
 
-Ring 1 サービス向けの汎用システムコールは以下の **3 種類のみ** を Ring 0 / コア側に固定します。これにより、Ring 1 サービスやコマンドが今後どれだけ増えてもコアのシステムコール体系（**現在 45 種**、`kAcpSyscallCatalog` 44 記述子）は変化しません（**Step 1〜2 実装済み**）。
+Ring 1 サービス向けの汎用システムコールは以下の **3 種類のみ** を Ring 0 / コア側に固定します。これにより、Ring 1 サービスやコマンドが今後どれだけ増えてもコアのシステムコール体系（**現在 43 種**、`kAcpSyscallCatalog` 42 記述子）は変化しません（**Step 1〜2-2 実装済み**）。
 
 | システムコール | 役割 |
 | :--- | :--- |
@@ -237,16 +240,16 @@ FM Agent OS はクラウド大規模モデルだけでなく、`local-ollama/gem
 
 単一の `agent_os_daemon.exe` に標準 Ring 1 サービス群を同梱し、起動時のオプションで構成を選択します。
 
-- **現行（Step 2〜Step 2-1 実装済み）**: 既定で `--profile full`（`kanban` + `shared_board` + `observer` + `growth` + `conference`）をマウントします。`ServiceProfileResolver`（`agent_acp` から export）により、以下のフラグを `agent_os_daemon`・`acp_cli_client`（`context inspect` 含む）・`acp_kanban_app`（Pure-Wire 転送）の 3 バイナリすべてで共通利用できます：
+- **現行（Step 2〜Step 2-2 実装済み）**: 既定で `--profile full`（`kanban` + `shared_board` + `observer` + `growth` + `conference` + `mcp_hub`）をマウントします。`ServiceProfileResolver`（`agent_acp` から export）により、以下のフラグを `agent_os_daemon`・`acp_cli_client`（`context inspect` 含む）・`acp_kanban_app`（Pure-Wire 転送）の 3 バイナリすべてで共通利用できます：
   - `--profile <full|coding|core>`（既定: `full`）:
-    - `full`: `{'kanban', 'shared_board', 'observer', 'growth', 'conference'}`（全 5 サービス・自律成長＋マルチペルソナ合議フル機能）
-    - `coding`: `{'kanban', 'shared_board', 'observer'}`（協調ボード＋観測あり・`growth` / `conference` 非マウント・裏側 LLM 内省ゼロ・Segment 0 トークンベースライン維持）
-    - `core`: `{}`（Ring 1 サービス 0 件・コア 45 syscall のみ）
-  - `--enable-service <id>` / `--disable-service <id>`（複数指定可、`splitCommas: false`、左から右への**後勝ち**増減。既知 ID: `kanban`, `shared_board`, `observer`, `growth`, `conference`）
+    - `full`: `{'kanban', 'shared_board', 'observer', 'growth', 'conference', 'mcp_hub'}`（全 6 サービス・自律成長＋マルチペルソナ合議＋オンデマンド MCP ブローカフル機能）
+    - `coding`: `{'kanban', 'shared_board', 'observer', 'mcp_hub'}`（4 サービス: 協調ボード＋観測＋外部 MCP 連携あり・`growth` / `conference` 非マウント・裏側 LLM 内省ゼロ）
+    - `core`: `{}`（Ring 1 サービス 0 件・コア 43 syscall のみ）
+  - `--enable-service <id>` / `--disable-service <id>`（複数指定可、`splitCommas: false`、左から右への**後勝ち**増減。既知 ID 6 種: `kanban`, `shared_board`, `observer`, `growth`, `conference`, `mcp_hub`）
   - `--no-kanban`（`--disable-service kanban` の後方互換エイリアス）
   - 未知のプロファイル名・サービス ID・欠落値は起動せず **`exitCode = 64`** で即終了します。
-  - **解決優先順位**: プログラム明示指定（`AcpServerConfig.services != null`）＞ CLI `--profile`＋増減（`enabledServiceIds`、＋ `enableKanban: false` による `'kanban'` 除外）＞ デフォルト互換（5 ビルトイン＋`extraServices`）。
-- 非マウント時はコア **45 syscall** のみ公開され、非マウント側サービスの RPC は `-32601`、ツール／`sys_service_call` はハンドラ未到達で Fail-Closed 拒否されます（`--profile coding` / `--profile core` / `--disable-service growth` 時も成長 5 RPC は `-32601` で Fail-Closed かつ裏側 LLM 推論・`ws-retro-*` 作成・テレメトリ書込は 0 回、`--disable-service observer` 時も `_fm_agent_os/observer/{summary,reset}` は `-32601` で Fail-Closed、`--disable-service conference` / `--profile coding` / `--profile core` 時は `_fm_agent_os/group_chat_{send,cancel}` が `-32601`・コア共有 `chat_history` / `chat_new_session` の `mode: 'group'` が `-32602 (EINVAL: CONFERENCE_SERVICE_NOT_MOUNTED)` で Fail-Closed となる一方、1:1 `mode: 'single'` は 100% 正常動作します）。
+  - **解決優先順位**: プログラム明示指定（`AcpServerConfig.services != null`）＞ CLI `--profile`＋増減（`enabledServiceIds`、＋ `enableKanban: false` による `'kanban'` 除外）＞ デフォルト互換（6 ビルトイン＋`extraServices`）。
+- 非マウント時はコア **43 syscall** のみ公開され、非マウント側サービスの RPC は `-32601`、ツール／`sys_service_call` はハンドラ未到達で Fail-Closed 拒否されます（`--profile coding` / `--profile core` / `--disable-service growth` 時も成長 5 RPC は `-32601` で Fail-Closed かつ裏側 LLM 推論・`ws-retro-*` 作成・テレメトリ書込は 0 回、`--disable-service observer` 時も `_fm_agent_os/observer/{summary,reset}` は `-32601` で Fail-Closed、`--disable-service conference` / `--profile coding` / `--profile core` 時は `_fm_agent_os/group_chat_{send,cancel}` が `-32601`・コア共有 `chat_history` / `chat_new_session` の `mode: 'group'` が `-32602 (EINVAL: CONFERENCE_SERVICE_NOT_MOUNTED)` で Fail-Closed となる一方、1:1 `mode: 'single'` は 100% 正常動作し、`--disable-service mcp_hub` / `--profile core` 時は `_fm_agent_os/mcp_hub/{status,servers,reload,disconnect}` 4 RPC が `-32601`・`initialize` `mcpCapabilities` 非宣伝・旧 `sys_mcp_list_tools` / `sys_mcp_call` も未知 syscall として Fail-Closed 拒否されます）。
 
 ### 7.2 永続データ配置と VFS 保護規約
 
@@ -256,16 +259,16 @@ FM Agent OS はクラウド大規模モデルだけでなく、`local-ollama/gem
   - `kanban`: `<target_repo>/.agent_os/kanban/cards/`（モード A）、`<bot_home>/board/`（モード B/C：`card.md` は VFS Read-Only、`artifacts/` のみ書込例外許可）
   - `shared_board`: `<bot_home>/shared_boards/<boardId>.md`（VFS Read-Only 保護）
 - **新規サービスの標準パス**:
-  - リポジトリ単位状態: `<target_repo>/.agent_os/services/<serviceId>/`（VCS 非追跡）
-  - Bot ホーム VCS 追跡データ: `<bot_home>/services/<serviceId>/`（必ず `ServiceManifest.botHomeReadOnlySubpaths` に登録して直接ファイル書込から保護する）
+  - リポジトリ単位状態・設定: `<target_repo>/.agent_os/services/<serviceId>/`（VCS 非追跡。`mcp_hub` 実例: `.agent_os/services/mcp_hub/servers.json`）
+  - Bot ホーム VCS 追跡データ・設定: `<bot_home>/services/<serviceId>/`（必ず `ServiceManifest.botHomeReadOnlySubpaths` に登録して直接ファイル書込から保護する。`mcp_hub` 実例: `<bot_home>/services/mcp_hub/servers.json`、`botHomeReadOnlySubpaths: ['services/mcp_hub']`）
   - Bot ホーム一時・統計データ: `<bot_home>/.agent_os/services/<serviceId>/`（VCS 非追跡）
 
 ### 7.3 可観測性と 1-exe 内の障害隔離
 
-- **オフライン・オンライン診断（Step 1〜Step 2-1 実装済み）**:
-  - `acp_cli_client context inspect` および `_fm_agent_os/status` にて、マウント済みサービス一覧（`id`, `version`, Tier 別コマンド数 `direct` / `discoverable` / `hidden`, `grantedScopes`, `grantedRights`, `directTools`, `discoverableCommands`）に加え、**Segment 0 推定トークン消費量**（`estimatedToolSchemaTokens`, `estimatedServiceIndexTokens`, `estimatedSegment0Tokens`）を `mountedServices` として確認できます（`TokenEstimator` の `ceil(utf8Bytes / 3.0) + 4` を再利用）。`observer` および `growth` はいずれも LLM 公開コマンド 0 件のためトークン増分は **`0`**、`conference` は `discoverable` 1 件（`conference_convene`）のみのため **`estimatedToolSchemaTokens: 0`・`estimatedServiceIndexTokens: 129`**（`coding` 構成では非マウントのため増分 **`0`**）です。
-  - `_fm_agent_os/status` は各サービスが返す `serviceStatus` 名前空間をディープマージして返却し、`observer` マウント時は `serviceStatus.observer`、`growth` マウント時は `serviceStatus.growth` にコンパクト集計を含めます。さらにデーモン全体スナップショットでは `backgroundJobs`（`pending`, `running`, `conflictPending`）を返却します。
-  - ゼロ HTTP `context inspect`（クリーン `PATH` 実測）において、`--profile full`（5 サービス）では `conference` が `estimatedToolSchemaTokens: 0`・`estimatedServiceIndexTokens: 129` として報告され、`--profile coding`（3 サービス：`kanban`, `shared_board`, `observer`）では `conference` / `growth` とも非マウントで Segment 0 増分が **`0 tok`** であることを確認済みです。
+- **オフライン・オンライン診断（Step 1〜Step 2-2 実装済み）**:
+  - `acp_cli_client context inspect` および `_fm_agent_os/status` にて、マウント済みサービス一覧（`id`, `version`, Tier 別コマンド数 `direct` / `discoverable` / `hidden`, `grantedScopes`, `grantedRights`, `directTools`, `discoverableCommands`）に加え、**Segment 0 推定トークン消費量**（`estimatedToolSchemaTokens`, `estimatedServiceIndexTokens`, `estimatedSegment0Tokens`）を `mountedServices` として確認できます（`TokenEstimator` の `ceil(utf8Bytes / 3.0) + 4` を再利用）。`observer` および `growth` はいずれも LLM 公開コマンド 0 件のためトークン増分は **`0`**、`conference` は `discoverable` 1 件（`conference_convene`）のみのため **`estimatedToolSchemaTokens: 0`・`estimatedServiceIndexTokens: 129`**（`coding` 構成では非マウントのため増分 **`0`**）、**`mcp_hub`** は `discoverable` 4 件（`list_servers` / `search_tools` / `describe_tool` / `call_tool`、`direct: 0`）のみのため **`estimatedToolSchemaTokens: 0`・`estimatedServiceIndexTokens: 71`**（外部 MCP サーバーに何十ものツールが登録されていても Segment 0 へのツールスキーマ展開は **0 トークン**）です。
+  - `_fm_agent_os/status` は各サービスが返す `serviceStatus` 名前空間をディープマージして返却し、`observer` / `growth` / `mcp_hub` マウント時はそれぞれ `serviceStatus.observer` / `serviceStatus.growth` / `serviceStatus.mcp_hub` にコンパクト集計を含めます。さらにデーモン全体スナップショットでは `backgroundJobs`（`pending`, `running`, `conflictPending`）を返却します。
+  - ゼロ HTTP `context inspect`（クリーン `PATH` 実測）において、`--profile full`（6 サービス）では `conference` が `estimatedToolSchemaTokens: 0`・`estimatedServiceIndexTokens: 129`、`mcp_hub` が `estimatedToolSchemaTokens: 0`・`estimatedServiceIndexTokens: 71` として報告され、`--profile coding`（4 サービス：`kanban`, `shared_board`, `observer`, `mcp_hub`）では `conference` / `growth` 非マウント・`mcp_hub` 搭載、`--profile core`（0 サービス）では `Mounted Services: none` であることを確認済みです。
 - **障害隔離の 4 原則**:
   1. **起動時**: ID・コマンド名・RPC・排他プレフィックスの衝突や不正なサービス指定は **Fail-Fast** で起動拒否する。
   2. **コマンド実行時**: サービスハンドラ内の未捕捉例外は `SyscallGate` Stage 5 が捕捉・秘密マスク・監査記録して `EIO` エラー結果へ変換し、デーモンプロセス自体はクラッシュさせない。
@@ -283,7 +286,7 @@ FM Agent OS はクラウド大規模モデルだけでなく、`local-ollama/gem
 | **`observer`** | `packages/agent_observer` | セッション・ペルソナ・サービス別のトークン／KV キャッシュ／エラー率／反復呼び出し兆候／`kanban.*`・`shared_board.*` 件数のリアルタイム集計（`ServiceHostCore` 最小権限） | `hidden`（LLM ツール 0 件・Segment 0 増分 0）+ `SystemEventBus` 購読 + 2 RPC (`_fm_agent_os/observer/{summary,reset}`) + `serviceStatus.observer` + CLI `/observer` | **Step 3 実装完了（実装済み）** |
 | **`growth`** | `packages/agent_growth` | 軌跡蒸留、隔離 `ws-retro-*` 事後内省、スキルテレメトリ・成熟度昇格、`growth_revert`、共有スキル昇格（`ServiceHostCore` + `Workspace` + `Runtime`、`Extensions` 非参照） | `hidden`（LLM ツール 0 件・Segment 0 増分 0）+ `SystemEventBus` 購読（6 トピック）+ 汎用 `BackgroundJobPort` + 5 RPC（`reflect`, `growth_status`, `growth_timeline`, `growth_revert`, `skill_promote_shared`）+ `_fm_agent_os/growth_event` + `serviceStatus.growth` | **Step 4 実装完了（実装済み）** |
 | **`conference`** | `packages/agent_conference` | マルチペルソナ Read-Only 合議（`brainstorm` / `delphi` / `debate` 3 プロトコル）、`{'chat:group', 'conference:'}` セッション所有、エージェント起点隔離小会議 `conference_convene`（3 層再帰遮断・ミニ予算・非デッドロック）、`GroupChatRpcDelegate`・`PersonaUsageGuard`・`hasActiveBotHomeJobs`（全 4 ファサード利用） | 1 `discoverable` (`conference_convene`、`CapRight.read` / `'svc:conference'`、Segment 0 索引 129 tok・ツールスキーマ 0 tok) + 2 RPC (`_fm_agent_os/group_chat_{send,cancel}`) + `_fm_agent_os/chat_event`（`protocol` 併記）+ `conference.round.{started,completed}` EventBus | **Step 2-1 移行・実装完了（実装済み）** |
-| **`agent_mcp_hub`** | 拡張候補（未実装） | 複数 MCP サーバーのライフサイクル・ルーティング・ツール露出統合 | `discoverable` / RPC 連携 | 未実装（次世代候補） |
+| **`mcp_hub`** | `packages/agent_mcp_hub` | オンデマンド外部 MCP ブローカ（`stdio` ＋ `Streamable HTTP`［4 層 SSRF 防御・JSON/SSE・`MCP-Protocol-Version`/`Mcp-Session-Id`・`HTTP DELETE`・`"sse"` 非対応］、Lazy Spawn/Connect・単一接続共有・Clock DI アイドル回収・クラッシュ/`404` 透過復旧・`tools/list_changed`）、宣言的設定ファイル（`.agent_os/services/mcp_hub/servers.json` & Bot Home `services/mcp_hub/servers.json`［VFS Read-Only］＋ `--mcp-server` / `session/new` 統合）、ペルソナ別 ACL・セッション種別遮断、出力検疫（秘密マスク・`IoPayloadCapper` 上限＆スピル・`<untrusted_mcp_output>` 境界タグ＆サニタイズ、`Core` + `Workspace` 最小権限） | 4 `discoverable` (`list_servers`, `search_tools`, `describe_tool`, `call_tool`、`direct: 0`、Segment 0 索引 71 tok・ツールスキーマ 0 tok、承認署名 `'svc:mcp_hub:call_tool:<server>:<tool>'` 隔離) + 4 RPC (`_fm_agent_os/mcp_hub/{status,servers,reload,disconnect}`) + `serviceStatus.mcp_hub` + `mcp_hub.*` EventBus + ACP `initialize` `mcpCapabilities: {"http": true, "sse": false}` + CLI `/mcp` | **Step 2-2 移行・実装完了（実装済み）** |
 | **`Hook V2`** | 拡張候補（未実装） | Kernel & Runtime Hook の拡張・宣言的ポリシー連携 | Gate Hook / Event 連携 | 未実装（次世代候補） |
 | **`tool_assist`** | 拡張候補（未実装） | ローカル／中規模 LLM のパッチ不一致・JSON 引数エラーに対する修正ヒント提示 | Gate Hook / Event 連携 | 未実装（次世代候補） |
 | **`verification`** | 拡張候補（未実装） | 隔離 `jj workspace` での独立ビルド・テスト・別モデル自動検証 | `discoverable` / Event 連携 | 未実装（次世代候補） |
@@ -308,8 +311,13 @@ FM Agent OS はクラウド大規模モデルだけでなく、`local-ollama/gem
    - コア（`agent_runtime` / `agent_acp`）から `GroupChatOrchestrator` およびグループ進行プロンプトを完全撤去し、予約セッションプレフィックスを `{'chat:direct:', 'chat:main', 'consult:', 'default'}` へ精緻化、`'conference:'` Read-Only 隔離と `sys_ask_persona` グループチャット遮断、`GroupChatRpcDelegate` 共有 RPC 委譲境界、`hasActiveBotHomeJobs` デタッチ保護一本化を確立。
    - 12 パッケージ目 `packages/agent_conference`（`ConferenceSystemService`, `serviceId: 'conference'`, `ownedSessionKeyPrefixes: {'chat:group', 'conference:'}`）を新設し、3 プロトコル（既定 `brainstorm` 100% 後方互換・`delphi` 独立評価→統合・`debate` 賛否議論→裁定）、`discoverable` 1 件 `conference_convene`（`CapRight.read` / `'svc:conference'` / Bot Mode Task Phase Ring 2 専用 / 3 層再帰遮断 / 隔離 `conference:convene:*`・`chat:group` 無汚染・ミニ予算・単一スロット `ProviderExecutionQueue` 非デッドロック）、2 RPC（`_fm_agent_os/group_chat_{send,cancel}`）、`_fm_agent_os/chat_event`（`protocol` 併記）、`conference.round.{started,completed}` EventBus を実装。
    - 確定 3 段階プロファイル（`core = {}`, `coding = {kanban, shared_board, observer}`, `full = {kanban, shared_board, observer, growth, conference}`）、3 バイナリの `--enable/disable-service conference`、CLI `/use group [brainstorm|delphi|debate]` ＆ 非有効時 `@default` フォールバック、Pure-Wire Web Workbench `#group-protocol` `<select>` UI・`web:embed` 同期、`E3-1`/`E3-3`/`E3-4`/`E3-6`（5 Ring 1 相互 import 0 件）/`E3-7` 拡張を完遂（**12 パッケージ 226 テストファイル・Ring 0 差分 0 行・コア固定 45 syscall 不変・AcpServer フル構成 60 RPC 維持**）。
-6. **後続の次世代候補（未実装：任意の機能拡張サービス）**:
-   - `agent_mcp_hub`、`Kernel & Runtime Hook V2`、`tool_assist`、`verification` 等を必要に応じて 1 テーマ 1 プランで追加。
+6. **Step 2-2（✅ 実装済み：`agent_mcp_hub` 新設 ＋ `Streamable HTTP` / SSRF ＋ Progressive Disclosure ＋ コア 43 Syscall 純化）**:
+   - コア（`agent_drivers` / `agent_runtime` / `agent_acp`）から旧 `McpServerManager` / `sys_mcp_list_tools` / `sys_mcp_call` およびセッション単位 Eager `connectMcpServers` を完全撤去してコア固定 **43 syscall**（`kAcpSyscallCatalog` **42 記述子**）へ純化（**Ring 0 `packages/agent_kernel/` 差分 0 行**維持）。
+   - `agent_wire` へ `McpServerSpec.http` / `McpHttpHeader`（`headers` 秘密マスク）および `AcpMethods.mcpHub*` 4 定数を追加し、`agent_drivers` へ 4 層 SSRF 防御（`McpHttpSsrfPolicy`）・WHATWG SSE デコーダ（`McpSseDecoder`）・`StreamableHttpMcpTransport`（JSON/SSE・`MCP-Protocol-Version`/`Mcp-Session-Id`・`404`・`HTTP DELETE`・`"sse"` 非対応）と `StdioMcpClient.http`/`fromSpec` を実装。
+   - 13 パッケージ目 `packages/agent_mcp_hub`（`McpHubSystemService`, `serviceId: 'mcp_hub'`, 最小権限 `Core` + `Workspace`, `botHomeReadOnlySubpaths: ['services/mcp_hub']`）を新設し、オンデマンドブローカ（Lazy Spawn/Connect・単一接続共有・Clock DI アイドル回収・クラッシュ/`404` 透過復旧・`tools/list_changed`・`dispose()` 0 残留）、宣言的設定ファイル（`.agent_os/services/mcp_hub/servers.json` & Bot Home `services/mcp_hub/servers.json`）＋ `--mcp-server` / `session/new` 統合、ペルソナ別 ACL・セッション種別遮断、出力検疫（秘密マスク・`IoPayloadCapper`・`<untrusted_mcp_output>` 境界タグ＆サニタイズ）、Progressive Disclosure `discoverable` 4 コマンド（`list_servers`, `search_tools`, `describe_tool`, `call_tool`、`direct: 0`、Segment 0 索引 71 tok、承認署名 `'svc:mcp_hub:call_tool:<server>:<tool>'` 隔離）、4 管理 RPC（`_fm_agent_os/mcp_hub/{status,servers,reload,disconnect}`）、`serviceStatus.mcp_hub`、`mcp_hub.*` EventBus を実装。
+   - ACP `initialize` の `agentCapabilities.mcpCapabilities: {"http": true, "sse": false}`（`mcp_hub` マウント時のみ宣伝）、CLI `/mcp [status|servers|reload|disconnect [<server>|all]]`、確定 3 段階プロファイル（`core = {}`, `coding = {kanban, shared_board, observer, mcp_hub}`, `full = {kanban, shared_board, observer, growth, conference, mcp_hub}`）、3 バイナリの `--enable/disable-service mcp_hub`（Pure-Wire `KanbanCliRunner._allowedServiceIds` 6 種化、Web UI MCP 管理パネルは後続移管）、`E3-1`〜`E3-7` 13 パッケージ・6 Ring 1（全 30 順序対相互 import 0 件）拡張を完遂（**13 パッケージ 231 テストファイル・Ring 0 差分 0 行・コア固定 43 syscall・AcpServer フル構成 64 RPC**）。
+7. **後続の次世代候補（未実装：任意の機能拡張サービス）**:
+   - `Kernel & Runtime Hook V2`、`tool_assist`、`verification`、MCP Resources/Prompts/Sampling、Web UI MCP 管理パネル等を必要に応じて 1 テーマ 1 プランで追加。
 
 ---
 

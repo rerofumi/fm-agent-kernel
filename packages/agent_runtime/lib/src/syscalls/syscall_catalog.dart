@@ -21,7 +21,6 @@ class SyscallExposurePolicy {
     this.allowedInGroupChat = true,
     this.requiresBotModeTaskPhase = false,
     this.requiresSkillsMounted = false,
-    this.requiresMcpManagerOrStage3 = false,
     this.requiresStructuredStopEnabled = false,
     this.opensPassGateOnMutation = false,
     this.exposeSchemaToLlm = true,
@@ -40,7 +39,6 @@ class SyscallExposurePolicy {
   final bool allowedInGroupChat;
   final bool requiresBotModeTaskPhase;
   final bool requiresSkillsMounted;
-  final bool requiresMcpManagerOrStage3;
   final bool requiresStructuredStopEnabled;
   final bool opensPassGateOnMutation;
   final bool exposeSchemaToLlm;
@@ -60,7 +58,6 @@ class SyscallSchemaBuildContext {
     required this.phase,
     required this.isStage2Multiprocess,
     required this.isStage3Team,
-    required this.hasMcpManager,
     required this.execPolicy,
     required this.skillRegistry,
     required this.enableStructuredStop,
@@ -74,7 +71,6 @@ class SyscallSchemaBuildContext {
   final SessionRunPhase phase;
   final bool isStage2Multiprocess;
   final bool isStage3Team;
-  final bool hasMcpManager;
   final ExecPolicyConfig execPolicy;
   final SkillRegistry skillRegistry;
   final bool enableStructuredStop;
@@ -163,8 +159,6 @@ final class SyscallCatalog {
       buildWebSearchToolSchema();
   static final SyscallToolSchema _staticWebFetchSchema =
       buildWebFetchToolSchema();
-  static final Map<String, SyscallToolSchema> _staticMcpSchemas =
-      _indexSchemas(buildMcpToolSchemas());
   static final Map<String, SyscallToolSchema> _staticSkillReadSchemas =
       _indexSchemas(SkillSyscallDriver.toolSchemas());
   static final SyscallToolSchema _staticBootstrapCommitSchema =
@@ -441,31 +435,7 @@ final class SyscallCatalog {
     ),
 
     // -------------------------------------------------------------------------
-    // 5. Stage 3 MCP
-    // -------------------------------------------------------------------------
-    _entry(
-      name: 'sys_mcp_list_tools',
-      requiredRight: CapRight.mcpCall,
-      exposure: const SyscallExposurePolicy(
-        allowedInRing3: false,
-        requiresMcpManagerOrStage3: true,
-        includeInDefaultRequiredRights: false,
-      ),
-      schemaBuilder: (_) => _staticMcpSchemas['sys_mcp_list_tools'],
-    ),
-    _entry(
-      name: 'sys_mcp_call',
-      requiredRight: CapRight.mcpCall,
-      exposure: const SyscallExposurePolicy(
-        allowedInRing3: false,
-        requiresMcpManagerOrStage3: true,
-        includeInDefaultRequiredRights: false,
-      ),
-      schemaBuilder: (_) => _staticMcpSchemas['sys_mcp_call'],
-    ),
-
-    // -------------------------------------------------------------------------
-    // 6. On-demand Skill Read Tools
+    // 5. On-demand Skill Read Tools
     // -------------------------------------------------------------------------
     _entry(
       name: 'sys_skill_list',
@@ -735,10 +705,6 @@ final class SyscallCatalog {
         continue;
       }
       if (stage < exp.minStage) {
-        continue;
-      }
-      if (exp.requiresMcpManagerOrStage3 &&
-          !(ctx.isStage3Team || ctx.hasMcpManager)) {
         continue;
       }
       if (exp.requiresSkillsMounted && !ctx.includeSkillSchemas) {

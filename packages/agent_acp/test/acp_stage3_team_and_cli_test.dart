@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:agent_acp/agent_acp.dart';
 import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kernel/agent_kernel.dart';
+import 'package:agent_mcp_hub/agent_mcp_hub.dart' show McpHubSystemService;
 import 'package:agent_runtime/agent_runtime.dart';
 import 'package:agent_wire/agent_wire.dart';
 import 'package:path/path.dart' as p;
@@ -59,13 +60,13 @@ void main() {
         'protocolVersion': 1,
       });
 
-      // 1. Unsupported http transport
+      // 1. Unsupported sse transport
       await expectLater(
         () => client.sendRequest('session/new', <String, dynamic>{
           'cwd': repoDir.path,
           'mcpServers': <Map<String, dynamic>>[
             <String, dynamic>{
-              'type': 'http',
+              'type': 'sse',
               'name': 'remote',
               'url': 'https://example.com/mcp',
             },
@@ -141,11 +142,15 @@ void main() {
               LlmToolCallEvent(
                 LlmToolCallSpec(
                   id: 'call_mcp_1',
-                  name: 'sys_mcp_call',
+                  name: kSysServiceCallName,
                   arguments: const <String, dynamic>{
-                    'server': 'demo',
-                    'tool': 'calc_sum',
-                    'arguments': <String, dynamic>{'a': 21, 'b': 21},
+                    'service': 'mcp_hub',
+                    'command': 'call_tool',
+                    'args': <String, dynamic>{
+                      'server': 'demo',
+                      'tool': 'calc_sum',
+                      'arguments': <String, dynamic>{'a': 21, 'b': 21},
+                    },
                   },
                 ),
               ),
@@ -155,11 +160,15 @@ void main() {
                   toolCalls: <LlmToolCallSpec>[
                     LlmToolCallSpec(
                       id: 'call_mcp_1',
-                      name: 'sys_mcp_call',
+                      name: kSysServiceCallName,
                       arguments: const <String, dynamic>{
-                        'server': 'demo',
-                        'tool': 'calc_sum',
-                        'arguments': <String, dynamic>{'a': 21, 'b': 21},
+                        'service': 'mcp_hub',
+                        'command': 'call_tool',
+                        'args': <String, dynamic>{
+                          'server': 'demo',
+                          'tool': 'calc_sum',
+                          'arguments': <String, dynamic>{'a': 21, 'b': 21},
+                        },
                       },
                     ),
                   ],
@@ -244,10 +253,10 @@ void main() {
       }) as Map<String, dynamic>;
 
       final sessionId = newRes['sessionId'] as String;
-      expect(
-        capturedBootstrap.mcpServerManager!.clientFor('demo')?.isConnected,
-        isTrue,
-      );
+      final mcpHub = server.findService<McpHubSystemService>();
+      expect(mcpHub, isNotNull);
+      // Lazy spawn: zero connected MCP servers right after session/new.
+      expect(mcpHub!.broker.connectedCount, equals(0));
 
       final promptRes =
           await client.sendRequest('session/prompt', <String, dynamic>{
@@ -259,13 +268,14 @@ void main() {
 
       expect(promptRes['stopReason'], equals('end_turn'));
       expect(permissionRequests, hasLength(1));
+      expect(mcpHub.broker.connectedCount, equals(1));
 
       final auditFile = File(capturedBootstrap.auditLogger.syscallsLogPath);
       expect(auditFile.existsSync(), isTrue);
       expect(auditFile.readAsStringSync(), isNot(contains(secretVal)));
 
       await server.dispose();
-      expect(capturedBootstrap.mcpServerManager!.clients, isEmpty);
+      expect(mcpHub.broker.connectedCount, equals(0));
     });
 
     test(

@@ -91,7 +91,6 @@ class KernelBootstrap {
     this.bootstrapCommitDriver,
     this.workerHost,
     this.dirtySwapBackend,
-    this.mcpServerManager,
     ServiceRegistry? serviceRegistry,
     this.toolCallNormalizer,
     bool isConsultSession = false,
@@ -147,7 +146,7 @@ class KernelBootstrap {
             List<String>.unmodifiable(extraGroupChatActionHints),
         _extraToolSchemas =
             List<SyscallToolSchema>.unmodifiable(extraToolSchemas),
-        _initialMcpServers = initialMcpServers,
+        _initialMcpServers = List<McpServerSpec>.unmodifiable(initialMcpServers),
         _ownedClosers = ownedClosers,
         _isolatedReadOnlyChildConfigFactory =
             isolatedReadOnlyChildConfigFactory;
@@ -201,7 +200,6 @@ class KernelBootstrap {
   final Duration contextReloadIdleThreshold;
   final IsolateWorkerHost? workerHost;
   final DirtySwapBackend? dirtySwapBackend;
-  final McpServerManager? mcpServerManager;
   final ServiceRegistry? _serviceRegistry;
   final ToolCallNormalizer? toolCallNormalizer;
 
@@ -238,6 +236,7 @@ class KernelBootstrap {
   List<String> get extraStage3ToolBullets => _extraStage3ToolBullets;
   String? get customPostWorkerHint => _customPostWorkerHint;
   List<String> get extraGroupChatActionHints => _extraGroupChatActionHints;
+  List<McpServerSpec> get initialMcpServers => _initialMcpServers;
   final List<McpServerSpec> _initialMcpServers;
   final List<FutureOr<void> Function()> _ownedClosers;
   final KernelBootstrapConfig Function({
@@ -326,9 +325,7 @@ class KernelBootstrap {
         SecretRedactor();
     effectiveRedactor.registerFromEnvironment(Platform.environment);
     for (final mcpSpec in config.mcpServers) {
-      for (final envVar in mcpSpec.env) {
-        effectiveRedactor.registerSecret(envVar.value);
-      }
+      mcpSpec.registerSecrets(effectiveRedactor);
     }
 
     // 1. Resolve ExecutionRoots (Mode A / B / C) ([D-802]).
@@ -388,10 +385,6 @@ class KernelBootstrap {
             : config.quota;
     final effectiveQuotaLedger = config.quotaLedger ?? QuotaLedger();
 
-    final willHaveMcpManager = config.mcpServerManager != null ||
-        isStage3Team ||
-        config.mcpServers.isNotEmpty;
-
     final effectiveServiceRegistry = config.serviceRegistry;
     final effectiveToolCallNormalizer = effectiveServiceRegistry != null
         ? ToolCallNormalizer.fromRegistry(effectiveServiceRegistry)
@@ -408,7 +401,6 @@ class KernelBootstrap {
       skillsDirs: config.skillsDirs,
       skillsDirEnv: config.skillsDirEnv,
       leadCspace: config.leadCspace,
-      hasMcpManager: willHaveMcpManager,
       enableStructuredStopSyscalls: config.enableStructuredStopSyscalls,
       isConsultSession: config.isConsultSession,
       isGroupChatSession: config.isGroupChatSession,
@@ -588,7 +580,6 @@ class KernelBootstrap {
           execPolicy: effectiveExecPolicy,
           skillRegistry: bootstrap.skillRegistry,
           enableStructuredStopSyscalls: config.enableStructuredStopSyscalls,
-          hasMcpManager: drivers.mcpServerManager != null,
           isConsultSession: config.isConsultSession,
           isGroupChatSession: config.isGroupChatSession,
           extraToolSchemas: config.extraToolSchemas,
@@ -713,14 +704,6 @@ class KernelBootstrap {
       activeDefinitions.add(bootstrapCommitDriver.buildSyscallDefinition());
     }
 
-    if (drivers.mcpServerManager != null) {
-      activeDefinitions.addAll(
-        buildMcpSyscallDefinitions(
-          manager: drivers.mcpServerManager!,
-          redactor: effectiveRedactor,
-        ),
-      );
-    }
     if (workerHost != null) {
       activeDefinitions.addAll(
         buildProcessSyscallDefinitions(
@@ -891,7 +874,6 @@ class KernelBootstrap {
       extraToolSchemas: config.extraToolSchemas,
       workerHost: workerHost,
       dirtySwapBackend: drivers.dirtySwapBackend,
-      mcpServerManager: drivers.mcpServerManager,
       serviceRegistry: effectiveServiceRegistry,
       toolCallNormalizer: effectiveToolCallNormalizer,
       isConsultSession: config.isConsultSession,
@@ -1021,7 +1003,6 @@ class KernelBootstrap {
       skillsDirs: _skillsDirs,
       skillsDirEnv: _skillsDirEnv,
       leadCspace: pcb.cspace,
-      hasMcpManager: mcpServerManager != null,
       enableStructuredStopSyscalls: _rawEnableStructuredStopSyscalls,
       isConsultSession: _isConsultSession,
       isGroupChatSession: _isGroupChatSession,
@@ -1099,23 +1080,6 @@ class KernelBootstrap {
       _pendingGrowthNotices.clear();
     }
     return parts.isEmpty ? null : parts.join('\n\n');
-  }
-
-  /// Connects configured or supplied `stdio` MCP servers ([D-318], [D-320]).
-  Future<SyscallResult<void>> connectMcpServers([
-    List<McpServerSpec>? specs,
-  ]) async {
-    final manager = mcpServerManager;
-    final targetSpecs = specs ?? _initialMcpServers;
-    if (manager == null || targetSpecs.isEmpty) {
-      return const SyscallResult<void>.success(null);
-    }
-    return manager.registerAndConnectAll(targetSpecs);
-  }
-
-  /// Renders a lightweight Segment 2 dynamic context summary (e.g., connected MCP servers) ([D-319]).
-  String renderDynamicContextSummary() {
-    return mcpServerManager?.renderDynamicContextSummary() ?? '';
   }
 
   /// Computes the per-turn syscall quota floor for [effectiveSteps] ([D-1505]).
@@ -1197,7 +1161,6 @@ class KernelBootstrap {
     _disposed = true;
     await processRunner.dispose();
     await workerHost?.dispose();
-    await mcpServerManager?.dispose();
     await auditLogger.flush();
     for (final closer in _ownedClosers) {
       try {

@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:agent_runtime/agent_runtime.dart';
+import 'package:agent_wire/agent_wire.dart' show McpHttpHeader;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -502,11 +503,6 @@ void main() {
         final mcpSpecs = <McpServerSpec>[
           McpServerSpec(name: 'demo', command: 'echo', args: const <String>['hi']),
         ];
-        final mcpManager = McpServerManager(
-          workspaceHostRoot: tempRoot.path,
-          redactor: redactor,
-        );
-        addTearDown(mcpManager.dispose);
         const workerBackend = IsolateChildWorkerBackend();
         final quotaLedger = QuotaLedger();
         final leadCspace = CapabilityTable.stage3LeadAgent();
@@ -569,7 +565,6 @@ void main() {
           dirtySwapBackend: swapBackend,
           ollamaMetadataClient: metadataClient,
           mcpServers: mcpSpecs,
-          mcpServerManager: mcpManager,
           childWorkerBackend: workerBackend,
           quotaLedger: quotaLedger,
           leadCspace: leadCspace,
@@ -620,7 +615,7 @@ void main() {
         expect(original.modelRuntime.ollamaKeepAlive, equals('45m'));
         expect(original.quotaAndSteps.stage, equals(3));
         expect(original.quotaAndSteps.maxSyscallsPerTurn, equals(99));
-        expect(original.mcpAndSkills.mcpManager, same(mcpManager));
+        expect(original.mcpAndSkills.mcpServers, equals(mcpSpecs));
         expect(original.collaborators.repoLockRegistry, same(repoLockRegistry));
 
         // 2. No-op copyWith() must preserve EVERY field without dropping anything!
@@ -675,7 +670,6 @@ void main() {
         expect(cloned.dirtySwapBackend, same(original.dirtySwapBackend));
         expect(cloned.ollamaMetadataClient, same(original.ollamaMetadataClient));
         expect(cloned.mcpServers, equals(original.mcpServers));
-        expect(cloned.mcpServerManager, same(original.mcpServerManager));
         expect(
           cloned.extraServiceCapabilities,
           equals(original.extraServiceCapabilities),
@@ -753,6 +747,72 @@ void main() {
         expect(fromSections.sessionId, equals('sess_all_fields'));
         expect(fromSections.maxContextTokens, equals(24576));
         expect(fromSections.jjExecutable, equals('custom-jj'));
+      },
+    );
+
+    test(
+      'KernelBootstrap registers stdio env & http headers secrets and preserves initialMcpServers; ServiceSessionCompilationContext carries sessionMcpServers ([D-2805], [D-2806])',
+      () async {
+        final tempRoot = Directory.systemTemp.createTempSync(
+          'fm_bootstrap_mcp_secrets_',
+        );
+        addTearDown(() => tempRoot.deleteSync(recursive: true));
+
+        final specs = <McpServerSpec>[
+          McpServerSpec(
+            name: 'stdio_demo',
+            command: 'echo',
+            env: const <McpEnvVar>[
+              McpEnvVar(name: 'API_KEY', value: 'stdio-secret-12345'),
+            ],
+          ),
+          McpServerSpec.http(
+            name: 'http_demo',
+            url: 'http://127.0.0.1:9999/mcp',
+            headers: const <McpHttpHeader>[
+              McpHttpHeader(
+                name: 'Authorization',
+                value: 'Bearer http-secret-67890',
+              ),
+            ],
+          ),
+        ];
+
+        final bootstrap = KernelBootstrap.create(
+          KernelBootstrapConfig(
+            workspaceHostRoot: tempRoot.path,
+            enableStage3Team: true,
+            mcpServers: specs,
+          ),
+        );
+        addTearDown(bootstrap.dispose);
+
+        expect(bootstrap.initialMcpServers, hasLength(2));
+        expect(
+          bootstrap.redactor.redactString('leak stdio-secret-12345 here'),
+          isNot(contains('stdio-secret-12345')),
+        );
+        expect(
+          bootstrap.redactor.redactString('leak Bearer http-secret-67890 here'),
+          isNot(contains('http-secret-67890')),
+        );
+
+        final defaultCtx = ServiceSessionCompilationContext(
+          roots: bootstrap.executionRoots,
+          stage: 3,
+          isGroupChatSession: false,
+          isConsultSession: false,
+        );
+        expect(defaultCtx.sessionMcpServers, isEmpty);
+
+        final withSpecsCtx = ServiceSessionCompilationContext(
+          roots: bootstrap.executionRoots,
+          stage: 3,
+          isGroupChatSession: false,
+          isConsultSession: false,
+          sessionMcpServers: specs,
+        );
+        expect(withSpecsCtx.sessionMcpServers, equals(specs));
       },
     );
   });

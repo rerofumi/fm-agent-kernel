@@ -361,7 +361,13 @@ void main() {
       );
       expect(
         resolved.enabledServiceIds,
-        equals(<String>['conference', 'growth', 'kanban', 'shared_board']),
+        equals(<String>[
+          'conference',
+          'growth',
+          'kanban',
+          'mcp_hub',
+          'shared_board',
+        ]),
       );
 
       final started = await _startServer(

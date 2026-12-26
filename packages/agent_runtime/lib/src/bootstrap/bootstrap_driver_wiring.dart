@@ -17,7 +17,6 @@ class BootstrapDriverBundle {
     required this.auditLogger,
     required this.ioCapper,
     required this.approvalGate,
-    required this.mcpServerManager,
     required this.dirtySwapBackend,
     required this.jjDriver,
     required this.hostFsDriver,
@@ -43,7 +42,6 @@ class BootstrapDriverBundle {
   final AuditLogger auditLogger;
   final IoPayloadCapper ioCapper;
   final ApprovalGate approvalGate;
-  final McpServerManager? mcpServerManager;
   final DirtySwapBackend? dirtySwapBackend;
   final JjDriver jjDriver;
   final HostFsDriver hostFsDriver;
@@ -113,14 +111,6 @@ final class BootstrapDriverWiring {
     final approvalGate = ApprovalGate(
       handler: config.approvalHandler ?? PolicyApprovalHandler.alwaysAllow(),
     );
-
-    final McpServerManager? effectiveMcpManager = config.mcpServerManager ??
-        ((isStage3Team || config.mcpServers.isNotEmpty)
-            ? McpServerManager(
-                workspaceHostRoot: namespace.workspaceHostRoot!,
-                redactor: redactor,
-              )
-            : null);
 
     final DirtySwapBackend? effectiveDirtySwapBackend =
         config.dirtySwapBackend ??
@@ -281,7 +271,6 @@ final class BootstrapDriverWiring {
       auditLogger: auditLogger,
       ioCapper: ioCapper,
       approvalGate: approvalGate,
-      mcpServerManager: effectiveMcpManager,
       dirtySwapBackend: effectiveDirtySwapBackend,
       jjDriver: jjDriver,
       hostFsDriver: hostFsDriver,

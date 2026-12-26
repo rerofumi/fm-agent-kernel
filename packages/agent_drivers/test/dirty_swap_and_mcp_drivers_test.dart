@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -24,22 +23,6 @@ LlmDriver _stubLlmDriver() => FakeLlmDriver(
         ),
       ],
     );
-
-class _StubApprovalHandler implements ApprovalHandler {
-  _StubApprovalHandler({required this.decision});
-
-  ApprovalDecision decision;
-  final List<ApprovalRequest> requests = <ApprovalRequest>[];
-
-  @override
-  Future<ApprovalDecision> requestApproval(
-    ApprovalRequest request, {
-    CancellationToken? cancelToken,
-  }) async {
-    requests.add(request);
-    return decision;
-  }
-}
 
 void main() {
   late Directory tempDir;
@@ -89,7 +72,18 @@ void main() {
 
       final pinned = PinnedSystemInstruction(
         instruction: 'System rules ' * 20,
-        tools: buildMcpToolSchemas(),
+        tools: <SyscallToolSchema>[
+          SyscallToolSchema(
+            name: 'sys_read_lines',
+            description: 'Read lines from a file.',
+            parametersJsonSchema: const <String, dynamic>{
+              'type': 'object',
+              'properties': <String, dynamic>{
+                'path': <String, dynamic>{'type': 'string'},
+              },
+            },
+          ),
+        ],
       );
       final err = tooSmallResolver.validateMaxContextTokens(
         systemInstruction: pinned,
@@ -480,7 +474,7 @@ void main() {
     });
   });
 
-  group('WP-4 StdioMcpClient & sys_mcp_* ([D-318], [D-319])', () {
+  group('StdioMcpClient direct driver tests ([D-318], [D-2804])', () {
     late String fixtureScriptPath;
 
     setUp(() {
@@ -503,13 +497,9 @@ void main() {
       expect(File(fixtureScriptPath).existsSync(), isTrue);
     });
 
-    test('⑤⑥⑦⑧⑨ full stdio MCP lifecycle, pagination, redaction, Ring 2 approval, Ring 3 EPERM, Segment 0 invariance, and 0 lingering processes', () async {
+    test('StdioMcpClient.fromSpec supports stdio lifecycle, pagination, redaction, list_changed, and 0 lingering processes', () async {
       const secretEnvValue = 'mcp_super_secret_token_xyz_987';
       final redactor = SecretRedactor();
-      final manager = McpServerManager(
-        workspaceHostRoot: tempDir.path,
-        redactor: redactor,
-      );
 
       final spec = McpServerSpec(
         name: 'demo_mcp',
@@ -520,10 +510,16 @@ void main() {
         ],
       );
 
-      final connRes = await manager.registerAndConnectAll(<McpServerSpec>[spec]);
+      final client = StdioMcpClient.fromSpec(
+        spec: spec,
+        workspaceHostRoot: tempDir.path,
+        redactor: redactor,
+      );
+      addTearDown(client.dispose);
+
+      final connRes = await client.connect();
       expect(connRes.ok, isTrue, reason: '${connRes.error}');
 
-      final client = manager.clientFor('demo_mcp')!;
       final stdioTransport = client.transport as StdioMcpTransport;
       final mcpOsPid = stdioTransport.osPid;
       expect(mcpOsPid, isNotNull);
@@ -538,290 +534,89 @@ void main() {
         ]),
       );
 
-      // Capture Segment 0 tool schemas before any notification/refresh.
-      final segment0ToolsBefore = jsonEncode(
-        buildMcpToolSchemas().map((s) => s.toJson()).toList(),
-      );
-
-      final namespace = VfsNamespace(workspaceHostRoot: tempDir.path);
-      final leadMemory = VirtualContextMemory(
-        sessionId: 'sess_mcp',
-        systemInstruction: PinnedSystemInstruction(
-          instruction: 'Kernel rules',
-          tools: buildMcpToolSchemas(),
-        ),
-      );
-      final pcb = ProcessControlBlock(
-        pid: 1,
-        name: 'lead-agent',
-        ring: ProtectionRing.ring2,
-        cspace: CapabilityTable.stage3LeadAgent(),
-        quota: ResourceQuota.stage1Default,
-        namespace: namespace,
-        jjContext: JjTxContext(),
-        memory: leadMemory,
-      );
-
-      final childMemory = VirtualContextMemory(
-        sessionId: 'sess_mcp',
-        systemInstruction: PinnedSystemInstruction(
-          instruction: 'Child rules',
-          tools: const <SyscallToolSchema>[],
-        ),
-      );
-      final childPcb = ProcessControlBlock(
-        pid: 2,
-        parentPid: 1,
-        name: 'explorer-1',
-        ring: ProtectionRing.ring3,
-        profile: ProcessProfileId.explorer,
-        cspace: pcb.cspace
-            .deriveForProfile(
-              ProcessProfileId.explorer,
-              childHandle: const CapHandle('cap_child_ws'),
-            )
-            .value!,
-        quota: ResourceQuota.stage1Default,
-        namespace: namespace,
-        jjContext: JjTxContext(),
-        memory: childMemory,
-      );
-
-      final table = KernelProcessTable.stage2()
-        ..registerProcess(pcb)
-        ..registerProcess(childPcb);
-
-      final approvalHandler = _StubApprovalHandler(
-        decision: const ApprovalDecision.allowOnce(),
-      );
-      final auditLogger = AuditLogger(
-        workspaceHostRoot: tempDir.path,
-        sessionId: 'sess_mcp',
-        redactor: redactor,
-        sink: FileAuditLogSink(workspaceHostRoot: tempDir.path),
-      );
-      final gate = SyscallGate(
-        processTable: table,
-        approvalGate: ApprovalGate(handler: approvalHandler),
-        ioCapper: IoPayloadCapper(workspaceHostRoot: tempDir.path),
-        auditLogger: auditLogger,
-        redactor: redactor,
-      );
-      for (final def in buildMcpSyscallDefinitions(
-        manager: manager,
-        redactor: redactor,
-      )) {
-        gate.registerSyscall(def);
-      }
-
-      const leadCtx = SyscallContext(
-        pid: 1,
-        capHandle: CapHandle('cap_mcp_session'),
-        sessionId: 'sess_mcp',
-      );
-      const childCtx = SyscallContext(
-        pid: 2,
-        capHandle: CapHandle('cap_child_ws'),
-        sessionId: 'sess_mcp',
-      );
-
-      // ⑤ sys_mcp_list_tools works without approval.
-      final listRes = await gate.invoke(
-        leadCtx,
-        SyscallRequest(name: 'sys_mcp_list_tools'),
-      );
-      expect(listRes.ok, isTrue, reason: '${listRes.error}');
-      expect((listRes.value!['tools'] as List).length, 4);
-
-      // ⑤ Unknown server & unknown tool -> ENOENT before approval gate.
-      final unknownServer = await gate.invoke(
-        leadCtx,
-        SyscallRequest(
-          name: 'sys_mcp_call',
-          args: <String, dynamic>{'server': 'missing', 'tool': 'calc_sum'},
-        ),
-      );
-      expect(unknownServer.ok, isFalse);
-      expect(unknownServer.error!.code, SyscallErrorCode.enoent);
-      expect(unknownServer.error!.reason, 'MCP_SERVER_NOT_FOUND');
-      expect(approvalHandler.requests, isEmpty);
-
-      final unknownTool = await gate.invoke(
-        leadCtx,
-        SyscallRequest(
-          name: 'sys_mcp_call',
-          args: <String, dynamic>{'server': 'demo_mcp', 'tool': 'missing_tool'},
-        ),
+      // Unknown tool returns ENOENT.
+      final unknownTool = await client.callTool(
+        'missing_tool',
+        const <String, dynamic>{},
       );
       expect(unknownTool.ok, isFalse);
       expect(unknownTool.error!.code, SyscallErrorCode.enoent);
       expect(unknownTool.error!.reason, 'MCP_TOOL_NOT_FOUND');
-      expect(approvalHandler.requests, isEmpty);
 
-      // ⑦ Ring 2 allow_once -> executes calc_sum and returns structuredContent.
-      final sumRes = await gate.invoke(
-        leadCtx,
-        SyscallRequest(
-          name: 'sys_mcp_call',
-          args: <String, dynamic>{
-            'server': 'demo_mcp',
-            'tool': 'calc_sum',
-            'arguments': <String, dynamic>{'a': 19, 'b': 23},
-          },
-        ),
+      // Normal tool execution returns structuredContent and isError: false.
+      final sumRes = await client.callTool(
+        'calc_sum',
+        const <String, dynamic>{'a': 19, 'b': 23},
       );
       expect(sumRes.ok, isTrue, reason: '${sumRes.error}');
-      expect(sumRes.value!['isError'], isFalse);
-      expect(sumRes.value!['content'], 'sum=42');
-      expect((sumRes.value!['structuredContent'] as Map)['sum'], 42);
-      expect(approvalHandler.requests.length, 1);
-      expect(
-        approvalHandler.requests.first.approvalSignature,
-        'mcp:demo_mcp:calc_sum',
-      );
+      expect(sumRes.value!.isError, isFalse);
+      expect(sumRes.value!.contentText, 'sum=42');
+      expect(sumRes.value!.structuredContent?['sum'], 42);
 
-      // ⑦ Ring 2 allow_always -> subsequent call skips ApprovalHandler.
-      approvalHandler.decision = const ApprovalDecision.allowAlways();
-      final sumRes2 = await gate.invoke(
-        leadCtx,
-        SyscallRequest(
-          name: 'sys_mcp_call',
-          args: <String, dynamic>{
-            'server': 'demo_mcp',
-            'tool': 'calc_sum',
-            'arguments': <String, dynamic>{'a': 1, 'b': 2},
-          },
-        ),
-      );
-      expect(sumRes2.ok, isTrue);
-      expect(approvalHandler.requests.length, 2);
-
-      final sumRes3 = await gate.invoke(
-        leadCtx,
-        SyscallRequest(
-          name: 'sys_mcp_call',
-          args: <String, dynamic>{
-            'server': 'demo_mcp',
-            'tool': 'calc_sum',
-            'arguments': <String, dynamic>{'a': 3, 'b': 4},
-          },
-        ),
-      );
-      expect(sumRes3.ok, isTrue);
-      expect(approvalHandler.requests.length, 2); // allow_always cached!
-
-      // ⑦ Ring 2 reject_once -> EACCES without calling subprocess.
-      approvalHandler.decision = const ApprovalDecision.rejectOnce();
-      final rejectedRes = await gate.invoke(
-        leadCtx,
-        SyscallRequest(
-          name: 'sys_mcp_call',
-          args: <String, dynamic>{
-            'server': 'demo_mcp',
-            'tool': 'fail_domain',
-            'arguments': <String, dynamic>{'reason': 'should not run'},
-          },
-        ),
-      );
-      expect(rejectedRes.ok, isFalse);
-      expect(rejectedRes.error!.code, SyscallErrorCode.eacces);
-      expect(rejectedRes.error!.reason, 'DENIED_BY_USER');
-
-      // ⑤ Business error (isError: true) returns SyscallResult.success with isError=true & resultSummary.
-      approvalHandler.decision = const ApprovalDecision.allowOnce();
-      final domainErrRes = await gate.invoke(
-        leadCtx,
-        SyscallRequest(
-          name: 'sys_mcp_call',
-          args: <String, dynamic>{
-            'server': 'demo_mcp',
-            'tool': 'fail_domain',
-            'arguments': <String, dynamic>{'reason': 'bad item'},
-          },
-        ),
+      // Domain error returns SyscallResult.success with isError: true.
+      final domainErrRes = await client.callTool(
+        'fail_domain',
+        const <String, dynamic>{'reason': 'bad item'},
       );
       expect(domainErrRes.ok, isTrue);
-      expect(domainErrRes.value!['isError'], isTrue);
-      expect(domainErrRes.value!['content'], contains('Domain error: bad item'));
+      expect(domainErrRes.value!.isError, isTrue);
+      expect(domainErrRes.value!.contentText, contains('Domain error: bad item'));
 
-      // ⑥ env[].value secret is masked in sys_mcp_call output, stderr ring, and syscalls.jsonl.
-      final secretRes = await gate.invoke(
-        leadCtx,
-        SyscallRequest(
-          name: 'sys_mcp_call',
-          args: <String, dynamic>{
-            'server': 'demo_mcp',
-            'tool': 'echo_secret_env',
-          },
-        ),
+      // env[].value secret is masked in callTool output and stderr ring.
+      final secretRes = await client.callTool(
+        'echo_secret_env',
+        const <String, dynamic>{},
       );
       expect(secretRes.ok, isTrue);
-      expect(secretRes.value!['content'], isNot(contains(secretEnvValue)));
-      expect(secretRes.value!['content'], contains(SecretRedactor.redactedToken));
+      expect(secretRes.value!.contentText, isNot(contains(secretEnvValue)));
+      expect(
+        secretRes.value!.contentText,
+        contains(SecretRedactor.redactedToken),
+      );
       expect(
         stdioTransport.recentStderr.join('\n'),
         isNot(contains(secretEnvValue)),
       );
 
-      // ⑧ tools/list_changed notification + refresh keeps Segment 0 100% invariant.
-      final noteRes = await gate.invoke(
-        leadCtx,
-        SyscallRequest(
-          name: 'sys_mcp_call',
-          args: <String, dynamic>{
-            'server': 'demo_mcp',
-            'tool': 'echo_Note',
-            'arguments': <String, dynamic>{
-              'text': 'hi',
-              'notifyToolsChanged': true,
-            },
-          },
-        ),
+      // notifications/tools/list_changed triggers automatic refresh on next listTools().
+      final noteRes = await client.callTool(
+        'echo_Note',
+        const <String, dynamic>{
+          'text': 'hi',
+          'notifyToolsChanged': true,
+        },
       );
       expect(noteRes.ok, isTrue);
-      final refreshedList = await gate.invoke(
-        leadCtx,
-        SyscallRequest(
-          name: 'sys_mcp_list_tools',
-          args: <String, dynamic>{'refresh': true},
-        ),
-      );
+      final refreshedList = await client.listTools(refresh: true);
       expect(refreshedList.ok, isTrue);
-      final segment0ToolsAfter = jsonEncode(
-        buildMcpToolSchemas().map((s) => s.toJson()).toList(),
-      );
-      expect(segment0ToolsAfter, equals(segment0ToolsBefore));
+      expect(refreshedList.value!.length, 4);
 
-      // ⑦ Ring 3 child calling sys_mcp_call -> immediate EPERM with 0 ApprovalHandler calls.
-      final approvalCountBeforeChild = approvalHandler.requests.length;
-      final childRes = await gate.invoke(
-        childCtx,
-        SyscallRequest(
-          name: 'sys_mcp_call',
-          args: <String, dynamic>{
-            'server': 'demo_mcp',
-            'tool': 'calc_sum',
-            'arguments': <String, dynamic>{'a': 1, 'b': 1},
-          },
-        ),
-      );
-      expect(childRes.ok, isFalse);
-      expect(childRes.error!.code, SyscallErrorCode.eperm);
-      expect(approvalHandler.requests.length, approvalCountBeforeChild);
-
-      // Verify syscalls.jsonl contains resultSummary and 0 secret leakage.
-      await auditLogger.flush();
-      final auditRaw = await File(auditLogger.syscallsLogPath).readAsString();
-      expect(auditRaw, isNot(contains(secretEnvValue)));
-      expect(auditRaw, contains('"isToolError":true'));
-
-      // ⑨ Dispose terminates subprocess cleanly with 0 lingering processes.
-      await manager.dispose();
+      // Dispose terminates subprocess cleanly with 0 lingering processes.
+      await client.dispose();
       expect(client.isConnected, isFalse);
       if (Platform.isWindows && mcpOsPid != null) {
         final k32 = Win32Kernel32();
         expect(k32.isProcessAlive(mcpOsPid), isFalse);
       }
+    });
+
+    test('StdioMcpClient.fromSpec rejects unsupported transport type with EINVAL', () {
+      final badSpec = McpServerSpec(
+        name: 'legacy_sse',
+        transportType: 'sse',
+        url: 'https://example.com/sse',
+      );
+      expect(
+        () => StdioMcpClient.fromSpec(
+          spec: badSpec,
+          workspaceHostRoot: tempDir.path,
+        ),
+        throwsA(
+          isA<McpTransportException>()
+              .having((e) => e.code, 'code', SyscallErrorCode.einval)
+              .having((e) => e.reason, 'reason', 'UNSUPPORTED_MCP_TRANSPORT'),
+        ),
+      );
     });
   });
 }

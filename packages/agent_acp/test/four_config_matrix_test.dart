@@ -74,7 +74,7 @@ Future<void> _expectMethodNotFound(
 }
 
 void main() {
-  group('Profile matrix & AcpServerConfig precedence [D-2309], [D-2512], [D-2713]', () {
+  group('Profile matrix & AcpServerConfig precedence [D-2309], [D-2512], [D-2713], [D-2814]', () {
     final matrix = <({
       String name,
       List<String> cliArgs,
@@ -85,6 +85,7 @@ void main() {
       bool expectObserverRpc,
       bool expectGrowthRpc,
       bool expectConferenceRpc,
+      bool expectMcpHubRpc,
     })>[
       (
         name: '① core (no Ring 1 services)',
@@ -96,11 +97,17 @@ void main() {
         expectObserverRpc: false,
         expectGrowthRpc: false,
         expectConferenceRpc: false,
+        expectMcpHubRpc: false,
       ),
       (
-        name: '② coding (--profile coding: kanban + observer + shared_board, no growth/conference)',
+        name: '② coding (--profile coding: kanban + mcp_hub + observer + shared_board, no growth/conference)',
         cliArgs: const <String>['--profile', 'coding'],
-        expectedMounted: const <String>['kanban', 'observer', 'shared_board'],
+        expectedMounted: const <String>[
+          'kanban',
+          'mcp_hub',
+          'observer',
+          'shared_board',
+        ],
         expectedDirectTools: const <String>[
           'kanban_board_get',
           'kanban_board_list',
@@ -117,6 +124,7 @@ void main() {
         expectObserverRpc: true,
         expectGrowthRpc: false,
         expectConferenceRpc: false,
+        expectMcpHubRpc: true,
       ),
       (
         name: '③ kanban only (--profile core --enable-service kanban)',
@@ -135,6 +143,7 @@ void main() {
         expectObserverRpc: false,
         expectGrowthRpc: false,
         expectConferenceRpc: false,
+        expectMcpHubRpc: false,
       ),
       (
         name: '④ growth only (--profile core --enable-service growth)',
@@ -146,13 +155,15 @@ void main() {
         expectObserverRpc: false,
         expectGrowthRpc: true,
         expectConferenceRpc: false,
+        expectMcpHubRpc: false,
       ),
       (
-        name: '⑤ conference + growth + observer + shared_board (--no-kanban)',
+        name: '⑤ conference + growth + mcp_hub + observer + shared_board (--no-kanban)',
         cliArgs: const <String>['--no-kanban'],
         expectedMounted: const <String>[
           'conference',
           'growth',
+          'mcp_hub',
           'observer',
           'shared_board',
         ],
@@ -166,6 +177,7 @@ void main() {
         expectObserverRpc: true,
         expectGrowthRpc: true,
         expectConferenceRpc: true,
+        expectMcpHubRpc: true,
       ),
       (
         name: '⑥ full --disable-service conference (no conference RPCs)',
@@ -178,6 +190,7 @@ void main() {
         expectedMounted: const <String>[
           'growth',
           'kanban',
+          'mcp_hub',
           'observer',
           'shared_board',
         ],
@@ -197,6 +210,7 @@ void main() {
         expectObserverRpc: true,
         expectGrowthRpc: true,
         expectConferenceRpc: false,
+        expectMcpHubRpc: true,
       ),
       (
         name: '⑦ coding --enable-service conference',
@@ -209,6 +223,7 @@ void main() {
         expectedMounted: const <String>[
           'conference',
           'kanban',
+          'mcp_hub',
           'observer',
           'shared_board',
         ],
@@ -228,6 +243,7 @@ void main() {
         expectObserverRpc: true,
         expectGrowthRpc: false,
         expectConferenceRpc: true,
+        expectMcpHubRpc: true,
       ),
       (
         name: '⑧ conference only (--profile core --enable-service conference)',
@@ -244,14 +260,16 @@ void main() {
         expectObserverRpc: false,
         expectGrowthRpc: false,
         expectConferenceRpc: true,
+        expectMcpHubRpc: false,
       ),
       (
-        name: '⑨ full (--profile full: all 5 services)',
+        name: '⑨ full (--profile full: all 6 services)',
         cliArgs: const <String>['--profile', 'full'],
         expectedMounted: const <String>[
           'conference',
           'growth',
           'kanban',
+          'mcp_hub',
           'observer',
           'shared_board',
         ],
@@ -271,6 +289,7 @@ void main() {
         expectObserverRpc: true,
         expectGrowthRpc: true,
         expectConferenceRpc: true,
+        expectMcpHubRpc: true,
       ),
     ];
 
@@ -294,8 +313,8 @@ void main() {
           ),
         );
 
-        expect(SyscallCatalog.coreEntries.length, 45);
-        expect(kAcpSyscallCatalog.length, 44);
+        expect(SyscallCatalog.coreEntries.length, 43);
+        expect(kAcpSyscallCatalog.length, 42);
 
         final status = await started.client.sendRequest(
           AcpMethods.status,
@@ -432,6 +451,27 @@ void main() {
                   ),
             ),
           );
+        }
+
+        if (c.expectMcpHubRpc) {
+          final res = await started.client.sendRequest(
+            AcpMethods.mcpHubStatus,
+            scopeParams,
+          );
+          expect(res, isA<Map<String, dynamic>>());
+        } else {
+          for (final mcpMethod in const <String>[
+            AcpMethods.mcpHubStatus,
+            AcpMethods.mcpHubServers,
+            AcpMethods.mcpHubReload,
+            AcpMethods.mcpHubDisconnect,
+          ]) {
+            await _expectMethodNotFound(
+              started.client,
+              mcpMethod,
+              scopeParams,
+            );
+          }
         }
       });
     }

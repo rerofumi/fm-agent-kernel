@@ -112,9 +112,14 @@ void main() {
       // Observer (2)
       observer.ObserverRpcMethods.summary,
       observer.ObserverRpcMethods.reset,
+      // MCP Hub (4)
+      AcpMethods.mcpHubStatus,
+      AcpMethods.mcpHubServers,
+      AcpMethods.mcpHubReload,
+      AcpMethods.mcpHubDisconnect,
     };
 
-    test('AcpServer registers all 60 client->daemon RPC routes and session/cancel notification',
+    test('AcpServer registers all 64 client->daemon RPC routes and session/cancel notification',
         () async {
       final inbound = StreamController<List<int>>.broadcast();
       final outbound = StreamController<List<int>>.broadcast();
@@ -243,9 +248,9 @@ void main() {
 
     test('covers SyscallCatalog.coreEntries display descriptors (excluding internal sys_llm_chat) plus mounted Kanban descriptors [D-2010][D-2018]',
         () {
-      // Count basis: SyscallCatalog.coreEntries holds 45 entries (after moving
-      // Kanban 7 and SharedBoard 3 into Ring 1 SystemServices). kAcpSyscallCatalog
-      // holds 44 because the internal sys_llm_chat has no ACP display descriptor.
+      // Count basis: SyscallCatalog.coreEntries holds 43 entries (after moving
+      // Kanban 7, SharedBoard 3, and MCP 2 into Ring 1 SystemServices). kAcpSyscallCatalog
+      // holds 42 because the internal sys_llm_chat has no ACP display descriptor.
       const serviceOwnedNames = <String>{
         'sys_dispatch_card',
         'sys_board_list',
@@ -257,9 +262,11 @@ void main() {
         'sys_shared_board_list',
         'sys_shared_board_read',
         'sys_shared_board_write',
+        'sys_mcp_list_tools',
+        'sys_mcp_call',
       };
 
-      expect(SyscallCatalog.coreEntries, hasLength(45));
+      expect(SyscallCatalog.coreEntries, hasLength(43));
       final coreNames =
           SyscallCatalog.coreEntries.map((entry) => entry.name).toSet();
       expect(
@@ -268,7 +275,7 @@ void main() {
         reason: 'Ring 1 service syscalls must not be in SyscallCatalog.coreEntries: '
             '${coreNames.intersection(serviceOwnedNames)}',
       );
-      expect(kAcpSyscallCatalog, hasLength(44));
+      expect(kAcpSyscallCatalog, hasLength(42));
       expect(
         kAcpSyscallCatalog.keys.toSet().intersection(serviceOwnedNames),
         isEmpty,

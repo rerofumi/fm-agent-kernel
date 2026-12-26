@@ -43,6 +43,7 @@ class KanbanCliRunner {
     'observer',
     'growth',
     'conference',
+    'mcp_hub',
   };
 
   /// Resolves the daemon executable following [D-915] §1.2 (`TA-P4-01`) and [D-1211]:
@@ -270,19 +271,19 @@ class KanbanCliRunner {
         'profile',
         defaultsTo: 'full',
         help:
-            'Built-in Ring 1 service profile: full (all 5) | coding (kanban+shared_board+observer, no growth/conference) | core (none).',
+            'Built-in Ring 1 service profile: full (all 6) | coding (kanban+shared_board+observer+mcp_hub, no growth/conference) | core (none).',
       )
       ..addMultiOption(
         'enable-service',
         splitCommas: false,
         help:
-            'Enable a built-in Ring 1 service ID (kanban, shared_board, observer, growth, conference); repeatable, last-write-wins.',
+            'Enable a built-in Ring 1 service ID (kanban, shared_board, observer, growth, conference, mcp_hub); repeatable, last-write-wins.',
       )
       ..addMultiOption(
         'disable-service',
         splitCommas: false,
         help:
-            'Disable a built-in Ring 1 service ID (kanban, shared_board, observer, growth, conference); repeatable, last-write-wins.',
+            'Disable a built-in Ring 1 service ID (kanban, shared_board, observer, growth, conference, mcp_hub); repeatable, last-write-wins.',
       )
       ..addFlag(
         'no-kanban',

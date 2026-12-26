@@ -104,9 +104,81 @@ McpServerSpec parseWireMcpServerSpec(
     }
     final map = Map<String, dynamic>.from(decoded);
     final rawType = map['type'];
-    if (rawType != null && rawType != 'stdio') {
+    final String normalizedType;
+    if (rawType == null) {
+      normalizedType = 'stdio';
+    } else if (rawType is String) {
+      normalizedType = rawType.trim().toLowerCase();
+    } else {
       throw FormatException('Unsupported MCP transport type "$rawType".');
     }
+    if (normalizedType != 'stdio' && normalizedType != 'http') {
+      throw FormatException('Unsupported MCP transport type "$rawType".');
+    }
+
+    int? idleTimeoutSeconds;
+    final rawIdle = map['idleTimeoutSeconds'];
+    if (rawIdle != null) {
+      if (rawIdle is! int || rawIdle <= 0) {
+        throw const FormatException(
+          '--mcp-server "idleTimeoutSeconds" must be a positive integer.',
+        );
+      }
+      idleTimeoutSeconds = rawIdle;
+    }
+
+    if (normalizedType == 'http') {
+      final name = (map['name'] as String?)?.trim() ?? '';
+      final rawUrl = map['url'];
+      final url = rawUrl is String ? rawUrl.trim() : '';
+      if (name.isEmpty || url.isEmpty) {
+        throw const FormatException(
+          '--mcp-server HTTP JSON requires non-empty "name" and "url".',
+        );
+      }
+      final headers = <McpHttpHeader>[];
+      final rawHeaders = map['headers'];
+      if (rawHeaders != null) {
+        if (rawHeaders is! List) {
+          throw const FormatException(
+            '--mcp-server "headers" must be a list.',
+          );
+        }
+        for (final entry in rawHeaders) {
+          if (entry is! Map) {
+            throw const FormatException(
+              '--mcp-server "headers" items must be objects.',
+            );
+          }
+          final hName = (entry['name'] as String?)?.trim() ?? '';
+          final hVal = entry['value'];
+          if (hName.isEmpty || hVal is! String) {
+            throw const FormatException(
+              '--mcp-server "headers" items require "name" and string "value".',
+            );
+          }
+          headers.add(McpHttpHeader(name: hName, value: hVal));
+        }
+      }
+      final rawAllowPrivate = map['allowPrivateNetwork'];
+      if (rawAllowPrivate != null && rawAllowPrivate is! bool) {
+        throw const FormatException(
+          '--mcp-server "allowPrivateNetwork" must be a boolean.',
+        );
+      }
+      final spec = McpServerSpec.http(
+        name: name,
+        url: url,
+        headers: headers,
+        allowPrivateNetwork: (rawAllowPrivate as bool?) ?? false,
+        idleTimeoutSeconds: idleTimeoutSeconds,
+      );
+      if (redactor != null) {
+        spec.registerSecrets(redactor);
+      }
+      return spec;
+    }
+
     final name = (map['name'] as String?)?.trim() ?? '';
     final command = (map['command'] as String?)?.trim() ?? '';
     if (name.isEmpty || command.isEmpty) {
@@ -148,7 +220,6 @@ McpServerSpec parseWireMcpServerSpec(
             '--mcp-server "env" items require "name" and string "value".',
           );
         }
-        redactor?.registerSecret(eVal);
         env.add(McpEnvVar(name: eName, value: eVal));
       }
     }
@@ -156,13 +227,18 @@ McpServerSpec parseWireMcpServerSpec(
     final cwd = rawCwd is String && rawCwd.trim().isNotEmpty
         ? rawCwd.trim()
         : null;
-    return McpServerSpec(
+    final spec = McpServerSpec(
       name: name,
       command: command,
       args: args,
       env: env,
       cwd: cwd,
+      idleTimeoutSeconds: idleTimeoutSeconds,
     );
+    if (redactor != null) {
+      spec.registerSecrets(redactor);
+    }
+    return spec;
   }
 
   final eqIdx = trimmed.indexOf('=');

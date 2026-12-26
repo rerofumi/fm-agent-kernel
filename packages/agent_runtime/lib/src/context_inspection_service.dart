@@ -270,7 +270,6 @@ class ContextInspectionService {
       skillsDirEnv: request.skillsDirEnv,
       environment: request.environment,
       leadCspace: request.leadCspace,
-      hasMcpManager: request.stage >= 3,
       enableStructuredStopSyscalls: request.enableStructuredStopSyscalls,
       extraServiceCapabilities: serviceCapabilities,
       extraBotHomeReadOnlySubpaths: serviceReadOnlySubpaths,

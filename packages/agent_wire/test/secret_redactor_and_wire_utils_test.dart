@@ -129,6 +129,135 @@ void main() {
         'value': '<REDACTED>',
       }));
     });
+
+    test('McpServerSpec.http supports fromJson, toWireJson, header redaction, and registerSecrets [D-2801]', () {
+      const secretHeader = 'Bearer super-secret-http-token-12345';
+      final spec = McpServerSpec.http(
+        name: 'remote_api',
+        url: 'https://mcp.example.com/v1',
+        headers: const <McpHttpHeader>[
+          McpHttpHeader(name: 'Authorization', value: secretHeader),
+          McpHttpHeader(name: 'X-Tenant', value: 'tenant-secret-999'),
+        ],
+        allowPrivateNetwork: true,
+        idleTimeoutSeconds: 120,
+      );
+
+      expect(WireMcpHttpHeader, equals(McpHttpHeader));
+      expect(spec.isHttp, isTrue);
+      expect(spec.isStdio, isFalse);
+      expect(spec.command, isEmpty);
+      expect(spec.url, equals('https://mcp.example.com/v1'));
+      expect(spec.allowPrivateNetwork, isTrue);
+      expect(spec.idleTimeoutSeconds, equals(120));
+
+      final wireJson = spec.toWireJson();
+      expect(wireJson['type'], equals('http'));
+      expect(wireJson['name'], equals('remote_api'));
+      expect(wireJson['url'], equals('https://mcp.example.com/v1'));
+      expect(wireJson.containsKey('command'), isFalse);
+      expect(
+        (wireJson['headers'] as List<dynamic>).first,
+        equals(<String, dynamic>{'name': 'Authorization', 'value': secretHeader}),
+      );
+
+      final roundTripped = McpServerSpec.fromJson(wireJson);
+      expect(roundTripped.isHttp, isTrue);
+      expect(roundTripped.url, equals('https://mcp.example.com/v1'));
+      expect(roundTripped.headers.length, equals(2));
+      expect(roundTripped.headers.first.value, equals(secretHeader));
+
+      final auditJson = spec.toJson();
+      final redactedHeaders = auditJson['headers'] as List<dynamic>;
+      expect(
+        redactedHeaders,
+        equals(<Map<String, dynamic>>[
+          <String, dynamic>{
+            'name': 'Authorization',
+            'value': SecretRedactor.redactedToken,
+          },
+          <String, dynamic>{
+            'name': 'X-Tenant',
+            'value': SecretRedactor.redactedToken,
+          },
+        ]),
+      );
+
+      final unredacted = spec.toJson(redactEnvValues: false);
+      expect(
+        ((unredacted['headers'] as List<dynamic>).first
+            as Map<String, dynamic>)['value'],
+        equals(secretHeader),
+      );
+
+      final redactor = SecretRedactor();
+      spec.registerSecrets(redactor);
+      expect(
+        redactor.redactString('auth=$secretHeader tenant=tenant-secret-999'),
+        equals('auth=<REDACTED> tenant=<REDACTED>'),
+      );
+    });
+
+    test('parseWireMcpServerSpec parses HTTP JSON, registers header secrets, and rejects sse or invalid fields [D-2801]', () {
+      final redactor = SecretRedactor();
+      final spec = parseWireMcpServerSpec(
+        '{"type":"http","name":"docs","url":"http://127.0.0.1:8080/mcp",'
+        '"headers":[{"name":"Authorization","value":"http-tok-secret-777"}],'
+        '"allowPrivateNetwork":true,"idleTimeoutSeconds":90}',
+        redactor: redactor,
+      );
+
+      expect(spec.isHttp, isTrue);
+      expect(spec.name, equals('docs'));
+      expect(spec.url, equals('http://127.0.0.1:8080/mcp'));
+      expect(spec.headers.single.name, equals('Authorization'));
+      expect(spec.allowPrivateNetwork, isTrue);
+      expect(spec.idleTimeoutSeconds, equals(90));
+      expect(
+        redactor.redactString('hdr=http-tok-secret-777'),
+        equals('hdr=<REDACTED>'),
+      );
+
+      // Fail-Closed rejection of legacy sse transport.
+      expect(
+        () => parseWireMcpServerSpec(
+          '{"type":"sse","name":"legacy","url":"https://example.com/sse"}',
+        ),
+        throwsFormatException,
+      );
+
+      // Fail-Closed rejection of missing url or malformed headers without partial secret registration.
+      final partialRedactor = SecretRedactor();
+      expect(
+        () => parseWireMcpServerSpec(
+          '{"type":"http","name":"missing_url"}',
+          redactor: partialRedactor,
+        ),
+        throwsFormatException,
+      );
+      expect(
+        () => parseWireMcpServerSpec(
+          '{"type":"http","name":"bad_hdr","url":"https://example.com/mcp",'
+          '"headers":[{"name":"Ok","value":"should-not-register-999"},{"name":"Bad","value":123}]}',
+          redactor: partialRedactor,
+        ),
+        throwsFormatException,
+      );
+      expect(
+        partialRedactor.redactString('should-not-register-999'),
+        equals('should-not-register-999'),
+      );
+    });
+
+    test('AcpMethods defines the 4 MCP Hub management RPC constants [D-2812]', () {
+      expect(AcpMethods.mcpHubStatus, equals('_fm_agent_os/mcp_hub/status'));
+      expect(AcpMethods.mcpHubServers, equals('_fm_agent_os/mcp_hub/servers'));
+      expect(AcpMethods.mcpHubReload, equals('_fm_agent_os/mcp_hub/reload'));
+      expect(
+        AcpMethods.mcpHubDisconnect,
+        equals('_fm_agent_os/mcp_hub/disconnect'),
+      );
+    });
   });
 
   group('reasoning_effort_wire [D-1317]', () {

@@ -40,7 +40,7 @@ ProcessControlBlock _buildTestPcb({
 
 void main() {
   group('SyscallCatalog single source of truth ([D-1916])', () {
-    test('defaultSyscallRequiredRights matches core 46 syscalls 1:1', () {
+    test('defaultSyscallRequiredRights matches core 43 syscalls 1:1', () {
       const expected = <String, CapRight>{
         'sys_read_lines': CapRight.read,
         'sys_glob': CapRight.read,
@@ -87,6 +87,9 @@ void main() {
         'sys_service_call': CapRight.llmInfer,
       };
 
+      expect(SyscallCatalog.coreEntries, hasLength(43));
+      expect(SyscallCatalog.entriesByName.containsKey('sys_mcp_list_tools'), isFalse);
+      expect(SyscallCatalog.entriesByName.containsKey('sys_mcp_call'), isFalse);
       expect(defaultSyscallRequiredRights, equals(expected));
       expect(SyscallCatalog.requiredRightsByName, equals(expected));
       expect(identical(defaultSyscallRequiredRights, SyscallCatalog.requiredRightsByName), isTrue);
@@ -166,7 +169,6 @@ void main() {
         phase: SessionRunPhase.bootstrap,
         isStage2Multiprocess: true,
         isStage3Team: true,
-        hasMcpManager: true,
         execPolicy: ExecPolicyConfig(),
         skillRegistry: emptySkills,
         enableStructuredStop: true,
@@ -193,7 +195,6 @@ void main() {
         phase: SessionRunPhase.task,
         isStage2Multiprocess: false,
         isStage3Team: false,
-        hasMcpManager: false,
         execPolicy: ExecPolicyConfig(),
         skillRegistry: emptySkills,
         enableStructuredStop: false,
@@ -244,7 +245,6 @@ void main() {
         phase: SessionRunPhase.task,
         isStage2Multiprocess: true,
         isStage3Team: true,
-        hasMcpManager: true,
         execPolicy: ExecPolicyConfig(),
         skillRegistry: emptySkills,
         enableStructuredStop: true,
@@ -318,8 +318,6 @@ void main() {
         'sys_tx_squash',
         'sys_jj_merge',
         'sys_jj_integrate',
-        'sys_mcp_list_tools',
-        'sys_mcp_call',
         'sys_request_input',
         'sys_report_blocked',
         ...SyscallCatalog.consultExcludedNames,

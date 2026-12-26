@@ -7,6 +7,7 @@ import 'package:agent_conference/agent_conference.dart';
 import 'package:agent_growth/agent_growth.dart';
 import 'package:agent_kanban/agent_kanban.dart';
 import 'package:agent_kernel/agent_kernel.dart';
+import 'package:agent_mcp_hub/agent_mcp_hub.dart';
 import 'package:agent_observer/agent_observer.dart';
 import 'package:agent_runtime/agent_runtime.dart';
 import 'package:agent_shared_board/agent_shared_board.dart';
@@ -147,7 +148,7 @@ void main() {
   group('Stage 3 E3 Automated Architecture & Purity Checks [D-301]..[D-324]',
       () {
     test(
-        'E3-1 [D-301], [D-1316], [D-1320], [D-1321], [D-1328], [D-2312], [D-2411], [D-2513], [D-2714]: 12-package workspace & agent_wire, agent_kernel & agent_domain enforce purity boundaries',
+        'E3-1 [D-301], [D-1316], [D-1320], [D-1321], [D-1328], [D-2312], [D-2411], [D-2513], [D-2714], [D-2815]: 13-package workspace & agent_wire, agent_kernel & agent_domain enforce purity boundaries',
         () {
       final rootPubspec =
           File(p.join(repoRoot, 'pubspec.yaml')).readAsStringSync();
@@ -162,13 +163,14 @@ void main() {
         'packages/agent_observer',
         'packages/agent_growth',
         'packages/agent_conference',
+        'packages/agent_mcp_hub',
         'packages/agent_acp',
         'packages/agent_workbench',
       ]) {
         expect(
           rootPubspec,
           contains(pkg),
-          reason: 'Root pubspec.yaml workspace must include $pkg ([D-1328], [D-2714])',
+          reason: 'Root pubspec.yaml workspace must include $pkg ([D-1328], [D-2714], [D-2815])',
         );
       }
 
@@ -192,6 +194,7 @@ void main() {
         'agent_observer:',
         'agent_growth:',
         'agent_conference:',
+        'agent_mcp_hub:',
       ]) {
         expect(
           wirePubspec,
@@ -219,6 +222,7 @@ void main() {
         'agent_observer:',
         'agent_growth:',
         'agent_conference:',
+        'agent_mcp_hub:',
       ]) {
         expect(
           kernelPubspec,
@@ -245,6 +249,7 @@ void main() {
         'agent_observer:',
         'agent_growth:',
         'agent_conference:',
+        'agent_mcp_hub:',
       ]) {
         expect(
           domainPubspec,
@@ -267,6 +272,7 @@ void main() {
         RegExp(r"import\s+'package:agent_observer/"),
         RegExp(r"import\s+'package:agent_growth/"),
         RegExp(r"import\s+'package:agent_conference/"),
+        RegExp(r"import\s+'package:agent_mcp_hub/"),
         RegExp(r"import\s+'package:agent_acp/"),
         RegExp(r"import\s+'package:agent_workbench/"),
         RegExp(r'\bHttpClient\b|\bHttpServer\b'),
@@ -395,7 +401,7 @@ void main() {
     });
 
     test(
-        'E3-3 [D-324], [D-1316]: daemon/engine path has 0 direct stdout refs outside agent_wire JsonRpcPeer',
+        'E3-3 [D-324], [D-1316], [D-2815]: daemon/engine path (including agent_mcp_hub) has 0 direct stdout refs outside agent_wire JsonRpcPeer',
         () {
       final allowedStdoutFiles = <String>{
         p.normalize(
@@ -424,6 +430,7 @@ void main() {
         Directory(p.join(repoRoot, 'packages', 'agent_observer', 'lib')),
         Directory(p.join(repoRoot, 'packages', 'agent_growth', 'lib')),
         Directory(p.join(repoRoot, 'packages', 'agent_conference', 'lib')),
+        Directory(p.join(repoRoot, 'packages', 'agent_mcp_hub', 'lib')),
       ];
 
       final acpEngineFiles = <File>[
@@ -468,7 +475,7 @@ void main() {
     });
 
     test(
-        'E3-4 [D-322], [D-323], [D-1318], [D-1319]: agent_workbench has 0 engine deps/imports, no agent_acp shim, 0 external CDN URLs, loopbackIPv4 only',
+        'E3-4 [D-322], [D-323], [D-1318], [D-1319], [D-2815]: agent_workbench has 0 engine/Ring 1 deps/imports, no agent_acp shim, 0 external CDN URLs, loopbackIPv4 only',
         () {
       final acpPkgRoot = p.join(repoRoot, 'packages', 'agent_acp');
       final wirePkgRoot = p.join(repoRoot, 'packages', 'agent_wire');
@@ -488,6 +495,7 @@ void main() {
         'agent_observer:',
         'agent_growth:',
         'agent_conference:',
+        'agent_mcp_hub:',
       ]) {
         expect(
           workbenchPubspec,
@@ -549,6 +557,7 @@ void main() {
               uri.startsWith('package:agent_observer') ||
               uri.startsWith('package:agent_growth') ||
               uri.startsWith('package:agent_conference') ||
+              uri.startsWith('package:agent_mcp_hub') ||
               uri.startsWith('package:agent_acp')) {
             forbiddenHits.add('${p.relative(current, from: repoRoot)} -> $uri');
             continue;
@@ -632,7 +641,7 @@ void main() {
     });
 
     test(
-        'E3-5 [D-315], [D-324], [D-1318], [D-1324]: production 3 binary CLIs and split CLI/workbench modules have 0 SSRF relaxation flags or crash-injection backdoors',
+        'E3-5 [D-315], [D-324], [D-1318], [D-1324], [D-2815]: production 3 binary CLIs and split CLI/workbench modules have 0 SSRF relaxation flags or crash-injection backdoors',
         () {
       final acpCliDir = Directory(
         p.join(repoRoot, 'packages', 'agent_acp', 'lib', 'src', 'cli'),
@@ -644,11 +653,12 @@ void main() {
         'cli_slash_commands.dart',
         'cli_session_renderer.dart',
         'cli_permission_and_stdin.dart',
+        'cli_mcp_commands.dart',
       ]) {
         expect(
           acpCliNames,
           contains(requiredSplit),
-          reason: 'Missing split CLI module $requiredSplit ([D-1324]).',
+          reason: 'Missing split CLI module $requiredSplit ([D-1324], [D-2813]).',
         );
       }
 
@@ -666,6 +676,7 @@ void main() {
       ];
       final backdoorPatterns = <RegExp>[
         RegExp(r'allow[-_]?private[-_]?ip', caseSensitive: false),
+        RegExp(r'allow-private-network', caseSensitive: false),
         RegExp(r'disable[-_]?ssrf', caseSensitive: false),
         RegExp(r'no[-_]?ssrf', caseSensitive: false),
         RegExp(r'inject[-_]?crash', caseSensitive: false),
@@ -685,7 +696,7 @@ void main() {
       expect(hits, isEmpty, reason: 'Backdoor flags detected: $hits');
     });
     test(
-        'E3-6 [D-2312], [D-2411], [D-2513], [D-2714]: Core 5 + agent_workbench have zero Ring 1 dependencies/symbols/wire literals & 5 Ring 1 mutual imports are 0',
+        'E3-6 [D-2312], [D-2411], [D-2513], [D-2714], [D-2815]: Core 5 + agent_workbench have zero Ring 1 dependencies/symbols/wire literals & 6 Ring 1 mutual imports are 0 (30 ordered pairs)',
         () {
       const corePackages = <String>[
         'agent_wire',
@@ -700,12 +711,13 @@ void main() {
         'agent_observer',
         'agent_growth',
         'agent_conference',
+        'agent_mcp_hub',
       ];
 
       // Check 1: pubspec.yaml (core 5 + agent_workbench) has zero Ring 1 deps.
       final pubspecViolations = <String>[];
       final ring1PubspecRe = RegExp(
-        r'\b(agent_kanban|agent_shared_board|agent_observer|agent_growth|agent_conference)\s*:',
+        r'\b(agent_kanban|agent_shared_board|agent_observer|agent_growth|agent_conference|agent_mcp_hub)\s*:',
       );
       for (final pkg in <String>[...corePackages, 'agent_workbench']) {
         final pubspec = File(
@@ -746,7 +758,7 @@ void main() {
       // Check 3: comment-stripped forbidden imports/identifiers/wire literals.
       final forbiddenPatterns = <String, RegExp>{
         'import': RegExp(
-          r'''package:(agent_kanban|agent_shared_board|agent_observer|agent_growth|agent_conference)\b''',
+          r'''package:(agent_kanban|agent_shared_board|agent_observer|agent_growth|agent_conference|agent_mcp_hub)\b''',
         ),
         'domain/runtime': RegExp(
           r'\b(BoardCard\w*|BoardColumn\w*|BoardIntegrationStatus|BoardActorType|BoardStateMachine|BoardTransition\w*|BoardDiscussion\w*|PendingInputPrompt|CardBudget|AoDevCard\w*|MainlineMerge\w*|RebaseUnstartedCardResult|StackedTask\w*|StackedCascade\w*|WorkspaceTaskLedger|BoardCoordinator\w*|BoardEvent\w*|BoardMainline\w*|PlanSquash\w*|PlanStatusMainline\w*|BoardCardStore|FileSystemBoardCardStore|BoardCardMarkdownCodec|BoardCardFrontmatter\w*|JjMainline\w*|JjPlanSquash\w*|TaskDecompositionService|TaskBoundTurnRunner|ChatNotificationBridge|KanbanSystemService|KanbanRpc\w*|KanbanPrompts|kanbanMaxSteps\w*|SharedBoardDocument|SharedBoardStore|SharedBoardCoordinator\w*|SharedBoardEvent\w*|SharedBoardRpcHandlers|SharedBoardSystemService|sysSharedBoard\w*|sharedBoardCoordinator\w*|sharedBoardRegistry|ObserverSystemService|ObserverAggregator|ObserverRpc\w*)\b',
@@ -756,6 +768,9 @@ void main() {
         ),
         'conference-domain/runtime': RegExp(
           r'\b(ConferenceSystemService|ConferenceCoordinator|ConferenceRpcHandlers|ConferencePrompts|ConferenceProtocol|ConferenceConvene\w*|GroupChatOrchestrator|GroupChatEvent|GroupChatResult|buildGroupMentionTurnPrompt|buildGroupRoundRobinIntentPrompt)\b',
+        ),
+        'mcp-hub-domain/runtime': RegExp(
+          r'\b(McpHubSystemService|McpHubBroker|McpHubConfigLoader|McpHubEffectiveConfig|McpHubAclEvaluator|McpHubRpcHandlers|McpOutputQuarantine)\b',
         ),
         'old-methods': RegExp(
           r'\b(allocateCardWorkspace|reattachCardWorkspace|removeCardWorkspace|allocateTaskWorkspace|removeTaskWorkspace|syncTaskWorkspaceAndCascade|integrateWorkerChangesIntoTask|diffForTask|cardWorkspaceName|cardWorkspaceRoot|taskWorkspaceName|taskWorkspaceRoot)\b',
@@ -772,11 +787,15 @@ void main() {
         'conference-wire': RegExp(
           r'''(['"]conference_convene['"]|svc:conference|cap_svc_conference)''',
         ),
+        'mcp-hub-wire': RegExp(
+          r'(svc:mcp_hub|cap_svc_mcp_hub)',
+        ),
         'kanban-word': RegExp(r'kanban', caseSensitive: false),
       };
       // agent_wire legitimately defines AcpMethods.sharedBoard* / AcpNotifications.sharedBoardEvent,
       // AcpMethods.{reflect,growth*,skillPromoteShared} / AcpNotifications.growthEvent,
-      // and AcpMethods.{groupChatSend,groupChatCancel} / AcpNotifications.chatEvent constants.
+      // AcpMethods.{groupChatSend,groupChatCancel} / AcpNotifications.chatEvent,
+      // and AcpMethods.mcpHub* constants.
       final sharedBoardWireCore4 = RegExp(r'''['"]_fm_agent_os/shared_board_''');
       final growthRpcWireCore4 = RegExp(
         r'''['"](_fm_agent_os/(reflect|growth_status|growth_timeline|growth_revert|skill_promote_shared|growth_event))['"]''',
@@ -784,6 +803,7 @@ void main() {
       final conferenceRpcWireCore4 = RegExp(
         r'''['"]_fm_agent_os/group_chat_(send|cancel)['"]''',
       );
+      final mcpHubRpcWireCore4 = RegExp(r'''['"]_fm_agent_os/mcp_hub/''');
       final violations = <String>[];
       for (final pkg in corePackages) {
         for (final file
@@ -812,15 +832,22 @@ void main() {
               '${p.relative(file.path, from: repoRoot)}: conference-rpc-wire (${conferenceRpcWireCore4.pattern})',
             );
           }
+          if (pkg != 'agent_wire' && mcpHubRpcWireCore4.hasMatch(stripped)) {
+            violations.add(
+              '${p.relative(file.path, from: repoRoot)}: mcp-hub-rpc-wire (${mcpHubRpcWireCore4.pattern})',
+            );
+          }
         }
       }
 
-      // Check 3b: agent_workbench/lib must also have zero conference domain/runtime/wire references.
+      // Check 3b: agent_workbench/lib must also have zero conference & mcp_hub domain/runtime/wire references.
       final workbenchConferencePatterns = <String, RegExp>{
         'import': forbiddenPatterns['import']!,
         'conference-domain/runtime':
             forbiddenPatterns['conference-domain/runtime']!,
         'conference-wire': forbiddenPatterns['conference-wire']!,
+        'mcp-hub-domain/runtime': forbiddenPatterns['mcp-hub-domain/runtime']!,
+        'mcp-hub-wire': forbiddenPatterns['mcp-hub-wire']!,
       };
       for (final file in _dartFilesIn(
         Directory(p.join(repoRoot, 'packages', 'agent_workbench', 'lib')),
@@ -836,8 +863,9 @@ void main() {
         }
       }
 
-      // Check 4: Ring 1 packages have zero mutual pubspec dependencies or package: imports.
+      // Check 4: Ring 1 packages (6 services -> 30 ordered pairs) have zero mutual pubspec dependencies or package: imports.
       final mutualViolations = <String>[];
+      var checkedPairs = 0;
       for (final pkgA in ring1Packages) {
         final pubspecA = File(
           p.join(repoRoot, 'packages', pkgA, 'pubspec.yaml'),
@@ -846,6 +874,7 @@ void main() {
           if (pkgA == pkgB) {
             continue;
           }
+          checkedPairs++;
           if (RegExp('\\b$pkgB\\s*:').hasMatch(pubspecA)) {
             mutualViolations.add('$pkgA/pubspec.yaml -> $pkgB');
           }
@@ -863,6 +892,11 @@ void main() {
           }
         }
       }
+      expect(
+        checkedPairs,
+        equals(30),
+        reason: 'Must check all 30 ordered pairs across 6 Ring 1 packages ([D-2815])',
+      );
       expect(violations, isEmpty, reason: 'E3-6 violations: $violations');
       expect(
         mutualViolations,
@@ -872,7 +906,7 @@ void main() {
     });
 
     test(
-        'E3-7 [D-2219], [D-2312], [D-2411], [D-2513], [D-2714], [REQ-08.2]: ServiceManifest contract & JSON round-trip checks pass for KanbanSystemService, SharedBoardSystemService, ObserverSystemService, GrowthSystemService, ConferenceSystemService, and test services',
+        'E3-7 [D-2219], [D-2312], [D-2411], [D-2513], [D-2714], [D-2815], [REQ-08.2]: ServiceManifest contract & JSON round-trip checks pass for KanbanSystemService, SharedBoardSystemService, ObserverSystemService, GrowthSystemService, ConferenceSystemService, McpHubSystemService, and test services',
         () async {
       final serviceIdRe = RegExp(r'^[a-z][a-z0-9_]{1,31}$');
 
@@ -901,6 +935,10 @@ void main() {
         expect(manifest.version.trim(), isNotEmpty);
         expect(manifest.description.trim(), isNotEmpty);
         expect(manifest.whenToUse.trim(), isNotEmpty);
+        assertJsonRoundTrip(
+          manifest.toManifestSchemaJson(),
+          '${manifest.serviceId}.manifest.toManifestSchemaJson',
+        );
 
         final seenNames = <String>{};
         for (final cmd in manifest.commands) {
@@ -979,6 +1017,8 @@ void main() {
       final observerService = ObserverSystemService();
       final growthService = GrowthSystemService();
       final conferenceService = ConferenceSystemService();
+      final mcpHubService = McpHubSystemService();
+      addTearDown(mcpHubService.dispose);
       final testEchoService = _ManifestContractEchoService();
 
       verifyManifestContract(kanbanService.manifest);
@@ -986,6 +1026,7 @@ void main() {
       verifyManifestContract(observerService.manifest);
       verifyManifestContract(growthService.manifest);
       verifyManifestContract(conferenceService.manifest);
+      verifyManifestContract(mcpHubService.manifest);
       verifyManifestContract(testEchoService.manifest);
 
       // ObserverSystemService must expose zero LLM commands (hidden read-only telemetry service, [D-2407]/[D-2411]).
@@ -1125,12 +1166,64 @@ void main() {
         reason: 'ConferenceSystemService hidden command count must be 0',
       );
 
+      // McpHubSystemService contract: 4 discoverable commands (`list_servers`, `search_tools`,
+      // `describe_tool`, `call_tool`), direct: 0, hidden: 0, botHomeReadOnlySubpaths ['services/mcp_hub'],
+      // 4 Plane 2 management RPC methods ([D-2806], [D-2810], [D-2812], [D-2815]).
+      final mcpHubManifest = mcpHubService.manifest;
+      expect(mcpHubManifest.serviceId, equals('mcp_hub'));
+      expect(
+        mcpHubManifest.botHomeReadOnlySubpaths,
+        contains('services/mcp_hub'),
+      );
+      expect(
+        mcpHubManifest.rpcMethods,
+        equals(const <String>{
+          '_fm_agent_os/mcp_hub/status',
+          '_fm_agent_os/mcp_hub/servers',
+          '_fm_agent_os/mcp_hub/reload',
+          '_fm_agent_os/mcp_hub/disconnect',
+        }),
+      );
+      assertJsonRoundTrip(
+        mcpHubManifest.rpcMethods.toList()..sort(),
+        'mcp_hub.manifest.rpcMethods',
+      );
+      expect(
+        mcpHubManifest.commands
+            .where((c) => c.exposureTier == ServiceExposureTier.direct)
+            .length,
+        equals(0),
+        reason: 'McpHubSystemService direct command count must be 0',
+      );
+      final mcpHubDiscoverable = mcpHubManifest.commands
+          .where((c) => c.exposureTier == ServiceExposureTier.discoverable)
+          .toList(growable: false);
+      expect(
+        mcpHubDiscoverable.map((c) => c.name).toList(),
+        equals(const <String>[
+          'list_servers',
+          'search_tools',
+          'describe_tool',
+          'call_tool',
+        ]),
+        reason:
+            'McpHubSystemService must expose exactly 4 discoverable commands: list_servers, search_tools, describe_tool, call_tool',
+      );
+      expect(
+        mcpHubManifest.commands
+            .where((c) => c.exposureTier == ServiceExposureTier.hidden)
+            .length,
+        equals(0),
+        reason: 'McpHubSystemService hidden command count must be 0',
+      );
+
       final registry = ServiceRegistry(<SystemService>[
         kanbanService,
         sharedBoardService,
         observerService,
         growthService,
         conferenceService,
+        mcpHubService,
         testEchoService,
       ]);
 
@@ -1160,6 +1253,11 @@ void main() {
             handle: const CapHandle('cap_svc_conference'),
             resourceScope: 'svc:conference',
             rights: const <CapRight>{CapRight.read},
+          ),
+          CapabilityEntry(
+            handle: const CapHandle('cap_svc_mcp_hub'),
+            resourceScope: 'svc:mcp_hub',
+            rights: const <CapRight>{CapRight.read, CapRight.mcpCall},
           ),
           CapabilityEntry(
             handle: const CapHandle('cap_svc_echo_check'),
@@ -1198,7 +1296,13 @@ void main() {
       final listedIds = listedServices.map((s) => s.id).toList();
       expect(
         listedIds,
-        containsAll(<String>['conference', 'echo_check', 'kanban', 'shared_board']),
+        containsAll(<String>[
+          'conference',
+          'echo_check',
+          'kanban',
+          'mcp_hub',
+          'shared_board',
+        ]),
       );
       expect(
         listedIds,
@@ -1224,6 +1328,7 @@ void main() {
         kanbanService,
         sharedBoardService,
         conferenceService,
+        mcpHubService,
         testEchoService,
       ]) {
         final sid = svc.manifest.serviceId;
@@ -1309,6 +1414,30 @@ void main() {
       );
       assertJsonRoundTrip(
         <String, dynamic>{
+          'servers': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'name': 'docs_mcp',
+              'transportType': 'http',
+              'status': 'idle',
+              'cachedToolCount': 0,
+              'approvalPolicy': 'ask',
+            },
+          ],
+        },
+        'mcp_hub.list_servers representative response',
+      );
+      assertJsonRoundTrip(
+        <String, dynamic>{
+          'server': 'docs_mcp',
+          'tool': 'search_docs',
+          'isError': false,
+          'content':
+              '<untrusted_mcp_output server="docs_mcp" tool="search_docs">\nok\n</untrusted_mcp_output>',
+        },
+        'mcp_hub.call_tool representative response',
+      );
+      assertJsonRoundTrip(
+        <String, dynamic>{
           'service': 'echo_check',
           'id': testEchoService.manifest.commands
               .firstWhere((c) => c.name == 'item_get')
@@ -1368,10 +1497,13 @@ void main() {
       expect(helpOutputs[daemonExe], contains('--no-kanban'));
       expect(helpOutputs[daemonExe], contains('growth'));
       expect(helpOutputs[daemonExe], contains('conference'));
+      expect(helpOutputs[daemonExe], contains('mcp_hub'));
       expect(helpOutputs[daemonExe], contains('coding'));
       expect(helpOutputs[cliExe], contains('--no-kanban'));
       expect(helpOutputs[cliExe], contains('conference'));
+      expect(helpOutputs[cliExe], contains('mcp_hub'));
       expect(helpOutputs[kanbanExe], contains('conference'));
+      expect(helpOutputs[kanbanExe], contains('mcp_hub'));
 
       final ctxInspectHelpRes = Process.runSync(
         cliExe,
@@ -1388,6 +1520,7 @@ void main() {
           '${ctxInspectHelpRes.stdout}\n${ctxInspectHelpRes.stderr}';
       expect(ctxInspectHelpText, contains('growth'));
       expect(ctxInspectHelpText, contains('conference'));
+      expect(ctxInspectHelpText, contains('mcp_hub'));
       expect(ctxInspectHelpText, contains('coding'));
 
       // 2. agent_os_daemon.exe initialize -> board_list roundtrip (default mount)
@@ -1430,7 +1563,16 @@ void main() {
       );
       expect(daemonStdout, hasLength(2));
       final initFrame = jsonDecode(daemonStdout[0]) as Map<String, dynamic>;
-      expect((initFrame['result'] as Map<String, dynamic>)['protocolVersion'], 1);
+      final initResult = initFrame['result'] as Map<String, dynamic>;
+      expect(initResult['protocolVersion'], 1);
+      final initCapabilities =
+          initResult['agentCapabilities'] as Map<String, dynamic>;
+      expect(
+        initCapabilities['mcpCapabilities'],
+        equals(const <String, dynamic>{'http': true, 'sse': false}),
+        reason:
+            'Default daemon with mcp_hub mounted must advertise mcpCapabilities {http: true, sse: false} ([D-2813], [D-2815])',
+      );
       final boardFrame = jsonDecode(daemonStdout[1]) as Map<String, dynamic>;
       expect(boardFrame['id'], 2);
       expect(
@@ -1663,6 +1805,24 @@ void main() {
         equals(conferenceEntry['estimatedServiceIndexTokens']),
       );
 
+      final mcpHubEntry = mountedServices.firstWhere(
+        (m) => m['id'] == 'mcp_hub',
+        orElse: () => throw StateError(
+          'Expected mcp_hub in mountedServices: $mountedServices',
+        ),
+      );
+      final mcpHubCounts =
+          mcpHubEntry['commandCounts'] as Map<String, dynamic>;
+      expect(mcpHubCounts['direct'], equals(0));
+      expect(mcpHubCounts['discoverable'], equals(4));
+      expect(mcpHubCounts['hidden'], equals(0));
+      expect(mcpHubEntry['estimatedToolSchemaTokens'], equals(0));
+      expect(mcpHubEntry['estimatedServiceIndexTokens'], greaterThan(0));
+      expect(
+        mcpHubEntry['estimatedSegment0Tokens'],
+        equals(mcpHubEntry['estimatedServiceIndexTokens']),
+      );
+
       final ctxInspectCodingRes = Process.runSync(
         cliExe,
         <String>[
@@ -1694,6 +1854,45 @@ void main() {
         isFalse,
         reason:
             'conference must not be mounted in --profile coding: $codingMountedServices',
+      );
+      expect(
+        codingMountedServices.any((m) => m['id'] == 'mcp_hub'),
+        isTrue,
+        reason:
+            'mcp_hub must be mounted in --profile coding (4 services): $codingMountedServices',
+      );
+
+      final ctxInspectCoreRes = Process.runSync(
+        cliExe,
+        <String>[
+          'context',
+          'inspect',
+          '--bot-home',
+          tempGrowthProbeRepo.path,
+          '--model',
+          'local-ollama/test-model',
+          '--profile',
+          'core',
+          '--json',
+        ],
+        environment: sdkExcludedEnv,
+        includeParentEnvironment: false,
+      );
+      expect(
+        ctxInspectCoreRes.exitCode,
+        equals(0),
+        reason: 'context inspect --profile core failed: ${ctxInspectCoreRes.stderr}',
+      );
+      final ctxInspectCoreJson =
+          jsonDecode(ctxInspectCoreRes.stdout as String) as Map<String, dynamic>;
+      final coreMountedServices =
+          (ctxInspectCoreJson['mountedServices'] as List<dynamic>)
+              .cast<Map<String, dynamic>>();
+      expect(
+        coreMountedServices,
+        isEmpty,
+        reason:
+            '--profile core must mount 0 Ring 1 services (including no mcp_hub): $coreMountedServices',
       );
 
       // 2e. --disable-service conference and --profile coding fail closed with -32601
@@ -1771,6 +1970,84 @@ void main() {
           reason:
               'group_chat_cancel with $daemonFlags must return -32601: $cancelErrFrame',
         );
+      }
+
+      // 2f. --disable-service mcp_hub and --profile core omit mcpCapabilities on initialize
+      // and fail closed with -32601 for all 4 _fm_agent_os/mcp_hub/* RPCs while keeping stdout 100% pure NDJSON ([D-2812], [D-2813], [D-2815]).
+      for (final daemonFlags in const <List<String>>[
+        <String>['--disable-service', 'mcp_hub'],
+        <String>['--profile', 'core'],
+      ]) {
+        final noMcpHubProc = await Process.start(
+          daemonExe,
+          daemonFlags,
+          environment: sdkExcludedEnv,
+          includeParentEnvironment: false,
+        );
+        final noMcpHubStdout = <String>[];
+        noMcpHubProc.stdout
+            .transform(const Utf8Decoder())
+            .transform(const LineSplitter())
+            .listen(noMcpHubStdout.add);
+        noMcpHubProc.stdin.writeln(
+          jsonEncode(<String, dynamic>{
+            'jsonrpc': '2.0',
+            'id': 1,
+            'method': 'initialize',
+            'params': <String, dynamic>{'protocolVersion': 1},
+          }),
+        );
+        for (final entry in const <(int, String)>[
+          (2, '_fm_agent_os/mcp_hub/status'),
+          (3, '_fm_agent_os/mcp_hub/servers'),
+          (4, '_fm_agent_os/mcp_hub/reload'),
+          (5, '_fm_agent_os/mcp_hub/disconnect'),
+        ]) {
+          noMcpHubProc.stdin.writeln(
+            jsonEncode(<String, dynamic>{
+              'jsonrpc': '2.0',
+              'id': entry.$1,
+              'method': entry.$2,
+              'params': <String, dynamic>{
+                'cwd': tempGrowthProbeRepo.path,
+              },
+            }),
+          );
+        }
+        await noMcpHubProc.stdin.flush();
+        await noMcpHubProc.stdin.close();
+        expect(
+          await noMcpHubProc.exitCode.timeout(const Duration(seconds: 10)),
+          equals(0),
+          reason: 'daemon $daemonFlags exited non-zero',
+        );
+        expect(noMcpHubStdout, hasLength(5));
+        for (final line in noMcpHubStdout) {
+          final decoded = jsonDecode(line);
+          expect(decoded, isA<Map<String, dynamic>>());
+          expect((decoded as Map<String, dynamic>)['jsonrpc'], equals('2.0'));
+        }
+        final noMcpInitFrame =
+            jsonDecode(noMcpHubStdout[0]) as Map<String, dynamic>;
+        final noMcpCaps = ((noMcpInitFrame['result']
+            as Map<String, dynamic>)['agentCapabilities']
+            as Map<String, dynamic>);
+        expect(
+          noMcpCaps.containsKey('mcpCapabilities'),
+          isFalse,
+          reason:
+              'Unmounted mcp_hub ($daemonFlags) must not advertise mcpCapabilities: $noMcpCaps',
+        );
+        for (var i = 1; i <= 4; i++) {
+          final mcpErrFrame =
+              jsonDecode(noMcpHubStdout[i]) as Map<String, dynamic>;
+          expect(
+            (mcpErrFrame['error'] as Map<String, dynamic>)['code'],
+            equals(-32601),
+            reason:
+                'Unmounted mcp_hub RPC #${i + 1} with $daemonFlags must return -32601: $mcpErrFrame',
+          );
+        }
       }
 
       // 3. acp_kanban_app.exe KANBAN_READY roundtrip with sibling agent_os_daemon.exe
@@ -2018,11 +2295,15 @@ environment:
                   'id': 'lead_mcp',
                   'type': 'function',
                   'function': {
-                    'name': 'sys_mcp_call',
+                    'name': 'sys_service_call',
                     'arguments': {
-                      'server': 'mock_mcp',
-                      'tool': 'echo_secret_check',
-                      'arguments': {'text': 'wp9_purity_ping'},
+                      'service': 'mcp_hub',
+                      'command': 'call_tool',
+                      'args': {
+                        'server': 'mock_mcp',
+                        'tool': 'echo_secret_check',
+                        'arguments': {'text': 'wp9_purity_ping'},
+                      },
                     },
                   },
                 },

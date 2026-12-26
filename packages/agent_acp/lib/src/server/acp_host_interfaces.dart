@@ -26,6 +26,9 @@ abstract interface class AcpRuntimeServicesHost {
   /// Registry owning all mounted Ring 1 services ([D-2208]).
   ServiceRegistry get serviceRegistry;
 
+  /// Returns `true` when the Ring 1 service with [serviceId] is mounted ([D-2813]).
+  bool isServiceMounted(String serviceId);
+
   /// The single `taskId`-bound delegate registered by a mounted service,
   /// or `null` when no task-capable service is mounted ([D-2010] §6.3).
   TaskBoundRpcDelegate? get taskBoundRpcDelegate;

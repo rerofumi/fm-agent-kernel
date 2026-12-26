@@ -332,20 +332,7 @@ final List<AcpSyscallDescriptor> _acpSyscallDescriptors =
   ),
 
   // ---------------------------------------------------------------------------
-  // 5. Stage 3 MCP & Stacked Task Manager
-  // ---------------------------------------------------------------------------
-  AcpSyscallDescriptor(
-    name: 'sys_mcp_list_tools',
-    kind: 'read',
-    formatTitle: (args) => 'List MCP tools (${args['server'] ?? 'all'})',
-  ),
-  AcpSyscallDescriptor(
-    name: 'sys_mcp_call',
-    kind: 'other',
-    formatTitle: (args) => 'MCP ${args['server'] ?? ''}:${args['tool'] ?? ''}',
-  ),
-  // ---------------------------------------------------------------------------
-  // 6. On-demand Skill Read & Growth Tools
+  // 5. On-demand Skill Read & Growth Tools
   // ---------------------------------------------------------------------------
   AcpSyscallDescriptor(
     name: 'sys_skill_list',

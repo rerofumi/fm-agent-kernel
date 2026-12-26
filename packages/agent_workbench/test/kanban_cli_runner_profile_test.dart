@@ -39,18 +39,22 @@ void main() {
         'growth',
         '--enable-service',
         'conference',
+        '--enable-service',
+        'mcp_hub',
         '--disable-service',
         'observer',
+        '--disable-service',
+        'mcp_hub',
         '--no-kanban',
       ]);
       expect(parsed.option('profile'), equals('coding'));
       expect(
         parsed.multiOption('enable-service'),
-        equals(<String>['growth', 'conference']),
+        equals(<String>['growth', 'conference', 'mcp_hub']),
       );
       expect(
         parsed.multiOption('disable-service'),
-        equals(<String>['observer']),
+        equals(<String>['observer', 'mcp_hub']),
       );
       expect(parsed.flag('no-kanban'), isTrue);
     });
@@ -72,6 +76,9 @@ void main() {
         '--enable-service',
         'conference',
         '--disable-service=conference',
+        '--enable-service',
+        'mcp_hub',
+        '--disable-service=mcp_hub',
         '--',
         '--profile',
         'bogus',
@@ -96,6 +103,9 @@ void main() {
           '--enable-service',
           'conference',
           '--disable-service=conference',
+          '--enable-service',
+          'mcp_hub',
+          '--disable-service=mcp_hub',
         ]),
       );
     });
@@ -134,6 +144,8 @@ void main() {
           '--no-kanban',
           '--enable-service',
           'kanban',
+          '--disable-service',
+          'mcp_hub',
         ],
       );
       expect(spec, isNotNull);
@@ -146,6 +158,8 @@ void main() {
           '--no-kanban',
           '--enable-service',
           'kanban',
+          '--disable-service',
+          'mcp_hub',
         ]),
       );
     });
@@ -180,6 +194,9 @@ void main() {
         '--disable-service',
         'growth',
         '--disable-service=conference',
+        '--enable-service',
+        'mcp_hub',
+        '--disable-service=mcp_hub',
         '--',
         '--profile',
         'bogus',
@@ -202,6 +219,9 @@ void main() {
           '--disable-service',
           'growth',
           '--disable-service=conference',
+          '--enable-service',
+          'mcp_hub',
+          '--disable-service=mcp_hub',
         ]),
       );
       expect(forwarded, isNot(contains('bogus')));
@@ -268,7 +288,12 @@ void main() {
       expect(out.toString(), contains('--disable-service'));
       expect(out.toString(), contains('--no-kanban'));
       expect(out.toString(), contains('conference'));
-      expect(out.toString(), contains('full (all 5)'));
+      expect(out.toString(), contains('mcp_hub'));
+      expect(out.toString(), contains('full (all 6)'));
+      expect(
+        out.toString(),
+        contains('coding (kanban+shared_board+observer+mcp_hub, no growth/conference)'),
+      );
     });
   });
 }

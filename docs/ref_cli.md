@@ -70,27 +70,28 @@ build\acp_cli_client.exe context inspect `
   --json
 ```
 
-`context inspect` で利用できるオプション: `--mode`（既定 `auto`）, `--cwd` (`-c`), `--bot-home`, `--persona`, `--model` (`-m`), `--default-model`, `--reasoning-effort`, `--skills-dir`（複数指定可）, `--json`, `--profile <full|coding|core>`（既定 `full`: 全 5 サービス、`coding`: `kanban` + `shared_board` + `observer`［`growth` / `conference` なし］、`core`: 0 件）, `--enable-service <id>`, `--disable-service <id>`（既知 ID: `kanban`, `shared_board`, `observer`, `growth`, `conference`、左から右後勝ち）, `--no-kanban`（`--disable-service kanban` 互換）, `--help` (`-h`)。未知のプロファイル名またはサービス ID 指定時は `exitCode = 64` で終了します。`--profile core` 指定時は Ring 1 全サービス非マウント状態（コア **45 syscall**）の診断結果を返します。
+`context inspect` で利用できるオプション: `--mode`（既定 `auto`）, `--cwd` (`-c`), `--bot-home`, `--persona`, `--model` (`-m`), `--default-model`, `--reasoning-effort`, `--skills-dir`（複数指定可）, `--json`, `--profile <full|coding|core>`（既定 `full`: 全 6 サービス、`coding`: `kanban` + `shared_board` + `observer` + `mcp_hub` 4 種［`growth` / `conference` なし］、`core`: 0 件）, `--enable-service <id>`, `--disable-service <id>`（既知 ID 6 種: `kanban`, `shared_board`, `observer`, `growth`, `conference`, `mcp_hub`、左から右後勝ち）, `--no-kanban`（`--disable-service kanban` 互換）, `--help` (`-h`)。未知のプロファイル名またはサービス ID 指定時は `exitCode = 64` で終了します。`--profile core` 指定時は Ring 1 全サービス非マウント状態（コア **43 syscall**）の診断結果を返します。
 
 マウント済みサービス一覧（`mountedServices`）のテキスト出力形式（`id`, `version`, Tier 別件数, **Segment 0 推定トークン内訳**, `'svc:*'` スコープ・権限を表示）：
 
 ```text
-# --profile full（既定起動時・全 5 サービス: conference + growth + kanban + observer + shared_board）
---- Mounted Services (5) ---
+# --profile full（既定起動時・全 6 サービス: conference + growth + kanban + mcp_hub + observer + shared_board）
+--- Mounted Services (6) ---
   * conference v1.0.0 (direct=0, discoverable=1, hidden=0, ~129 tok [tools=0, index=129]) scopes=[svc:conference] rights=[read]
   * growth v1.0.0 (direct=0, discoverable=0, hidden=0, ~0 tok [tools=0, index=0]) scopes=[] rights=[]
   * kanban v1.0.0 (direct=6, discoverable=1, hidden=0, ~<N> tok [tools=<T>, index=<I>]) scopes=[svc:kanban] rights=[read, writeCow]
+  * mcp_hub v1.0.0 (direct=0, discoverable=4, hidden=0, ~71 tok [tools=0, index=71]) scopes=[svc:mcp_hub] rights=[mcpCall, read]
   * observer v1.0.0 (direct=0, discoverable=0, hidden=0, ~0 tok [tools=0, index=0]) scopes=[] rights=[]
   * shared_board v1.0.0 (direct=3, discoverable=0, hidden=0, ~<M> tok [tools=<M>, index=0]) scopes=[svc:shared_board] rights=[read, writeCow]
 
-# --profile coding（kanban + observer + shared_board: growth / conference 非マウント、増分 0 tok）
---- Mounted Services (3) ---
+# --profile coding（kanban + mcp_hub + observer + shared_board: growth / conference 非マウント）
+--- Mounted Services (4) ---
 
 # --profile core 指定時
 Mounted Services: none
 ```
 
-> ゼロ HTTP `context inspect`（クリーン `PATH` 実測）において、`--profile full`（5 サービス）では `conference` が `estimatedToolSchemaTokens: 0`・`estimatedServiceIndexTokens: 129` として報告され、`--profile coding`（3 サービス）では `conference` / `growth` とも非マウントで Segment 0 増分は **`0 tok`** です。
+> ゼロ HTTP `context inspect`（クリーン `PATH` 実測）において、`--profile full`（6 サービス）では `conference` が `estimatedToolSchemaTokens: 0`・`estimatedServiceIndexTokens: 129`、`mcp_hub` が `estimatedToolSchemaTokens: 0`・`estimatedServiceIndexTokens: 71` として報告され、`--profile coding`（4 サービス）では `conference` / `growth` 非マウント・`mcp_hub` 搭載、`--profile core`（0 サービス）では `Mounted Services: none` です。
 
 ---
 
@@ -113,14 +114,14 @@ Mounted Services: none
 | `--ollama-url <url>` | | 環境変数 | Local Ollama ベース URL 上書き |
 | `--max-steps <n>` | | `64` | 1 ターンあたりの最大 ReAct ステップ数（正の整数） |
 | `--kanban-max-steps <n>` | | なし | カンバンカード 1 ターンあたりの最大自律 ReAct ステップ数（`1..1000`、子デーモンへ転送） |
-| `--profile <full\|coding\|core>` | | `full` | 組み込み Ring 1 サービス起動プロファイル（`full`: `kanban` + `shared_board` + `observer` + `growth` + `conference` 全 5 種, `coding`: `kanban` + `shared_board` + `observer`［`growth` / `conference` なし］, `core`: 0 件。未知値は終了コード `64`） |
-| `--enable-service <id>` | | なし | 組み込み Ring 1 サービス ID（`kanban`, `shared_board`, `observer`, `growth`, `conference`）を有効化（複数指定可、左から右の後勝ち増減。未知値は終了コード `64`） |
-| `--disable-service <id>` | | なし | 組み込み Ring 1 サービス ID（`kanban`, `shared_board`, `observer`, `growth`, `conference`）を無効化（複数指定可、左から右の後勝ち増減。未知値は終了コード `64`） |
-| `--no-kanban` | | 無効 | `--disable-service kanban` の後方互換エイリアス。子デーモンで Ring 1 `agent_kanban` を非マウントにする（コア **45 syscall**）。`/kanban`・`/stack` は Fail-Closed 表示、`/diff <rev>` は `jj` revset へ自動フォールバック |
+| `--profile <full\|coding\|core>` | | `full` | 組み込み Ring 1 サービス起動プロファイル（`full`: `kanban` + `shared_board` + `observer` + `growth` + `conference` + `mcp_hub` 全 6 種, `coding`: `kanban` + `shared_board` + `observer` + `mcp_hub` 4 種［`growth` / `conference` なし］, `core`: 0 件。未知値は終了コード `64`） |
+| `--enable-service <id>` | | なし | 組み込み Ring 1 サービス ID（`kanban`, `shared_board`, `observer`, `growth`, `conference`, `mcp_hub`）を有効化（複数指定可、左から右の後勝ち増減。未知値は終了コード `64`） |
+| `--disable-service <id>` | | なし | 組み込み Ring 1 サービス ID（`kanban`, `shared_board`, `observer`, `growth`, `conference`, `mcp_hub`）を無効化（複数指定可、左から右の後勝ち増減。未知値は終了コード `64`） |
+| `--no-kanban` | | 無効 | `--disable-service kanban` の後方互換エイリアス。子デーモンで Ring 1 `agent_kanban` を非マウントにする（コア **43 syscall**）。`/kanban`・`/stack` は Fail-Closed 表示、`/diff <rev>` は `jj` revset へ自動フォールバック |
 | `--max-syscalls <n>` | | 自動算出 | 1 ターンあたりの最大システムコール数（正の整数、既定 `max(256, maxSteps * 8)`） |
 | `--skills-dir <path>` | | なし | 外部 `<skill>/SKILL.md` ディレクトリ（複数指定可、先指定優先、`splitCommas: false`） |
 | `--max-context-tokens <n>` | | 自動解決 | セッション共通の実効コンテキスト窓上限（正の整数） |
-| `--mcp-server <spec>` | | なし | `stdio` MCP サーバー登録（JSON オブジェクトまたは `"name=command [args...]"`、複数指定可） |
+| `--mcp-server <spec>` | | なし | `stdio` / `Streamable HTTP` MCP サーバー登録（`stdio`/`http` JSON オブジェクト［例: `'{"type":"http","name":"docs","url":"https://mcp.example.com/mcp"}'`］または `"name=command [args...]"`、複数指定可。`"sse"` は拒否） |
 
 ### 2.2 バッチ・出力・承認制御オプション
 
@@ -208,6 +209,7 @@ Ring 1 `agent_shared_board` サービスマウント時にのみ利用可能で�
 | `/effort` / `/effort <level\|default>` | 両モード | 推論強度の確認・即時切替（エイリアス `/reasoning`。`default` でセッション選択をクリア） |
 | `/status` | 両モード | セッション ID・モデル・推論強度・`jjChange` / `jjOp`・トランザクション状態・累計トークン数を表示 |
 | `/observer [summary\|reset]` | 両モード | Ring 1 `agent_observer` マウント時のテレメトリ診断（`_fm_agent_os/observer/{summary,reset}`、既定 `summary`）。全体／セッション／ペルソナ／サービス別トークン・キャッシュヒット率・`INVALID_ARGS` 率・ターン統計・`kanban.*`/`shared_board.*` 件数・反復呼び出し兆候を表示。非マウント時（`--disable-service observer` 等）は `-32601` を受けて `Observer service is not mounted.` を表示し失敗（`failed: true`） |
+| `/mcp [status\|servers\|reload\|disconnect [<server>\|all]]` | 両モード | Ring 1 `agent_mcp_hub` マウント時の外部 MCP ブローカ管理（`_fm_agent_os/mcp_hub/{status,servers,reload,disconnect}`、既定 `status`）。登録サーバー数・接続状態・キャッシュ済みツール数・設定ソース（秘密値マスク済み）・設定ファイル再読込・手動切断を実行。非マウント時（`--profile core` / `--disable-service mcp_hub` 等）は `-32601` を受けて `MCP Hub service is not mounted.` を表示し失敗（`failed: true`） |
 | `/rollback [opId]` | 両モード | 開始前または指定 `opId` へ一発復元（監査ログは保持） |
 | `/cancel` | 両モード | 実行中ターンを中断（グループチャット実行中は `_fm_agent_os/group_chat_cancel`、1:1／Single 実行中は `session/cancel`。ターン実行中の `Ctrl+C` でも同様に中断） |
 | `/ps` | 両モード | 稼働中プロセスツリー（`pid`, `profile`, `state`, `model`, `ws`, `change`, Heartbeat `step`/`idle`）を表示（ターン実行中も入力可） |
@@ -259,7 +261,7 @@ Ring 1 `agent_shared_board` サービスマウント時にのみ利用可能で�
 
 ## 4. 承認ポリシー（`--permission-policy` / `/permission`）
 
-`sys_tx_squash`・`sys_mcp_call`・未許可の `sys_exec` 等で承認要求が発生した際の振る舞いを制御します。
+`sys_tx_squash`・Ring 1 `mcp_hub` `call_tool`（承認署名 `'svc:mcp_hub:call_tool:<server>:<tool>'` 隔離）・未許可の `sys_exec` 等で承認要求が発生した際の振る舞いを制御します。
 
 - **`interactive`**（既定）: ターミナル上で都度確認（1 回許可 / 常に許可 / 拒否）
 - **`allow_once`** / **`allow_always`** / **`reject_once`**: すべての承認要求に対して自動応答

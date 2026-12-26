@@ -5,6 +5,7 @@ import 'package:agent_conference/agent_conference.dart'
 import 'package:agent_growth/agent_growth.dart' show GrowthSystemService;
 import 'package:agent_kanban/agent_kanban.dart' show KanbanSystemService;
 import 'package:agent_kernel/agent_kernel.dart';
+import 'package:agent_mcp_hub/agent_mcp_hub.dart' show McpHubSystemService;
 import 'package:agent_observer/agent_observer.dart' show ObserverSystemService;
 import 'package:agent_runtime/agent_runtime.dart';
 import 'package:agent_shared_board/agent_shared_board.dart'
@@ -171,6 +172,8 @@ class ContextInspectSubcommand {
           GrowthSystemService(),
         if (resolvedServices.enabledServiceIds.contains('conference'))
           ConferenceSystemService(),
+        if (resolvedServices.enabledServiceIds.contains('mcp_hub'))
+          McpHubSystemService(),
       ],
     );
 

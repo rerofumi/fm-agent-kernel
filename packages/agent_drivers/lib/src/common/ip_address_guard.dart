@@ -60,6 +60,160 @@ final class IpAddressGuard {
     return false;
   }
 
+  /// Extracts embedded IPv4 bytes from known IPv6 transition prefixes
+  /// (`::ffff:0:0/96`, `::ffff:0:0:0/96`, `::/96` excluding `::`/`::1`,
+  /// NAT64 `64:ff9b::/96` & `64:ff9b:1::/48`, 6to4 `2002::/16`) ([D-2803]).
+  static Uint8List? extractEmbeddedIpv4Bytes(Uint8List b) {
+    if (b.length != 16) {
+      return null;
+    }
+    // Unspecified (::) and Loopback (::1) are pure IPv6, not embedded IPv4.
+    if (_isAllZero(b, 0, 15) && (b[15] == 0 || b[15] == 1)) {
+      return null;
+    }
+    // IPv4-mapped IPv6 (::ffff:0:0/96)
+    if (_isAllZero(b, 0, 10) && b[10] == 0xFF && b[11] == 0xFF) {
+      return Uint8List.sublistView(b, 12, 16);
+    }
+    // IPv4-translated IPv6 (::ffff:0:0:0/96)
+    if (_isAllZero(b, 0, 8) &&
+        b[8] == 0xFF &&
+        b[9] == 0xFF &&
+        b[10] == 0 &&
+        b[11] == 0) {
+      return Uint8List.sublistView(b, 12, 16);
+    }
+    // IPv4-compatible IPv6 (::/96)
+    if (_isAllZero(b, 0, 12)) {
+      return Uint8List.sublistView(b, 12, 16);
+    }
+    // NAT64 well-known prefix (64:ff9b::/96)
+    if (b[0] == 0x00 &&
+        b[1] == 0x64 &&
+        b[2] == 0xFF &&
+        b[3] == 0x9B &&
+        _isAllZero(b, 4, 12)) {
+      return Uint8List.sublistView(b, 12, 16);
+    }
+    // NAT64 local-use prefix (64:ff9b:1::/48)
+    if (b[0] == 0x00 &&
+        b[1] == 0x64 &&
+        b[2] == 0xFF &&
+        b[3] == 0x9B &&
+        b[4] == 0x00 &&
+        b[5] == 0x01) {
+      return Uint8List.sublistView(b, 12, 16);
+    }
+    // 6to4 (2002::/16)
+    if (b[0] == 0x20 && b[1] == 0x02) {
+      return Uint8List.sublistView(b, 2, 6);
+    }
+    return null;
+  }
+
+  /// Returns `true` if [address] is a loopback address (`127.0.0.0/8` or `::1`) ([D-2803]).
+  static bool isLoopbackAddress(InternetAddress address) {
+    final b = address.rawAddress;
+    if (address.type == InternetAddressType.IPv4) {
+      return b.length == 4 && b[0] == 127;
+    }
+    if (address.type == InternetAddressType.IPv6) {
+      return b.length == 16 && _isAllZero(b, 0, 15) && b[15] == 1;
+    }
+    return false;
+  }
+
+  /// Returns `true` if [address] is in an RFC 1918 / CGNAT / IPv6 ULA private LAN range
+  /// (`10/8`, `172.16/12`, `192.168/16`, `100.64/10`, `fc00::/7`) ([D-2803]).
+  static bool isPrivateNetworkAddress(InternetAddress address) {
+    final b = address.rawAddress;
+    if (address.type == InternetAddressType.IPv4) {
+      return _isPrivateIpv4Bytes(b);
+    }
+    if (address.type == InternetAddressType.IPv6 && b.length == 16) {
+      final embedded = extractEmbeddedIpv4Bytes(b);
+      if (embedded != null) {
+        return _isPrivateIpv4Bytes(embedded);
+      }
+      // Unique Local (fc00::/7)
+      return (b[0] & 0xFE) == 0xFC;
+    }
+    return false;
+  }
+
+  /// Returns `true` if [address] is in an unconditionally blocked range
+  /// (cloud metadata / link-local `169.254/16`, `fe80::/10`, `fec0::/10`,
+  /// unspecified `0/8` / `::`, multicast/reserved `>=224` / `ff00::/8`,
+  /// Teredo, or IPv6 with such embedded IPv4) ([D-2803]).
+  static bool isAlwaysBlockedMetadataOrReservedAddress(
+    InternetAddress address,
+  ) {
+    final b = address.rawAddress;
+    if (address.type == InternetAddressType.IPv4) {
+      return _isAlwaysBlockedIpv4Bytes(b);
+    }
+    if (address.type == InternetAddressType.IPv6 && b.length == 16) {
+      // Unspecified (::)
+      if (_isAllZero(b, 0, 16)) {
+        return true;
+      }
+      final embedded = extractEmbeddedIpv4Bytes(b);
+      if (embedded != null) {
+        return _isAlwaysBlockedIpv4Bytes(embedded);
+      }
+      // Teredo (2001:0000::/32)
+      if (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x00 && b[3] == 0x00) {
+        return true;
+      }
+      // Link-local (fe80::/10)
+      if (b[0] == 0xFE && (b[1] & 0xC0) == 0x80) {
+        return true;
+      }
+      // Deprecated Site-local (fec0::/10)
+      if (b[0] == 0xFE && (b[1] & 0xC0) == 0xC0) {
+        return true;
+      }
+      // Multicast (ff00::/8)
+      if (b[0] == 0xFF) {
+        return true;
+      }
+      return false;
+    }
+    return true;
+  }
+
+  static bool _isPrivateIpv4Bytes(Uint8List b) {
+    if (b.length != 4) {
+      return false;
+    }
+    final b0 = b[0];
+    final b1 = b[1];
+    // 10.0.0.0/8
+    if (b0 == 10) return true;
+    // 172.16.0.0/12
+    if (b0 == 172 && (b1 & 0xF0) == 16) return true;
+    // 192.168.0.0/16
+    if (b0 == 192 && b1 == 168) return true;
+    // 100.64.0.0/10 (CGNAT)
+    if (b0 == 100 && (b1 & 0xC0) == 64) return true;
+    return false;
+  }
+
+  static bool _isAlwaysBlockedIpv4Bytes(Uint8List b) {
+    if (b.length != 4) {
+      return true;
+    }
+    final b0 = b[0];
+    final b1 = b[1];
+    // 0.0.0.0/8 (Unspecified)
+    if (b0 == 0) return true;
+    // 169.254.0.0/16 (Link-local / Cloud Metadata)
+    if (b0 == 169 && b1 == 254) return true;
+    // 224.0.0.0/4 (Multicast) & 240.0.0.0/4 (Reserved / Broadcast)
+    if (b0 >= 224) return true;
+    return false;
+  }
+
   static bool _isPublicIpv4Bytes(Uint8List b) {
     if (b.length != 4) {
       return false;

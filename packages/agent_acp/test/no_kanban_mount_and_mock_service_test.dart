@@ -473,6 +473,7 @@ void main() {
               'observer',
               'growth',
               'conference',
+              'mcp_hub',
             ],
           ),
           'services:[]': (

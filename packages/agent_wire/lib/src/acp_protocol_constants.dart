@@ -53,6 +53,12 @@ abstract final class AcpMethods {
   static const String chatNewSession = '_fm_agent_os/chat_new_session';
   static const String groupChatSend = '_fm_agent_os/group_chat_send';
   static const String groupChatCancel = '_fm_agent_os/group_chat_cancel';
+
+  // MCP Hub `_fm_agent_os/*` methods ([D-2812])
+  static const String mcpHubStatus = '_fm_agent_os/mcp_hub/status';
+  static const String mcpHubServers = '_fm_agent_os/mcp_hub/servers';
+  static const String mcpHubReload = '_fm_agent_os/mcp_hub/reload';
+  static const String mcpHubDisconnect = '_fm_agent_os/mcp_hub/disconnect';
 }
 
 /// ACP standard and `_fm_agent_os/*` JSON-RPC notification names ([D-1901]).

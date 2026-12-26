@@ -5,6 +5,7 @@ import 'package:agent_wire/agent_wire.dart';
 import 'cli_attachment_manager.dart';
 import 'cli_bot_persona_workspace_commands.dart';
 import 'cli_kanban_and_board_commands.dart';
+import 'cli_mcp_commands.dart';
 import 'cli_observer_commands.dart';
 import 'cli_permission_and_stdin.dart';
 import 'cli_session_control_commands.dart';
@@ -36,6 +37,11 @@ class CliSlashCommandHandler {
           state: state,
         ),
         _observer = CliObserverCommands(
+          out: out,
+          peer: peer,
+          state: state,
+        ),
+        _mcp = CliMcpCommands(
           out: out,
           peer: peer,
           state: state,
@@ -85,6 +91,7 @@ class CliSlashCommandHandler {
   final CliBotPersonaWorkspaceCommands _botPersonaWorkspace;
   final CliKanbanAndBoardCommands _kanbanAndBoard;
   final CliObserverCommands _observer;
+  final CliMcpCommands _mcp;
   final CliVcsAndGrowthCommands _vcsAndGrowth;
   late final CliSessionControlCommands _sessionControl;
   late final CliSlashRegistry _registry;
@@ -471,6 +478,15 @@ class CliSlashCommandHandler {
         usage: '/observer [summary|reset]',
         summary: 'Show or reset Observer telemetry summary.',
         execute: (trimmed, _) => _observer.handleObserver(trimmed),
+      ),
+    );
+    reg.register(
+      CliSlashCommandSpec(
+        name: '/mcp',
+        helpCategory: 'Process & Debug',
+        usage: '/mcp [status|servers|reload|disconnect [<server>|all]]',
+        summary: 'Inspect or manage mounted MCP Hub servers.',
+        execute: (trimmed, _) => _mcp.handleMcp(trimmed),
       ),
     );
     reg.register(

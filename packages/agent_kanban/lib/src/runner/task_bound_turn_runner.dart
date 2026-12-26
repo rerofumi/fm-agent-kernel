@@ -146,10 +146,6 @@ class TaskBoundTurnRunner {
     }
 
     final dynamicContextParts = <String>[];
-    final mcpSummary = bootstrap.renderDynamicContextSummary();
-    if (mcpSummary.isNotEmpty) {
-      dynamicContextParts.add(mcpSummary);
-    }
     if (boundTask != null) {
       dynamicContextParts.add(
         '[StackedTask Context] Bound to task "${boundTask.taskId}" '

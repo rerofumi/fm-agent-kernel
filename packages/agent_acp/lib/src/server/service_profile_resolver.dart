@@ -1,12 +1,19 @@
 import 'package:args/args.dart';
 
-/// Built-in Ring 1 service startup profiles supported by the 1-exe build ([D-2308], [D-2512], [D-2713]).
+/// Built-in Ring 1 service startup profiles supported by the 1-exe build ([D-2308], [D-2512], [D-2713], [D-2814]).
 enum ServiceProfile {
   full(
     'full',
-    <String>{'kanban', 'shared_board', 'observer', 'growth', 'conference'},
+    <String>{
+      'kanban',
+      'shared_board',
+      'observer',
+      'growth',
+      'conference',
+      'mcp_hub',
+    },
   ),
-  coding('coding', <String>{'kanban', 'shared_board', 'observer'}),
+  coding('coding', <String>{'kanban', 'shared_board', 'observer', 'mcp_hub'}),
   core('core', <String>{});
 
   const ServiceProfile(this.wireValue, this.defaultServiceIds);
@@ -29,13 +36,14 @@ enum ServiceProfile {
   }
 }
 
-/// All known built-in Ring 1 service IDs supported by this 1-exe build ([D-2308], [D-2512], [D-2713]).
+/// All known built-in Ring 1 service IDs supported by this 1-exe build ([D-2308], [D-2512], [D-2713], [D-2814]).
 const Set<String> kKnownBuiltinServiceIds = <String>{
   'kanban',
   'shared_board',
   'observer',
   'growth',
   'conference',
+  'mcp_hub',
 };
 
 /// Result of resolving `--profile`, `--enable-service`, `--disable-service`,
@@ -72,7 +80,7 @@ final class ServiceProfileResolver {
         'profile',
         defaultsTo: ServiceProfile.full.wireValue,
         help:
-            'Built-in Ring 1 service profile: full (all 5) | coding (kanban+shared_board+observer, no growth/conference) | core (none).',
+            'Built-in Ring 1 service profile: full (all 6) | coding (kanban+shared_board+observer+mcp_hub, no growth/conference) | core (none).',
       )
       ..addMultiOption(
         'enable-service',

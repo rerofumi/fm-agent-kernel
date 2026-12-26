@@ -272,6 +272,7 @@ void main() {
       expect(helpOut.toString(), contains('--disable-service'));
       expect(helpOut.toString(), contains('--no-kanban'));
       expect(helpOut.toString(), contains('conference'));
+      expect(helpOut.toString(), contains('mcp_hub'));
 
       // 4. `acp_cli_client context` (missing subcommand) Usage line matches ContextInspectSubcommand.
       final ctxOut = StringBuffer();

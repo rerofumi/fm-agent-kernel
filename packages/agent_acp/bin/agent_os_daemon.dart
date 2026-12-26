@@ -108,7 +108,7 @@ Future<void> _runDaemon(List<String> args) async {
       'mcp-server',
       splitCommas: false,
       help:
-          'Register a stdio MCP server (JSON object or "name=command [args...]").',
+          'Register an MCP server (stdio/http JSON object or "name=command [args...]").',
     )
     ..addFlag(
       'help',

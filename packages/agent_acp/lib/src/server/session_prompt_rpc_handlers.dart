@@ -133,11 +133,6 @@ class SessionPromptRpcHandlers {
     } else {
       phaseBefore = effectiveSession.bootstrap.runPhase;
       final dynamicContextParts = <String>[];
-      final mcpSummary =
-          effectiveSession.bootstrap.renderDynamicContextSummary();
-      if (mcpSummary.isNotEmpty) {
-        dynamicContextParts.add(mcpSummary);
-      }
       if (metaOpts.executionMode == 'parallel_team') {
         dynamicContextParts.add(
           AgentPrompts.buildParallelTeamInstruction(),
@@ -653,7 +648,7 @@ class SessionPromptRpcHandlers {
           base: base,
           effectivePolicy: effectivePolicy,
           effectiveMaxContextTokens: host.config.maxContextTokens,
-          mergedMcpServers: host.config.mcpServers,
+          mergedMcpServers: base.mcpServers,
           binding: binding,
         );
       },

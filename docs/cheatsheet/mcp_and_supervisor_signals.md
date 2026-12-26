@@ -1,11 +1,11 @@
 # MCP クライアント仕様・ACP `mcpServers` 連携境界・シグナル/Supervisor/Dirty Page Swap 接続整理
 
-- **確認日**: `2026-11-20`
+- **確認日**: `2026-11-20`（`2026-12-26` Streamable HTTP MCP 接続境界・SSRF 整理・ローカル実測を追記）
 - **対象環境**: Windows 11 Pro 64-bit (`10.0.26300`) / Dart SDK `3.14.1` (`windows_x64`)
 - **対象仕様・基準ソース版**:
   - Model Context Protocol (MCP) Specification（`2025-11-25` ハンドシェイク版および `2026-07-28` Dual-era 互換仕様）
   - Agent Client Protocol (ACP) v1（`protocolVersion: 1`）
-  - 基準ソース版: `jj` commit `a5e8e5d383c85f764bceb7f302d96735b025e813`（Stage 2 完了版）
+  - 基準ソース版: `jj` commit `a5e8e5d383c85f764bceb7f302d96735b025e813`（Stage 2 完了版）、追記精査 `git HEAD 092e7fd`（`092e7fdf8b787507c2e143afd939a0ad35d5ac4d`）
 
 ---
 
@@ -104,6 +104,57 @@
 
 ---
 
+### 1.5 Streamable HTTP MCP トランスポート：既存コード接続境界（E3）・SSRF/秘密保護・ローカル実測（`2026-12-26` 追記）
+
+`git HEAD 092e7fd` 時点の既存実装精査（E3）および Windows 11 / Dart SDK `3.14.1` での `dart:io` `HttpServer` + `HttpClient` 実測（E1/E2）により、純 Dart `StreamableHttpMcpTransport` の成立条件と設計制約を確定した。
+
+#### A. 既存コードの接続境界と再利用可能部品（E3 精査結果）
+
+| 対象ファイル・型 | 現行実装の事実（`092e7fd`） | `StreamableHttpMcpTransport` 実装時の制約・変更点 |
+| --- | --- | --- |
+| **`McpTransport`**<br>(`packages/agent_drivers/lib/src/mcp/mcp_transport.dart`) | `sendRequest` / `sendNotification` / `incomingNotifications` / `isConnected` / `close` の 5 メンバ抽象。コメント上も `StreamableHttpMcpTransport` 追加を想定済み。 | 1. 現行 IF に `MCP-Protocol-Version` 通知メソッドは無い。`StreamableHttpMcpTransport.sendRequest('initialize', ...)` 内で応答 `result['protocolVersion']` を傍受して内部保持すれば、**既存 `McpTransport` IF を破壊せずに**後続の `notifications/initialized`・`tools/list`・`tools/call`・`DELETE` へ `MCP-Protocol-Version` ヘッダを自動付与できる。<br>2. HTTP `404 Not Found`（セッション失効）時は `McpTransportException(code: SyscallErrorCode.eio, reason: 'MCP_SESSION_EXPIRED', recoverable: true)` 等で構造化通知し、上位クライアント／ブローカが再 `initialize` を判断できるようにする。 |
+| **`StdioMcpClient` / `McpServerManager`**<br>(`packages/agent_drivers/lib/src/mcp/stdio_mcp_client.dart`) | - `StdioMcpClient` はコンストラクタで任意の `McpTransport` を注入可能で、`initialize` → `notifications/initialized` → `tools/list`（`nextCursor` 最大 32 ページ）→ `tools/call`（`isError` 判定＋`SecretRedactor` マスク）は完全にトランスポート非依存。<br>- ただし `connect()` 内に `if (t is StdioMcpTransport) { await t.start(); }` 分岐があり、コンストラクタは `spec.env` のみ `redactor.registerSecret` している。<br>- `McpServerManager.registerAndConnectAll()` は `transportType != 'stdio'` を `EINVAL: UNSUPPORTED_MCP_TRANSPORT` で拒否する。 | - `StreamableHttpMcpTransport` を注入すれば `StdioMcpClient` のハンドシェイク・ページング・`tools/call` 処理をそのまま再利用できる。<br>- ただし **HTTP `headers[].value` の `SecretRedactor.registerSecret(...)` 登録**（および `McpServerManager` / `agent_mcp_hub` での `http` トランスポート分岐）の追加が必須。 |
+| **`McpServerSpec`**<br>(`packages/agent_wire/lib/src/mcp_server_spec.dart`) | `command` が `required`、`args` / `env` / `cwd` のみを保持。`url` / `headers` フィールドはまだ存在しない。`toWireJson()` / `toJson()` も `stdio` 固定。 | `http` 対応には `url`（`String?`）および `headers`（`List<McpHttpHeader>` 相当、`{name, value}` 配列で ACP v1 `HttpHeader[]` 準拠）の追加、`command` の任意化（`stdio` 時必須 / `http` 時 `url` 必須のバリデーション）、および `toJson(redactSecrets: true)` での `headers[].value` マスクが必須。 |
+| **`SessionLifecycleRpcHandlers`**<br>(`packages/agent_acp/lib/src/server/session_lifecycle_rpc_handlers.dart`) | - `onInitialize`: `agentCapabilities` に `mcpCapabilities` を未出力。<br>- `parseSessionMcpServers`: `transportType != 'stdio'` を `UNSUPPORTED_MCP_TRANSPORT` で拒否。 | ACP v1 経由で HTTP MCP サーバーを受け取る場合は、`onInitialize` に `'mcpCapabilities': {'http': true, 'sse': false}` を宣言し、`parseSessionMcpServers` で `type == 'http'`（`url` 必須、`headers` 任意）を受理するよう拡張する。 |
+| **`LlmSseDecoder`**<br>(`packages/agent_drivers/lib/src/llm/llm_sse_decoder.dart`) | `decodeBytes(byteStream, stopOnDone: false)` で UTF-8 (`allowMalformed: true`) + `LineSplitter` + コメント無視 + `event:` 抽出が可能。 | **【注意点】** `LlmSseDecoder` は 1 行の `data:` ごとに即 `yield` し、`id:` フィールドを無視する（LLM SSE の 1 行 1 JSON 前提）。MCP Streamable HTTP では複数行 `data:` や `id:` フィールドを伴う WHATWG 標準 SSE イベントが返り得るため、MCP 用には **空行区切りで複数行 `data:` を `\n` 連結し `id:` / `event:` を保持する軽量 SSE デコーダ（純 Dart 約 40 行）** を用意する方が仕様準拠で安全である。 |
+
+#### B. SSRF 防御・ローカル HTTP MCP サーバー許容ポリシー・秘密保護の整理（E3）
+
+現行コードの `IpAddressGuard` (`packages/agent_drivers/lib/src/common/ip_address_guard.dart`) と `SsrfGuard` / `PinnedHttpWebFetchTransport` (`packages/agent_drivers/lib/src/net/{ssrf_guard,web_fetch_driver}.dart`) は、LLM が任意 URL を渡す `sys_web_fetch` 向けに**全ループバック・全プライベート IP を無条件遮断**する設計であり、`NetworkPolicy` クラスは存在しない。一方、MCP サーバー URL は利用者／管理者が明示設定するものであり、ローカルテスト（`127.0.0.1` / `localhost`）やローカル常駐 MCP サーバーへの接続が必要になる。両者を安全に両立するため、以下の 4 層ルールを適用する：
+
+1. **絶対禁止ターゲット（設定に関わらず無条件ブロック）**:
+   - スキームが `http` / `https` 以外、ホスト空、`uri.userInfo.isNotEmpty`、IPv6 ゾーン識別子（`%`）。
+   - **クラウドメタデータ / リンクローカル**: `169.254.0.0/16`（`169.254.169.254` 等）、`fe80::/10`、`fec0::/10`。
+   - **未指定・マルチキャスト・予約・特殊範囲**: `0.0.0.0/8`、`::`、`224.0.0.0/4` 以降、`ff00::/8`、および IPv4-mapped（`::ffff:0:0/96` 等）や NAT64 等の埋め込み IPv4 が上記に該当する場合（`IpAddressGuard` のバイト展開ロジックを再利用）。
+2. **リダイレクト自動追従の禁止（`followRedirects = false` 必須）**:
+   - すべての `HttpClientRequest` で `req.followRedirects = false` と `client.findProxy = (_) => 'DIRECT'` を強制する。
+   - HTTP `301/302/303/307/308` 応答は自動追従せず即時エラー拒否する（外部 MCP サーバーから `169.254.169.254` や内部管理 API へのリダイレクト SSRF、および `Authorization` / `Mcp-Session-Id` ヘッダの別オリジン漏洩を構造的に防止）。
+3. **DNS ピン留め接続とローカル許可の階層化**:
+   - 解決された全 IP を検査した上で、`PinnedHttpWebFetchTransport` と同じ `HttpClient.connectionFactory`（TCP は検証済み `pinnedIp` へ直結、HTTPS 時は `SecureSocket.secure(raw, host: uri.host)` で SNI と X.509 ホスト名検証を維持）を用いて DNS Rebinding（TOCTOU）を防ぐ。
+   - **ループバック許可（`127.0.0.0/8`, `::1`, `localhost`）**: 利用者明示設定かつ全解決 IP がループバックのみに収まる場合に限り許可（ローカル開発・テストおよびローカル MCP サーバー用）。
+   - **プライベート LAN（RFC 1918 `10/8`, `172.16/12`, `192.168/16`, `fc00::/7`, CGNAT `100.64/10`）**: 既定では拒否し、管理者が明示オプトイン（例: `allowPrivateNetwork: true`）した場合のみ許可する（その場合も上記 1 のメタデータ／リンクローカル絶対禁止は維持）。
+4. **資格情報・セッション ID の秘密保護**:
+   - `headers[].value`（`Authorization`、`X-API-Key` 等）はロード直後に `SecretRedactor.registerSecret(...)` へ登録し、監査ログ・エラーメッセージ・`serviceStatus`・モデルコンテキストへ一切露出させない。
+   - レスポンス読み取り時は SSE / JSON ともにストリーミング累積バイト上限（例: 2〜4 MiB）を設け、巨大応答によるメモリ枯渇を防ぐ。
+
+#### C. ローカルで確認した実行結果（Windows `dart:io` Streamable HTTP MCP 往復実測・`2026-12-26`）
+
+- **環境**: Windows 11 / Dart SDK `3.14.1`（`git HEAD 092e7fd`）
+- **操作**: `.planworks/pt01c_mcp_http_smoke/mcp_http_smoke.dart` にて、純 Dart `dart:io` `HttpServer`（`127.0.0.1` 一時ポート）と `HttpClient`（`findProxy = DIRECT`, `followRedirects = false`）間で以下を一貫実行（確認後 `.planworks/pt01c_mcp_http_smoke/` は削除済み）：
+  1. `POST /mcp` `initialize`（`Accept: application/json, text/event-stream`）→ `200 OK`, `Mcp-Session-Id: sess-1`, `protocolVersion: 2025-11-25` 取得。
+  2. `POST /mcp` `notifications/initialized`（`Mcp-Session-Id: sess-1`, `MCP-Protocol-Version: 2025-11-25` 付与）→ `202 Accepted`。
+  3. `POST /mcp` `tools/list`（`Content-Type: application/json`、`nextCursor: "page-2"` 2 ページ連続取得）→ `["add_numbers", "fail_domain"]`。
+  4. `POST /mcp` `tools/call`（`Content-Type: text/event-stream`、コメント `: keep-alive` + 先行サーバー通知 `notifications/progress` + 複数行 `data:` に分割した pretty-printed JSON-RPC レスポンス）→ `add_numbers` で `isError: false` (`sum=42`)、`fail_domain` で `isError: true`、先行通知 2 件を分離受信。
+  5. `POST /redirect-ssrf`（`302 Location: http://169.254.169.254/latest/meta-data/`）→ `followRedirects = false` により自動追従せず `302` をそのまま観測して遮断可能であることを確認。
+  6. サーバー側セッション破棄後の `tools/list` → `404 Not Found` → `sessionId` クリア後の再 `initialize` で `sess-2` 再確立 → `HTTP DELETE /mcp`（`Mcp-Session-Id: sess-2` 付与）→ `204 No Content` → 終了後の `tools/list` が `404 Not Found`。
+- **実行結果**: `exit=0`、`{"dartVersion":"3.14.1","initStatus":200,"initProtocolVersion":"2025-11-25","firstSessionId":"sess-1","initNotifStatus":202,"toolsListContentType":"application/json","discoveredTools":["add_numbers","fail_domain"],"callOkContentType":"text/event-stream","callOkResult":{"content":[{"type":"text","text":"sum=42"}],"isError":false},"callErrResult":{"content":[{"type":"text","text":"Domain error: invalid account"}],"isError":true},"sseNotificationsCount":2,"redirectBlockedStatus":302,"expiredSessionStatus":404,"reinitSessionId":"sess-2","deleteStatus":204,"afterDeleteStatus":404}`。
+- **判明した運用・実装上の細部**:
+  - `dart:io` の `HttpHeaders.value('mcp-session-id')` は大文字小文字を区別せず取得できる。
+  - `HttpClientResponse` の非 `200` 応答（`202` / `204` / `302` / `404`）でもソケット回収のため必ず `await res.drain<void>()` を呼ぶこと（呼ばないと keep-alive 接続がリークして `HttpClient.close()` が遅延する）。
+  - キャンセル（`CancellationToken`）およびタイムアウト時は `HttpClient` 接続・SSE ストリーム購読を即座に中断し、必要に応じ `notifications/cancelled` を別 `POST` で送信する設計にする。
+
+---
+
 ## 2. 問い5：シグナル制御・Supervisor・Dirty Page Swap と現行コードベースの接続境界
 
 現行ソース版（`a5e8e5d383c85f764bceb7f302d96735b025e813`）の該当実装を読み取り、Step 3-3 の各機構を載せる際の正確な前提と制約を整理した。
@@ -147,6 +198,6 @@
 ## 3. 未確認事項と再確認条件
 
 - **未確認事項**:
-  1. Streamable HTTP MCP サーバーに対する実ネットワーク接続（SSE ストリーム応答および `Mcp-Session-Id` 再接続）の実機検証は、実装工程でローカル HTTP テストサーバーを立てて確認する対象である。
+  1. ~~Streamable HTTP MCP サーバーに対する実ネットワーク接続（SSE ストリーム応答および `Mcp-Session-Id` 再接続）の実機検証~~ → **`2026-12-26` ローカル `dart:io` `HttpServer` + `HttpClient` 実測で解消済み（§1.5 参照）**。なお、MCP Streamable HTTP の任意機能である `HTTP GET` スタンドアロン SSE ストリーム（サーバー発の非同期 `notifications/tools/list_changed` 待機）および `Last-Event-ID` による断線再開は今回の最小スモーク範囲外であり、必要になった場合は別途検証すること（TTL 再取得または `POST` 応答 SSE での運用であれば必須ではない）。また、外部サードパーティ製 OAuth 認証付きリモート MCP サーバーに対する実機疎通は未確認。
   2. Dirty Page の `SummaryPage` 生成に決定論的構造化抽出を使うか軽量 LLM 要約を併用するかのポリシー選択は、計画工程（要求・設計）での判断対象である。
-- **再確認トリガー**: MCP 公式仕様の新リビジョン公開時、および ACP 仕様の `mcpServers` / シグナル関連メソッド更新時。
+- **再確認トリガー**: MCP 公式仕様の新リビジョン公開時、ACP 仕様の `mcpServers` / シグナル関連メソッド更新時、および `HTTP GET` 常設 SSE / OAuth 2.1 認証対応を追加する際。

@@ -122,8 +122,7 @@ class AcpBootstrapWiring {
       effectivePolicy: effectivePolicy,
       effectiveMaxContextTokens:
           base.maxContextTokens ?? config.maxContextTokens,
-      mergedMcpServers:
-          base.mcpServers.isNotEmpty ? base.mcpServers : config.mcpServers,
+      mergedMcpServers: base.mcpServers,
       binding: binding,
     );
   }
@@ -328,18 +327,33 @@ class AcpBootstrapWiring {
             ?.onLlmStreamEvent(sid, turnIndex, event, pid: 1);
       },
     );
+    final compilationCtx = ServiceSessionCompilationContext(
+      roots: roots,
+      // Daemon sessions are always customized to Stage 3 team below.
+      stage: 3,
+      isGroupChatSession: base.isGroupChatSession,
+      isConsultSession: base.isConsultSession,
+      sessionId: base.sessionId,
+      sessionKey: sessionKey,
+      jjWorkspaceName: base.jjWorkspaceName,
+      sessionMcpServers: mergedMcpServers,
+    );
+    // When `defaultCustomizeBootstrapConfig` already ran before this per-call
+    // `customizeBootstrapConfig`, `'mcp_hub'` is already in `appliedServiceIds`
+    // with an empty `sessionMcpServers` list. Propagate the session-scoped
+    // `mcpServers` without duplicating capabilities ([D-2813]).
+    if (mergedMcpServers.isNotEmpty &&
+        baseWithDefaults.appliedServiceIds.contains('mcp_hub')) {
+      for (final svc in serviceRegistry.mountOrderServices) {
+        if (svc.serviceId == 'mcp_hub') {
+          svc.contributeToSession(compilationCtx);
+          break;
+        }
+      }
+    }
     return serviceRegistry.applyContributionsToConfig(
       baseWithDefaults,
-      ServiceSessionCompilationContext(
-        roots: roots,
-        // Daemon sessions are always customized to Stage 3 team below.
-        stage: 3,
-        isGroupChatSession: base.isGroupChatSession,
-        isConsultSession: base.isConsultSession,
-        sessionId: base.sessionId,
-        sessionKey: sessionKey,
-        jjWorkspaceName: base.jjWorkspaceName,
-      ),
+      compilationCtx,
     );
   }
 
@@ -473,7 +487,7 @@ class AcpBootstrapWiring {
           base: base,
           effectivePolicy: effectivePolicy,
           effectiveMaxContextTokens: config.maxContextTokens,
-          mergedMcpServers: config.mcpServers,
+          mergedMcpServers: base.mcpServers,
           binding: binding,
         );
       },

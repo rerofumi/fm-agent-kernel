@@ -7,7 +7,11 @@ import 'package:agent_kernel/agent_kernel.dart';
 import 'package:agent_wire/agent_wire.dart';
 
 import '../exec/win32_job_exec_driver.dart';
+import '../net/ssrf_guard.dart';
+import 'mcp_http_ssrf_policy.dart';
+import 'mcp_sse_decoder.dart';
 import 'mcp_transport.dart';
+import 'streamable_http_mcp_transport.dart';
 
 /// `stdio` implementation of [McpTransport] using `agent_wire`'s single [JsonRpcPeer]
 /// for NDJSON framing, sanitized env, `runInShell: false`, and Win32 Job Object
@@ -68,10 +72,8 @@ class StdioMcpTransport implements McpTransport {
       );
     }
 
-    // Register all spec.env values as secrets before spawning ([D-318] §3.2(1)).
-    for (final envVar in spec.env) {
-      redactor.registerSecret(envVar.value);
-    }
+    // Register all spec.env and spec.headers values as secrets before spawning ([D-318], [D-2801]).
+    spec.registerSecrets(redactor);
 
     final mergedEnv = Win32JobExecDriver.buildSanitizedEnvironment();
     for (final envVar in spec.env) {
@@ -369,17 +371,16 @@ class StdioMcpTransport implements McpTransport {
 }
 
 /// High-level MCP client managing `2025-11-25` handshake, `tools/list` pagination,
-/// `notifications/tools/list_changed` cache invalidation, and `tools/call` ([D-318], [D-319]).
+/// `notifications/tools/list_changed` cache invalidation, and `tools/call` across
+/// both `stdio` and `Streamable HTTP` transports ([D-318], [D-2804]).
 class StdioMcpClient {
   StdioMcpClient({
     required this.spec,
     required McpTransport transport,
     SecretRedactor? redactor,
-  })  : _transport = transport,
-        redactor = redactor ?? SecretRedactor() {
-    for (final envVar in spec.env) {
-      this.redactor.registerSecret(envVar.value);
-    }
+  }) : _transport = transport,
+       redactor = redactor ?? SecretRedactor() {
+    spec.registerSecrets(this.redactor);
     _notifSub = _transport.incomingNotifications.listen((msg) {
       if (msg['method'] == 'notifications/tools/list_changed') {
         _toolsCatalogStale = true;
@@ -404,6 +405,69 @@ class StdioMcpClient {
       spec: spec,
       transport: transport,
       redactor: effectiveRedactor,
+    );
+  }
+
+  /// Creates an MCP client backed by [StreamableHttpMcpTransport] ([D-2804]).
+  factory StdioMcpClient.http({
+    required McpServerSpec spec,
+    SecretRedactor? redactor,
+    McpHttpSsrfPolicy? ssrfPolicy,
+    DnsLookupCallback? dnsLookup,
+    HttpClient Function()? httpClientFactory,
+    int maxResponseBytes = McpSseDecoder.defaultMaxBytes,
+  }) {
+    final effectiveRedactor = redactor ?? SecretRedactor();
+    final transport = StreamableHttpMcpTransport(
+      spec: spec,
+      redactor: effectiveRedactor,
+      ssrfPolicy: ssrfPolicy,
+      dnsLookup: dnsLookup,
+      httpClientFactory: httpClientFactory,
+      maxResponseBytes: maxResponseBytes,
+    );
+    return StdioMcpClient(
+      spec: spec,
+      transport: transport,
+      redactor: effectiveRedactor,
+    );
+  }
+
+  /// Creates an MCP client for either `stdio` or `http` [McpServerSpec] ([D-2804]).
+  factory StdioMcpClient.fromSpec({
+    required McpServerSpec spec,
+    required String workspaceHostRoot,
+    SecretRedactor? redactor,
+    Win32Kernel32? kernel32,
+    McpHttpSsrfPolicy? ssrfPolicy,
+    DnsLookupCallback? dnsLookup,
+    HttpClient Function()? httpClientFactory,
+    int maxResponseBytes = McpSseDecoder.defaultMaxBytes,
+  }) {
+    if (spec.isHttp) {
+      return StdioMcpClient.http(
+        spec: spec,
+        redactor: redactor,
+        ssrfPolicy: ssrfPolicy,
+        dnsLookup: dnsLookup,
+        httpClientFactory: httpClientFactory,
+        maxResponseBytes: maxResponseBytes,
+      );
+    }
+    if (spec.isStdio) {
+      return StdioMcpClient.stdio(
+        spec: spec,
+        workspaceHostRoot: workspaceHostRoot,
+        redactor: redactor,
+        kernel32: kernel32,
+      );
+    }
+    throw McpTransportException(
+      code: SyscallErrorCode.einval,
+      reason: 'UNSUPPORTED_MCP_TRANSPORT',
+      message:
+          'MCP server "${spec.name}" uses unsupported transport "${spec.transportType}".',
+      recoverable: false,
     );
   }
 
@@ -550,6 +614,9 @@ class StdioMcpClient {
       }
       return SyscallResult<List<McpToolDescriptor>>.success(_cachedTools);
     } on McpTransportException catch (e) {
+      if (e.reason == 'MCP_SESSION_EXPIRED') {
+        _initialized = false;
+      }
       return SyscallResult<List<McpToolDescriptor>>.failure(
         e.toSyscallError(redactor: redactor),
       );
@@ -646,6 +713,9 @@ class StdioMcpClient {
         ),
       );
     } on McpTransportException catch (e) {
+      if (e.reason == 'MCP_SESSION_EXPIRED') {
+        _initialized = false;
+      }
       return SyscallResult<McpCallOutcome>.failure(
         e.toSyscallError(redactor: redactor),
       );
@@ -668,401 +738,4 @@ class StdioMcpClient {
     _notifSub = null;
     await _transport.close();
   }
-}
-
-/// Session-level manager owning all connected MCP server clients ([D-318], [D-319]).
-class McpServerManager {
-  McpServerManager({
-    required this.workspaceHostRoot,
-    SecretRedactor? redactor,
-    Win32Kernel32? kernel32,
-  })  : redactor = redactor ?? SecretRedactor(),
-        _kernel32 = kernel32;
-
-  final String workspaceHostRoot;
-  final SecretRedactor redactor;
-  final Win32Kernel32? _kernel32;
-
-  final Map<String, StdioMcpClient> _clients = <String, StdioMcpClient>{};
-
-  List<StdioMcpClient> get clients =>
-      List<StdioMcpClient>.unmodifiable(_clients.values);
-
-  StdioMcpClient? clientFor(String serverName) => _clients[serverName.trim()];
-
-  /// Registers and connects all [specs] in order.
-  ///
-  /// Rejects non-`stdio` transports with `EINVAL: UNSUPPORTED_MCP_TRANSPORT`.
-  Future<SyscallResult<void>> registerAndConnectAll(
-    List<McpServerSpec> specs, {
-    Duration initializeTimeout = const Duration(seconds: 15),
-  }) async {
-    for (final spec in specs) {
-      for (final envVar in spec.env) {
-        redactor.registerSecret(envVar.value);
-      }
-      if (spec.transportType.trim().toLowerCase() != 'stdio') {
-        return SyscallResult<void>.failure(
-          SyscallError(
-            code: SyscallErrorCode.einval,
-            reason: 'UNSUPPORTED_MCP_TRANSPORT',
-            message:
-                'MCP server "${spec.name}" uses unsupported transport "${spec.transportType}"; only "stdio" is supported.',
-            recoverable: false,
-          ),
-        );
-      }
-    }
-
-    for (final spec in specs) {
-      final name = spec.name.trim();
-      final existing = _clients.remove(name);
-      if (existing != null) {
-        await existing.dispose();
-      }
-      final client = StdioMcpClient.stdio(
-        spec: spec,
-        workspaceHostRoot: workspaceHostRoot,
-        redactor: redactor,
-        kernel32: _kernel32,
-      );
-      final connRes = await client.connect(
-        initializeTimeout: initializeTimeout,
-      );
-      if (!connRes.ok) {
-        await client.dispose();
-        return connRes;
-      }
-      _clients[name] = client;
-    }
-    return const SyscallResult<void>.success(null);
-  }
-
-  /// Registers a pre-built [StdioMcpClient] (useful for custom [McpTransport] tests).
-  void registerClientForTesting(StdioMcpClient client) {
-    _clients[client.spec.name.trim()] = client;
-  }
-
-  /// Renders a lightweight Segment 2 summary line without mutating Segment 0 ([D-319]).
-  String renderDynamicContextSummary() {
-    final active = _clients.values.where((c) => c.isConnected).toList();
-    if (active.isEmpty) {
-      return '';
-    }
-    final parts = active
-        .map((c) => '${c.spec.name} (${c.cachedTools.length} tools)')
-        .join(', ');
-    return '[MCP Servers connected: $parts — use sys_mcp_list_tools / sys_mcp_call]';
-  }
-
-  /// Cleanly shuts down all connected MCP servers and ensures 0 lingering subprocesses.
-  Future<void> dispose() async {
-    final toDispose = _clients.values.toList(growable: false);
-    _clients.clear();
-    await Future.wait(toDispose.map((c) => c.dispose()));
-  }
-}
-
-/// Builds the fixed Segment 0 [SyscallToolSchema] for `sys_mcp_list_tools` ([D-319]).
-SyscallToolSchema buildMcpListToolsToolSchema() {
-  return SyscallToolSchema(
-    name: 'sys_mcp_list_tools',
-    description:
-        'List available tools from connected stdio MCP servers. '
-        'Returns server names, tool names, descriptions, and inputSchema.',
-    parametersJsonSchema: const <String, dynamic>{
-      'type': 'object',
-      'properties': <String, dynamic>{
-        'server': <String, dynamic>{
-          'type': 'string',
-          'description': 'Optional MCP server name to filter by.',
-        },
-        'refresh': <String, dynamic>{
-          'type': 'boolean',
-          'description': 'Whether to re-fetch tools/list from the server.',
-        },
-      },
-      'additionalProperties': false,
-    },
-  );
-}
-
-/// Builds the fixed Segment 0 [SyscallToolSchema] for `sys_mcp_call` ([D-319]).
-SyscallToolSchema buildMcpCallToolSchema() {
-  return SyscallToolSchema(
-    name: 'sys_mcp_call',
-    description:
-        'Invoke a tool exposed by a connected stdio MCP server (requires Ring 2 user approval).',
-    parametersJsonSchema: const <String, dynamic>{
-      'type': 'object',
-      'properties': <String, dynamic>{
-        'server': <String, dynamic>{
-          'type': 'string',
-          'description': 'Connected MCP server name.',
-        },
-        'tool': <String, dynamic>{
-          'type': 'string',
-          'description': 'Tool name exposed by the MCP server.',
-        },
-        'arguments': <String, dynamic>{
-          'type': 'object',
-          'description': 'JSON object arguments to pass to the MCP tool.',
-        },
-      },
-      'required': <String>['server', 'tool'],
-      'additionalProperties': false,
-    },
-  );
-}
-
-/// Builds fixed Segment 0 [SyscallToolSchema] entries for MCP ([D-319]).
-List<SyscallToolSchema> buildMcpToolSchemas() => <SyscallToolSchema>[
-  buildMcpListToolsToolSchema(),
-  buildMcpCallToolSchema(),
-];
-
-/// Builds `sys_mcp_list_tools` and `sys_mcp_call` [SyscallDefinition]s ([D-319]).
-List<SyscallDefinition> buildMcpSyscallDefinitions({
-  required McpServerManager manager,
-  SecretRedactor? redactor,
-}) {
-  final effectiveRedactor = redactor ?? manager.redactor;
-
-  final listToolsDef = SyscallDefinition(
-    name: 'sys_mcp_list_tools',
-    requiredRight: CapRight.mcpCall,
-    kind: 'read',
-    applyIoCap: true,
-    validateArgs: (args) {
-      final server = args['server'];
-      if (server != null && (server is! String || server.trim().isEmpty)) {
-        return const SyscallError(
-          code: SyscallErrorCode.einval,
-          reason: 'INVALID_SERVER_NAME',
-          message: 'Argument "server" must be a non-empty string if provided.',
-          recoverable: true,
-        );
-      }
-      final refresh = args['refresh'];
-      if (refresh != null && refresh is! bool) {
-        return const SyscallError(
-          code: SyscallErrorCode.einval,
-          reason: 'INVALID_REFRESH_FLAG',
-          message: 'Argument "refresh" must be a boolean if provided.',
-          recoverable: true,
-        );
-      }
-      return null;
-    },
-    evaluatePolicy: (_, _) async => RingDecision.allow,
-    handler: (execContext) async {
-      final serverFilter = (execContext.args['server'] as String?)?.trim();
-      final refresh = (execContext.args['refresh'] as bool?) ?? false;
-
-      if (serverFilter != null) {
-        final client = manager.clientFor(serverFilter);
-        if (client == null) {
-          return SyscallResult<Map<String, dynamic>>.failure(
-            SyscallError(
-              code: SyscallErrorCode.enoent,
-              reason: 'MCP_SERVER_NOT_FOUND',
-              message: 'MCP server "$serverFilter" is not registered.',
-              recoverable: true,
-            ),
-          );
-        }
-        final toolsRes = await client.listTools(refresh: refresh);
-        if (!toolsRes.ok) {
-          return SyscallResult<Map<String, dynamic>>.failure(toolsRes.error!);
-        }
-        final toolsJson = toolsRes.value!
-            .map((t) => t.toJson())
-            .toList(growable: false);
-        return SyscallResult<Map<String, dynamic>>.success(<String, dynamic>{
-          'servers': <Map<String, dynamic>>[
-            <String, dynamic>{
-              'name': client.spec.name,
-              'connected': client.isConnected,
-              'protocolVersion': client.negotiatedProtocolVersion,
-              'toolCount': toolsJson.length,
-            },
-          ],
-          'tools': toolsJson,
-        });
-      }
-
-      final servers = <Map<String, dynamic>>[];
-      final allTools = <Map<String, dynamic>>[];
-      for (final client in manager.clients) {
-        final toolsRes = await client.listTools(refresh: refresh);
-        if (!toolsRes.ok) {
-          return SyscallResult<Map<String, dynamic>>.failure(toolsRes.error!);
-        }
-        final tools = toolsRes.value!;
-        servers.add(<String, dynamic>{
-          'name': client.spec.name,
-          'connected': client.isConnected,
-          'protocolVersion': client.negotiatedProtocolVersion,
-          'toolCount': tools.length,
-        });
-        for (final tool in tools) {
-          allTools.add(tool.toJson());
-        }
-      }
-
-      return SyscallResult<Map<String, dynamic>>.success(<String, dynamic>{
-        'servers': servers,
-        'tools': allTools,
-      });
-    },
-  );
-
-  final callToolDef = SyscallDefinition(
-    name: 'sys_mcp_call',
-    requiredRight: CapRight.mcpCall,
-    kind: 'other',
-    applyIoCap: true,
-    cappedTextFields: const <String>['content'],
-    validateArgs: (args) {
-      final server = args['server'];
-      if (server is! String || server.trim().isEmpty) {
-        return const SyscallError(
-          code: SyscallErrorCode.einval,
-          reason: 'MISSING_MCP_SERVER',
-          message: 'sys_mcp_call requires a non-empty "server" string.',
-          recoverable: true,
-        );
-      }
-      final tool = args['tool'];
-      if (tool is! String || tool.trim().isEmpty) {
-        return const SyscallError(
-          code: SyscallErrorCode.einval,
-          reason: 'MISSING_MCP_TOOL',
-          message: 'sys_mcp_call requires a non-empty "tool" string.',
-          recoverable: true,
-        );
-      }
-      final arguments = args['arguments'];
-      if (arguments != null && arguments is! Map) {
-        return const SyscallError(
-          code: SyscallErrorCode.einval,
-          reason: 'INVALID_MCP_ARGUMENTS',
-          message: 'sys_mcp_call "arguments" must be a JSON object.',
-          recoverable: true,
-        );
-      }
-      return null;
-    },
-    checkPreconditions: (pcb, args) async {
-      final serverName = (args['server'] as String).trim();
-      final toolName = (args['tool'] as String).trim();
-      final client = manager.clientFor(serverName);
-      if (client == null) {
-        return SyscallError(
-          code: SyscallErrorCode.enoent,
-          reason: 'MCP_SERVER_NOT_FOUND',
-          message: 'MCP server "$serverName" is not registered.',
-          recoverable: true,
-        );
-      }
-      if (!client.isConnected) {
-        return SyscallError(
-          code: SyscallErrorCode.eio,
-          reason: 'MCP_SERVER_DISCONNECTED',
-          message: 'MCP server "$serverName" is disconnected.',
-          recoverable: true,
-        );
-      }
-      final toolsRes = await client.listTools();
-      if (!toolsRes.ok) {
-        return toolsRes.error;
-      }
-      if (!client.hasTool(toolName)) {
-        return SyscallError(
-          code: SyscallErrorCode.enoent,
-          reason: 'MCP_TOOL_NOT_FOUND',
-          message:
-              'Tool "$toolName" was not found on MCP server "$serverName".',
-          recoverable: true,
-        );
-      }
-      return null;
-    },
-    evaluatePolicy: (_, _) async => RingDecision.askUser,
-    approvalSignatureBuilder: (args) {
-      final server = (args['server'] as String).trim();
-      final tool = (args['tool'] as String).trim();
-      return 'mcp:$server:$tool';
-    },
-    approvalPreviewBuilder: (hookCtx) async {
-      final server = (hookCtx.args['server'] as String).trim();
-      final tool = (hookCtx.args['tool'] as String).trim();
-      final rawArgs = hookCtx.args['arguments'];
-      final redactedArgs = rawArgs is Map
-          ? effectiveRedactor.redactJson(Map<String, dynamic>.from(rawArgs))
-          : const <String, dynamic>{};
-      return ApprovalPreview(
-        title: 'Invoke MCP tool $server:$tool',
-        kind: 'mcp_call',
-        content: <Map<String, dynamic>>[
-          <String, dynamic>{
-            'type': 'json',
-            'server': server,
-            'tool': tool,
-            'arguments': redactedArgs,
-          },
-        ],
-        metadata: <String, dynamic>{
-          'server': server,
-          'tool': tool,
-        },
-      );
-    },
-    resultSummaryBuilder: (args, result) {
-      if (!result.ok || result.value == null) {
-        return null;
-      }
-      final val = result.value!;
-      return <String, dynamic>{
-        'server': val['server'],
-        'tool': val['tool'],
-        'isToolError': val['isError'] ?? false,
-      };
-    },
-    handler: (execContext) async {
-      final serverName = (execContext.args['server'] as String).trim();
-      final toolName = (execContext.args['tool'] as String).trim();
-      final rawArgs = execContext.args['arguments'];
-      final arguments = rawArgs is Map
-          ? Map<String, dynamic>.from(rawArgs)
-          : const <String, dynamic>{};
-
-      final client = manager.clientFor(serverName);
-      if (client == null) {
-        return SyscallResult<Map<String, dynamic>>.failure(
-          SyscallError(
-            code: SyscallErrorCode.enoent,
-            reason: 'MCP_SERVER_NOT_FOUND',
-            message: 'MCP server "$serverName" is not registered.',
-            recoverable: true,
-          ),
-        );
-      }
-
-      final outcomeRes = await client.callTool(
-        toolName,
-        arguments,
-        cancelToken: execContext.context.cancelToken,
-      );
-      if (!outcomeRes.ok) {
-        return SyscallResult<Map<String, dynamic>>.failure(outcomeRes.error!);
-      }
-
-      return SyscallResult<Map<String, dynamic>>.success(
-        outcomeRes.value!.toJson(),
-      );
-    },
-  );
-
-  return <SyscallDefinition>[listToolsDef, callToolDef];
 }

@@ -17,6 +17,7 @@ workspace:
   - packages/agent_observer
   - packages/agent_growth
   - packages/agent_conference
+  - packages/agent_mcp_hub
 
 dev_dependencies:
   lints: ">=5.0.0 <7.0.0"
