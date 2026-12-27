@@ -59,6 +59,7 @@ class AcpWorkspaceScopeState {
   late int _kanbanMaxStepsPerTurn;
 
   String? _activeWorkspaceCwd;
+  bool _activeWorkspaceIsFallback = false;
   String? _activeAgentHomeDir;
   bool _hasDetachedBotHome = false;
 
@@ -175,9 +176,14 @@ class AcpWorkspaceScopeState {
   void recordActiveWorkspaceFromSession({
     required String cwd,
     String? agentHomeDir,
+    bool isFallback = false,
   }) {
     final normCwd = p.normalize(p.absolute(cwd.trim()));
-    _activeWorkspaceCwd ??= normCwd;
+    if (_activeWorkspaceCwd == null ||
+        (_activeWorkspaceIsFallback && !isFallback)) {
+      _activeWorkspaceCwd = normCwd;
+      _activeWorkspaceIsFallback = isFallback;
+    }
     if (!_hasDetachedBotHome &&
         _activeAgentHomeDir == null &&
         agentHomeDir != null &&
@@ -194,6 +200,7 @@ class AcpWorkspaceScopeState {
     bool detachBotHome = false,
   }) {
     _activeWorkspaceCwd = p.normalize(p.absolute(cwd.trim()));
+    _activeWorkspaceIsFallback = false;
     if (detachBotHome || agentHomeDir == null || agentHomeDir.trim().isEmpty) {
       _activeAgentHomeDir = null;
       _hasDetachedBotHome = detachBotHome;

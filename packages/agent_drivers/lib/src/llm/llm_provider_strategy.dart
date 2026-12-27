@@ -12,6 +12,7 @@ import 'nous_portal_driver.dart';
 import 'ollama_driver.dart';
 import 'ollama_metadata_client.dart';
 import 'openai_driver.dart';
+import 'opencode_go_driver.dart';
 import 'openrouter_driver.dart';
 import 'provider_endpoint_registry.dart';
 
@@ -25,6 +26,7 @@ final class ProviderBaseUrlOverrides {
     this.localOllamaBaseUrl,
     this.openAiCompatBaseUrl,
     this.nousPortalBaseUrl,
+    this.openCodeGoBaseUrl,
   });
 
   final String? openRouterBaseUrl;
@@ -34,6 +36,7 @@ final class ProviderBaseUrlOverrides {
   final String? localOllamaBaseUrl;
   final String? openAiCompatBaseUrl;
   final String? nousPortalBaseUrl;
+  final String? openCodeGoBaseUrl;
 
   /// Returns the explicit base URL override for [provider], if configured.
   String? forProvider(LlmProviderId provider) {
@@ -45,6 +48,7 @@ final class ProviderBaseUrlOverrides {
       LlmProviderId.localOllama => localOllamaBaseUrl,
       LlmProviderId.openaiCompat => openAiCompatBaseUrl,
       LlmProviderId.nousPortal => nousPortalBaseUrl,
+      LlmProviderId.opencodeGo => openCodeGoBaseUrl,
     };
   }
 }
@@ -614,6 +618,90 @@ final class _NousPortalStrategy extends LlmProviderStrategy {
   }
 }
 
+final class _OpenCodeGoStrategy extends LlmProviderStrategy {
+  const _OpenCodeGoStrategy();
+
+  @override
+  LlmProviderId get providerId => LlmProviderId.opencodeGo;
+
+  @override
+  bool get usesLocalTimeout => false;
+
+  @override
+  Uri normalizeModelsCatalogUri(String rawBaseUrl) {
+    return ProviderEndpointRegistry.normalizeOpenCodeGoModelsUri(rawBaseUrl);
+  }
+
+  @override
+  List<ModelCatalogEntry> parseCatalogResponse(Map<dynamic, dynamic> json) {
+    final rawData = json['data'];
+    if (rawData is! List) {
+      return const <ModelCatalogEntry>[];
+    }
+    final entries = <ModelCatalogEntry>[];
+    for (final item in rawData) {
+      if (item is! Map) {
+        continue;
+      }
+      final id = item['id']?.toString().trim() ?? '';
+      if (id.isEmpty) {
+        continue;
+      }
+      final arch = item['architecture'];
+      if (arch is Map && arch['output_modalities'] is List) {
+        final modalities = arch['output_modalities'] as List;
+        if (!modalities.contains('text')) {
+          continue;
+        }
+      } else if (ModelFamilyCatalog.isExcludedEmbeddingOrRerankFamily(id) ||
+          ModelFamilyCatalog.isExcludedDecisionOnlyFamily(id)) {
+        continue;
+      }
+      final bool? supportsVision =
+          (arch is Map && arch['input_modalities'] is List)
+              ? (arch['input_modalities'] as List).contains('image')
+              : null;
+      final name = item['name']?.toString().trim();
+      entries.add(
+        ModelCatalogEntry(
+          id: '${LlmProviderId.opencodeGo.id}/$id',
+          provider: LlmProviderId.opencodeGo,
+          modelName: id,
+          displayName: (name != null && name.isNotEmpty)
+              ? '${LlmProviderId.opencodeGo.id}/$id ($name)'
+              : '${LlmProviderId.opencodeGo.id}/$id',
+          description: 'Fetched from opencode-go',
+          supportsVision: supportsVision,
+        ),
+      );
+    }
+    return entries;
+  }
+
+  @override
+  int defaultContextFallback(ContextWindowConfig config) =>
+      config.defaultOpenCodeGoFallback;
+
+  @override
+  LlmDriver createDefaultDriver({
+    String? baseUrl,
+    required LlmEnvLoader envLoader,
+    required SecretRedactor redactor,
+    http.Client? httpClient,
+    OllamaMetadataClient? ollamaMetadataClient,
+    String keepAlive = '15m',
+    Duration requestTimeout = const Duration(seconds: 120),
+  }) {
+    return OpenCodeGoDriver(
+      baseUrl: baseUrl,
+      envLoader: envLoader,
+      redactor: redactor,
+      httpClient: httpClient,
+      requestTimeout: requestTimeout,
+    );
+  }
+}
+
 final class _OpenAiCompatStrategy extends LlmProviderStrategy {
   const _OpenAiCompatStrategy();
 
@@ -714,6 +802,7 @@ abstract final class LlmProviderRegistry {
     LlmProviderId.openai: _OpenAiStrategy(),
     LlmProviderId.gemini: _GeminiStrategy(),
     LlmProviderId.nousPortal: _NousPortalStrategy(),
+    LlmProviderId.opencodeGo: _OpenCodeGoStrategy(),
     LlmProviderId.openaiCompat: _OpenAiCompatStrategy(),
   };
 

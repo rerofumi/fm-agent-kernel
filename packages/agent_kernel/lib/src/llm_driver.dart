@@ -14,6 +14,7 @@ enum LlmProviderId {
   openai('openai'),
   gemini('gemini'),
   nousPortal('nous-portal'),
+  opencodeGo('opencode-go'),
   openaiCompat('openai-compat');
 
   const LlmProviderId(this.id);
@@ -56,7 +57,7 @@ class ModelIdentifier {
               'Model identifier "$raw" must follow "<providerId>/<modelName>" format.',
           recoverable: true,
           hint:
-              'Use local-ollama/<model>, ollama-cloud/<model>, openrouter/<model>, openai/<model>, gemini/<model>, nous-portal/<model>, or openai-compat/<model>.',
+              'Use local-ollama/<model>, ollama-cloud/<model>, openrouter/<model>, openai/<model>, gemini/<model>, nous-portal/<model>, opencode-go/<model>, or openai-compat/<model>.',
         ),
       );
     }
@@ -72,7 +73,7 @@ class ModelIdentifier {
           message: 'Unknown LLM provider "$providerStr" in "$raw".',
           recoverable: true,
           hint:
-              'Supported providers: local-ollama, ollama-cloud, openrouter, openai, gemini, nous-portal, openai-compat.',
+              'Supported providers: local-ollama, ollama-cloud, openrouter, openai, gemini, nous-portal, opencode-go, openai-compat.',
         ),
       );
     }

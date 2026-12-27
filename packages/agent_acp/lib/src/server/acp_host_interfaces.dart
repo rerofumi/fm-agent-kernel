@@ -52,6 +52,7 @@ abstract interface class AcpWorkspaceScopeHost {
   void recordActiveWorkspaceFromSession({
     required String cwd,
     String? agentHomeDir,
+    bool isFallback = false,
   });
 
   /// Updates the mutable active workspace `cwd` and `agentHomeDir` scope ([D-1411]).

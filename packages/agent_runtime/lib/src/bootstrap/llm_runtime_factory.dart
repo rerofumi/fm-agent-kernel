@@ -76,6 +76,7 @@ final class LlmRuntimeFactory {
   static LlmRuntimeBundle build({
     required String workspaceHostRoot,
     String? agentHomeDir,
+    String? fallbackConfigDir,
     SecretRedactor? redactor,
     LlmEnvLoader? envLoader,
     ModelPolicy? modelPolicy,
@@ -91,6 +92,7 @@ final class LlmRuntimeFactory {
     String? openAiBaseUrl,
     String? geminiBaseUrl,
     String? nousPortalBaseUrl,
+    String? openCodeGoBaseUrl,
     String? openAiCompatBaseUrl,
     String keepAlive = '15m',
     Duration requestTimeout = const Duration(seconds: 120),
@@ -102,6 +104,7 @@ final class LlmRuntimeFactory {
         LlmEnvLoader(
           sessionCwd: workspaceHostRoot,
           agentHomeDir: agentHomeDir,
+          fallbackConfigDir: fallbackConfigDir,
           redactor: effectiveRedactor,
         );
 
@@ -109,6 +112,7 @@ final class LlmRuntimeFactory {
         ? ModelsConfigLoader(
             sessionCwd: workspaceHostRoot,
             agentHomeDir: agentHomeDir,
+            fallbackConfigDir: fallbackConfigDir,
           ).load()
         : null;
     final effectiveModelPolicy = modelPolicy ??
@@ -211,6 +215,15 @@ final class LlmRuntimeFactory {
         ),
       );
       registerDriver(
+        LlmProviderId.opencodeGo,
+        () => OpenCodeGoDriver(
+          baseUrl: openCodeGoBaseUrl,
+          envLoader: effectiveEnvLoader,
+          redactor: effectiveRedactor,
+          requestTimeout: requestTimeout,
+        ),
+      );
+      registerDriver(
         LlmProviderId.openaiCompat,
         () => LocalOpenAiCompatDriver(
           baseUrl: resolvedOpenAiCompatBaseUrl,
@@ -240,6 +253,7 @@ final class LlmRuntimeFactory {
         openAiBaseUrl: openAiBaseUrl,
         geminiBaseUrl: geminiBaseUrl,
         nousPortalBaseUrl: nousPortalBaseUrl,
+        openCodeGoBaseUrl: openCodeGoBaseUrl,
         openAiCompatBaseUrl: resolvedOpenAiCompatBaseUrl,
         envLoader: effectiveEnvLoader,
         redactor: effectiveRedactor,

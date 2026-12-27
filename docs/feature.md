@@ -14,7 +14,7 @@ LLM エージェントに「自由な開発力」を与えつつ、OS カーネ�
   - **Ring 3 (SubAgent)**: `Explorer` / `WebResearcher` / `WorkspaceWorker` / `ConflictResolver` の 4 プロファイルで動作する隔離子プロセス。権限は親からの単調減少のみ許可。
 - **Kernel & Runtime Hook V2 基盤**:
   - Ring 1 サービスやセッション固有 Hook が Segment 0 トークン増分 `0` のままシステムコール・トランザクション・LLM 推論へ安全に介入できる共通基盤。
-  - 失敗応答の非破壊エラー拡充（`HookAfterEnrichError`）、事前 Fail-Closed / 事後 Fail-Open のフェーズ別ハイブリッド例外隔離、`ServiceAttributed*Hook` による所有サービス帰属の強制、LLM 推論時のクオータ計上＆`llm_io.jsonl` 絶対保証、`deriveChildSession` 継承マトリクスを備える。
+  - 失敗応答の非破壊エラー拡充（`HookAfterEnrichError`）、事前 Fail-Closed / 事後 Fail-Open のフェーズ別ハイブリッド例外隔離、`ServiceAttributed*Hook` による所有サービス帰属の強制、LLM 推論時のクオータ計上＆`finally` 経路による `llm_io.jsonl` 監査記録、`deriveChildSession` 継承マトリクスを備える。
 - **Capability と Quota 会計**:
   - ファイル読取・編集・コマンド実行・承認要求（`CapRight.requestApproval`）・内省専用成長権（`CapRight.skillGrow`）・外部 MCP 呼出（`CapRight.mcpCall`）に加え、サービスごとの非アンビエント権限（`svc:<serviceId>`）を厳密に分離。
   - ステップ数（チャット既定 `64` / カンバン既定 `200` の分離上限、無再起動更新可）・システムコール数・トークン消費量（`uncachedPromptTokens` 監視含む）を `QuotaLedger` で会計し、超過時は安全停止。
@@ -23,7 +23,7 @@ LLM エージェントに「自由な開発力」を与えつつ、OS カーネ�
   - シンボリックリンク・NTFS ジャンクションによる迂回を遮断し、SHA-256 CAS（Compare-And-Swap）付きで安全にファイル編集。
 - **Win32 Job Object による外部コマンド隔離**:
   - `sys_exec` は Win32 Job Object 内で外部コマンドを実行し、タイムアウトやキャンセル時に子孫プロセスごと一括回収。
-  - 共通ハードガードおよび `AntiGitHabitGuardHook` により、生 `git` / `jj` コマンド、シェル実行ファイル、ネットワークコマンド、メタ文字を無条件拒否。
+  - `AntiGitHabitGuardHook` による生 `git` / `jj` コマンドおよび Ring 3 での共通ハードガード該当コマンド（シェル実行ファイル・ネットワークコマンド・メタ文字等）は無条件拒否。Ring 2（`LeadAgent`）では共通ハードガード該当コマンドは許可リスト登録不可とし、`askUser` によるユーザー承認を必須化。
 - **セッション単位の実行ポリシーと承認ゲート**:
   - `.agent_os/exec_policy.json` で直接実行許可コマンドや Ring 3 サブプロセスのユーザー承認オプトインを設定可能（既定オフ、`workspace_worker` / `conflict_resolver` 限定）。
   - 明示的 `sys_request_approval`（事前検証＋ワンタイム承認チケット）と暗黙承認を両立。並列承認は FIFO 直列化され、`allow_always` は当該 PID 内限定かつサービス名前空間（`svc:<serviceId>:<command>:<sig>`）で隔離。
@@ -54,24 +54,24 @@ LLM エージェントに「自由な開発力」を与えつつ、OS カーネ�
   - サブプロセスの上限（`maxWallTimeMs` 既定 10 分 / 最大 60 分、`maxSteps` 既定 32 / 最大 128）と無進行検知（`heartbeatTimeoutMs` 既定 5 分 / 最大 10 分）を監視。
   - `SIGSTOP` 中や承認待ち（`waitingApproval`）中は壁時計・Heartbeat タイマーを一時停止。
   - `sys_wait` タイムアウト時は子プロセスを殺さず進行中スナップショットを返し、継続監視や `sys_kill` が可能。
-- **ProcessSupervisor 自動回復**:
-  - 異常終了・タイムアウト・フォーマット崩壊時に汚染ワークスペースを破棄し、クリーン再試行や `fallbackModel` への切替をクオータ保存則を保ったまま実行。
+- **Supervisor（`SupervisedTaskRunner`）による自動回復**:
+  - 再起動ポリシーは既定 `never` で、`on_failure` 指定時に自動再試行を有効化。異常終了・タイムアウト・フォーマット崩壊時に汚染ワークスペースを破棄し、クリーン再試行や `fallbackModel` への切替をクオータ保存則を保ったまま実行。
 
 ---
 
 ## 4. コンテキスト管理・画像入力・プロンプトキャッシュ最適化・統一推論強度制御
 
-- **計 7 LLM プロバイダ対応**:
-  - `local-ollama`, `ollama-cloud`, `openrouter`, `openai`, `gemini`, `nous-portal`, `openai-compat` を統一インターフェースで切り替え可能。
-  - 起動時に有効プロバイダのチャット対応モデル一覧を並列取得し、`.agent_os/models.json` で有効化・許可リスト・同時実行数（`ProviderExecutionQueue`）・システム共通 `"decision"` モデルを制御。
+- **計 8 LLM プロバイダ対応**:
+  - `local-ollama`, `ollama-cloud`, `openrouter`, `openai`, `gemini`, `nous-portal`, `opencode-go`, `openai-compat` を統一インターフェースで切り替え可能。
+  - デーモン起動時は通信を行わず、初回 `session/new` 時に有効プロバイダのチャット対応モデル一覧を並列取得し、`.agent_os/models.json` で有効化・許可リスト・同時実行数（`ProviderExecutionQueue`）・システム共通 `"decision"` モデルを制御。
 - **3 段階ツール露出（Exposure Tier）による KV キャッシュ保護**:
   - Ring 1 サービスのコマンドを `direct`（頻出操作のフラットスキーマ常設）／`discoverable`（1 行索引のみ配置し `sys_service_describe` → `sys_service_call` で遅延展開）／`hidden`（Segment 0 非公開）に分離し、不変 Segment 0 の肥大化と KV Prefix キャッシュ破壊を防止。
 - **コンテキストページング & Dirty Page Swap**:
   - プロンプト Prefix を壊さずに古いコンテキストを Clean Page 退避・Dirty Page Swap（`.agent_os/swap/` へ秘密マスク退避＋決定論的構造化 `SummaryPage` 圧縮）し、必要時に `sys_mem_pagein` で再展開。
 - **マルチモーダル画像入力・単一ステップ仮想メモリ投影 & 純 Dart EXIF 除去**:
-  - 全 7 LLM プロバイダで PNG / JPEG / WebP のインライン base64 画像入力（1 枚最大 `5 MiB`、1 ターン最大 `4 枚`・合計 `12 MiB`、`1..4096px`・`16 MP`・`20:1`、`uri` 非対応）に対応し、2 段構えの Vision Capability 判定（カタログ／Ollama `/api/show`／静的ファミリ表による送信前 `EINVAL: VISION_NOT_SUPPORTED` 拒否＋送信後エラー正規化・リトライ 0 回）でサイレント画像破棄を防止。
+  - 全 8 LLM プロバイダで PNG / JPEG / WebP のインライン base64 画像入力（1 枚最大 `5 MiB`、1 ターン最大 `4 枚`・合計 `12 MiB`、`1..4096px`・`16 MP`・`20:1`、`uri` 非対応）に対応し、2 段構えの Vision Capability 判定（カタログ／Ollama `/api/show`／静的ファミリ表による送信前 `EINVAL: VISION_NOT_SUPPORTED` 拒否＋送信後エラー正規化・リトライ 0 回）でサイレント画像破棄を防止。
   - ピクセル再エンコードなしの純 Dart チャンクストリッパで EXIF/XMP/テキストメタデータを無劣化除去（`Orientation != 1` はテキスト注記で伝達）し、`<stateRootDir>/.agent_os/media/<encodedContextId>/<sha256>.<ext>`（コンテキストクオータ `100 MiB / 50 枚`、VFS 遮断）へアトミック保存。
-  - 新規画像は当ターン Step 1 の Segment 2 にのみバイナリ投影し、完了直後に Segment 1 へ `[ImageRef]` テキストスタブとしてコミット＆Segment 2 クリアすることで KV Prefix Cache を保護。過去画像は `sys_mem_pagein({"mediaId": "..."})` で直後 1 ステップのみ Segment 2 へ再投影可能（全監査ログ・ACP 通知・タイムラインに base64 は 0 バイト）。
+  - 新規画像は当ターン Step 1 の Segment 2 にのみバイナリ投影し、完了直後に Segment 1 へ `[ImageRef]` テキストスタブとしてコミット＆Segment 2 クリアすることで KV Prefix Cache を保護。過去画像は `sys_mem_pagein({"mediaId": "..."})` で直後 1 ステップのみ Segment 2 へ再投影可能（主要な監査ログ・ACP 通知・タイムラインには base64 ではなくメタデータ／`[ImageRef]` 参照を記録）。
 - **プロンプトキャッシュ自動最適化**:
   - OpenRouter / Nous Portal 向け `cache_control: {"type": "ephemeral"}` 自動付与・Sticky Routing（`x-session-id` / `session_id`）・推論モデル `reasoning_details` 正規化マージ。
   - OpenAI `prompt_cache_key` 自動付与。
@@ -79,7 +79,7 @@ LLM エージェントに「自由な開発力」を与えつつ、OS カーネ�
   - 連続キャッシュミス検知（`PromptCacheMissMonitor`）による非中断警告通知。
 - **統一推論強度制御（Reasoning Effort）**:
   - 共通 7 段階（`off` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max`）＋未指定 `default` で推論強度を制御。
-  - 未指定時はペイロード完全不変。モデル切替時は抽象値を保持したまま、対象モデルが対応する最近傍段階へ送信時に自動シフト。
+  - 未指定時はペイロード完全不変。モデル切替時は抽象値を保持したまま、主要 5 プロバイダ（`openai` / `openrouter` / `gemini` / `local-ollama` / `ollama-cloud`）では対象モデルが対応する最近傍段階へ送信時に自動シフトし、`nous-portal` / `opencode-go` / `openai-compat` では抽象値をそのまま `reasoning_effort` としてパススルー送信。
 
 ---
 
@@ -91,7 +91,7 @@ LLM エージェントに「自由な開発力」を与えつつ、OS カーネ�
   - **モード C（サブ Bot）**: `--bot-home <dir> --persona <id>` 指定。レビュアーや設計者など特化ペルソナとして稼働。
 - **6 スロットコンテキスト合成 & 5 階層スキル探索**:
   - `PersonaManifest` 抽出と 6 スロット `ContextAssembler` により人格・記憶・ルール・作業コンテキストを合成。
-  - ペルソナ固有 → 共有（`shared/skills`）→ プロジェクト（`.agents/skills` / `.agent_os/skills`）→ `--skills-dir` → `AGENT_OS_SKILLS_DIR` の 5 階層 First-Win 探索、CSpace 権限フィルタ、Run 内本文スナップショット固定を適用。
+  - `--skills-dir` → `AGENT_OS_SKILLS_DIR` → ペルソナ固有 → 共有（`shared/skills`）→ プロジェクト（`.agents/skills` / `.agent_os/skills`、Mode A または Bot Home 外リポジトリ時のみ）の 5 階層 First-Win 探索、CSpace 権限フィルタ、Run 内本文スナップショット固定を適用。
 - **オフライン診断（`context inspect`）**:
   - LLM 通信を一切行わずに、6 スロット合成結果・`.jj/repo` 同一性判定・5 階層スキル解決結果・モデルおよび推論強度の解決結果・マウント済み Ring 1 サービス一覧と Segment 0 推定トークン内訳（`mountedServices`）を検査可能。
 
@@ -102,9 +102,9 @@ LLM エージェントに「自由な開発力」を与えつつ、OS カーネ�
 - **永続バックグラウンド内省（Ring 1 `agent_growth`）**:
   - `hidden` サービス（LLM ツール 0 件・Segment 0 増分 `0`）として `SystemEventBus` と汎用永続ジョブ基盤（`BackgroundJobEngine` / `BackgroundJobStore` v2、`.agent_os/jobs/`）上で事後内省を実行。`--profile coding` 等で非マウントにすれば裏側 LLM 内省を完全停止可能。
   - `TrajectoryDistiller` が実行軌跡から摩擦・学びを抽出し、`RuntimeDecisionEvaluationPort` 経由の自動トリアージ（明示 `reflect`・ロールバック＆`suspectTentativeSkills`・`card_rework` は強制バイパス、完全 Fail-Open）を経て、隔離ワークスペース（`ws-retro-<jobId>`）上の `RetrospectiveRunner` が `CapRight.skillGrow` 限定の 7 種システムコールでスキル・記憶を更新（`[growth:<personaId>]` 自動統合、`tentative -> verified` 自動昇格、2 段階安全打ち消し `growth_revert`、共有スキル昇格 `skill_promote_shared` に対応）。
-  - Kernel Validator による権限昇格禁止・サイズ上限・類似スキル乱立ガードを備え、ユーザー手編集と競合時は `conflict_pending` として安全保留。
+  - Ring 1 `agent_growth` の `SkillMutationValidator`（および Ring 0 の `CapRight.skillGrow` 権限検査）による権限昇格禁止・サイズ上限・類似スキル乱立ガードを備え、ユーザー手編集と競合時は `conflict_pending` として安全保留。
 - **リアルタイム観測・診断集計（Ring 1 `agent_observer`）**:
-  - `hidden` サービス（LLM ツール 0 件・Segment 0 増分 `0`・最小権限 `ServiceHostCore` のみ）として `SystemEventBus` を購読し、セッション／ペルソナ／サービス別のトークン消費・KV キャッシュ・ページング・`INVALID_ARGS` 率・反復呼び出し兆候・`kanban.*`/`shared_board.*` 件数をリアルタイム集計。`_fm_agent_os/observer/{summary,reset}`・`serviceStatus.observer`・CLI `/observer` から参照可能。
+  - `hidden` サービス（LLM ツール 0 件・Segment 0 増分 `0`・最小権限 `ServiceHostCore` のみ）として `SystemEventBus` を購読し、全体／セッション／ペルソナ別のトークン消費・KV キャッシュ・ページング、およびサービス別（`byService`）の syscall 件数・`INVALID_ARGS` 率・拒否数・実行時間に加え、反復呼び出し兆候・`kanban.*`/`shared_board.*` 件数をリアルタイム集計。`_fm_agent_os/observer/{summary,reset}`・`serviceStatus.observer`・CLI `/observer` から参照可能。
 - **Bootstrap（誕生）モード**:
   - `SOUL.md` が存在しない未初期化 Bot ホームを自動検知し、対話を通じて人格・初期設定を確定（`sys_persona_bootstrap_commit` → `[genesis:default]`）した後、通常モードへ自動遷移。
 - **常駐アクター・構造化停止・再起動またぎ永続 Resume**:
@@ -125,7 +125,7 @@ LLM エージェントに「自由な開発力」を与えつつ、OS カーネ�
   - **実行依存ゲート（`dependsOnCardIds`）と最新本流追従**: 3 色 DFS 循環検査、依存先の `done` ＋本流統合完了による自動 `backlog -> ready` 昇格、未着手ルートカード実行開始時の最新確定本流への自動 `rebase` 追従（Stacked 子孫へ連鎖伝播）。
   - **`Kind: acceptance` 自動クローズ（`PlanStatusMainlineFinalizer`）＆人間承認付きプラン一括 `squash`**: 完了プランの本流 `90_status.md` と `docs/plan_index.md` を自動確定し、`ApprovalGate` 承認付きの `board_plan_squash` で 1 確定コミットへ圧縮可能。
   - **6 条件 AND 自動・親連鎖 `ws-card-*` 回収**: 本流統合確認等の 6 条件充足時に `abandonChange: false` で `ws-card-*` を自動アーカイブ回収し、葉完了時は親祖先もボトムアップ連鎖回収。
-- **カーネル強制の職務分掌ガードと二階層実行予算**:
+- **Ring 1 `agent_kanban` 強制の職務分掌ガード（Ring 0 `svc:*` 権限検査）と二階層実行予算**:
   - 実装に関与したペルソナ（`implementedByPersonaIds`）を自動記録し、実装者自身による `review -> done` 自己承認を `EPERM: SEGREGATION_OF_DUTIES_VIOLATION` で拒否。差し戻し／再計画上限到達時は `needs_input` へ自動エスカレーション。
   - 代表 Bot の調整予算とカード予算（`CardBudget`）／相談ミニバケットを分離管理。同期 Read-Only 相談（`sys_ask_persona`）と、カンバン操作（`kanban_dispatch_card` / `kanban_board_{list,get,update,transition}`［`direct`］・`board_reorder`［`discoverable`］）によるチーム協調を提供。
 - **マルチペルソナ合議・3 議論プロトコル＆隔離小会議（Ring 1 `agent_conference`）**:
@@ -143,7 +143,7 @@ LLM エージェントに「自由な開発力」を与えつつ、OS カーネ�
 ## 8. コンテキスト無汚染の Decisions 評価・選別（Ring 1 `decision`）
 
 - **マルチプロバイダ `DecisionDriver` ＆ `.agent_os/models.json` `"decision"` 設定**:
-  - 既存 **6 プロバイダ**（`local-ollama`, `ollama-cloud`, `openrouter`, `openai`, `gemini`, `openai-compat`［`systemone` / `openai_decisions` 2 方言吸収］）に対応（`nous-portal` は 0 HTTP Fail-Fast 拒否、生 API キー直書き禁止）。
+  - 既存 **6 プロバイダ**（`local-ollama`, `ollama-cloud`, `openrouter`, `openai`, `gemini`, `openai-compat`［`systemone` / `openai_decisions` 2 方言吸収］）に対応（`nous-portal` / `opencode-go` は 0 HTTP Fail-Fast 拒否、生 API キー直書き禁止）。
   - `.agent_os/models.json` のトップレベル `"decision"` 未設定または資格情報不足時は **`0 tok` ＆ 0 HTTP**（Segment 0 無汚染）、実行時到達不能時は `recoverable: true` でソフトフォールバック。
 - **意味的データダイオード（`evaluate` / `rank`、`discoverable` 2 コマンド）**:
   - 参照渡し（VFS パス／`glob`・自セッション `io_spill`・`jj diff`・VFS 静止画［EXIF 除去］／自セッション `mediaId`・上限付きインライン入力）で多問 Rubric 採点（`evaluate`）またはバルク候補ランキング選別（`rank`）を実行。
@@ -158,10 +158,10 @@ LLM エージェントに「自由な開発力」を与えつつ、OS カーネ�
 - **オンデマンド外部 MCP ブローカ & 出力検疫（Ring 1 `agent_mcp_hub`）**:
   - **`stdio` ＋ `Streamable HTTP` 両対応**: 4 層 SSRF 防御（`McpHttpSsrfPolicy`）・JSON/SSE・`MCP-Protocol-Version`/`Mcp-Session-Id`・`HTTP DELETE` に対応（非推奨の旧 `"sse"` は拒否）。
   - **Lazy Spawn/Connect & ライフサイクル管理**: 必要時のみ接続し単一接続を共有。アイドル自動回収・クラッシュ/`404` 透過復旧・`tools/list_changed` 追従に対応。
-  - **Progressive Disclosure（Segment 0 スキーマ 0 tok）**: 外部 MCP サーバーに何十ものツールがあっても Segment 0 には展開せず、`discoverable` 4 コマンド（`list_servers`, `search_tools`, `describe_tool`, `call_tool`、索引 71 tok）で必要時に検索・詳細取得・実行。
+  - **Progressive Disclosure（Segment 0 スキーマ 0 tok）**: 外部 MCP サーバーに何十ものツールがあっても Segment 0 には展開せず、`discoverable` 4 コマンド（`list_servers`, `search_tools`, `describe_tool`, `call_tool`）の 1 行索引による遅延展開で必要時に検索・詳細取得・実行。
   - **宣言的設定・ACL・出力検疫**: `.agent_os/services/mcp_hub/servers.json` / Bot Home `services/mcp_hub/servers.json`（VFS Read-Only）と `--mcp-server` / `session/new` を統合。ペルソナ別 ACL・セッション種別遮断・承認署名隔離（`svc:mcp_hub:call_tool:<server>:<tool>`）・出力検疫（秘密マスク・上限スピル・`<untrusted_mcp_output>` 境界タグ＆サニタイズ）を強制。
 - **無菌室 Web 調査**:
-  - `/workspace` 権限を持たない `WebResearcher` 子プロセス専用の `sys_web_search` / `sys_web_fetch`（SSRF 完全遮断・公開 IP テキスト MIME 限定）。
+  - `/workspace` 権限を持たない `WebResearcher` 子プロセス専用の `sys_web_search` / `sys_web_fetch`（公開 IP 検査による SSRF 防御・テキスト MIME 限定）。
 - **3 つの公式実行バイナリ**:
   - **`agent_os_daemon.exe`**: ACP v1 `stdio` サーバー（フル構成 65 RPC ルート、Zed 等の外部 ACP クライアントからも接続可能、インライン画像入力および `mcpCapabilities` 対応）。
   - **`acp_cli_client.exe`**: Single / Multi-Persona Bot 2 モード対応の対話 REPL・バッチ実行・オフライン診断（`context inspect`）CLI（`/use group [brainstorm|delphi|debate]`, `/kanban`, `/board`, `/personas`, `/observer`, `/mcp`, `/attach` 画像添付等に対応）。

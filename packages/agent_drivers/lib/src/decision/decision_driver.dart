@@ -84,7 +84,7 @@ class DecisionRouter implements DecisionDriver {
       LlmProviderId.gemini => 1000,
       LlmProviderId.openaiCompat =>
         wireFormat == DecisionWireFormat.openaiDecisions ? 400 : 64,
-      LlmProviderId.nousPortal => 0,
+      LlmProviderId.nousPortal || LlmProviderId.opencodeGo => 0,
     };
   }
 
@@ -92,14 +92,15 @@ class DecisionRouter implements DecisionDriver {
   Future<DecisionExecutionResult> evaluate(DecisionRequest request) async {
     final provider = request.model.provider;
 
-    // 1. Fail-Fast with 0 HTTP for unsupported `nous-portal` ([D-3004]).
-    if (provider == LlmProviderId.nousPortal) {
-      return const DecisionExecutionResult.failure(
+    // 1. Fail-Fast with 0 HTTP for unsupported `nous-portal` / `opencode-go` ([D-3004]).
+    if (provider == LlmProviderId.nousPortal ||
+        provider == LlmProviderId.opencodeGo) {
+      return DecisionExecutionResult.failure(
         SyscallError(
           code: SyscallErrorCode.eprovider,
           reason: 'UNSUPPORTED_DECISION_PROVIDER',
           message:
-              'Provider "nous-portal" does not provide a Decisions / System One API endpoint.',
+              'Provider "${provider.id}" does not provide a Decisions / System One API endpoint.',
           recoverable: false,
           hint:
               'Configure a supported Decisions provider (local-ollama, ollama-cloud, gemini, openai, openrouter, or openai-compat) in .agent_os/models.json, or fall back to standard read-only tools.',
@@ -521,7 +522,8 @@ class DecisionRouter implements DecisionDriver {
           openAiDecisionsDialect: useOpenAiArrayDialect,
           normalizeLoopback: normalizeLoopbackForCompat,
         ),
-      LlmProviderId.nousPortal => throw StateError('Unreachable nous-portal'),
+      LlmProviderId.nousPortal || LlmProviderId.opencodeGo =>
+        throw StateError('Unreachable ${provider.id}'),
     };
   }
 

@@ -184,6 +184,8 @@ final class BootstrapDriverWiring {
                 config.contextWindowConfig.defaultGeminiFallback,
             defaultNousPortalFallback:
                 config.contextWindowConfig.defaultNousPortalFallback,
+            defaultOpenCodeGoFallback:
+                config.contextWindowConfig.defaultOpenCodeGoFallback,
             defaultOpenAiCompatFallback:
                 config.contextWindowConfig.defaultOpenAiCompatFallback,
             localProbeTimeout: config.contextWindowConfig.localProbeTimeout,
@@ -195,6 +197,7 @@ final class BootstrapDriverWiring {
     final llmBundle = LlmRuntimeFactory.build(
       workspaceHostRoot: namespace.workspaceHostRoot!,
       agentHomeDir: roots.agentHomeDir,
+      fallbackConfigDir: config.fallbackConfigDir,
       redactor: redactor,
       envLoader: config.envLoader,
       modelPolicy: config.modelPolicy,
@@ -210,6 +213,7 @@ final class BootstrapDriverWiring {
       openAiBaseUrl: config.openAiBaseUrl,
       geminiBaseUrl: config.geminiBaseUrl,
       nousPortalBaseUrl: config.nousPortalBaseUrl,
+      openCodeGoBaseUrl: config.openCodeGoBaseUrl,
       openAiCompatBaseUrl: config.openAiCompatBaseUrl,
       keepAlive: config.keepAlive,
       requestTimeout: config.requestTimeout,

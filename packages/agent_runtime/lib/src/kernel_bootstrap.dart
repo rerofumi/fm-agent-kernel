@@ -210,6 +210,12 @@ class KernelBootstrap {
   /// Effective kernel stage (1..3).
   int get stage => _stage;
 
+  /// CLI `--skills-dir` roots configured for this session ([D-3102]).
+  List<String> get skillsDirs => _skillsDirs;
+
+  /// Explicit `AGENT_OS_SKILLS_DIR` override configured for this session, if any ([D-3102]).
+  String? get skillsDirEnv => _skillsDirEnv;
+
   final int _stage;
   final List<String> _skillsDirs;
   final String? _skillsDirEnv;

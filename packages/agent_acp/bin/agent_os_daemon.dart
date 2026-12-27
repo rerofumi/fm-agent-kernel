@@ -48,6 +48,11 @@ Future<void> _runDaemon(List<String> args) async {
       help: 'Default Bot Home (.jj) repository directory for persona sessions.',
     )
     ..addOption(
+      'fallback-cwd',
+      help:
+          'Fallback (.jj) repository directory used when session/new receives a non-jj cwd (e.g. ACP client registration probes). Also used as a lower-priority fallback for .agent_os/{.env,models.json}.',
+    )
+    ..addOption(
       'ollama-url',
       help: 'Override Local Ollama base URL (e.g. http://192.168.0.5:11434/v1).',
     )
@@ -70,6 +75,10 @@ Future<void> _runDaemon(List<String> args) async {
     ..addOption(
       'nous-url',
       help: 'Override Nous Portal base URL.',
+    )
+    ..addOption(
+      'opencode-go-url',
+      help: 'Override OpenCode Go base URL.',
     )
     ..addOption(
       'openai-compat-url',
@@ -222,6 +231,23 @@ Future<void> _runDaemon(List<String> args) async {
       ? p.normalize(p.absolute(rawBotHome.trim()))
       : null;
 
+  final rawFallbackCwd = parsed.option('fallback-cwd');
+  final fallbackCwdDir =
+      (rawFallbackCwd != null && rawFallbackCwd.trim().isNotEmpty)
+          ? p.normalize(p.absolute(rawFallbackCwd.trim()))
+          : null;
+  if (fallbackCwdDir != null) {
+    final fallbackCheck =
+        const JjRepositoryIdentityResolver().tryResolve(fallbackCwdDir);
+    if (!fallbackCheck.ok) {
+      stderr.writeln(
+        'Invalid --fallback-cwd "$rawFallbackCwd": ${fallbackCheck.error!.message}',
+      );
+      exitCode = 64;
+      return;
+    }
+  }
+
   String? systemInstruction;
   final systemFile = parsed.option('system-file');
   if (systemFile != null && systemFile.trim().isNotEmpty) {
@@ -238,8 +264,12 @@ Future<void> _runDaemon(List<String> args) async {
   final envLoader = LlmEnvLoader(
     redactor: redactor,
     agentHomeDir: botHomeDir,
+    fallbackConfigDir: fallbackCwdDir,
   );
-  final modelsLoadResult = ModelsConfigLoader(agentHomeDir: botHomeDir).load();
+  final modelsLoadResult = ModelsConfigLoader(
+    agentHomeDir: botHomeDir,
+    fallbackConfigDir: fallbackCwdDir,
+  ).load();
   for (final warning in modelsLoadResult.warnings) {
     stderr.writeln('[models_config] $warning');
   }
@@ -321,6 +351,7 @@ Future<void> _runDaemon(List<String> args) async {
     openAiBaseUrl: parsed.option('openai-url'),
     geminiBaseUrl: parsed.option('gemini-url'),
     nousPortalBaseUrl: parsed.option('nous-url'),
+    openCodeGoBaseUrl: parsed.option('opencode-go-url'),
     openAiCompatBaseUrl: openAiCompatUrl,
     onWarning: (msg) => stderr.writeln('[model_catalog] $msg'),
   );
@@ -346,6 +377,7 @@ Future<void> _runDaemon(List<String> args) async {
       startupFallbackModel: defaultModel,
       startupReasoningEffort: startupReasoningEffort,
       defaultAgentHomeDir: botHomeDir,
+      fallbackCwd: fallbackCwdDir,
       systemInstruction: systemInstruction,
       localOllamaBaseUrl: parsed.option('ollama-url'),
       ollamaCloudBaseUrl: parsed.option('ollama-cloud-url'),
@@ -353,6 +385,7 @@ Future<void> _runDaemon(List<String> args) async {
       openAiBaseUrl: parsed.option('openai-url'),
       geminiBaseUrl: parsed.option('gemini-url'),
       nousPortalBaseUrl: parsed.option('nous-url'),
+      openCodeGoBaseUrl: parsed.option('opencode-go-url'),
       openAiCompatBaseUrl: openAiCompatUrl,
       modelCatalogService: catalogService,
       maxStepsPerTurn: maxSteps,

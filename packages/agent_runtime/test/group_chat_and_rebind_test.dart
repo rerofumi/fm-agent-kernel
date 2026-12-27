@@ -289,6 +289,161 @@ void main() {
       );
       expect(unmountedSharedWrite.ok, isFalse);
     });
+
+    test(
+      '[D-3101] Mode C Consult and GroupChat deny representative persona MEMORY.md and journal '
+      'with EACCES: PROTECTED_PERSONA_PATH while allowing /workspace/skills, own memory, Mode B, and external repo',
+      () async {
+        Directory(p.join(botHome, 'journal')).createSync(recursive: true);
+        File(p.join(botHome, 'journal', '2026-12-27.md'))
+            .writeAsStringSync('# Lead Journal\n');
+        Directory(p.join(botHome, 'skills', 'root-skill'))
+            .createSync(recursive: true);
+        File(p.join(botHome, 'skills', 'root-skill', 'SKILL.md'))
+            .writeAsStringSync(
+          '---\nname: root-skill\ndescription: Root skill\n---\n# Root Skill\n',
+        );
+
+        final extRepo = p.join(tempRoot.path, 'd3101_ext_repo');
+        _initJjRepo(extRepo);
+        File(p.join(extRepo, 'MEMORY.md'))
+            .writeAsStringSync('# External MEMORY\n');
+
+        final modeCRoots = ExecutionRootsResolver.resolve(
+          cwd: botHome,
+          agentHomeDir: botHome,
+          personaId: 'architect',
+        ).value!;
+        final modeBRoots = ExecutionRootsResolver.resolve(
+          cwd: botHome,
+          agentHomeDir: botHome,
+        ).value!;
+        final modeCExtRoots = ExecutionRootsResolver.resolve(
+          cwd: extRepo,
+          agentHomeDir: botHome,
+          personaId: 'architect',
+        ).value!;
+
+        for (final isConsult in const <bool>[true, false]) {
+          final isGroup = !isConsult;
+          final label = isConsult ? 'Consult' : 'GroupChat';
+
+          // Mode C × Bot Home: deniedSubpaths includes representative MEMORY.md & journal, excludes /workspace/skills.
+          final modeCPolicy = VfsAclPolicyBuilder.build(
+            roots: modeCRoots,
+            phase: SessionRunPhase.task,
+            isConsultSession: isConsult,
+            isGroupChatSession: isGroup,
+          );
+          expect(
+            modeCPolicy.deniedSubpaths,
+            containsAll(<String>[
+              '/workspace/MEMORY.md',
+              '/workspace/journal',
+              '/workspace/profiles/implementer/MEMORY.md',
+              '/workspace/profiles/implementer/journal',
+            ]),
+            reason: '$label Mode C deniedSubpaths',
+          );
+          expect(
+            modeCPolicy.deniedSubpaths,
+            isNot(contains('/workspace/skills')),
+            reason: '$label Mode C must not deny /workspace/skills',
+          );
+
+          // Mode B × Bot Home: representative MEMORY.md & journal are NOT denied.
+          final modeBPolicy = VfsAclPolicyBuilder.build(
+            roots: modeBRoots,
+            phase: SessionRunPhase.task,
+            isConsultSession: isConsult,
+            isGroupChatSession: isGroup,
+          );
+          expect(
+            modeBPolicy.deniedSubpaths,
+            isNot(contains('/workspace/MEMORY.md')),
+            reason: '$label Mode B must allow own /workspace/MEMORY.md',
+          );
+          expect(
+            modeBPolicy.deniedSubpaths,
+            isNot(contains('/workspace/journal')),
+            reason: '$label Mode B must allow own /workspace/journal',
+          );
+
+          // Mode C × External repo: deniedSubpaths is empty.
+          final modeCExtPolicy = VfsAclPolicyBuilder.build(
+            roots: modeCExtRoots,
+            phase: SessionRunPhase.task,
+            isConsultSession: isConsult,
+            isGroupChatSession: isGroup,
+          );
+          expect(
+            modeCExtPolicy.deniedSubpaths,
+            isEmpty,
+            reason: '$label Mode C external repo must have empty deniedSubpaths',
+          );
+
+          // Runtime SyscallGate enforcement on Mode C × Bot Home.
+          final bootstrap = KernelBootstrap.create(
+            KernelBootstrapConfig(
+              workspaceHostRoot: botHome,
+              agentHomeDir: botHome,
+              personaId: 'architect',
+              enableStage3Team: true,
+              isConsultSession: isConsult,
+              isGroupChatSession: isGroup,
+            ),
+          );
+          addTearDown(bootstrap.dispose);
+          final ctx = SyscallContext(
+            pid: 1,
+            capHandle: bootstrap.capHandle,
+            sessionId: bootstrap.sessionId,
+          );
+
+          for (final protectedPath in const <String>[
+            '/workspace/MEMORY.md',
+            '/workspace/journal/2026-12-27.md',
+          ]) {
+            final res = await bootstrap.syscallGate.invoke(
+              ctx,
+              SyscallRequest(
+                name: 'sys_read_lines',
+                args: <String, dynamic>{'path': protectedPath},
+              ),
+            );
+            expect(res.ok, isFalse, reason: '$label read $protectedPath must fail');
+            expect(res.error!.code, equals(SyscallErrorCode.eacces));
+            expect(res.error!.reason, equals('PROTECTED_PERSONA_PATH'));
+          }
+
+          final skillRead = await bootstrap.syscallGate.invoke(
+            ctx,
+            SyscallRequest(
+              name: 'sys_read_lines',
+              args: const <String, dynamic>{
+                'path': '/workspace/skills/root-skill/SKILL.md',
+              },
+            ),
+          );
+          expect(skillRead.ok, isTrue, reason: '$label skill read: ${skillRead.error}');
+
+          final ownMemoryRead = await bootstrap.syscallGate.invoke(
+            ctx,
+            SyscallRequest(
+              name: 'sys_read_lines',
+              args: const <String, dynamic>{
+                'path': '/workspace/profiles/architect/MEMORY.md',
+              },
+            ),
+          );
+          expect(
+            ownMemoryRead.ok,
+            isTrue,
+            reason: '$label own memory read: ${ownMemoryRead.error}',
+          );
+        }
+      },
+    );
   });
 
   group('WP-3 PersonaManagementService CRUD & Auto Reload ([D-1405])', () {

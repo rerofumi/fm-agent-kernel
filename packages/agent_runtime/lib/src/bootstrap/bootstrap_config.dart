@@ -123,6 +123,7 @@ class ModelRuntimeConfig {
     this.openAiBaseUrl,
     this.geminiBaseUrl,
     this.nousPortalBaseUrl,
+    this.openCodeGoBaseUrl,
     this.openAiCompatBaseUrl,
     this.keepAlive = '15m',
     this.requestTimeout = const Duration(seconds: 120),
@@ -143,6 +144,7 @@ class ModelRuntimeConfig {
     this.mediaBlobStore,
     this.modelCatalogService,
     this.visionCapabilityResolver,
+    this.fallbackConfigDir,
   });
 
   /// Explicit CLI `--model` override (Priority 3 in 6-stage [ModelResolver]).
@@ -160,6 +162,7 @@ class ModelRuntimeConfig {
   final String? openAiBaseUrl;
   final String? geminiBaseUrl;
   final String? nousPortalBaseUrl;
+  final String? openCodeGoBaseUrl;
   final String? openAiCompatBaseUrl;
   final String keepAlive;
   final Duration requestTimeout;
@@ -181,6 +184,9 @@ class ModelRuntimeConfig {
   final ModelCatalogService? modelCatalogService;
   final VisionCapabilityResolver? visionCapabilityResolver;
 
+  /// Optional lower-priority directory for `.agent_os/{.env,models.json}` fallback (e.g. `--fallback-cwd`).
+  final String? fallbackConfigDir;
+
   /// Convenience aliases matching `[D-1303]` naming.
   String? get ollamaBaseUrl => localOllamaBaseUrl;
   String get ollamaKeepAlive => keepAlive;
@@ -197,6 +203,7 @@ class ModelRuntimeConfig {
     String? openAiBaseUrl,
     String? geminiBaseUrl,
     String? nousPortalBaseUrl,
+    String? openCodeGoBaseUrl,
     String? openAiCompatBaseUrl,
     String? keepAlive,
     Duration? requestTimeout,
@@ -217,6 +224,7 @@ class ModelRuntimeConfig {
     MediaBlobStore? mediaBlobStore,
     ModelCatalogService? modelCatalogService,
     VisionCapabilityResolver? visionCapabilityResolver,
+    String? fallbackConfigDir,
   }) {
     return ModelRuntimeConfig(
       startupModel: startupModel ?? this.startupModel,
@@ -230,6 +238,7 @@ class ModelRuntimeConfig {
       openAiBaseUrl: openAiBaseUrl ?? this.openAiBaseUrl,
       geminiBaseUrl: geminiBaseUrl ?? this.geminiBaseUrl,
       nousPortalBaseUrl: nousPortalBaseUrl ?? this.nousPortalBaseUrl,
+      openCodeGoBaseUrl: openCodeGoBaseUrl ?? this.openCodeGoBaseUrl,
       openAiCompatBaseUrl: openAiCompatBaseUrl ?? this.openAiCompatBaseUrl,
       keepAlive: keepAlive ?? this.keepAlive,
       requestTimeout: requestTimeout ?? this.requestTimeout,
@@ -251,6 +260,7 @@ class ModelRuntimeConfig {
       modelCatalogService: modelCatalogService ?? this.modelCatalogService,
       visionCapabilityResolver:
           visionCapabilityResolver ?? this.visionCapabilityResolver,
+      fallbackConfigDir: fallbackConfigDir ?? this.fallbackConfigDir,
     );
   }
 }
@@ -663,6 +673,7 @@ class KernelBootstrapConfig {
     String? openAiBaseUrl,
     String? geminiBaseUrl,
     String? nousPortalBaseUrl,
+    String? openCodeGoBaseUrl,
     String? openAiCompatBaseUrl,
     ModelPolicy? modelPolicy,
     ExecPolicyConfig? execPolicy,
@@ -694,6 +705,7 @@ class KernelBootstrapConfig {
     MediaBlobStore? mediaBlobStore,
     ModelCatalogService? modelCatalogService,
     VisionCapabilityResolver? visionCapabilityResolver,
+    String? fallbackConfigDir,
     List<McpServerSpec> mcpServers = const <McpServerSpec>[],
     ChildWorkerBackend? childWorkerBackend,
     QuotaLedger? quotaLedger,
@@ -761,6 +773,7 @@ class KernelBootstrapConfig {
           openAiBaseUrl: openAiBaseUrl,
           geminiBaseUrl: geminiBaseUrl,
           nousPortalBaseUrl: nousPortalBaseUrl,
+          openCodeGoBaseUrl: openCodeGoBaseUrl,
           openAiCompatBaseUrl: openAiCompatBaseUrl,
           keepAlive: keepAlive,
           requestTimeout: requestTimeout,
@@ -781,6 +794,7 @@ class KernelBootstrapConfig {
           mediaBlobStore: mediaBlobStore,
           modelCatalogService: modelCatalogService,
           visionCapabilityResolver: visionCapabilityResolver,
+          fallbackConfigDir: fallbackConfigDir,
         ),
         quotaAndSteps = QuotaAndStepConfig(
           enableStage2Multiprocess: enableStage2Multiprocess,
@@ -884,6 +898,7 @@ class KernelBootstrapConfig {
   String? get openAiBaseUrl => modelRuntime.openAiBaseUrl;
   String? get geminiBaseUrl => modelRuntime.geminiBaseUrl;
   String? get nousPortalBaseUrl => modelRuntime.nousPortalBaseUrl;
+  String? get openCodeGoBaseUrl => modelRuntime.openCodeGoBaseUrl;
   String? get openAiCompatBaseUrl => modelRuntime.openAiCompatBaseUrl;
   String get keepAlive => modelRuntime.keepAlive;
   Duration get requestTimeout => modelRuntime.requestTimeout;
@@ -911,6 +926,7 @@ class KernelBootstrapConfig {
       modelRuntime.modelCatalogService;
   VisionCapabilityResolver? get visionCapabilityResolver =>
       modelRuntime.visionCapabilityResolver;
+  String? get fallbackConfigDir => modelRuntime.fallbackConfigDir;
 
   // --- QuotaAndStepConfig compatibility getters ---
   bool get enableStage2Multiprocess => quotaAndSteps.enableStage2Multiprocess;
@@ -1022,6 +1038,7 @@ class KernelBootstrapConfig {
     String? openAiBaseUrl,
     String? geminiBaseUrl,
     String? nousPortalBaseUrl,
+    String? openCodeGoBaseUrl,
     String? openAiCompatBaseUrl,
     String? keepAlive,
     Duration? requestTimeout,
@@ -1042,6 +1059,7 @@ class KernelBootstrapConfig {
     MediaBlobStore? mediaBlobStore,
     ModelCatalogService? modelCatalogService,
     VisionCapabilityResolver? visionCapabilityResolver,
+    String? fallbackConfigDir,
     // QuotaAndStepConfig fields
     bool? enableStage2Multiprocess,
     bool? enableStage3Team,
@@ -1137,6 +1155,7 @@ class KernelBootstrapConfig {
         openAiBaseUrl: openAiBaseUrl,
         geminiBaseUrl: geminiBaseUrl,
         nousPortalBaseUrl: nousPortalBaseUrl,
+        openCodeGoBaseUrl: openCodeGoBaseUrl,
         openAiCompatBaseUrl: openAiCompatBaseUrl,
         keepAlive: keepAlive,
         requestTimeout: requestTimeout,
@@ -1157,6 +1176,7 @@ class KernelBootstrapConfig {
         mediaBlobStore: mediaBlobStore,
         modelCatalogService: modelCatalogService,
         visionCapabilityResolver: visionCapabilityResolver,
+        fallbackConfigDir: fallbackConfigDir,
       ),
       quotaAndSteps: baseQuota.copyWith(
         enableStage2Multiprocess: enableStage2Multiprocess,

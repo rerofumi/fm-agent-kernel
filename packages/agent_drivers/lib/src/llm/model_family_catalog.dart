@@ -575,6 +575,7 @@ abstract final class ModelFamilyCatalog {
 
       case LlmProviderId.openRouter:
       case LlmProviderId.nousPortal:
+      case LlmProviderId.opencodeGo:
       case LlmProviderId.openaiCompat:
         return null;
     }
@@ -635,6 +636,7 @@ abstract final class ModelFamilyCatalog {
 
       case LlmProviderId.openRouter:
       case LlmProviderId.nousPortal:
+      case LlmProviderId.opencodeGo:
       case LlmProviderId.openaiCompat:
       case LlmProviderId.localOllama:
       case LlmProviderId.ollamaCloud:

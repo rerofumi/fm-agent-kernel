@@ -32,6 +32,7 @@ class AcpRuntimeContainer {
         openAiBaseUrl: config.openAiBaseUrl,
         geminiBaseUrl: config.geminiBaseUrl,
         nousPortalBaseUrl: config.nousPortalBaseUrl,
+        openCodeGoBaseUrl: config.openCodeGoBaseUrl,
         openAiCompatBaseUrl: config.openAiCompatBaseUrl,
         onWarning: (msg) => stderr.writeln('[model_catalog] $msg'),
       );

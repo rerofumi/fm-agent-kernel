@@ -29,6 +29,7 @@ export 'src/llm/open_ai_compat_driver.dart';
 export 'src/llm/openai_driver.dart';
 export 'src/llm/openai_responses_stream_parser.dart';
 export 'src/llm/openai_responses_wire_codec.dart';
+export 'src/llm/opencode_go_driver.dart';
 export 'src/llm/openrouter_driver.dart';
 export 'src/llm/provider_endpoint_registry.dart';
 export 'src/llm/provider_execution_queue.dart';

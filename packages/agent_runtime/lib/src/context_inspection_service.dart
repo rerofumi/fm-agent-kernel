@@ -208,7 +208,8 @@ class ContextInspectionService {
       LlmProviderId.openai => 1024,
       LlmProviderId.gemini => lowerName.contains('pro') ? 2048 : 1024,
       LlmProviderId.openRouter ||
-      LlmProviderId.nousPortal =>
+      LlmProviderId.nousPortal ||
+      LlmProviderId.opencodeGo =>
         lowerName.contains('haiku') ? 2048 : 1024,
     };
   }
@@ -402,6 +403,7 @@ class ContextInspectionService {
     String? modelOverride,
     String? reasoningEffortOverride,
     bool hasReasoningEffortOverride = false,
+    Map<String, String>? environment,
   }) {
     final modelRes = bootstrap.modelResolver.resolveDetailed(
       turnOverride: modelOverride,
@@ -444,6 +446,9 @@ class ContextInspectionService {
 
     final scopedRoots = SkillDirectoryLoader.resolveSearchRootsForExecutionRoots(
       executionRoots: bootstrap.executionRoots,
+      cliSkillsDirs: bootstrap.skillsDirs,
+      envSkillsDir: bootstrap.skillsDirEnv,
+      environment: environment,
     );
 
     return SyscallResult<ContextInspectionReport>.success(

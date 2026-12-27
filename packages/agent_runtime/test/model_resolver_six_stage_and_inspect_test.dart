@@ -533,5 +533,129 @@ Use sys_mem_pagein carefully.
         );
       },
     );
+
+    test(
+      '[D-3102] inspectBootstrap forwards KernelBootstrap skillsDirs and skillsDirEnv '
+      'to match offline inspect() skillSearchRoots with Tier 1 CLI root first',
+      () {
+        final botHome = p.join(tempRoot.path, 'd3102_bot_home');
+        final extRepo = p.join(tempRoot.path, 'd3102_ext_repo');
+        final cliSkillsDir = p.join(tempRoot.path, 'd3102_cli_skills');
+        final envSkillsDir = p.join(tempRoot.path, 'd3102_env_skills');
+        _initJjRepo(botHome);
+        _initJjRepo(extRepo);
+        Directory(cliSkillsDir).createSync(recursive: true);
+        Directory(envSkillsDir).createSync(recursive: true);
+
+        File(p.join(botHome, 'SOUL.md')).writeAsStringSync('# Soul\n');
+        File(p.join(botHome, 'AGENTS.md')).writeAsStringSync('# Agents\n');
+
+        final cliSkillDir = Directory(p.join(cliSkillsDir, 'cli-priority'))
+          ..createSync(recursive: true);
+        File(p.join(cliSkillDir.path, 'SKILL.md')).writeAsStringSync(
+          '---\nname: cli-priority\ndescription: Tier 1 CLI skill\n---\n# CLI\n',
+        );
+
+        final envSkillDir = Directory(p.join(envSkillsDir, 'env-priority'))
+          ..createSync(recursive: true);
+        File(p.join(envSkillDir.path, 'SKILL.md')).writeAsStringSync(
+          '---\nname: env-priority\ndescription: Tier 2 ENV skill\n---\n# ENV\n',
+        );
+
+        const service = ContextInspectionService();
+
+        final bootstrap = KernelBootstrap.create(
+          KernelBootstrapConfig(
+            workspaceHostRoot: extRepo,
+            agentHomeDir: botHome,
+            enableStage2Multiprocess: true,
+            enableStage3Team: true,
+            skillsDirs: <String>[cliSkillsDir],
+            skillsDirEnv: envSkillsDir,
+          ),
+        );
+        addTearDown(bootstrap.dispose);
+
+        expect(bootstrap.skillsDirs, equals(<String>[cliSkillsDir]));
+        expect(bootstrap.skillsDirEnv, equals(envSkillsDir));
+
+        final liveRes = service.inspectBootstrap(bootstrap);
+        expect(liveRes.ok, isTrue, reason: '${liveRes.error}');
+        final liveReport = liveRes.value!;
+
+        final offlineRes = service.inspect(
+          ContextInspectionRequest(
+            cwd: extRepo,
+            agentHomeDir: botHome,
+            stage: 3,
+            skillsDirs: <String>[cliSkillsDir],
+            skillsDirEnv: envSkillsDir,
+          ),
+        );
+        expect(offlineRes.ok, isTrue, reason: '${offlineRes.error}');
+        final offlineReport = offlineRes.value!;
+
+        expect(
+          liveReport.skillSearchRoots,
+          equals(offlineReport.skillSearchRoots),
+        );
+        expect(
+          liveReport.skillSearchRoots.first,
+          equals(p.normalize(p.absolute(cliSkillsDir))),
+        );
+        expect(
+          liveReport.skillSearchRoots[1],
+          equals(p.normalize(p.absolute(envSkillsDir))),
+        );
+        expect(
+          liveReport.accessibleSkills.map((s) => s['name']),
+          containsAll(<String>['cli-priority', 'env-priority']),
+        );
+
+        // Also verify optional `environment` parameter on inspectBootstrap when skillsDirEnv is null.
+        final bootstrapNoEnv = KernelBootstrap.create(
+          KernelBootstrapConfig(
+            workspaceHostRoot: extRepo,
+            agentHomeDir: botHome,
+            enableStage2Multiprocess: true,
+            enableStage3Team: true,
+            skillsDirs: <String>[cliSkillsDir],
+          ),
+        );
+        addTearDown(bootstrapNoEnv.dispose);
+        expect(bootstrapNoEnv.skillsDirEnv, isNull);
+
+        final envMap = <String, String>{
+          'AGENT_OS_SKILLS_DIR': envSkillsDir,
+        };
+        final liveEnvRes = service.inspectBootstrap(
+          bootstrapNoEnv,
+          environment: envMap,
+        );
+        expect(liveEnvRes.ok, isTrue, reason: '${liveEnvRes.error}');
+        final offlineEnvRes = service.inspect(
+          ContextInspectionRequest(
+            cwd: extRepo,
+            agentHomeDir: botHome,
+            stage: 3,
+            skillsDirs: <String>[cliSkillsDir],
+            environment: envMap,
+          ),
+        );
+        expect(offlineEnvRes.ok, isTrue, reason: '${offlineEnvRes.error}');
+        expect(
+          liveEnvRes.value!.skillSearchRoots,
+          equals(offlineEnvRes.value!.skillSearchRoots),
+        );
+        expect(
+          liveEnvRes.value!.skillSearchRoots.first,
+          equals(p.normalize(p.absolute(cliSkillsDir))),
+        );
+        expect(
+          liveEnvRes.value!.skillSearchRoots[1],
+          equals(p.normalize(p.absolute(envSkillsDir))),
+        );
+      },
+    );
   });
 }

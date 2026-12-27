@@ -1,0 +1,114 @@
+# 機能一覧の実装照合レポート
+
+2026-12-27。対象は作業ツリーの [docs/feature.md](feature.md) と、対応する本番ソース・設定。全9章を、エントリーポイント、登録、処理、必要に応じて永続化やクライアントまで静的に照合した。テスト、起動、ビルド、外部接続、コード修正は依頼範囲外。
+
+## 要約
+
+- 全50項目の内訳は、確認41件、記述との差分3件、条件付き6件。
+- 14 パッケージ、コアカタログ 43 項目（Service IPC 3 種を含む）、本番サービス 7 種、フル構成の ACP リクエスト 65 ルート、実行バイナリ 3 本分のエントリーポイントとビルド定義を確認した。カタログ項目の有効化はセッション条件に従い、ACP の通知ルートはリクエスト数とは別に登録される。
+- 明確な記述差は、**スキル探索順**、**モデル一覧の取得契機**、**職務分掌を強制する実装層**の3点。推論監査などの絶対表現については、コード上で確認できる条件を下表に記載した。
+
+| 文書の箇所 | 文書の記述 | コード上の挙動 |
+| --- | --- | --- |
+| §5 スキル探索 | ペルソナ → 共有 → プロジェクト → CLI → 環境変数 | **CLI → 環境変数 → ペルソナ → 共有 → プロジェクト**の順で先勝ち。同名スキルの採用元が変わる。プロジェクトの2候補は Mode A または Bot Home と別のリポジトリを対象にしている場合に加わる。 [探索順](../packages/agent_drivers/lib/src/skills/skill_directory_loader.dart#L119)・[先勝ち登録](../packages/agent_kernel/lib/src/skill_registry.dart#L272) |
+| §4 モデル一覧 | 起動時に並列取得 | デーモン起動時はカタログサービスを構築し、最初の取得は **`session/new` でのモデル候補解決時**に走る。有効なプロバイダの取得はそこで並列化される。 [デーモン](../packages/agent_acp/bin/agent_os_daemon.dart#L316)・[セッション新規作成](../packages/agent_acp/lib/src/server/session_lifecycle_rpc_handlers.dart#L185)・[並列取得](../packages/agent_drivers/lib/src/llm/model_catalog_service.dart#L155) |
+| §7 職務分掌 | カーネル強制 | 自己承認拒否は実装済み。判定を持つのは **Ring 1 のカンバン**の状態機械・調整処理で、Ring 0 はサービス呼び出しの権限を検査する。 [状態機械](../packages/agent_kanban/lib/src/domain/board_state_machine.dart#L245)・[調整処理](../packages/agent_kanban/lib/src/ledger/board_coordinator.dart#L1040)・[サービス権限の配線](../packages/agent_runtime/lib/src/services/service_registry.dart#L551) |
+
+## 結果一覧
+
+**確認**は記載機能に対応する処理経路を確認した項目。**差分**は機能があり、記載の一部とコードが異なる項目。**条件付き**は処理経路を確認し、絶対表現・計測値・外部環境での保証に留保がある項目。
+
+### §1 保護リング・権限・隔離
+
+| 項目 | 判定 | 確認結果と根拠 |
+| --- | --- | --- |
+| 保護リング、サービス構成、Ring 2/3 | 確認 | `SyscallGate` が権限・フック・会計・監査を経由して登録ハンドラを呼び、ホストへの実ファイル書き込みや通信はドライバ側に委譲。14 パッケージ、コア 43 項目と汎用 IPC 3 種、7 サービスのマウント、マニフェスト・イベントバス、`full/coding/core` と個別有効化を確認。LeadAgent のループと子の4プロファイル、子 CSpace の権限縮小がある。 [構成](../pubspec.yaml)・[検問](../packages/agent_kernel/lib/src/syscall_gate.dart)・[カタログ](../packages/agent_runtime/lib/src/syscalls/syscall_catalog.dart#L211)・[マウント](../packages/agent_acp/lib/src/acp_server.dart#L108)・[プロファイル](../packages/agent_acp/lib/src/server/service_profile_resolver.dart)・[LeadAgent](../packages/agent_runtime/lib/src/process_runner.dart#L442)・[子プロファイル](../packages/agent_kernel/lib/src/process_profile.dart)・[権限縮小](../packages/agent_kernel/lib/src/capability.dart#L294) |
+| Hook V2 | 条件付き | システムコール・トランザクション・推論のフック、事前フェーズの拒否と事後の例外隔離、非破壊エラー拡充、サービス帰属ラッパー、子セッションの継承行列がある。推論後に結果をブロックした場合も実消費を記録する。監査は対象の推論経路で `finally` から出力するが、出力条件があり、ファイル書き込み失敗は呼出元に伝わる。「絶対保証」は永続化の保証までは示さない。 [フック契約](../packages/agent_kernel/lib/src/syscall_hook.dart)・[事後処理](../packages/agent_kernel/lib/src/syscall_gate.dart#L624)・[帰属](../packages/agent_runtime/lib/src/services/service_registry.dart#L818)・[推論の会計と監査](../packages/agent_drivers/lib/src/llm/llm_chat_syscall_executor.dart#L446)・[監査書き込み](../packages/agent_kernel/lib/src/audit_logger.dart#L502)・[継承](../packages/agent_runtime/lib/src/bootstrap/bootstrap_config.dart#L1247) |
+| Capability、Quota、ループ上限 | 確認 | ファイル・実行・承認・成長・MCP と `svc:*` の権限検査を確認。ステップ上限の既定はチャット 64、カンバン 200（カンバン上限が未指定ならチャット上限との大きい方）。ACP に更新経路があり、システムコール・トークン・未キャッシュ分の消費を追跡する。 [権限](../packages/agent_kernel/lib/src/capability.dart)・[会計](../packages/agent_kernel/lib/src/quota.dart)・[既定値](../packages/agent_runtime/lib/src/process_runner.dart#L55)・[ACP 上限](../packages/agent_acp/lib/src/server/acp_workspace_scope_state.dart) |
+| VFS ACL と CAS | 確認 | `/workspace`、`/skills`、予約パスと他ペルソナの保護、サービスの読み取り専用パスとカンバンの `artifacts` 例外を確認。解決後の実パスを検査し、編集ドライバは期待 SHA-256 と照合してから書き込む。 [ACL 合成](../packages/agent_runtime/lib/src/bootstrap/session_context_compiler.dart#L35)・[名前空間](../packages/agent_kernel/lib/src/vfs_namespace.dart#L589)・[CAS](../packages/agent_drivers/lib/src/fs/cas_file_editor.dart#L220)・[カンバン例外](../packages/agent_kanban/lib/src/kanban_system_service.dart#L110)・[共有ボード](../packages/agent_shared_board/lib/src/shared_board_system_service.dart#L78)・[MCP 設定](../packages/agent_mcp_hub/lib/src/mcp_hub_system_service.dart#L98) |
+| Win32 Job Object とコマンド制限 | 確認 | `sys_exec` の正規経路にコマンド分類・禁止検査があり、子プロセスを Job Object に登録する。タイムアウト・キャンセル時の終了処理と `AntiGitHabitGuardHook` の組み込みを確認。 [分類](../packages/agent_drivers/lib/src/exec/sys_exec_classifier.dart#L67)・[実行](../packages/agent_drivers/lib/src/exec/win32_job_exec_driver.dart#L255)・[フック登録](../packages/agent_runtime/lib/src/kernel_bootstrap.dart#L512) |
+| 実行ポリシーと承認 | 確認 | `exec_policy.json` の許可設定、対象2プロファイル限定の承認オプトイン、明示承認の事前検査と一回限りのチケット、暗黙承認、FIFO、PID ごとの `allow_always`、サービス名前空間を確認。 [実行ポリシー](../packages/agent_drivers/lib/src/exec/exec_policy_config.dart#L77)・[子の承認権限](../packages/agent_runtime/lib/src/worker/child_attempt_launcher.dart#L66)・[チケット](../packages/agent_kernel/lib/src/approval_ticket_syscalls.dart)・[承認キュー](../packages/agent_kernel/lib/src/approval_gate.dart#L367)・[ポリシー](../packages/agent_kernel/lib/src/syscall_policy_pipeline.dart) |
+
+### §2 Jujutsu と Stacked Changes
+
+| 項目 | 判定 | 確認結果と根拠 |
+| --- | --- | --- |
+| トランザクションと巻き戻し | 確認 | 作業コピーの分離、describe、squash、セッションに記録した `op_id` への rollback を確認。監査ファイルは別経路で追記される。 [システムコール](../packages/agent_drivers/lib/src/jj/jj_syscalls.dart)・[トランザクション](../packages/agent_drivers/lib/src/jj/jj_tx_manager.dart#L834)・[監査追記](../packages/agent_kernel/lib/src/audit_logger.dart#L489) |
+| 並列ワークスペース | 確認 | ワーカー別の `ws-<sessionShort>-p<pid>` 一時領域、終了時の回収、リポジトリ実体単位の共有ロックを確認。 [命名](../packages/agent_drivers/lib/src/jj/jj_workspace_ops.dart#L187)・[回収](../packages/agent_runtime/lib/src/worker/isolate_worker_host.dart#L721)・[共有ロック](../packages/agent_drivers/lib/src/jj/jj_repository_lock_registry.dart) |
+| 多親マージと競合解消 | 確認 | `sys_jj_merge`、構造化 `sys_jj_conflicts`、競合中の squash 拒否、`conflict_resolver` による隔離編集、競合解消後の `sys_jj_integrate` による単一親化を確認。子の起動と統合は LeadAgent が呼び出す。 [Jujutsu システムコール](../packages/agent_drivers/lib/src/jj/jj_syscalls.dart#L201)・[子プロファイル](../packages/agent_kernel/lib/src/process_profile.dart)・[LeadAgent 手順](../packages/agent_runtime/lib/src/prompts/agent_prompts.dart#L54) |
+| Stacked Changes | 確認 | `kanban_task_stack` と旧名互換、親子タスクの積層、親側の更新を子孫の rebase／`update-stale` に伝播する処理を確認。 [入口](../packages/agent_kanban/lib/src/ledger/stacked_task_manager.dart#L267)・[伝播](../packages/agent_kanban/lib/src/ledger/stacked_cascade_service.dart#L447)・[Jujutsu 処理](../packages/agent_drivers/lib/src/jj/jj_stacked_merge_ops.dart#L378) |
+
+### §3 IPC・Heartbeat・Supervisor
+
+| 項目 | 判定 | 確認結果と根拠 |
+| --- | --- | --- |
+| Isolate・有界 IPC・シグナル | 確認 | `Isolate.spawn`、6つのプロセス操作、容量付きメールボックス、協調停止・追加制約付き再開・プロセスツリー終了処理を確認。 [Isolate](../packages/agent_runtime/lib/src/sub_agent_worker.dart#L597)・[システムコール](../packages/agent_runtime/lib/src/syscalls/process_syscall_descriptors.dart)・[メールボックス](../packages/agent_kernel/lib/src/mailbox.dart#L114)・[シグナル](../packages/agent_runtime/lib/src/worker/worker_signal_controller.dart#L175)・[再開制約](../packages/agent_runtime/lib/src/worker/worker_ipc_router.dart#L189) |
+| 監視と非破壊 `sys_wait` | 確認 | 壁時計 10 分／最大 60 分、ステップ 32／最大 128、無進行 5 分／最大 10 分を確認。停止・承認待ち時の監視一時停止と、待機タイムアウト時の進捗返却を実装。 [既定と上限](../packages/agent_kernel/lib/src/process_profile.dart#L150)・[タイマー](../packages/agent_runtime/lib/src/worker/child_process_timers.dart#L38)・[待機](../packages/agent_runtime/lib/src/worker/isolate_worker_host.dart#L403) |
+| Supervisor の自動回復 | 確認 | 異常終了・タイムアウト・出力異常の回復経路、失敗ワークスペース回収、残予算の検査・再配分、指定時の `fallbackModel` を確認。再起動は `on_failure` を選んだ場合で、既定は `never`。 [既定方針](../packages/agent_kernel/lib/src/supervision.dart#L140)・[再試行](../packages/agent_runtime/lib/src/worker/supervised_task_runner.dart#L447)・[回収](../packages/agent_runtime/lib/src/worker/isolate_worker_host.dart#L721) |
+
+### §4 LLM・コンテキスト・画像
+
+| 項目 | 判定 | 確認結果と根拠 |
+| --- | --- | --- |
+| 7 プロバイダ・モデル設定 | 差分 | 7 ドライバの登録、有効化・モデル許可リスト・同時実行数・共通 `decision` 設定を確認。並列カタログ取得は `session/new` から呼び出される。 [登録](../packages/agent_runtime/lib/src/bootstrap/llm_runtime_factory.dart#L139)・[設定](../packages/agent_drivers/lib/src/llm/models_config.dart)・[取得入口](../packages/agent_acp/lib/src/server/session_lifecycle_rpc_handlers.dart#L185) |
+| 3 段階のツール露出 | 確認 | `direct` の個別スキーマ、`discoverable` のサービス索引と遅延取得、`hidden` の除外を確認。 [スキーマ合成](../packages/agent_runtime/lib/src/services/service_registry.dart#L1000)・[索引](../packages/agent_runtime/lib/src/services/service_registry.dart#L656)・[IPC](../packages/agent_runtime/lib/src/syscalls/service_ipc_syscall_descriptors.dart) |
+| ページング・Dirty Page Swap | 確認 | Clean Page 退避、Dirty Page の構造化サマリとマスク済みディスク退避、`sys_mem_pagein` を確認。 [ページャ](../packages/agent_kernel/lib/src/memory/context_pager.dart)・[構造化圧縮](../packages/agent_kernel/lib/src/memory/dirty_page_swapper.dart)・[退避先](../packages/agent_drivers/lib/src/memory/jsonl_dirty_swap_store.dart#L33)・[再展開](../packages/agent_drivers/lib/src/memory/mem_pagein_syscall.dart) |
+| 画像の入力上限・Vision 判定 | 確認 | インライン PNG/JPEG/WebP、1枚 5 MiB、4枚・合計 12 MiB、URI 拒否、寸法・面積・縦横比チェックを確認。面積定数は 16,777,216 px。カタログ・Ollama メタデータ・静的判定と、送信後の Vision 拒否のエラー変換を確認。Vision 非対応は一般の一時障害リトライの対象外。 [入力](../packages/agent_drivers/lib/src/media/inline_image_ingestor.dart)・[寸法定数](../packages/agent_drivers/lib/src/media/pure_dart_image_sanitizer.dart#L32)・[Vision 判定](../packages/agent_drivers/lib/src/llm/vision_capability_resolver.dart)・[エラー変換](../packages/agent_drivers/lib/src/llm/llm_http_transport.dart#L278)・[再試行方針](../packages/agent_drivers/lib/src/llm/llm_retry_policy.dart#L57) |
+| 画像の除去・保存・一段階投影 | 条件付き | 純 Dart のメタデータ除去、Orientation 注記、ハッシュ名のアトミック保存、100 MiB／50 件、VFS 保護、Segment 2 への一段階投影・`[ImageRef]` 化・`mediaId` 再投影を確認。代表的な推論監査と履歴経路は画像メタデータ／参照を使う。全出力経路で base64 が常に 0 バイトという保証までは未確認。 [除去](../packages/agent_drivers/lib/src/media/pure_dart_image_sanitizer.dart)・[保存](../packages/agent_drivers/lib/src/media/file_media_blob_store.dart)・[投影](../packages/agent_drivers/lib/src/llm/llm_context_frame_preparer.dart)・[参照](../packages/agent_kernel/lib/src/memory/media_types.dart#L248)・[再投影](../packages/agent_drivers/lib/src/memory/mem_pagein_media_handler.dart#L147)・[監査用メタデータ](../packages/agent_drivers/lib/src/llm/llm_chat_syscall_executor.dart#L1040) |
+| プロンプトキャッシュ | 確認 | OpenRouter／Nous Portal の対応モデル向け `cache_control`、Sticky Routing、推論詳細の正規化、OpenAI の `prompt_cache_key`、Gemini の明示キャッシュ作成・更新・終了時削除・フォールバック、連続ミスの警告を確認。 [Gateway](../packages/agent_drivers/lib/src/llm/gateway_open_ai_compat_driver.dart)・[推論詳細](../packages/agent_drivers/lib/src/llm/llm_sse_decoder.dart#L357)・[OpenAI](../packages/agent_drivers/lib/src/llm/openai_responses_wire_codec.dart#L154)・[Gemini](../packages/agent_drivers/lib/src/llm/gemini_explicit_cache_manager.dart)・[警告](../packages/agent_kernel/lib/src/prompt_cache_miss_monitor.dart) |
+| 推論強度 | 確認 | 7 段階と未指定の解決、未指定時の推論強度フィールド省略、モデル設定・能力に応じたワイヤー値への変換を確認。 [列挙・解決](../packages/agent_kernel/lib/src/reasoning_effort.dart)・[マッパー](../packages/agent_drivers/lib/src/llm/reasoning_effort_mapper.dart) |
+
+### §5 ペルソナ・運用モード・診断
+
+| 項目 | 判定 | 確認結果と根拠 |
+| --- | --- | --- |
+| 3 運用モード | 確認 | Bot Home の明示指定／自動検出、単体モードと既定／サブペルソナのルート解決、`.jj/repo` 同一性判定を確認。 [Bot Home](../packages/agent_wire/lib/src/workspace_mode_resolver.dart)・[実行ルート](../packages/agent_drivers/lib/src/context/execution_roots_resolver.dart) |
+| 6 スロット、5 階層スキル | 差分 | 人格等の6スロット合成、5階層探索、CSpace フィルタ、Run 内本文スナップショットを確認。探索順は **CLI → 環境変数 → ペルソナ → 共有 → プロジェクト**。 [合成](../packages/agent_domain/lib/src/context_assembler.dart#L344)・[探索とスナップショット](../packages/agent_drivers/lib/src/skills/skill_directory_loader.dart#L119)・[CSpace](../packages/agent_kernel/lib/src/skill_registry.dart#L352) |
+| オフライン診断 | 確認 | CLI からオフライン構成解決、共通コンパイラ、モデル／推論強度の静的解決、`mountedServices` と Segment 0 推定への経路を確認。 [CLI](../packages/agent_acp/lib/src/cli/context_inspect_subcommand.dart)・[診断本体](../packages/agent_runtime/lib/src/context_inspection_service.dart#L216) |
+
+### §6 成長・観測・Bootstrap・セッション
+
+| 項目 | 判定 | 確認結果と根拠 |
+| --- | --- | --- |
+| 永続内省と自動トリアージ | 確認 | Growth の公開ツール0件、イベント購読、v2永続ジョブ、軌跡抽出、Decision トリアージのバイパスと障害時の継続、隔離 `ws-retro-*` の内省を確認。`coding` の既定構成では Growth をマウントしない。 [登録](../packages/agent_growth/lib/src/growth_system_service.dart)・[ジョブ](../packages/agent_runtime/lib/src/services/background_job_engine.dart)・[永続化](../packages/agent_drivers/lib/src/jobs/background_job_store.dart#L383)・[トリアージ](../packages/agent_growth/lib/src/growth_coordinator.dart#L378)・[内省](../packages/agent_growth/lib/src/runner/retrospective_runner.dart) |
+| 成長の更新・昇格・打ち消し | 確認 | `skillGrow` で制限された7操作、サイズ・権限・類似性の検証、`[growth:<personaId>]` 統合、成熟度判定、自動昇格、打ち消し、共有昇格、競合時の `conflict_pending` 保存を確認。 [更新](../packages/agent_growth/lib/src/drivers/skill_mutation_driver.dart)・[検証](../packages/agent_growth/lib/src/drivers/skill_mutation_validator.dart)・[統合](../packages/agent_growth/lib/src/runner/retro_vcs_integrator.dart#L92)・[成熟度](../packages/agent_growth/lib/src/domain/skill_maturity_evaluator.dart)・[打ち消し・共有昇格](../packages/agent_growth/lib/src/rpc/growth_rpc_handlers.dart) |
+| Observer | 確認 | `ServiceHostCore` 経由の購読、公開ツール0件、トークン・KV・ページング・引数エラー・反復・サービスイベントの集計、summary/reset・ステータス・CLI を確認。 [サービス](../packages/agent_observer/lib/src/observer_system_service.dart)・[集計](../packages/agent_observer/lib/src/observer_aggregator.dart)・[RPC](../packages/agent_observer/lib/src/observer_rpc_handlers.dart)・[CLI](../packages/agent_acp/lib/src/cli/cli_observer_commands.dart) |
+| Bootstrap | 確認 | 未初期化 Bot Home の Bootstrap フェーズ、`sys_persona_bootstrap_commit`、初期ファイルと `[genesis:default]` 記録、通常フェーズへの移行を確認。 [起動組立](../packages/agent_runtime/lib/src/kernel_bootstrap.dart)・[初期化](../packages/agent_drivers/lib/src/skills/bootstrap_commit_driver.dart#L42)・[フェーズ遷移](../packages/agent_acp/lib/src/server/session_prompt_rpc_handlers.dart#L184) |
+| アクター、構造化停止、永続 Resume | 確認 | `SessionKey` で管理するセッション、プロバイダ別セマフォ、停止システムコール2種、`.agent_os/sessions/` のスナップショットからの再開を確認。 [アクターと再開](../packages/agent_runtime/lib/src/actor_session_manager.dart#L715)・[キュー](../packages/agent_drivers/lib/src/llm/provider_execution_queue.dart)・[停止](../packages/agent_runtime/lib/src/structured_stop_syscalls.dart)・[永続化](../packages/agent_drivers/lib/src/session/session_snapshot_store.dart#L29) |
+
+### §7 カンバン・合議・共有ボード
+
+| 項目 | 判定 | 確認結果と根拠 |
+| --- | --- | --- |
+| カンバンの6カラムと操作 | 確認 | 6カラムと Blocked 配下の状態集約、カード更新・並べ替え、分解プレビューと一括作成、ステップ上限からの「続けて」、再レビューと履歴表示を確認。 [レーン](../packages/agent_workbench/web/index.html#L200)・[状態・順序](../packages/agent_workbench/web/js/01_state_and_api.js#L249)・[ボード UI](../packages/agent_workbench/web/js/05_pane_right_kanban.js)・[再開 UI](../packages/agent_workbench/web/js/04_pane_center_chat.js#L381)・[RPC](../packages/agent_kanban/lib/src/rpc/board_decompose_squash_rpc_handlers.dart)・[チャット用コマンド](../packages/agent_kanban/lib/src/syscalls/board_syscall_descriptors.dart#L1204) |
+| カード永続化・再起動時復元 | 確認 | Mode B/C の `board/cards/<id>/card.md`、Mode A の `.agent_os/kanban/cards/<id>.json`、復元時の `in_progress → paused` とワークスペースの再登録を確認。 [ストア](../packages/agent_kanban/lib/src/store/board_card_store.dart#L14)・[復元](../packages/agent_kanban/lib/src/ledger/board_restore_reconciler.dart#L39) |
+| 非同期本流統合と冪等処理 | 確認 | `done` を契機とするリポジトリ単位の優先度・FIFO 処理、既存統合の照合、`jj new` を使う統合、不用な空変更の処理、`skipped_empty` を確認。 [キュー](../packages/agent_kanban/lib/src/integration/board_mainline_integrator.dart#L29)・[カード統合](../packages/agent_kanban/lib/src/integration/card_mainline_integration_service.dart#L137)・[Jujutsu 実装](../packages/agent_kanban/lib/src/jj/jj_mainline_card_integrator.dart#L155) |
+| 競合隔離・再統合 | 確認 | 競合時の本流復元・カード側の隔離、統合競合の `conflict`／`needs_input` 分岐、`board_retry_integrate` の再処理を確認。 [Jujutsu 復元・隔離](../packages/agent_kanban/lib/src/jj/jj_mainline_card_integrator.dart)・[状態分岐](../packages/agent_kanban/lib/src/integration/card_mainline_integration_service.dart#L298)・[再統合 RPC](../packages/agent_kanban/lib/src/rpc/board_workflow_rpc_handlers.dart) |
+| 実行依存ゲート・本流追従 | 確認 | `dependsOnCardIds` の3色 DFS、依存カードの完了と本流統合状態を用いた Ready 昇格、未着手ルートの最新本流への rebase と積層子孫への伝播を確認。 [依存検査](../packages/agent_kanban/lib/src/ledger/board_dag_inspector.dart#L246)・[昇格・追従](../packages/agent_kanban/lib/src/integration/card_mainline_integration_service.dart) |
+| プラン確定・一括 Squash | 確認 | `Kind: acceptance` の本流統合に伴う `90_status.md` と `docs/plan_index.md` の確定処理、`board_plan_squash` の承認と圧縮経路を確認。 [確定処理](../packages/agent_kanban/lib/src/integration/plan_status_mainline_finalizer.dart#L302)・[承認付き Squash](../packages/agent_kanban/lib/src/integration/plan_squash_service.dart) |
+| ワークスペースの自動回収 | 確認 | 6条件を評価し、`abandonChange: false` で回収した後、親へ順に再評価するコードを確認。 [回収条件と親への伝播](../packages/agent_kanban/lib/src/ledger/card_deletion_archive_service.dart#L602) |
+| 職務分掌と二階層実行予算 | 差分 | Ring 1 の状態機械で自己承認を拒否し、再作業上限で `needs_input` へ移す。実装担当の記録、カード予算と代表 Bot／相談の予算分離、Read-Only `sys_ask_persona`、カンバン各コマンドの露出区分を確認。 [職務分掌](../packages/agent_kanban/lib/src/domain/board_state_machine.dart#L245)・[エスカレーション](../packages/agent_kanban/lib/src/ledger/card_governance_service.dart)・[実装ランナー](../packages/agent_kanban/lib/src/runner/board_implementation_runner.dart)・[予算](../packages/agent_kanban/lib/src/domain/card_budget.dart)・[相談](../packages/agent_runtime/lib/src/persona/persona_consult_runner.dart)・[露出区分](../packages/agent_kanban/lib/src/syscalls/board_syscall_descriptors.dart) |
+| グループチャットと3プロトコル | 確認 | Brainstorm の指名・ラウンドロビン・PASS と Decision ゲート、Delphi の独立評価と統合、Debate の立論・反論・裁定を確認。画像は `chat:group` で保存した参照を参加者間で使い、Vision 非対応者をスキップする処理がある。 [RPC](../packages/agent_conference/lib/src/rpc/conference_rpc_handlers.dart#L90)・[実行・画像共有](../packages/agent_conference/lib/src/group_chat_orchestrator.dart) |
+| 隔離小会議 | 条件付き | 1件の discoverable コマンド、利用ガードと再帰遮断、専用コンテキスト・読み取り専用セッション・ミニ予算を確認。推論とツール呼び出しの段階が分かれている。単一スロットでの非デッドロックは実行上の保証として未確認。 [コマンドのガード](../packages/agent_conference/lib/src/syscalls/conference_command_specs.dart#L178)・[会議ランナー](../packages/agent_conference/lib/src/convene/conference_convene_runner.dart#L339)・[推論とツール実行](../packages/agent_runtime/lib/src/process_runner.dart#L442) |
+| 共有テキストボード | 確認 | Bot Home 内の複数 Markdown ボードの永続化、VFS の読み取り専用保護、直列化、direct 3操作、Web UI と CLI `/board` を確認。 [ストア](../packages/agent_shared_board/lib/src/store/shared_board_store.dart#L18)・[調整](../packages/agent_shared_board/lib/src/coordinator/shared_board_coordinator.dart)・[コマンド](../packages/agent_shared_board/lib/src/syscalls/shared_board_command_specs.dart#L166)・[Web UI](../packages/agent_workbench/web/js/06_pane_right_boards_profiles.js)・[CLI](../packages/agent_acp/lib/src/cli/cli_shared_board_commands.dart) |
+
+### §8 Decisions
+
+| 項目 | 判定 | 確認結果と根拠 |
+| --- | --- | --- |
+| DecisionDriver とモデル設定 | 確認 | 6 プロバイダ、`openai-compat` の2方言、`nous-portal` の通信前拒否、設定／資格情報が不足する際の呼び出し抑止、到達不能時に回復可能と扱う経路を確認。 [設定](../packages/agent_drivers/lib/src/llm/models_config.dart#L84)・[可用性](../packages/agent_decision/lib/src/decision_availability_resolver.dart)・[ドライバ](../packages/agent_drivers/lib/src/decision/decision_driver.dart#L92) |
+| `evaluate` と `rank` | 確認 | discoverable 2操作。VFS・glob・自身のログ・差分・画像・インライン入力のうち各操作が受け付ける対象を読み込み、構造化結果を返す。`evaluate` と `rank` の入力スキーマには違いがある。結果は識別子や定型メタデータと評点等で構成され、生本文の自由記述欄なし。クオータに計上し、メインのページャのトークンアンカーを更新する処理はこの経路にない。 [コマンドと解決](../packages/agent_decision/lib/src/syscalls/decision_command_specs.dart#L337)・[対象リゾルバ](../packages/agent_decision/lib/src/resolvers/decision_target_resolver.dart)・[会計](../packages/agent_decision/lib/src/syscalls/decision_command_specs.dart#L584) |
+| 疎結合評価ポート | 確認 | Runtime の共通ポート経由で Conference の発言意図ゲートと Growth の内省トリアージが利用する。構成なし・評価エラー時に従来経路へ戻るコードを確認。 [ポート](../packages/agent_runtime/lib/src/services/decision_evaluation_port.dart)・[Decision 側](../packages/agent_decision/lib/src/decision_system_service.dart#L370)・[Conference 側](../packages/agent_conference/lib/src/group_chat_orchestrator.dart)・[Growth 側](../packages/agent_growth/lib/src/growth_coordinator.dart) |
+
+### §9 外部連携・配布入口
+
+| 項目 | 判定 | 確認結果と根拠 |
+| --- | --- | --- |
+| MCP トランスポート | 確認 | stdio／Streamable HTTP、HTTP の接続先検査、JSON/SSE、ヘッダーと DELETE を確認。レガシー `sse` トランスポートを選ぶ経路は拒否される。 [設定パーサ](../packages/agent_wire/lib/src/mcp_server_spec.dart)・[stdio](../packages/agent_drivers/lib/src/mcp/stdio_mcp_client.dart)・[HTTP](../packages/agent_drivers/lib/src/mcp/streamable_http_mcp_transport.dart)・[HTTP 接続先ポリシー](../packages/agent_drivers/lib/src/mcp/mcp_http_ssrf_policy.dart) |
+| MCP 接続の再利用・回収 | 確認 | Lazy Spawn/Connect、同時接続要求の共有、アイドル回収、HTTP 404 時の一回再接続、クラッシュ後の次回呼び出しでの復旧、`tools/list_changed` に伴う更新を確認。 [ブローカ](../packages/agent_mcp_hub/lib/src/mcp_hub_broker.dart#L352)・[接続共有](../packages/agent_mcp_hub/lib/src/mcp_hub_broker.dart#L904)・[ツール一覧更新](../packages/agent_drivers/lib/src/mcp/stdio_mcp_client.dart#L374) |
+| MCP の段階的公開 | 条件付き | `list_servers`、`search_tools`、`describe_tool`、`call_tool` の discoverable 4件。外部ツール個別のスキーマは Segment 0 に常設されず、マニフェストの文言で索引を生成する。「索引 71 tok」は固定定数として確認できず、計測は対象外。 [コマンド](../packages/agent_mcp_hub/lib/src/syscalls/mcp_hub_command_specs.dart)・[索引生成](../packages/agent_runtime/lib/src/services/service_registry.dart#L656) |
+| MCP 設定・ACL・検疫 | 確認 | Bot Home と対象リポジトリの設定、CLI・セッションの設定の統合、ペルソナ・セッション種別の制御、サービス／ツール別承認署名、秘密マスク・スピル・境界タグ処理を確認。 [設定](../packages/agent_mcp_hub/lib/src/mcp_hub_config.dart#L175)・[ACL](../packages/agent_mcp_hub/lib/src/mcp_hub_acl.dart)・[承認署名](../packages/agent_mcp_hub/lib/src/syscalls/mcp_hub_command_specs.dart#L762)・[検疫](../packages/agent_mcp_hub/lib/src/mcp_output_quarantine.dart) |
+| 無菌室 Web 調査 | 条件付き | `WebResearcher` に `/workspace` をマウントせず、Web 検索・取得をこのプロファイル用に公開。取得には公開 IP 検査とテキスト MIME 制限がある。「SSRF 完全遮断」は実環境における包括的保証まで判断していない。 [権限とマウント](../packages/agent_kernel/lib/src/process_profile.dart#L24)・[カタログ](../packages/agent_runtime/lib/src/syscalls/syscall_catalog.dart#L417)・[HTTP 取得](../packages/agent_drivers/lib/src/net/web_fetch_driver.dart)・[公開 IP 検査](../packages/agent_drivers/lib/src/net/ssrf_guard.dart#L130) |
+| `agent_os_daemon.exe` | 条件付き | ACP v1 stdio、フル構成のリクエスト登録65件、通知、画像受付と `mcpCapabilities` を確認。Zed 等での相互接続は対象外。 [エントリーポイント](../packages/agent_acp/bin/agent_os_daemon.dart#L329)・[ルート組立](../packages/agent_acp/lib/src/acp_server.dart#L97)・[ACP 初期化](../packages/agent_acp/lib/src/server/session_lifecycle_rpc_handlers.dart#L22)・[画像付きプロンプト](../packages/agent_acp/lib/src/server/session_prompt_rpc_handlers.dart) |
+| `acp_cli_client.exe` | 確認 | Single／Multi-Persona Bot、REPL・バッチ・オフライン診断、`/use group` の3方式、`/kanban`、`/board`、`/personas`、`/observer`、`/mcp`、`/attach` の登録と入口を確認。 [CLI 入口](../packages/agent_acp/bin/acp_cli_client.dart)・[ランナー](../packages/agent_acp/lib/src/cli/acp_cli_runner.dart)・[スラッシュコマンド](../packages/agent_acp/lib/src/cli/cli_slash_commands.dart#L175) |
+| `acp_kanban_app.exe` | 確認 | IPv4 ループバック、CSRF と CSP、ローカル配信の Web アセット、内部依存が `agent_wire` のみであること、3ペイン・右5タブ・画像添付・新規セッション・自動承認・上限更新・ワークスペース切替の入口を確認。3本の AOT ビルド定義も確認。 [ビルド定義](../mise.toml#L55)・[依存宣言](../packages/agent_workbench/pubspec.yaml)・[サーバー](../packages/agent_workbench/lib/src/kanban_server.dart#L77)・[CSRF と CSP](../packages/agent_workbench/lib/src/kanban_csrf.dart)・[画面](../packages/agent_workbench/web/index.html#L67)・[設定ルート](../packages/agent_workbench/lib/src/server/kanban_persona_growth_system_routes.dart)・[切替ルート](../packages/agent_workbench/lib/src/server/kanban_chat_workspace_routes.dart#L22) |

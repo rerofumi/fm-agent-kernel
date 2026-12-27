@@ -28,36 +28,41 @@
 
 ### 3.1 LLM 接続先と `.agent_os/.env`
 
-計 7 プロバイダ（`local-ollama`, `ollama-cloud`, `openrouter`, `openai`, `gemini`, `nous-portal`, `openai-compat`）に対応しています。
+計 8 プロバイダ（`local-ollama`, `ollama-cloud`, `openrouter`, `openai`, `gemini`, `nous-portal`, `opencode-go`, `openai-compat`）に対応しています。
 
 1. **Local Ollama**
-   - 未指定時の既定 URL は `http://localhost:11434`（リポジトリ内の [mise.toml](../mise.toml) では開発環境向け既定値 `OLLAMA_HOST` を設定）。起動時 `--ollama-url` で上書き可能です。
+   - 未指定時の既定 URL は `http://localhost:11434`（環境変数 `OLLAMA_HOST` または起動時 `--ollama-url` で上書き可能。`OLLAMA_CONTEXT_LENGTH` でコンテキスト長の明示上書きも可）。
    - `/v1` サフィックスや `0.0.0.0` / `[::]` は自動正規化され、ネイティブ `/api/chat` へ接続します。
 2. **外部 / 互換 LLM プロバイダ・Web 検索 API キー（任意）**
    - 利用するプロバイダのキーだけをプロセス環境変数または `.agent_os/.env` に設定します（未設定プロバイダは自動無効化）。
    ```dotenv
    OPENROUTER_API_KEY=<your_openrouter_api_key>
-   OLLAMA_API_KEY=<your_ollama_cloud_api_key>
+   OLLAMA_API_KEY=<your_ollama_cloud_api_key>    # または OLLAMA_CLOUD_API_KEY
    OPENAI_API_KEY=<your_openai_api_key>
    GEMINI_API_KEY=<your_gemini_api_key>          # または GOOGLE_API_KEY
    NOUS_API_KEY=<your_nous_portal_api_key>
+   OPENCODE_API_KEY=<your_opencode_go_api_key>   # または OPENCODE_GO_API_KEY
    OPENAI_COMPAT_BASE_URL=http://127.0.0.1:8080/v1
    OPENAI_COMPAT_API_KEY=<optional_compat_api_key>
+
+   # 各プロバイダのエンドポイント URL 上書き・コンテキスト長上書き（任意）
+   # OLLAMA_HOST / OLLAMA_CLOUD_HOST / OPENROUTER_BASE_URL / OPENAI_BASE_URL /
+   # GEMINI_BASE_URL / NOUS_BASE_URL / OPENCODE_BASE_URL / OLLAMA_CONTEXT_LENGTH
 
    # Gemini 明示的 Context Caching 制御（任意）
    GEMINI_EXPLICIT_CACHE=true                    # 既定 true（false/0/off/no で無効化）
    GEMINI_EXPLICIT_CACHE_TTL_SECONDS=300         # 既定 300 秒（範囲 60..3600）
    ```
    - `OLLAMA_API_KEY` は Ollama Cloud と `sys_web_search`（`https://ollama.com/api/web_search`）で共用されます。`sys_web_fetch` は API キー不要です。
-   - 読込優先順: **1. プロセス環境変数 → 2. `<sessionCwd>/.agent_os/.env`（隔離ワークスペース `<targetRepoRoot>/.agent_os/ws/<wsName>` 実行時は親 `<targetRepoRoot>/.agent_os/.env` も探索） → 3. `<botHome>/.agent_os/.env`（モード B/C 時） → 4. `<Directory.current>/.agent_os/.env`**。
+   - 読込優先順: **1. プロセス環境変数 → 2. `<sessionCwd>/.agent_os/.env`（隔離ワークスペース `<targetRepoRoot>/.agent_os/ws/<wsName>` 実行時は親 `<targetRepoRoot>/.agent_os/.env` も探索） → 3. `<botHome>/.agent_os/.env`（モード B/C 時） → 4. `<fallbackConfigDir>/.agent_os/.env`（`--fallback-cwd` 指定時） → 5. `<Directory.current>/.agent_os/.env`**。
    - **注意（`--cwd <別repo>` 指定時）**: 子プロセス `agent_os_daemon.exe` は `<target_repo>` を作業ディレクトリとして起動されるため、別リポジトリを対象とする場合は親プロセスの環境変数または `<target_repo>/.agent_os/.env` にキーを配置してください。
    - 登録された秘密値は `SecretRedactor` により監査ログ・出力上で `<REDACTED>` に自動マスクされ、`sys_exec` 子プロセスおよび MCP サーバー環境から除去されます。
 
 ### 3.2 モデル一覧と `.agent_os/models.json`（任意）
 
-起動時に有効プロバイダからチャット対応モデル一覧を並列取得してキャッシュします。プロバイダごとの有効化・自動取得抑止・許可リスト・`baseUrl`・最大同時リクエスト数（`maxConcurrentRequests`：既定はローカル/互換 `1`・クラウド `4`）を制御する場合は `.agent_os/models.json` を配置します。
+デーモン起動時は通信を行わず、初回 `session/new` 時に有効プロバイダからチャット対応モデル一覧を並列取得してキャッシュします。プロバイダごとの有効化・自動取得抑止・許可リスト・`baseUrl`・最大同時リクエスト数（`maxConcurrentRequests`：既定はローカル/互換 `1`・クラウド `4`）を制御する場合は `.agent_os/models.json` を配置します。
 
-読込優先順: `<sessionCwd>/.agent_os/models.json`（隔離ワークスペース実行時は親 `<targetRepoRoot>/.agent_os/models.json` も探索） → `<botHome>/.agent_os/models.json` → `<Directory.current>/.agent_os/models.json`
+読込優先順: `<sessionCwd>/.agent_os/models.json`（隔離ワークスペース実行時は親 `<targetRepoRoot>/.agent_os/models.json` も探索） → `<botHome>/.agent_os/models.json` → `<fallbackConfigDir>/.agent_os/models.json`（`--fallback-cwd` 指定時） → `<Directory.current>/.agent_os/models.json`
 
 ```json
 {
@@ -70,16 +75,16 @@
 ```
 
 - `enable: false`: 当該プロバイダを無効化。
-- `autoFetch: false`: 起動時 API 呼び出しを抑止し、`models` リストのみ許可（リスト外は `EINVAL` 拒否）。
+- `autoFetch: false`: 初回 `session/new` 時のモデル一覧 API 呼び出しを抑止し、`models` リストのみ許可（リスト外は `EINVAL` 拒否）。
 - 既定モデル（`local-ollama/gemma4:12b`）が無効またはリスト外になった場合はエラー停止するため、`--model <provider>/<model>` の明示指定が必要です。
-- モデル指定形式の例: `local-ollama/gemma4:12b`, `openrouter/openai/gpt-4o-mini`, `ollama-cloud/gpt-oss:120b`, `openai/gpt-4o-mini`, `gemini/gemini-2.5-flash`, `nous-portal/Hermes-3-Llama-3.1-70B`, `openai-compat/<model>`。
+- モデル指定形式の例: `local-ollama/gemma4:12b`, `openrouter/openai/gpt-4o-mini`, `ollama-cloud/gpt-oss:120b`, `openai/gpt-4o-mini`, `gemini/gemini-2.5-flash`, `nous-portal/Hermes-3-Llama-3.1-70B`, `opencode-go/deepseek-v4-pro`, `openai-compat/<model>`。
 
 #### Decision モデル設定（トップレベル `"decision"`・任意）
 
 Ring 1 `agent_decision` サービス（`evaluate` / `rank`）および OS 内部配線（`Conference` 発言者意図ゲート・`Growth` 自動内省トリアージ）で使用するシステム共通の Decision モデルを、`.agent_os/models.json` のトップレベル `"decision"` で設定できます（`"providers"` を省略して `"decision"` のみ記述することも可能です）。
 
 - **未設定・`enable: false`・対応 API キー未設定時**: 起動時／セッション構築時に外部 HTTP 通信を一切行わず、Segment 0 トークン増分 `0 tok`・ツール非公開となり、既存チャットや `Conference` / `Growth` へ影響しません。
-- **対応プロバイダ（6 種）**: `local-ollama`, `ollama-cloud`, `openrouter`, `openai`, `gemini`, `openai-compat`（`nous-portal` は Decisions API 非対応のため 0 HTTP で拒否されます）。
+- **対応プロバイダ（6 種）**: `local-ollama`, `ollama-cloud`, `openrouter`, `openai`, `gemini`, `openai-compat`（`nous-portal`, `opencode-go` は Decisions API 非対応のため 0 HTTP で拒否されます）。
 - **チャット設定との独立共存**: `"decision"` はチャット用 `providers.<id>`（特に `openai-compat` や `autoFetch: false`）と干渉しません。また Decision 専用ファミリ（`d3`, `d1`, `clef`, `jev`, `nimble`, `tev1`, `gemini-decision`, `autotrust`）はチャットモデル一覧から自動除外されます（対話兼務モデル `gpt-6-luna` は維持）。
 
 **1. 短縮文字列形式**（既定の接続先・環境変数 API キーをそのまま使う場合）
@@ -124,15 +129,18 @@ Ring 1 `agent_decision` サービス（`evaluate` / `rank`）および OS 内部
 
 ### 3.3 外部 `SKILL.md` と 5 階層スキル探索（任意）
 
-- **モード A（`--bot-home` 未指定）**: `1. --skills-dir`（指定順） → `2. 環境変数 AGENT_OS_SKILLS_DIR`（Windows は `;` 区切り） → `3. <cwd>/.agent_os/skills` の優先順で `<skill>/SKILL.md` を Read-Only `/skills` にマウント。
-- **モード B / C（`--bot-home` 指定）**: ペルソナ固有 → 共有（`<botHome>/shared/skills`） → プロジェクト（`<cwd>/.agents/skills` / `<cwd>/.agent_os/skills`） → `--skills-dir` → `AGENT_OS_SKILLS_DIR` の 5 階層 First-Win 探索を適用。
+- **モード A（`--bot-home` 未指定）**: `1. --skills-dir`（指定順） → `2. 環境変数 AGENT_OS_SKILLS_DIR`（Windows は `;` 区切り） → `3. <cwd>/.agents/skills` → `4. <cwd>/.agent_os/skills` の優先順で `<skill>/SKILL.md` を Read-Only `/skills` にマウント。
+- **モード B / C（`--bot-home` 指定）**: `1. --skills-dir`（指定順） → `2. 環境変数 AGENT_OS_SKILLS_DIR` → `3. ペルソナ固有`（Mode B: `<botHome>/skills`、Mode C: `<botHome>/profiles/<id>/skills`） → `4. 共有`（`<botHome>/shared/skills`） → `5. プロジェクト`（`<cwd>/.agents/skills` → `<cwd>/.agent_os/skills`、Bot Home 外のリポジトリを対象とする場合のみ）の 5 階層 First-Win 探索を適用。
 - `required_capabilities` を省略した一般的な既存 `SKILL.md` も権限昇格ゼロでそのまま利用できます。
 
 ### 3.4 `.agent_os/exec_policy.json`（任意）
 
 ビルトイン既定（`dart test` / `dart analyze` / `dart format --output=none`）に加え、承認なしで直接実行できるコマンドや Ring 3 サブプロセスの承認オプトインを設定できます。
 
-読込優先順: `<sessionCwd>/.agent_os/exec_policy.json` → `<Directory.current>/.agent_os/exec_policy.json` → ビルトイン既定
+読込優先順:
+- Mode A: `<sessionCwd>/.agent_os/exec_policy.json` → `<Directory.current>/.agent_os/exec_policy.json` → ビルトイン既定
+- Mode B / C（Bot Home 派生対象）: `<sessionCwd>/.agent_os/exec_policy.json` → `<botHome>/.agent_os/exec_policy.json` → ビルトイン既定
+- Mode B / C（外部リポジトリ対象）: `<sessionCwd>/.agent_os/exec_policy.json` のみ → ビルトイン既定（Bot Home や `<Directory.current>` は継承しない）
 
 ```json
 {
@@ -157,8 +165,8 @@ Ring 1 `agent_decision` サービス（`evaluate` / `rank`）および OS 内部
 }
 ```
 
-- 構文不正や未知キーを含む場合は **Fail-Closed** で警告出力のうえ既定へフォールバックします。
-- シェル実行ファイル（`cmd`, `powershell`, `pwsh`, `sh`, `bash`, `wsl` 等）・生 `git`/`jj`・ネットワークコマンド・メタ文字・`/workspace` 外や保護パス指定は共通ハードガードにより設定でも上書きできず無条件拒否されます。
+- JSON 構文不正や型不正時は **Fail-Closed** で警告出力のうえ既定へフォールバックします（ルートレベルの未知キーは警告して無視し他キーを継続、`allow[i]` 内の未知キーは当該ルールのみスキップ）。
+- シェル実行ファイル（`cmd`, `powershell`, `pwsh`, `sh`, `bash`, `wsl` 等）・生 `git`/`jj`・ネットワークコマンド・メタ文字・`/workspace` 外や保護パス指定は共通ハードガードにより `exec_policy.json` で自動許可（`allow`）へ上書きできません（Ring 3 では無条件拒否 `deny`、Ring 2 ではユーザー承認要求 `askUser`。なお生 `git`/`jj` コマンドは `AntiGitHabitGuardHook` により Ring 2 でも無条件拒否されます）。
 
 ---
 
@@ -199,6 +207,7 @@ build\acp_kanban_app.exe --cwd E:\path\to\your_project
 | **手動で用意（任意）** | `models.json` | プロバイダの有効化・自動取得抑止・許可モデル・同時実行数、およびシステム共通 Decision モデル（`"decision"`）を制御したい場合に配置。 |
 | **手動で用意（任意）** | `exec_policy.json` | 既定の `dart test` / `dart analyze` / `dart format` 以外に、承認なしで許可したいテスト・ビルドコマンド（`mise`, `cargo`, `npm` 等）がある場合に配置。 |
 | **手動で用意（任意）** | `skills/<skill>/SKILL.md` | そのプロジェクト固有のスキルを自動で読み込ませたい場合に配置。 |
+| **手動で用意（任意）** | `services/mcp_hub/servers.json` | プロジェクト固有の外部 MCP サーバー定義・ACL（`stdio` / `Streamable HTTP`）を宣言的に設定する場合に配置（Bot Home 側は `<bot_home>/services/mcp_hub/servers.json`）。 |
 | **実行時に自動生成** | `logs/`, `io_spill/`, `swap/` | 監査ログ（`syscalls.jsonl`, `llm_io.jsonl`）、長大出力退避、Dirty Page Swap 退避先。無くても自動作成される。 |
 | **実行時に自動生成** | `ws/` | 並列作業・タスク実行用の隔離 `jj workspace` 配置先。無くても自動作成される。 |
 | **実行時に自動生成** | `kanban/`（Mode A のみ） | Single モード時の永続カンバンデータ。無くても自動作成される。 |
@@ -247,6 +256,7 @@ build\acp_kanban_app.exe --cwd E:\path\to\your_project
 ├── profile.yaml               # [任意] 代表 Bot のメタ設定（モデル・推論強度・表示名・アイコン等）
 ├── AGENTS.md                  # [任意] 代表 Bot の役割・行動規約
 ├── MEMORY.md                  # [任意] 代表 Bot のエピソード記憶（自己改善でも更新）
+├── journal/                   # [自動生成] 代表 Bot の日次ジャーナル（自己改善で追記）
 ├── WORKSPACE.md               # [任意] 全ペルソナ共通のワークスペース規約
 ├── skills/<skill>/SKILL.md    # [任意] 代表 Bot 固有スキル
 ├── shared/
@@ -257,11 +267,16 @@ build\acp_kanban_app.exe --cwd E:\path\to\your_project
 │       ├── SOUL.md            #        サブペルソナの人格
 │       ├── AGENTS.md          #        サブペルソナの役割
 │       ├── MEMORY.md          #        サブペルソナの記憶
+│       ├── journal/           #        サブペルソナの日次ジャーナル
 │       └── skills/<skill>/SKILL.md
+├── services/
+│   └── mcp_hub/servers.json   # [任意] Bot Home 共通の外部 MCP サーバー定義（VFS Read-Only 保護）
 ├── .agent_os/                 # [自動生成/任意設定] .env, models.json, jobs/, sessions/, chat_timelines/ 等
 ├── board/cards/<cardId>/      # [自動生成] モード B/C の永続カンバンカード
 └── shared_boards/<boardId>.md # [自動生成] 全 Bot 共同編集の共有テキストボード
 ```
+
+> **VFS Path ACL 保護境界**: Bot Home を作業対象とする Task Phase では、`WORKSPACE.md`, `SOUL.md`, `AGENTS.md`, `MEMORY.md`, `journal`, `skills`, `shared/skills`, `profiles`, `board`（`artifacts/` 除く）, `shared_boards`, `services/mcp_hub` が `readOnlySubpaths` で保護されます。さらに他ペルソナの `MEMORY.md`・`journal`（および Mode C サブペルソナから見た代表ペルソナの `/workspace/MEMORY.md`・`/workspace/journal`）は `deniedSubpaths` により読取・書込ともに遮断されます。
 
 > **予約語について**: サブペルソナ ID（`profiles/<persona_id>/`）は `^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$` を満たす必要があり、`default`, `shared`, `mode_a`, `system`, `human`, `board`, `group`, `all` は予約語のため使用できません。
 
@@ -329,7 +344,7 @@ display_name: "Reviewer Bot"
 icon: "🔍"                                   # 1〜4 文字の絵文字/記号、preset:<name>、または 64 KiB 以下の画像 Data URI
 preferred_model: "openrouter/openai/gpt-4o-mini"
 fallback_model: "local-ollama/gemma4:12b"
-preferred_reasoning_effort: "medium"         # off | minimal | low | medium | high | xhigh | default
+preferred_reasoning_effort: "medium"         # off | minimal | low | medium | high | xhigh | max | default
 temperature: 0.2                             # 0.0 〜 2.0
 ```
 

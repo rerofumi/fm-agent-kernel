@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kernel/agent_kernel.dart';
 import 'package:agent_runtime/agent_runtime.dart';
 import 'package:path/path.dart' as p;
@@ -402,6 +403,204 @@ void main() {
           p.normalize(decoded['targetWorkspaceDir'] as String).toLowerCase(),
           equals(p.normalize(extRepo).toLowerCase()),
         );
+      },
+    );
+
+    test(
+      '[D-3101] Mode C Task Phase denies representative persona MEMORY.md and journal '
+      'with EACCES: PROTECTED_PERSONA_PATH while allowing /workspace/skills, own memory, Mode B, and Mode C external repo',
+      () async {
+        final botHome = p.join(tempRoot.path, 'd3101_bot_home');
+        final extRepo = p.join(tempRoot.path, 'd3101_ext_repo');
+        _initJjRepo(botHome);
+        _initJjRepo(extRepo);
+
+        File(p.join(botHome, 'SOUL.md')).writeAsStringSync('# Root Soul\n');
+        File(p.join(botHome, 'MEMORY.md'))
+            .writeAsStringSync('# Representative Secret Memory\n');
+        Directory(p.join(botHome, 'journal')).createSync(recursive: true);
+        File(p.join(botHome, 'journal', '2026-12-27.md'))
+            .writeAsStringSync('# Representative Journal\n');
+        Directory(p.join(botHome, 'skills', 'root-skill'))
+            .createSync(recursive: true);
+        File(p.join(botHome, 'skills', 'root-skill', 'SKILL.md'))
+            .writeAsStringSync(
+          '---\nname: root-skill\ndescription: Root skill\n---\n# Root Skill\n',
+        );
+
+        final archDir = Directory(p.join(botHome, 'profiles', 'architect'))
+          ..createSync(recursive: true);
+        File(p.join(archDir.path, 'SOUL.md')).writeAsStringSync('# Architect\n');
+        File(p.join(archDir.path, 'MEMORY.md'))
+            .writeAsStringSync('# Architect Own Memory\n');
+
+        File(p.join(extRepo, 'MEMORY.md'))
+            .writeAsStringSync('# External Repo Project Memory\n');
+
+        // 1. Mode C × Bot Home Task Phase
+        final modeCRoots = ExecutionRootsResolver.resolve(
+          cwd: botHome,
+          agentHomeDir: botHome,
+          personaId: 'architect',
+        ).value!;
+        final modeCPolicy = VfsAclPolicyBuilder.build(
+          roots: modeCRoots,
+          phase: SessionRunPhase.task,
+        );
+        expect(
+          modeCPolicy.deniedSubpaths,
+          containsAll(<String>['/workspace/MEMORY.md', '/workspace/journal']),
+        );
+        expect(
+          modeCPolicy.deniedSubpaths,
+          isNot(contains('/workspace/skills')),
+        );
+
+        final modeCBootstrap = KernelBootstrap.create(
+          KernelBootstrapConfig(
+            workspaceHostRoot: botHome,
+            agentHomeDir: botHome,
+            personaId: 'architect',
+            sessionId: 'sess_d3101_mode_c',
+          ),
+        );
+        addTearDown(modeCBootstrap.dispose);
+        final modeCCtx = SyscallContext(
+          pid: 1,
+          capHandle: modeCBootstrap.capHandle,
+          sessionId: modeCBootstrap.sessionId,
+        );
+
+        for (final protectedPath in const <String>[
+          '/workspace/MEMORY.md',
+          '/workspace/journal/2026-12-27.md',
+        ]) {
+          final readRes = await modeCBootstrap.syscallGate.invoke(
+            modeCCtx,
+            SyscallRequest(
+              name: 'sys_read_lines',
+              args: <String, dynamic>{'path': protectedPath},
+            ),
+          );
+          expect(readRes.ok, isFalse, reason: 'read $protectedPath must fail');
+          expect(readRes.error!.code, equals(SyscallErrorCode.eacces));
+          expect(readRes.error!.reason, equals('PROTECTED_PERSONA_PATH'));
+
+          final writeRes = await modeCBootstrap.syscallGate.invoke(
+            modeCCtx,
+            SyscallRequest(
+              name: 'sys_write_file',
+              args: <String, dynamic>{
+                'path': protectedPath,
+                'content': 'tampered\n',
+              },
+            ),
+          );
+          expect(writeRes.ok, isFalse, reason: 'write $protectedPath must fail');
+          expect(writeRes.error!.code, equals(SyscallErrorCode.eacces));
+          expect(writeRes.error!.reason, equals('PROTECTED_PERSONA_PATH'));
+        }
+
+        // Mode C can still read /workspace/skills and own profiles/architect/MEMORY.md.
+        final readSkillRes = await modeCBootstrap.syscallGate.invoke(
+          modeCCtx,
+          SyscallRequest(
+            name: 'sys_read_lines',
+            args: const <String, dynamic>{
+              'path': '/workspace/skills/root-skill/SKILL.md',
+            },
+          ),
+        );
+        expect(readSkillRes.ok, isTrue, reason: '${readSkillRes.error}');
+
+        final readOwnMemoryRes = await modeCBootstrap.syscallGate.invoke(
+          modeCCtx,
+          SyscallRequest(
+            name: 'sys_read_lines',
+            args: const <String, dynamic>{
+              'path': '/workspace/profiles/architect/MEMORY.md',
+            },
+          ),
+        );
+        expect(readOwnMemoryRes.ok, isTrue, reason: '${readOwnMemoryRes.error}');
+
+        // 2. Mode B (default persona) × Bot Home Task Phase -> can read own /workspace/MEMORY.md and /workspace/journal.
+        final modeBRoots = ExecutionRootsResolver.resolve(
+          cwd: botHome,
+          agentHomeDir: botHome,
+        ).value!;
+        final modeBPolicy = VfsAclPolicyBuilder.build(
+          roots: modeBRoots,
+          phase: SessionRunPhase.task,
+        );
+        expect(modeBPolicy.deniedSubpaths, isNot(contains('/workspace/MEMORY.md')));
+        expect(modeBPolicy.deniedSubpaths, isNot(contains('/workspace/journal')));
+
+        final modeBBootstrap = KernelBootstrap.create(
+          KernelBootstrapConfig(
+            workspaceHostRoot: botHome,
+            agentHomeDir: botHome,
+            sessionId: 'sess_d3101_mode_b',
+          ),
+        );
+        addTearDown(modeBBootstrap.dispose);
+        final modeBCtx = SyscallContext(
+          pid: 1,
+          capHandle: modeBBootstrap.capHandle,
+          sessionId: modeBBootstrap.sessionId,
+        );
+        final modeBReadMem = await modeBBootstrap.syscallGate.invoke(
+          modeBCtx,
+          SyscallRequest(
+            name: 'sys_read_lines',
+            args: const <String, dynamic>{'path': '/workspace/MEMORY.md'},
+          ),
+        );
+        expect(modeBReadMem.ok, isTrue, reason: '${modeBReadMem.error}');
+        final modeBReadJournal = await modeBBootstrap.syscallGate.invoke(
+          modeBCtx,
+          SyscallRequest(
+            name: 'sys_read_lines',
+            args: const <String, dynamic>{
+              'path': '/workspace/journal/2026-12-27.md',
+            },
+          ),
+        );
+        expect(modeBReadJournal.ok, isTrue, reason: '${modeBReadJournal.error}');
+
+        // 3. Mode C × External repo (!isTargetDerivedFromAgentHome) -> /workspace/MEMORY.md is NOT denied.
+        final extRoots = ExecutionRootsResolver.resolve(
+          cwd: extRepo,
+          agentHomeDir: botHome,
+          personaId: 'architect',
+        ).value!;
+        final extPolicy = VfsAclPolicyBuilder.build(
+          roots: extRoots,
+          phase: SessionRunPhase.task,
+        );
+        expect(extPolicy.deniedSubpaths, isEmpty);
+
+        final extBootstrap = KernelBootstrap.create(
+          KernelBootstrapConfig(
+            workspaceHostRoot: extRepo,
+            agentHomeDir: botHome,
+            personaId: 'architect',
+            sessionId: 'sess_d3101_mode_c_ext',
+          ),
+        );
+        addTearDown(extBootstrap.dispose);
+        final extReadMem = await extBootstrap.syscallGate.invoke(
+          SyscallContext(
+            pid: 1,
+            capHandle: extBootstrap.capHandle,
+            sessionId: extBootstrap.sessionId,
+          ),
+          SyscallRequest(
+            name: 'sys_read_lines',
+            args: const <String, dynamic>{'path': '/workspace/MEMORY.md'},
+          ),
+        );
+        expect(extReadMem.ok, isTrue, reason: '${extReadMem.error}');
       },
     );
   });

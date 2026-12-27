@@ -56,12 +56,14 @@ build\agent_os_daemon.exe `
 | `--default-model <provider>/<model>` | | なし | ペルソナ・`--model` 指定がない場合のフォールバック既定モデル |
 | `--reasoning-effort <level>` | | なし | 起動時の推論強度（`default` \| `off` \| `minimal` \| `low` \| `medium` \| `high` \| `xhigh` \| `max`） |
 | `--bot-home <path>` | | なし | マルチペルソナ用 Bot ホーム（`.jj` リポジトリ）の既定パス |
+| `--fallback-cwd <path>` | | なし | `session/new` に非 `.jj` の `cwd`（Alma 等の外部 ACP クライアント登録時のアプリカレントディレクトリ等）が渡された場合のみ使用する退避用 `.jj` リポジトリ。`.agent_os/{.env,models.json}` の下位フォールバック参照先としても利用される（有効な `.jj` リポジトリの `cwd` が渡された場合は通常動作し、`.jj` 破損時は Fail-Closed）。起動時に `.jj` 検証を行い不正時は `exitCode = 64` |
 | `--ollama-url <url>` | | 環境変数 / `http://localhost:11434` | Local Ollama のベース URL 上書き |
 | `--openrouter-url <url>` | | 公式 URL | OpenRouter ベース URL 上書き |
 | `--ollama-cloud-url <url>` | | 公式 URL | Ollama Cloud ベース URL 上書き |
 | `--openai-url <url>` | | 公式 URL | OpenAI ベース URL 上書き |
 | `--gemini-url <url>` | | 公式 URL | Gemini ベース URL 上書き |
 | `--nous-url <url>` | | 公式 URL | Nous Portal ベース URL 上書き |
+| `--opencode-go-url <url>` | | 公式 URL | OpenCode Go ベース URL 上書き |
 | `--openai-compat-url <url>` | | 環境変数 | OpenAI 互換ローカル LLM のベース URL 上書き |
 | `--system-file <path>` | | なし | Segment 0 システムプロンプト末尾へ追記する UTF-8 ファイル |
 | `--max-steps <n>` | | `64` | チャットセッション 1 ターンあたりの最大 ReAct ステップ数（`1..1000`） |
@@ -122,6 +124,7 @@ build\agent_os_daemon.exe `
 | | `_fm_agent_os/board_reorder` | カード順列（`sortOrder`）の更新・永続化 |
 | | `_fm_agent_os/board_decompose_preview` / `board_batch_create` | 要件分析によるサブタスク分解プレビュー生成および確定後の一括起票（`dependsOnCardIds` / `dependsOnTempIds` トポロジカル解決対応） |
 | | `_fm_agent_os/board_transition` | 職務分掌ガードおよび依存充足ゲート（`UNMET_CARD_DEPENDENCIES`）付きカード状態遷移 |
+| | `_fm_agent_os/board_dispatch` | `ready` 状態カードの明示ディスパッチ（担当ペルソナへの即時実行投入） |
 | | `_fm_agent_os/board_answer_input` | `needs_input` 停止中カードへの回答投入・予算更新・テキスト省略可能なワンアクション継続再開（`continueRun`） |
 | | `_fm_agent_os/board_run_review` | `Review` カードに対する手動自動レビュー実行／再実行 |
 | | `_fm_agent_os/board_retry_integrate` | 統合エスカレーション（`conflict` / `needs_input` / `blocked`）解消後または未統合 `done` カードの本流再統合 |
@@ -205,7 +208,7 @@ Ring 1 サービスおよびセッション固有 Hook がシステムコール�
   - **事後系 Fail-Open**: `SyscallHook.transformAfterSyscall` / `afterSyscall`（Stage 6）・`LlmHook.afterLlmResponse` の未捕捉例外はフック単位で隔離し、直前の有効結果を保持したまま後続フックへ継続する。
   - 全例外は `HookErrorCallback`（`onHookError`）を通じて `SecretRedactor` 適用後に `stderr` へ診断出力し、`stdout` の NDJSON 純粋性を保持する。
 - **`LlmChatSyscallExecutor` のクオータ計上保証と `LlmHookAppendTailNote` 保護**:
-  - `afterLlmResponse` で未捕捉例外または `LlmHookAfterBlock` が発生した場合でも、`finally` 先頭の多層防御により `_recordUsageAndAnchor`（クオータ計上）および `llm_io.jsonl` 監査永続化を絶対保証し、クオータ回避を構造的に防止する。
+  - `afterLlmResponse` で未捕捉例外または `LlmHookAfterBlock` が発生した場合でも、`finally` 先頭の多層防御により `_recordUsageAndAnchor`（クオータ計上）および `llm_io.jsonl` 監査永続化を優先実行し、クオータ回避を構造的に防止する。
   - `LlmHookAppendTailNote` は Segment 2 末尾限定で追記し、単一上限 **`2,048` 文字**（`maxTailNoteChars`）・1 リクエスト累積上限 **`4,096` 文字**（`maxTotalTailNoteChars`）・`SecretRedactor` 無条件適用を強制する。Segment 0 / Segment 1 および `tools` 配列のビット不変性は常に維持される。
 - **`ServiceAttributed*Hook` 帰属契約と `HookInterventionRecord` 監査スキーマ**:
   - `ServiceAttributedSyscallHook` / `ServiceAttributedTxHook` / `ServiceAttributedLlmHook`（および `resolveHookServiceId` / `unwrapAttributed*Hook`）により、Ring 1 サービス寄与 Hook の所有 `serviceId` を機械的に帰属させる。
@@ -244,7 +247,7 @@ Ring 1 サービスおよびセッション固有 Hook がシステムコール�
   - 非マウント時（`--profile core` / `--disable-service mcp_hub`）は 4 管理 RPC が `-32601`、`initialize` `mcpCapabilities` 非宣伝、旧 `sys_mcp_list_tools` / `sys_mcp_call` も未知 syscall として Fail-Closed
 - **`decision`**（`ServiceManifest(serviceId: 'decision', version: '1.0.0')`・最小権限: `ServiceHostCore` + `ServiceHostWorkspace` + `ServiceHostRuntime`、`ServiceHostExtensions` 非参照）:
   - `direct`（0 種） / **`discoverable`（2 種）**: `evaluate`, `rank`（`CapRight.read` / `'svc:decision'`、無承認 Read-Only、意味的データダイオード応答［自由記述テキスト 0 文字］） / `hidden`（0 種） / `legacyAliases`（0 種）
-  - `.agent_os/models.json` `"decision"` 未設定・`"enable": false`・資格情報欠落・`nous-portal` 指定時は `ServiceSessionContribution.empty`（HTTP 0 回・Segment 0 増分 `0 tok`・`sys_service_list` 非露出・直接呼出 `EPERM`）。実行時到達不能／5xx／タイムアウト時は `recoverable: true` ＋標準探索ツールへのフォールバック `hint` を返却
+  - `.agent_os/models.json` `"decision"` 未設定・`"enable": false`・資格情報欠落・`nous-portal` / `opencode-go` 指定時は `ServiceSessionContribution.empty`（HTTP 0 回・Segment 0 増分 `0 tok`・`sys_service_list` 非露出・直接呼出 `EPERM`）。実行時到達不能／5xx／タイムアウト時は `recoverable: true` ＋標準探索ツールへのフォールバック `hint` を返却
   - VFS Path ACL（`checkProtected: true` 不変）・自セッション専用 `io_spill` リーダー（非 symlink 厳格一致）・`jj diff`・VFS 静止画（PNG/JPEG/WebP、EXIF 除去）／自セッション `mediaId` 所属検証。許可 Ring／セッション範囲は `agent_runtime` の汎用 Read-Only `'svc:*'` 減衰派生により Ring 0 差分 0 行で実現（Ring 2 + 非 `WebResearcher` Ring 3 + `chat:group`/`conference:*` + `consult:*` を許可、`WebResearcher`/`Bootstrap`/`Retrospective`/`MemoryConsolidate` を遮断）
   - トークン・コストは `QuotaLedger` にのみ計上し、メイン会話アンカー（`pcb.memory.recordActualPromptTokensAnchor`）は一切更新しない
   - RPC 1 種（`_fm_agent_os/decision/status`）＋ `_fm_agent_os/status` `serviceStatus.decision` ＋ EventBus `decision.{evaluated,error}` ＋ `ServiceHostRuntime.decisionEvaluationPort`（`Conference` `brainstorm` ラウンドロビン発言者意図ゲート＆`Growth` 自動内省トリアージ［必須 3 系統強制バイパス＆完全 Fail-Open］）

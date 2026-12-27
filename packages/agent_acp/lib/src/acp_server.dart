@@ -247,6 +247,7 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
         openAiBaseUrl: config.openAiBaseUrl,
         geminiBaseUrl: config.geminiBaseUrl,
         nousPortalBaseUrl: config.nousPortalBaseUrl,
+        openCodeGoBaseUrl: config.openCodeGoBaseUrl,
         openAiCompatBaseUrl: config.openAiCompatBaseUrl,
         jjExecutable: config.jjExecutable,
         clock: config.clock,
@@ -549,10 +550,12 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
   void recordActiveWorkspaceFromSession({
     required String cwd,
     String? agentHomeDir,
+    bool isFallback = false,
   }) =>
       _scopeState.recordActiveWorkspaceFromSession(
         cwd: cwd,
         agentHomeDir: agentHomeDir,
+        isFallback: isFallback,
       );
 
   @override

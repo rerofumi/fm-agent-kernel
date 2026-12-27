@@ -31,6 +31,7 @@ class LlmRouter {
     String? openAiBaseUrl,
     String? geminiBaseUrl,
     String? nousPortalBaseUrl,
+    String? openCodeGoBaseUrl,
     String? openAiCompatBaseUrl,
     ProviderBaseUrlOverrides? baseUrlOverrides,
     String keepAlive = '15m',
@@ -46,6 +47,7 @@ class LlmRouter {
           openAiBaseUrl: openAiBaseUrl,
           geminiBaseUrl: geminiBaseUrl,
           nousPortalBaseUrl: nousPortalBaseUrl,
+          openCodeGoBaseUrl: openCodeGoBaseUrl,
           openAiCompatBaseUrl: openAiCompatBaseUrl,
         );
 

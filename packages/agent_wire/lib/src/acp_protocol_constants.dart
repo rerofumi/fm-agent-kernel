@@ -85,6 +85,7 @@ abstract final class AcpMetaKeys {
   static const String contextId = 'fm_agent_os/contextId';
   static const String executionMode = 'fm_agent_os/executionMode';
   static const String executionRoots = 'fm_agent_os/executionRoots';
+  static const String fallbackFromCwd = 'fm_agent_os/fallbackFromCwd';
   static const String jj = 'fm_agent_os/jj';
   static const String llmTelemetry = 'fm_agent_os/llmTelemetry';
   static const String maxContextTokens = 'fm_agent_os/maxContextTokens';

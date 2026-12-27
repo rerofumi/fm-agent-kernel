@@ -56,6 +56,7 @@ class GrowthCoordinator {
     String? openAiBaseUrl,
     String? geminiBaseUrl,
     String? nousPortalBaseUrl,
+    String? openCodeGoBaseUrl,
     String? openAiCompatBaseUrl,
   })  : _clock = clock ?? DateTime.now,
         _jjCliRunner = JjCliRunner(jjExecutable: jjExecutable),
@@ -75,6 +76,7 @@ class GrowthCoordinator {
               openAiBaseUrl: openAiBaseUrl,
               geminiBaseUrl: geminiBaseUrl,
               nousPortalBaseUrl: nousPortalBaseUrl,
+              openCodeGoBaseUrl: openCodeGoBaseUrl,
               openAiCompatBaseUrl: openAiCompatBaseUrl,
             ) {
     _statusInspector = GrowthStatusInspector(

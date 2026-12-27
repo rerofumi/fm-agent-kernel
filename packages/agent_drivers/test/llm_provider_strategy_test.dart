@@ -4,7 +4,7 @@ import 'package:test/test.dart';
 
 void main() {
   group('LlmProviderStrategy & LlmProviderRegistry ([D-1907])', () {
-    test('registers all 7 providers with expected concurrency and timeout flags', () {
+    test('registers all 8 providers with expected concurrency and timeout flags', () {
       final strategies = LlmProviderRegistry.allStrategies;
       expect(strategies.length, LlmProviderId.values.length);
       expect(
@@ -31,6 +31,7 @@ void main() {
         localOllamaBaseUrl: 'http://127.0.0.1:11434',
         openAiCompatBaseUrl: 'http://127.0.0.1:8080/v1',
         nousPortalBaseUrl: 'https://nous.example/v1',
+        openCodeGoBaseUrl: 'https://opencode.example/inference/go/openai/v1',
       );
 
       expect(
@@ -60,6 +61,10 @@ void main() {
       expect(
         overrides.forProvider(LlmProviderId.nousPortal),
         'https://nous.example/v1',
+      );
+      expect(
+        overrides.forProvider(LlmProviderId.opencodeGo),
+        'https://opencode.example/inference/go/openai/v1',
       );
     });
 
@@ -129,12 +134,32 @@ void main() {
       expect(nousEntries.length, 1);
       expect(nousEntries.single.modelName, 'hermes-4');
       expect(nousEntries.single.supportsVision, isTrue);
+
+      final openCodeGoEntries = LlmProviderRegistry.strategyFor(
+        LlmProviderId.opencodeGo,
+      ).parseCatalogResponse(<String, dynamic>{
+        'data': <Map<String, dynamic>>[
+          <String, dynamic>{
+            'id': 'deepseek-v4-pro',
+            'name': 'DeepSeek V4 Pro',
+            'architecture': <String, dynamic>{
+              'output_modalities': <String>['text'],
+              'input_modalities': <String>['text', 'image'],
+            },
+          },
+          <String, dynamic>{'id': 'text-embedding-3-large'},
+        ],
+      });
+      expect(openCodeGoEntries.length, 1);
+      expect(openCodeGoEntries.single.id, 'opencode-go/deepseek-v4-pro');
+      expect(openCodeGoEntries.single.supportsVision, isTrue);
     });
 
-    test('LlmRouter.withDefaults constructs all 7 concrete drivers via registry', () {
+    test('LlmRouter.withDefaults constructs all 8 concrete drivers via registry', () {
       final router = LlmRouter.withDefaults(
         baseUrlOverrides: const ProviderBaseUrlOverrides(
           openAiBaseUrl: 'https://custom-openai.example/v1',
+          openCodeGoBaseUrl: 'https://custom-opencode.example/inference/go',
         ),
       );
       expect(router.driverFor(LlmProviderId.localOllama), isA<OllamaDriver>());
@@ -144,6 +169,10 @@ void main() {
       expect(router.driverFor(LlmProviderId.gemini), isA<GeminiDriver>());
       expect(router.driverFor(LlmProviderId.nousPortal), isA<NousPortalDriver>());
       expect(
+        router.driverFor(LlmProviderId.opencodeGo),
+        isA<OpenCodeGoDriver>(),
+      );
+      expect(
         router.driverFor(LlmProviderId.openaiCompat),
         isA<LocalOpenAiCompatDriver>(),
       );
@@ -152,6 +181,12 @@ void main() {
       expect(
         openAi.resolveEndpoint().toString(),
         'https://custom-openai.example/v1/responses',
+      );
+      final openCodeGo =
+          router.driverFor(LlmProviderId.opencodeGo)! as OpenCodeGoDriver;
+      expect(
+        openCodeGo.resolveEndpoint().toString(),
+        'https://custom-opencode.example/inference/go/openai/v1/chat/completions',
       );
     });
   });

@@ -91,6 +91,7 @@ class RetrospectiveRunner implements RetrospectiveJobExecutor {
     this.openAiBaseUrl,
     this.geminiBaseUrl,
     this.nousPortalBaseUrl,
+    this.openCodeGoBaseUrl,
     this.openAiCompatBaseUrl,
     this.contextWindowSource,
     this.ollamaMetadataClient,
@@ -121,6 +122,7 @@ class RetrospectiveRunner implements RetrospectiveJobExecutor {
   final String? openAiBaseUrl;
   final String? geminiBaseUrl;
   final String? nousPortalBaseUrl;
+  final String? openCodeGoBaseUrl;
   final String? openAiCompatBaseUrl;
   final ContextWindowSource? contextWindowSource;
   final OllamaMetadataClient? ollamaMetadataClient;
@@ -153,6 +155,7 @@ class RetrospectiveRunner implements RetrospectiveJobExecutor {
       openAiBaseUrl: openAiBaseUrl,
       geminiBaseUrl: geminiBaseUrl,
       nousPortalBaseUrl: nousPortalBaseUrl,
+      openCodeGoBaseUrl: openCodeGoBaseUrl,
       openAiCompatBaseUrl: openAiCompatBaseUrl,
       keepAlive: keepAlive,
       requestTimeout: requestTimeout,
@@ -604,6 +607,7 @@ class RetrospectiveRunner implements RetrospectiveJobExecutor {
       openAiBaseUrl: openAiBaseUrl,
       geminiBaseUrl: geminiBaseUrl,
       nousPortalBaseUrl: nousPortalBaseUrl,
+      openCodeGoBaseUrl: openCodeGoBaseUrl,
       openAiCompatBaseUrl: openAiCompatBaseUrl,
       keepAlive: keepAlive,
       requestTimeout: requestTimeout,
@@ -648,6 +652,7 @@ class RetrospectiveRunner implements RetrospectiveJobExecutor {
       openAiBaseUrl: config.openAiBaseUrl,
       geminiBaseUrl: config.geminiBaseUrl,
       nousPortalBaseUrl: config.nousPortalBaseUrl,
+      openCodeGoBaseUrl: config.openCodeGoBaseUrl,
       openAiCompatBaseUrl: config.openAiCompatBaseUrl,
       keepAlive: config.keepAlive,
       requestTimeout: config.requestTimeout,

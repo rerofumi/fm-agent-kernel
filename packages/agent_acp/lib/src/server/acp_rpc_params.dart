@@ -46,6 +46,7 @@ class AcpServerConfig {
     this.startupFallbackModel,
     this.startupReasoningEffort,
     this.defaultAgentHomeDir,
+    this.fallbackCwd,
     this.systemInstruction,
     this.localOllamaBaseUrl,
     this.ollamaCloudBaseUrl,
@@ -53,6 +54,7 @@ class AcpServerConfig {
     this.openAiBaseUrl,
     this.geminiBaseUrl,
     this.nousPortalBaseUrl,
+    this.openCodeGoBaseUrl,
     this.openAiCompatBaseUrl,
     this.modelPolicy,
     this.execPolicy,
@@ -92,6 +94,11 @@ class AcpServerConfig {
   /// Optional default Bot Home directory (`--bot-home`; [D-802]).
   final String? defaultAgentHomeDir;
 
+  /// Optional fallback `.jj` repository directory (`--fallback-cwd`) used when
+  /// `session/new` receives a non-jj `cwd` (e.g. ACP client registration probes),
+  /// and as a lower-priority fallback for `.agent_os/{.env,models.json}`.
+  final String? fallbackCwd;
+
   final String? systemInstruction;
   final String? localOllamaBaseUrl;
   final String? ollamaCloudBaseUrl;
@@ -99,6 +106,7 @@ class AcpServerConfig {
   final String? openAiBaseUrl;
   final String? geminiBaseUrl;
   final String? nousPortalBaseUrl;
+  final String? openCodeGoBaseUrl;
   final String? openAiCompatBaseUrl;
 
   /// Optional explicit [ModelPolicy] override (primarily for tests, [D-410]).

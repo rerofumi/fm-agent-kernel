@@ -98,19 +98,57 @@ class SessionLifecycleRpcHandlers {
         sessionMaxContextTokens ?? host.config.maxContextTokens;
     final effectiveAgentHomeDir = metaAgentHomeDir ?? host.activeAgentHomeDir;
 
+    final configuredFallbackCwd = host.config.fallbackCwd?.trim();
+    final hasFallbackCwd =
+        configuredFallbackCwd != null && configuredFallbackCwd.isNotEmpty;
+
     final trimmedCwd = rawCwd?.trim() ?? '';
-    if (trimmedCwd.isEmpty && effectiveAgentHomeDir == null) {
+    if (trimmedCwd.isEmpty &&
+        effectiveAgentHomeDir == null &&
+        !hasFallbackCwd) {
       throw const JsonRpcException(
         JsonRpcErrorCodes.invalidParams,
         'Invalid params: cwd must be a non-empty absolute path.',
       );
     }
 
-    final rootsRes = ExecutionRootsResolver.resolve(
-      cwd: trimmedCwd.isEmpty ? null : trimmedCwd,
-      agentHomeDir: effectiveAgentHomeDir,
-      personaId: metaPersonaId,
-    );
+    String? fallbackFromCwd;
+    SyscallResult<ExecutionRoots> rootsRes;
+    if (trimmedCwd.isEmpty &&
+        effectiveAgentHomeDir == null &&
+        hasFallbackCwd) {
+      fallbackFromCwd = '';
+      stderr.writeln(
+        '[agent_os_daemon] cwd omitted; falling back to "$configuredFallbackCwd".',
+      );
+      rootsRes = ExecutionRootsResolver.resolve(
+        cwd: configuredFallbackCwd,
+        agentHomeDir: effectiveAgentHomeDir,
+        personaId: metaPersonaId,
+      );
+    } else {
+      rootsRes = ExecutionRootsResolver.resolve(
+        cwd: trimmedCwd.isEmpty ? null : trimmedCwd,
+        agentHomeDir: effectiveAgentHomeDir,
+        personaId: metaPersonaId,
+      );
+      if (!rootsRes.ok &&
+          hasFallbackCwd &&
+          rootsRes.error!.reason == 'NOT_A_JJ_REPO') {
+        final fallbackRes = ExecutionRootsResolver.resolve(
+          cwd: configuredFallbackCwd,
+          agentHomeDir: effectiveAgentHomeDir,
+          personaId: metaPersonaId,
+        );
+        if (fallbackRes.ok) {
+          fallbackFromCwd = trimmedCwd;
+          stderr.writeln(
+            '[agent_os_daemon] cwd "$trimmedCwd" is not a jj repository; falling back to "$configuredFallbackCwd".',
+          );
+          rootsRes = fallbackRes;
+        }
+      }
+    }
     if (!rootsRes.ok) {
       throwSyscallRpcError(
         rootsRes.error!,
@@ -125,6 +163,7 @@ class SessionLifecycleRpcHandlers {
     host.recordActiveWorkspaceFromSession(
       cwd: normalizedCwd,
       agentHomeDir: roots.agentHomeDir,
+      isFallback: fallbackFromCwd != null,
     );
 
     final ModelPolicy effectivePolicy;
@@ -134,6 +173,7 @@ class SessionLifecycleRpcHandlers {
       final loadResult = ModelsConfigLoader(
         sessionCwd: normalizedCwd,
         agentHomeDir: roots.agentHomeDir,
+        fallbackConfigDir: hasFallbackCwd ? configuredFallbackCwd : null,
       ).load();
       for (final warning in loadResult.warnings) {
         stderr.writeln('[models_config] $warning');
@@ -144,6 +184,7 @@ class SessionLifecycleRpcHandlers {
         envLoader: LlmEnvLoader(
           sessionCwd: normalizedCwd,
           agentHomeDir: roots.agentHomeDir,
+          fallbackConfigDir: hasFallbackCwd ? configuredFallbackCwd : null,
         ),
         explicitOpenAiCompatBaseUrl: host.config.openAiCompatBaseUrl,
       );
@@ -237,6 +278,7 @@ class SessionLifecycleRpcHandlers {
           'txState': bootstrap.pcb.jjContext.state.name,
         },
         AcpMetaKeys.executionRoots: bootstrap.executionRoots.toJson(),
+        AcpMetaKeys.fallbackFromCwd: ?fallbackFromCwd,
         AcpMetaKeys.sessionKey: managed.sessionKey.toJson(),
         AcpMetaKeys.runPhase: bootstrap.runPhase.wireValue,
         AcpMetaKeys.restored: opened.restored,

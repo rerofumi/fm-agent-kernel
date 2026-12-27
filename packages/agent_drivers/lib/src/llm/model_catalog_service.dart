@@ -75,6 +75,7 @@ class ModelCatalogService {
     this.openAiBaseUrl,
     this.geminiBaseUrl,
     this.nousPortalBaseUrl,
+    this.openCodeGoBaseUrl,
     this.openAiCompatBaseUrl,
     ProviderBaseUrlOverrides? baseUrlOverrides,
   })  : _httpClient = httpClient ?? http.Client(),
@@ -89,6 +90,7 @@ class ModelCatalogService {
               openAiBaseUrl: openAiBaseUrl,
               geminiBaseUrl: geminiBaseUrl,
               nousPortalBaseUrl: nousPortalBaseUrl,
+              openCodeGoBaseUrl: openCodeGoBaseUrl,
               openAiCompatBaseUrl: openAiCompatBaseUrl,
             );
 
@@ -98,6 +100,8 @@ class ModelCatalogService {
       ProviderEndpointRegistry.defaultGeminiBaseUrl;
   static const String defaultNousPortalBaseUrl =
       ProviderEndpointRegistry.defaultNousPortalBaseUrl;
+  static const String defaultOpenCodeGoBaseUrl =
+      ProviderEndpointRegistry.defaultOpenCodeGoBaseUrl;
 
   final http.Client _httpClient;
   final bool _ownsClient;
@@ -112,6 +116,7 @@ class ModelCatalogService {
   final String? openAiBaseUrl;
   final String? geminiBaseUrl;
   final String? nousPortalBaseUrl;
+  final String? openCodeGoBaseUrl;
   final String? openAiCompatBaseUrl;
   final ProviderBaseUrlOverrides _baseUrlOverrides;
 

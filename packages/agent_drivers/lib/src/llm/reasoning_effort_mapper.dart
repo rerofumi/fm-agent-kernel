@@ -493,6 +493,7 @@ final class ReasoningEffortMapper {
           capability: cachedOllamaCapability,
         ),
       LlmProviderId.nousPortal ||
+      LlmProviderId.opencodeGo ||
       LlmProviderId.openaiCompat =>
         resolveOpenAiCompat(requested),
     };

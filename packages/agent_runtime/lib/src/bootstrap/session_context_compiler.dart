@@ -79,18 +79,15 @@ final class VfsAclPolicyBuilder {
 
     // Short-lived `sys_ask_persona` consultation session or group-chat discussion session:
     // strictly read-only `/workspace` (zero write exceptions) while preserving cross-persona
-    // privacy boundaries ([D-909], [D-1407]).
+    // privacy boundaries ([D-909], [D-1407], [D-3101]).
     if (isConsultSession || isGroupChatSession) {
-      final denied = <String>[];
-      if (roots.isTargetDerivedFromAgentHome) {
-        for (final other in _discoverOtherPersonaIds(
-          agentHomeDir: agentHomeDir,
-          currentPersonaId: currentPersonaId,
-        )) {
-          denied.add('/workspace/profiles/$other/MEMORY.md');
-          denied.add('/workspace/profiles/$other/journal');
-        }
-      }
+      final denied = roots.isTargetDerivedFromAgentHome
+          ? _collectCrossPersonaMemoryDeniedSubpaths(
+              roots: roots,
+              agentHomeDir: agentHomeDir,
+              currentPersonaId: currentPersonaId,
+            )
+          : const <String>[];
       return VfsAclPolicy(
         deniedSubpaths: denied,
         readOnlySubpaths: const <String>['/workspace'],
@@ -132,15 +129,14 @@ final class VfsAclPolicyBuilder {
       );
     }
 
-    // Bot Home (or derived .agent_os/ws/*): deny other personas' MEMORY.md & journal, protect Bot Home control files.
-    final denied = <String>[];
-    for (final other in _discoverOtherPersonaIds(
+    // Bot Home (or derived .agent_os/ws/*): deny other personas' MEMORY.md & journal,
+    // plus representative persona's MEMORY.md & journal in Mode C ([D-3101]),
+    // and protect Bot Home control files.
+    final denied = _collectCrossPersonaMemoryDeniedSubpaths(
+      roots: roots,
       agentHomeDir: agentHomeDir,
       currentPersonaId: currentPersonaId,
-    )) {
-      denied.add('/workspace/profiles/$other/MEMORY.md');
-      denied.add('/workspace/profiles/$other/journal');
-    }
+    );
 
     return VfsAclPolicy(
       deniedSubpaths: denied,
@@ -154,6 +150,26 @@ final class VfsAclPolicyBuilder {
       ),
       allowedWorkspaceSubpaths: allowedSubpaths,
     );
+  }
+
+  static List<String> _collectCrossPersonaMemoryDeniedSubpaths({
+    required ExecutionRoots roots,
+    required String agentHomeDir,
+    required String currentPersonaId,
+  }) {
+    final denied = <String>[];
+    for (final other in _discoverOtherPersonaIds(
+      agentHomeDir: agentHomeDir,
+      currentPersonaId: currentPersonaId,
+    )) {
+      denied.add('/workspace/profiles/$other/MEMORY.md');
+      denied.add('/workspace/profiles/$other/journal');
+    }
+    if (roots.mode == ExecutionMode.modeC) {
+      denied.add('/workspace/MEMORY.md');
+      denied.add('/workspace/journal');
+    }
+    return denied;
   }
 
   static List<String> _unionPreservingOrder(

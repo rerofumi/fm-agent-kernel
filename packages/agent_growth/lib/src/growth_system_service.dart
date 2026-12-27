@@ -32,6 +32,7 @@ final class GrowthSystemService implements SystemService {
     this.openAiBaseUrl,
     this.geminiBaseUrl,
     this.nousPortalBaseUrl,
+    this.openCodeGoBaseUrl,
     this.openAiCompatBaseUrl,
     this.jjExecutable,
     this.redactor,
@@ -81,6 +82,7 @@ final class GrowthSystemService implements SystemService {
   final String? openAiBaseUrl;
   final String? geminiBaseUrl;
   final String? nousPortalBaseUrl;
+  final String? openCodeGoBaseUrl;
   final String? openAiCompatBaseUrl;
   final String? jjExecutable;
   final SecretRedactor? redactor;
@@ -136,6 +138,7 @@ final class GrowthSystemService implements SystemService {
           openAiBaseUrl: openAiBaseUrl,
           geminiBaseUrl: geminiBaseUrl,
           nousPortalBaseUrl: nousPortalBaseUrl,
+          openCodeGoBaseUrl: openCodeGoBaseUrl,
           openAiCompatBaseUrl: openAiCompatBaseUrl,
           jjExecutable: effectiveJjExecutable,
           redactor: redactor,

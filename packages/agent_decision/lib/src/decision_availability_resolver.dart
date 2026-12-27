@@ -153,7 +153,10 @@ final class DecisionAvailabilityResolver {
       }
     }
 
-    final queueBucketId = provider == LlmProviderId.nousPortal
+    final isUnsupportedDecisionProvider =
+        provider == LlmProviderId.nousPortal ||
+            provider == LlmProviderId.opencodeGo;
+    final queueBucketId = isUnsupportedDecisionProvider
         ? null
         : ProviderExecutionQueue.resolveDecisionQueueBucket(
             decision: decision,
@@ -167,7 +170,7 @@ final class DecisionAvailabilityResolver {
       unavailableReason = 'PHASE_NOT_ALLOWED';
     } else if (!decision.enable) {
       unavailableReason = 'DISABLED';
-    } else if (provider == LlmProviderId.nousPortal) {
+    } else if (isUnsupportedDecisionProvider) {
       unavailableReason = 'UNSUPPORTED_DECISION_PROVIDER';
     } else if (!modelsConfig.forProvider(provider).enable) {
       unavailableReason = 'PROVIDER_DISABLED';
@@ -215,7 +218,7 @@ final class DecisionAvailabilityResolver {
       LlmProviderId.openai => 'openai_decisions',
       LlmProviderId.openaiCompat =>
         decision.effectiveOpenAiCompatWireFormat.wireValue,
-      LlmProviderId.nousPortal => null,
+      LlmProviderId.nousPortal || LlmProviderId.opencodeGo => null,
     };
   }
 

@@ -44,6 +44,8 @@ final class ProviderEndpointRegistry {
       'https://generativelanguage.googleapis.com';
   static const String defaultNousPortalBaseUrl =
       'https://inference-api.nousresearch.com/v1';
+  static const String defaultOpenCodeGoBaseUrl =
+      'https://opencode.ai/inference/go/openai/v1';
 
   static final RegExp _schemePattern = RegExp(r'^[a-zA-Z][a-zA-Z0-9+.-]*://');
 
@@ -95,6 +97,14 @@ final class ProviderEndpointRegistry {
       defaultBaseUrl: defaultNousPortalBaseUrl,
       baseUrlEnvVar: 'NOUS_BASE_URL',
       apiKeyEnvVars: <String>['NOUS_API_KEY'],
+      requiresApiKey: true,
+    ),
+    LlmProviderId.opencodeGo: ProviderEndpointSpec(
+      providerId: LlmProviderId.opencodeGo,
+      displayName: 'OpenCode Go',
+      defaultBaseUrl: defaultOpenCodeGoBaseUrl,
+      baseUrlEnvVar: 'OPENCODE_GO_BASE_URL',
+      apiKeyEnvVars: <String>['OPENCODE_API_KEY', 'OPENCODE_GO_API_KEY'],
       requiresApiKey: true,
     ),
     LlmProviderId.openaiCompat: ProviderEndpointSpec(
@@ -300,6 +310,58 @@ final class ProviderEndpointRegistry {
       return uri.replace(path: '$path/chat/completions');
     }
     return uri.replace(path: '$path/v1/chat/completions');
+  }
+
+  /// Resolves the OpenCode Go `/openai/v1/chat/completions` endpoint URI.
+  ///
+  /// Accepts the default `https://opencode.ai/inference/go/openai/v1`, the
+  /// inference root `https://opencode.ai/inference/go`, legacy `/zen/go/v1`,
+  /// or an explicit `/chat/completions` URL without path duplication.
+  static Uri normalizeOpenCodeGoChatUri(String rawBaseUrl) {
+    final raw = rawBaseUrl.trim().isEmpty
+        ? defaultOpenCodeGoBaseUrl
+        : rawBaseUrl.trim();
+    final uri = Uri.parse(raw);
+    final path = _stripTrailingSlashes(uri.path);
+    if (path.endsWith('/chat/completions')) {
+      return uri.replace(path: path);
+    }
+    if (path.endsWith('/openai/v1') || path.endsWith('/v1')) {
+      return uri.replace(path: '$path/chat/completions');
+    }
+    return uri.replace(path: '$path/openai/v1/chat/completions');
+  }
+
+  /// Resolves the OpenCode Go `/v1/models` catalog endpoint URI.
+  ///
+  /// Maps `.../inference/go/openai/v1` (and `/chat/completions`) to
+  /// `.../inference/go/v1/models` while preserving legacy `/v1` or custom
+  /// `/models` proxy URLs.
+  static Uri normalizeOpenCodeGoModelsUri(String rawBaseUrl) {
+    var trimmed = rawBaseUrl.trim();
+    if (trimmed.isEmpty) {
+      trimmed = defaultOpenCodeGoBaseUrl;
+    } else if (!_schemePattern.hasMatch(trimmed)) {
+      trimmed = 'https://$trimmed';
+    }
+    final uri = Uri.parse(trimmed);
+    var path = _stripTrailingSlashes(uri.path);
+    if (path.endsWith('/chat/completions')) {
+      path = path.substring(0, path.length - '/chat/completions'.length);
+    } else if (path.endsWith('/responses')) {
+      path = path.substring(0, path.length - '/responses'.length);
+    }
+    if (path.endsWith('/models')) {
+      return uri.replace(path: path);
+    }
+    if (path.endsWith('/openai/v1')) {
+      final prefix = path.substring(0, path.length - '/openai/v1'.length);
+      return uri.replace(path: '$prefix/v1/models');
+    }
+    if (path.endsWith('/v1')) {
+      return uri.replace(path: '$path/models');
+    }
+    return uri.replace(path: '$path/v1/models');
   }
 
   /// Resolves the OpenAI `/v1/responses` endpoint URI (converting `/chat/completions` if provided).

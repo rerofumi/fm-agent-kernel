@@ -11,7 +11,8 @@ import '../common/host_path_utils.dart';
 /// 2. `<sessionCwd>/.agent_os/.env`
 /// 3. `<inferredMainRepoRoot(sessionCwd)>/.agent_os/.env` (when [sessionCwd] is an isolated `.agent_os/ws/<wsName>` workspace)
 /// 4. `<agentHomeDir>/.agent_os/.env` (when [agentHomeDir] is provided)
-/// 5. `<Directory.current>/.agent_os/.env`
+/// 5. `<fallbackConfigDir>/.agent_os/.env` (when [fallbackConfigDir] is provided, e.g. `--fallback-cwd`)
+/// 6. `<Directory.current>/.agent_os/.env`
 ///
 /// All discovered secret values are immediately registered in [redactor] and never exposed.
 class LlmEnvLoader {
@@ -19,6 +20,7 @@ class LlmEnvLoader {
     Map<String, String>? processEnvironment,
     this.sessionCwd,
     this.agentHomeDir,
+    this.fallbackConfigDir,
     String? currentDirectoryPath,
     SecretRedactor? redactor,
   })  : _processEnvironment = Map<String, String>.from(
@@ -32,6 +34,7 @@ class LlmEnvLoader {
   final Map<String, String> _processEnvironment;
   final String? sessionCwd;
   final String? agentHomeDir;
+  final String? fallbackConfigDir;
   final String _currentDirectoryPath;
   final SecretRedactor redactor;
 
@@ -135,6 +138,7 @@ class LlmEnvLoader {
       }
     }
     addCandidate(agentHomeDir);
+    addCandidate(fallbackConfigDir);
     addCandidate(_currentDirectoryPath);
 
     final layers = <Map<String, String>>[];

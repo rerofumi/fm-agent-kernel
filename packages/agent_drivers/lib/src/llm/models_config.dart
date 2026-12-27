@@ -36,7 +36,8 @@ class ProviderModelsConfig {
       LlmProviderId.openRouter ||
       LlmProviderId.openai ||
       LlmProviderId.gemini ||
-      LlmProviderId.nousPortal =>
+      LlmProviderId.nousPortal ||
+      LlmProviderId.opencodeGo =>
         4,
     };
   }
@@ -531,17 +532,20 @@ class ModelsConfigLoadResult {
 /// 1. `<sessionCwd>/.agent_os/models.json`
 /// 2. `<inferredMainRepoRoot(sessionCwd)>/.agent_os/models.json` (when [sessionCwd] is an isolated `.agent_os/ws/<wsName>` workspace)
 /// 3. `<agentHomeDir>/.agent_os/models.json` (when [agentHomeDir] is provided)
-/// 4. `<Directory.current>/.agent_os/models.json`
-/// 5. Built-in defaults when absent.
+/// 4. `<fallbackConfigDir>/.agent_os/models.json` (when [fallbackConfigDir] is provided, e.g. `--fallback-cwd`)
+/// 5. `<Directory.current>/.agent_os/models.json`
+/// 6. Built-in defaults when absent.
 class ModelsConfigLoader {
   ModelsConfigLoader({
     this.sessionCwd,
     this.agentHomeDir,
+    this.fallbackConfigDir,
     String? currentDirectoryPath,
   }) : _currentDirectoryPath = currentDirectoryPath ?? Directory.current.path;
 
   final String? sessionCwd;
   final String? agentHomeDir;
+  final String? fallbackConfigDir;
   final String _currentDirectoryPath;
 
   /// Resolves and parses `.agent_os/models.json` without throwing on missing or invalid files.
@@ -571,6 +575,7 @@ class ModelsConfigLoader {
       }
     }
     addCandidate(agentHomeDir);
+    addCandidate(fallbackConfigDir);
     addCandidate(_currentDirectoryPath);
 
     for (final candidate in candidates) {

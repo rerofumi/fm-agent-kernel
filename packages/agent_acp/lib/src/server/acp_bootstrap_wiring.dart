@@ -92,10 +92,12 @@ class AcpBootstrapWiring {
       openAiBaseUrl: config.openAiBaseUrl,
       geminiBaseUrl: config.geminiBaseUrl,
       nousPortalBaseUrl: config.nousPortalBaseUrl,
+      openCodeGoBaseUrl: config.openCodeGoBaseUrl,
       openAiCompatBaseUrl: config.openAiCompatBaseUrl,
       modelPolicy: effectivePolicy,
       modelCatalogService:
           base.modelCatalogService ?? _container.modelCatalogService,
+      fallbackConfigDir: config.fallbackCwd ?? base.fallbackConfigDir,
       jjExecutable: config.jjExecutable,
       skillsDirs: config.skillsDirs,
       skillsDirEnv: config.skillsDirEnv,
@@ -297,10 +299,12 @@ class AcpBootstrapWiring {
       openAiBaseUrl: config.openAiBaseUrl,
       geminiBaseUrl: config.geminiBaseUrl,
       nousPortalBaseUrl: config.nousPortalBaseUrl,
+      openCodeGoBaseUrl: config.openCodeGoBaseUrl,
       openAiCompatBaseUrl: config.openAiCompatBaseUrl,
       modelPolicy: effectivePolicy,
       modelCatalogService:
           base.modelCatalogService ?? _container.modelCatalogService,
+      fallbackConfigDir: config.fallbackCwd ?? base.fallbackConfigDir,
       execPolicy: config.execPolicy,
       quota: leadQuota,
       enableStage2Multiprocess: true,
@@ -427,6 +431,7 @@ class AcpBootstrapWiring {
     final loadResult = ModelsConfigLoader(
       sessionCwd: cwd,
       agentHomeDir: agentHomeDir,
+      fallbackConfigDir: config.fallbackCwd,
     ).load();
     _container.providerQueue.applyModelsConfig(loadResult.config);
     return ModelPolicy(
@@ -434,6 +439,7 @@ class AcpBootstrapWiring {
       envLoader: LlmEnvLoader(
         sessionCwd: cwd,
         agentHomeDir: agentHomeDir,
+        fallbackConfigDir: config.fallbackCwd,
       ),
       explicitOpenAiCompatBaseUrl: config.openAiCompatBaseUrl,
     );
@@ -446,6 +452,7 @@ class AcpBootstrapWiring {
     final loadResult = ModelsConfigLoader(
       sessionCwd: base.workspaceHostRoot,
       agentHomeDir: base.agentHomeDir,
+      fallbackConfigDir: config.fallbackCwd ?? base.fallbackConfigDir,
     ).load();
     _container.providerQueue.applyModelsConfig(loadResult.config);
     return ModelPolicy(
@@ -453,6 +460,7 @@ class AcpBootstrapWiring {
       envLoader: LlmEnvLoader(
         sessionCwd: base.workspaceHostRoot,
         agentHomeDir: base.agentHomeDir,
+        fallbackConfigDir: config.fallbackCwd ?? base.fallbackConfigDir,
       ),
       explicitOpenAiCompatBaseUrl: config.openAiCompatBaseUrl,
     );

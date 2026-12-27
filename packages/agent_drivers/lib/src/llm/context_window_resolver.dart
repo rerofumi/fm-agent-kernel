@@ -23,6 +23,7 @@ class ContextWindowConfig {
     this.defaultOpenAiFallback = 128000,
     this.defaultGeminiFallback = 131072,
     this.defaultNousPortalFallback = 131072,
+    this.defaultOpenCodeGoFallback = 131072,
     this.defaultOpenAiCompatFallback = 32768,
     this.localProbeTimeout = const Duration(seconds: 3),
     this.remoteProbeTimeout = const Duration(seconds: 5),
@@ -55,6 +56,9 @@ class ContextWindowConfig {
   /// Conservative fallback for `nous-portal` when `/v1/models` probe fails.
   final int defaultNousPortalFallback;
 
+  /// Conservative fallback for `opencode-go` when `/v1/models` probe fails.
+  final int defaultOpenCodeGoFallback;
+
   /// Conservative fallback for `openai-compat` when `/props` and `/v1/models` probes fail.
   final int defaultOpenAiCompatFallback;
 
@@ -83,6 +87,7 @@ class ContextWindowResolver implements ContextWindowSource {
     String? openAiBaseUrl,
     String? geminiBaseUrl,
     String? nousPortalBaseUrl,
+    String? openCodeGoBaseUrl,
     String? openAiCompatBaseUrl,
     ProviderBaseUrlOverrides? baseUrlOverrides,
     LlmEnvLoader? envLoader,
@@ -99,6 +104,7 @@ class ContextWindowResolver implements ContextWindowSource {
               openAiBaseUrl: openAiBaseUrl,
               geminiBaseUrl: geminiBaseUrl,
               nousPortalBaseUrl: nousPortalBaseUrl,
+              openCodeGoBaseUrl: openCodeGoBaseUrl,
               openAiCompatBaseUrl: openAiCompatBaseUrl,
             ),
         _envLoader = envLoader,
@@ -131,6 +137,7 @@ class ContextWindowResolver implements ContextWindowSource {
   Map<String, _CatalogModelMeta>? _openRouterCatalogCache;
   Map<String, _CatalogModelMeta>? _geminiCatalogCache;
   Map<String, _CatalogModelMeta>? _nousPortalCatalogCache;
+  Map<String, _CatalogModelMeta>? _openCodeGoCatalogCache;
   final Map<String, ContextWindowSpec> _openAiCompatCache =
       <String, ContextWindowSpec>{};
 
@@ -185,6 +192,8 @@ class ContextWindowResolver implements ContextWindowSource {
           providerSpec = await _resolveGemini(model);
         case LlmProviderId.nousPortal:
           providerSpec = await _resolveNousPortal(model);
+        case LlmProviderId.opencodeGo:
+          providerSpec = await _resolveOpenCodeGo(model);
         case LlmProviderId.openaiCompat:
           providerSpec = await _resolveOpenAiCompat(
             model,
@@ -446,6 +455,42 @@ class ContextWindowResolver implements ContextWindowSource {
       contextWindowTokens: config.defaultNousPortalFallback,
       isLoadedExact: false,
       source: 'fallback:nous-portal',
+    );
+  }
+
+  Future<ContextWindowSpec> _resolveOpenCodeGo(ModelIdentifier model) async {
+    var catalog = _openCodeGoCatalogCache;
+    if (catalog == null) {
+      catalog = await _fetchOpenRouterCompatibleCatalog(
+        uri: _resolveOpenCodeGoModelsUri(),
+        apiKey: ProviderEndpointRegistry.resolveApiKey(
+          LlmProviderId.opencodeGo,
+          envLoader: _envLoader,
+          redactor: _redactor,
+          processEnvironment: _processEnvironment,
+        ),
+      );
+      if (catalog != null) {
+        _openCodeGoCatalogCache = catalog;
+      }
+    }
+
+    if (catalog != null) {
+      final meta = catalog[model.modelName];
+      if (meta != null && meta.contextLength > 0) {
+        return ContextWindowSpec(
+          contextWindowTokens: meta.contextLength,
+          maxCompletionTokens: meta.maxCompletionTokens,
+          isLoadedExact: true,
+          source: 'opencode-go:/models',
+        );
+      }
+    }
+
+    return ContextWindowSpec(
+      contextWindowTokens: config.defaultOpenCodeGoFallback,
+      isLoadedExact: false,
+      source: 'fallback:opencode-go',
     );
   }
 
@@ -810,6 +855,17 @@ class ContextWindowResolver implements ContextWindowSource {
           processEnvironment: _processEnvironment,
         ) ??
         ProviderEndpointRegistry.defaultNousPortalBaseUrl;
+    return strategy.normalizeModelsCatalogUri(raw);
+  }
+
+  Uri _resolveOpenCodeGoModelsUri() {
+    final strategy = LlmProviderRegistry.strategyFor(LlmProviderId.opencodeGo);
+    final raw = strategy.resolveEffectiveBaseUrl(
+          overrides: _baseUrlOverrides,
+          envLoader: _envLoader,
+          processEnvironment: _processEnvironment,
+        ) ??
+        ProviderEndpointRegistry.defaultOpenCodeGoBaseUrl;
     return strategy.normalizeModelsCatalogUri(raw);
   }
 

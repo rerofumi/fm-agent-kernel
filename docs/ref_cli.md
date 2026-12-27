@@ -159,7 +159,7 @@ build\acp_cli_client.exe --cwd <jj_repo> --batch-commands "/attach sample.png`n/
 
 - **未知の `/` コマンドは Fail-Closed**: 先頭が `/` で始まる入力行が既知のスラッシュコマンドに一致しない場合（タイポ等）、LLM（`session/prompt` / `group_chat_send`）へは一切送信せず、`[Command Error] Unknown slash command "..."` を表示して失敗（`failed: true`）とします。
 - **Bot モード専用コマンドの Single モード拒否**: `/use`, `/personas`, `/kanban`, `/board` を Single Agent モードで入力した場合も LLM へ送信せず、`[Mode Error] Command "..." is only available in Multi-Persona Bot mode ...` を表示して失敗（`failed: true`）とします。
-- **画像添付コマンドの両モード対応**: `/attach`, `/attachments`, `/detach`, `/send` は Bot モード専用コマンド（`_botOnlyCommands`）に含まれず、Single Agent モード／Multi-Persona Bot モードの双方で利用できます（未知 `/` コマンドの Fail-Closed 規則の例外ではなく、既知コマンドとして処理されます）。
+- **画像添付コマンドの両モード対応**: `/attach`, `/attachments`, `/detach`, `/send` は Bot モード専用コマンド（`CliSlashCommandSpec.botModeOnly: true`）に含まれず、Single Agent モード／Multi-Persona Bot モードの双方で利用できます（未知 `/` コマンドの Fail-Closed 規則の例外ではなく、既知コマンドとして処理されます）。
 
 ### 3.2 Bot 対話・ペルソナ・履歴・ワークスペースコマンド
 
@@ -187,7 +187,8 @@ Ring 1 `agent_kanban` サービスマウント時にのみ利用可能です。`
 | `/kanban review <cardId> [--reviewer <personaId>] [--wait]` | `review` 状態カードに対する自動レビューを手動起動・再実行 |
 | `/kanban integrate <cardId>` | コンフリクト／停止解消後のカードまたは未統合 `done` カードの本流再統合（`_fm_agent_os/board_retry_integrate`）を実行 |
 | `/kanban archive <cardId>` | 統合済み葉カードの `ws-card-*` アーカイブ回収（`_fm_agent_os/board_archive`、親連鎖アーカイブ含む）を実行 |
-| `/kanban delete <cardId> [--keep-change]` | 不要な葉カードを削除（`_fm_agent_os/board_delete`、`--keep-change` 指定時は `abandonChange: false` でチェンジを保持） |
+| `/kanban delete <cardId> [--keep-change] [--force\|-f]` | 不要な葉カードを削除（`_fm_agent_os/board_delete`、`--keep-change` 指定時は `abandonChange: false` でチェンジを保持、`--force` / `-f` で強制削除） |
+| `/kanban prune [--state <state>...] [--keep-change] [--force\|-f]` | 条件に一致するカードを一括削除（`_fm_agent_os/board_batch_delete`、既定 `states: ['done']`、`--keep-change` でチェンジ保持、`--force` / `-f` で強制削除） |
 | `/kanban plan-squash <planDirOrCardId> [--message "<msg>"]` | 完了済みプランの本流コミット群を 1 確定コミットへ圧縮（`_fm_agent_os/board_plan_squash`、`session/request_permission` 承認プロンプト経由） |
 
 ### 3.4 共有テキストボードコマンド（`/board`：Bot 専用）
@@ -209,7 +210,7 @@ Ring 1 `agent_shared_board` サービスマウント時にのみ利用可能で�
 | `/model <provider>/<model>` | 両モード | 同一セッション内でモデルを即時切替（`default` 指定でセッション選択クリア、小窓モデル切替時は Clean Page 自動縮小） |
 | `/effort` / `/effort <level\|default>` | 両モード | 推論強度の確認・即時切替（エイリアス `/reasoning`。`default` でセッション選択をクリア） |
 | `/status` | 両モード | セッション ID・モデル・推論強度・`jjChange` / `jjOp`・トランザクション状態・累計トークン数を表示 |
-| `/observer [summary\|reset]` | 両モード | Ring 1 `agent_observer` マウント時のテレメトリ診断（`_fm_agent_os/observer/{summary,reset}`、既定 `summary`）。全体／セッション／ペルソナ／サービス別トークン・キャッシュヒット率・`INVALID_ARGS` 率・ターン統計・`kanban.*`/`shared_board.*` 件数・反復呼び出し兆候を表示。非マウント時（`--disable-service observer` 等）は `-32601` を受けて `Observer service is not mounted.` を表示し失敗（`failed: true`） |
+| `/observer [summary\|reset]` | 両モード | Ring 1 `agent_observer` マウント時のテレメトリ診断（`_fm_agent_os/observer/{summary,reset}`、既定 `summary`）。全体／セッション／ペルソナ別のトークン・キャッシュヒット率・ページング、およびサービス別（`byService`）の syscall 件数・`INVALID_ARGS` 率・拒否数・所要時間、ターン統計・`kanban.*`/`shared_board.*` 件数・反復呼び出し兆候を表示。非マウント時（`--disable-service observer` 等）は `-32601` を受けて `Observer service is not mounted.` を表示し失敗（`failed: true`） |
 | `/mcp [status\|servers\|reload\|disconnect [<server>\|all]]` | 両モード | Ring 1 `agent_mcp_hub` マウント時の外部 MCP ブローカ管理（`_fm_agent_os/mcp_hub/{status,servers,reload,disconnect}`、既定 `status`）。登録サーバー数・接続状態・キャッシュ済みツール数・設定ソース（秘密値マスク済み）・設定ファイル再読込・手動切断を実行。非マウント時（`--profile core` / `--disable-service mcp_hub` 等）は `-32601` を受けて `MCP Hub service is not mounted.` を表示し失敗（`failed: true`） |
 | `/rollback [opId]` | 両モード | 開始前または指定 `opId` へ一発復元（監査ログは保持） |
 | `/cancel` | 両モード | 実行中ターンを中断（グループチャット実行中は `_fm_agent_os/group_chat_cancel`、1:1／Single 実行中は `session/cancel`。ターン実行中の `Ctrl+C` でも同様に中断） |
@@ -222,8 +223,8 @@ Ring 1 `agent_shared_board` サービスマウント時にのみ利用可能で�
 | `/context [--json]` | 両モード | 現行セッションのコンテキスト 6 スロット・スキル・モデル・推論強度を診断表示 |
 | `/reload` | 両モード | ペルソナ定義・5 階層スキルを再読込してコンテキスト世代を更新 |
 | `/skills` | 両モード | 利用可能な 5 階層スキル一覧・成熟度（`tentative` / `verified`）・権限状態を表示（**コア常設** `_fm_agent_os/skills_list`: `growth` 非マウント時も利用可能） |
-| `/growth` | 両モード | Ring 1 `agent_growth` マウント時にペルソナの成長履歴（`[growth:*]` / `[genesis:*]` コミット・内省ジョブ状態）を表示（Bot モード向け）。非マウント時（`--profile coding` / `--profile core` / `--disable-service growth`）は `-32601 Method not found` を受けて `[Growth Error]` を表示し失敗（`failed: true`） |
-| `/reflect [wait \| --wait \| --no-wait] [--persona <personaId>]` | 両モード | Ring 1 `agent_growth` マウント時に事後内省を手動起動（既定は同期完了待機 `wait=true`、`--no-wait` で非同期起動、`--persona <id>` 指定時は対象ペルソナの内省を実行）。非マウント時は `-32601 Method not found` を受けて `[Reflect Error]` を表示し失敗（`failed: true`、裏側 LLM 推論・`ws-retro-*` 作成 0 件） |
+| `/growth` | 両モード | Ring 1 `agent_growth` マウント時にペルソナの成長履歴（`[growth:*]` / `[genesis:*]` コミット・内省ジョブ状態）を表示（Bot モード向け・Single モードの `/help` には非表示）。非マウント時（`--profile coding` / `--profile core` / `--disable-service growth`）は `-32601 Method not found` を受けて `[Growth Error]` を表示し失敗（`failed: true`） |
+| `/reflect [wait \| --wait \| --no-wait] [--persona <personaId>]` | 両モード | Ring 1 `agent_growth` マウント時に事後内省を手動起動（Bot モード向け・Single モードの `/help` には非表示。既定は同期完了待機 `wait=true`、`--no-wait` で非同期起動、`--persona <id>` 指定時は対象ペルソナの内省を実行）。非マウント時は `-32601 Method not found` を受けて `[Reflect Error]` を表示し失敗（`failed: true`、裏側 LLM 推論・`ws-retro-*` 作成 0 件） |
 | `/answer <text>` | 両モード | 構造化停止（`needs_input` 等）でサスペンド中のセッションへ回答を投入して再開（再開ターン中も `/cancel`, `/pause`, `/resume`, `/kill`, `/ps` の mid-turn 制御が有効） |
 | `/permission [<policy>]` | 両モード | 現在の承認ポリシーを表示、またはセッション中に動的変更 |
 | `/rpc <method> [<jsonObject> \| --file <jsonFilePath>] [--timeout-ms <ms>]` | 両モード | デーモン JSON-RPC メソッドを直接呼び出し整形 JSON で出力。`/` を含まない名前（`initialize` 除く）は `_fm_agent_os/<method>` へ自動補完。クォートなし生 JSON オブジェクト・`--file` 厳格 UTF-8 読込に対応し、非オブジェクト JSON や不正 JSON は送信前にエラー拒否。timeout 時は `TIMEOUT: UNKNOWN_OUTCOME` を返し **自動再試行なし**（Ring 1 `decision` の状態確認は `/rpc _fm_agent_os/decision/status` または `context inspect` を使用。CLI 専用の `/decision` スラッシュコマンドは対象外） |
