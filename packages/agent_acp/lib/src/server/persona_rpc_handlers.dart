@@ -82,6 +82,7 @@ class PersonaRpcHandlers {
       skillsDirs: host.config.skillsDirs,
       skillsDirEnv: host.config.skillsDirEnv,
       openAiCompatBaseUrl: host.config.openAiCompatBaseUrl,
+      providerBaseUrls: host.config.effectiveProviderBaseUrls,
       directChatSessionSelectedModels: directChatSelectedModels,
     );
   }
@@ -109,6 +110,7 @@ class PersonaRpcHandlers {
       skillsDirs: host.config.skillsDirs,
       skillsDirEnv: host.config.skillsDirEnv,
       openAiCompatBaseUrl: host.config.openAiCompatBaseUrl,
+      providerBaseUrls: host.config.effectiveProviderBaseUrls,
     );
     if (!res.ok) {
       throwSyscallRpcError(
@@ -196,6 +198,7 @@ class PersonaRpcHandlers {
       skillsDirs: host.config.skillsDirs,
       skillsDirEnv: host.config.skillsDirEnv,
       openAiCompatBaseUrl: host.config.openAiCompatBaseUrl,
+      providerBaseUrls: host.config.effectiveProviderBaseUrls,
     );
 
     return <String, dynamic>{
@@ -338,6 +341,7 @@ class PersonaRpcHandlers {
       skillsDirs: host.config.skillsDirs,
       skillsDirEnv: host.config.skillsDirEnv,
       openAiCompatBaseUrl: host.config.openAiCompatBaseUrl,
+      providerBaseUrls: host.config.effectiveProviderBaseUrls,
     );
 
     return <String, dynamic>{

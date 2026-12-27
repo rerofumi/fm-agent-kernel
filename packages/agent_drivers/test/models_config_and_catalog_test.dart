@@ -551,9 +551,14 @@ void main() {
         return http.Response('not found', 404);
       });
 
+      final emptyDir =
+          Directory.systemTemp.createTempSync('models_catalog_env_empty_');
+      addTearDown(() => safeDeleteDir(emptyDir));
+
       final policy = ModelPolicy(
         config: ModelsConfig.defaults(),
         envLoader: LlmEnvLoader(
+          currentDirectoryPath: emptyDir.path,
           processEnvironment: const <String, String>{
             'OLLAMA_API_KEY': 'secret-ollama',
             'OPENROUTER_API_KEY': 'secret-or',

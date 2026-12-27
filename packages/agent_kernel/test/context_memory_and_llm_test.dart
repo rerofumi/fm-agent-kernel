@@ -206,16 +206,74 @@ void main() {
       );
 
       for (final p in LlmProviderId.values) {
-        expect(LlmProviderId.tryParse(p.id), equals(p));
+        expect(p.isBuiltin, isTrue);
+        expect(LlmProviderId.tryParseBuiltin(p.id), same(p));
+        expect(LlmProviderId.tryParse(p.id), same(p));
       }
-      expect(LlmProviderId.tryParse('unknown-provider'), isNull);
+      expect(LlmProviderId.values, hasLength(8));
+      expect(LlmProviderId.tryParseBuiltin('unknown-provider'), isNull);
+
+      final dynamicId = LlmProviderId.tryParse('my-vllm');
+      expect(dynamicId, isNotNull);
+      expect(dynamicId!.id, equals('my-vllm'));
+      expect(dynamicId.isBuiltin, isFalse);
+      expect(dynamicId, equals(LlmProviderId.tryParse('my-vllm')));
+      expect(
+        dynamicId.hashCode,
+        equals(LlmProviderId.tryParse('my-vllm')!.hashCode),
+      );
+      expect(dynamicId.toString(), equals('LlmProviderId(my-vllm)'));
+
+      final dynamicModel =
+          ModelIdentifier.parse('my-vllm/org/qwen2.5-coder:32b');
+      expect(dynamicModel.ok, isTrue);
+      expect(dynamicModel.value!.provider, equals(dynamicId));
+      expect(dynamicModel.value!.provider.isBuiltin, isFalse);
+      expect(dynamicModel.value!.modelName, equals('org/qwen2.5-coder:32b'));
+      expect(
+        dynamicModel.value!.canonicalId,
+        equals('my-vllm/org/qwen2.5-coder:32b'),
+      );
     });
 
-    test('rejects unknown provider, missing slash, or empty model with EINVAL', () {
+    test('validates LlmProviderId syntax boundaries and rejects invalid IDs [D-3201]', () {
+      expect(LlmProviderId.tryParse('a')?.isBuiltin, isFalse);
+      expect(LlmProviderId.tryParse('0_test-1')?.isBuiltin, isFalse);
+      expect(LlmProviderId.tryParse('a' * 64)?.isBuiltin, isFalse);
+
+      final invalidIds = <String>[
+        '',
+        'My-Vllm',
+        '-leading-hyphen',
+        '_leading-underscore',
+        'has space',
+        'has.dot',
+        'a' * 65,
+      ];
+      for (final raw in invalidIds) {
+        expect(
+          LlmProviderId.tryParse(raw),
+          isNull,
+          reason: 'Expected null for invalid provider ID "$raw"',
+        );
+        expect(
+          LlmProviderId.tryParseBuiltin(raw),
+          isNull,
+          reason: 'Expected null for tryParseBuiltin("$raw")',
+        );
+      }
+    });
+
+    test('rejects invalid provider syntax, missing slash, or empty model with EINVAL', () {
       final invalidInputs = <String>[
         '',
         'gemma4:12b',
-        'unknown-provider/gpt-4o',
+        'INVALID_PROVIDER/gpt-4o',
+        '-bad/gpt-4o',
+        '_bad/gpt-4o',
+        'bad.provider/gpt-4o',
+        'bad provider/gpt-4o',
+        '${'a' * 65}/gpt-4o',
         'local-ollama/',
         'openrouter/   ',
         '/gemma4:12b',
@@ -226,6 +284,9 @@ void main() {
         expect(res.ok, isFalse, reason: 'Expected EINVAL for "$raw"');
         expect(res.error!.code, equals(SyscallErrorCode.einval));
       }
+
+      final invalidProviderRes = ModelIdentifier.parse('INVALID_PROVIDER/gpt-4o');
+      expect(invalidProviderRes.error!.reason, equals('INVALID_PROVIDER_ID'));
     });
 
     test('computes cacheHitRate safely including null cachedTokens', () {

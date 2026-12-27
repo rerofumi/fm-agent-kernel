@@ -113,6 +113,7 @@ Mounted Services: none
 | `--context-id <id>` | | なし | `SessionKey(personaId, contextId)` 用の論理コンテキスト ID |
 | `--resume-session <sessionId>` | | なし | ディスク上の保存／サスペンド済みセッションを復元（バナー描画前に `_fm_agent_os/status` でモデル・推論強度・`jj`・Bot モード状態を同期、不在 ID は終了コード `1`） |
 | `--ollama-url <url>` | | 環境変数 | Local Ollama ベース URL 上書き |
+| `--provider-url <id>=<url>` | | なし | プロバイダ ID 単位のベース URL 上書き（組み込み・動的 `openai-compat` 両対応、複数指定可・後勝ち、子デーモンへ転送。不正形式は終了コード `64`） |
 | `--max-steps <n>` | | `64` | 1 ターンあたりの最大 ReAct ステップ数（正の整数） |
 | `--kanban-max-steps <n>` | | なし | カンバンカード 1 ターンあたりの最大自律 ReAct ステップ数（`1..1000`、子デーモンへ転送） |
 | `--profile <full\|coding\|core>` | | `full` | 組み込み Ring 1 サービス起動プロファイル（`full`: `kanban` + `shared_board` + `observer` + `growth` + `conference` + `mcp_hub` + `decision` 全 7 種, `coding`: `kanban` + `shared_board` + `observer` + `mcp_hub` + `decision` 5 種［`growth` / `conference` なし］, `core`: 0 件。未知値は終了コード `64`） |
@@ -149,7 +150,7 @@ build\acp_cli_client.exe --cwd <jj_repo> --batch-commands "/attach sample.png`n/
 | :---: | :--- |
 | **`0`** | 正常終了（REPL／バッチ／`--help`／`context inspect` 正常完了。`--fail-on-error`・`--fail-fast` 未指定時は個別コマンド失敗があっても終了コード `0`） |
 | **`1`** | 実行時失敗（デーモン起動失敗・ACP RPC エラー・`--resume-session` 不在または `--mode single` 矛盾・`--fail-on-error` または `--fail-fast` 指定時のターン／スラッシュコマンド失敗・デーモン異常終了） |
-| **`64`** | 引数／起動前提エラー（デーモン起動前に Fail-Closed 終了：未知オプション、`--mode` 不正値または矛盾指定、非 `.jj` パス、不正 `--persona` / `--model` / `--default-model` / `--reasoning-effort` / `--mcp-server` / `--permission-policy`、範囲外 `--max-steps` / `--kanban-max-steps` / `--max-syscalls` / `--max-context-tokens`、不在・非 UTF-8 `--batch-file`、`--daemon` 不在） |
+| **`64`** | 引数／起動前提エラー（デーモン起動前に Fail-Closed 終了：未知オプション、`--mode` 不正値または矛盾指定、非 `.jj` パス、不正 `--persona` / `--model` / `--default-model` / `--reasoning-effort` / `--provider-url` / `--mcp-server` / `--permission-policy`、範囲外 `--max-steps` / `--kanban-max-steps` / `--max-syscalls` / `--max-context-tokens`、不在・非 UTF-8 `--batch-file`、`--daemon` 不在） |
 
 ---
 

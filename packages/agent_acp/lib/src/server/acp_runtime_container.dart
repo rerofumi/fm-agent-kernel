@@ -34,6 +34,7 @@ class AcpRuntimeContainer {
         nousPortalBaseUrl: config.nousPortalBaseUrl,
         openCodeGoBaseUrl: config.openCodeGoBaseUrl,
         openAiCompatBaseUrl: config.openAiCompatBaseUrl,
+        providerBaseUrls: config.effectiveProviderBaseUrls,
         onWarning: (msg) => stderr.writeln('[model_catalog] $msg'),
       );
       _ownsModelCatalogService = true;

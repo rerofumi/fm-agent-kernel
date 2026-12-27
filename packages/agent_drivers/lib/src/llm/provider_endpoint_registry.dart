@@ -26,6 +26,18 @@ final class ProviderEndpointSpec {
   /// Primary environment variable name for this provider's API key, if any.
   String? get primaryApiKeyEnvVar =>
       apiKeyEnvVars.isEmpty ? null : apiKeyEnvVars.first;
+
+  /// Creates a fallback endpoint specification for a dynamic `openai-compat` provider ([D-3205]).
+  factory ProviderEndpointSpec.dynamicOpenAiCompat(LlmProviderId providerId) {
+    return ProviderEndpointSpec(
+      providerId: providerId,
+      displayName: 'OpenAI-Compatible (${providerId.id})',
+      defaultBaseUrl: null,
+      baseUrlEnvVar: '',
+      apiKeyEnvVars: const <String>[],
+      requiresApiKey: false,
+    );
+  }
 }
 
 /// Centralized registry for all 7 LLM providers' default base URLs, environment
@@ -49,77 +61,79 @@ final class ProviderEndpointRegistry {
 
   static final RegExp _schemePattern = RegExp(r'^[a-zA-Z][a-zA-Z0-9+.-]*://');
 
-  static const Map<LlmProviderId, ProviderEndpointSpec> specs =
-      <LlmProviderId, ProviderEndpointSpec>{
-    LlmProviderId.localOllama: ProviderEndpointSpec(
-      providerId: LlmProviderId.localOllama,
-      displayName: 'Ollama',
-      defaultBaseUrl: defaultLocalOllamaBaseUrl,
-      baseUrlEnvVar: 'OLLAMA_HOST',
-      apiKeyEnvVars: <String>[],
-      requiresApiKey: false,
-    ),
-    LlmProviderId.ollamaCloud: ProviderEndpointSpec(
-      providerId: LlmProviderId.ollamaCloud,
-      displayName: 'Ollama',
-      defaultBaseUrl: defaultOllamaCloudBaseUrl,
-      baseUrlEnvVar: 'OLLAMA_CLOUD_HOST',
-      apiKeyEnvVars: <String>['OLLAMA_API_KEY', 'OLLAMA_CLOUD_API_KEY'],
-      requiresApiKey: true,
-    ),
-    LlmProviderId.openRouter: ProviderEndpointSpec(
-      providerId: LlmProviderId.openRouter,
-      displayName: 'OpenRouter',
-      defaultBaseUrl: defaultOpenRouterBaseUrl,
-      baseUrlEnvVar: 'OPENROUTER_BASE_URL',
-      apiKeyEnvVars: <String>['OPENROUTER_API_KEY'],
-      requiresApiKey: true,
-    ),
-    LlmProviderId.openai: ProviderEndpointSpec(
-      providerId: LlmProviderId.openai,
-      displayName: 'OpenAI',
-      defaultBaseUrl: defaultOpenAiBaseUrl,
-      baseUrlEnvVar: 'OPENAI_BASE_URL',
-      apiKeyEnvVars: <String>['OPENAI_API_KEY'],
-      requiresApiKey: true,
-    ),
-    LlmProviderId.gemini: ProviderEndpointSpec(
-      providerId: LlmProviderId.gemini,
-      displayName: 'Gemini',
-      defaultBaseUrl: defaultGeminiBaseUrl,
-      baseUrlEnvVar: 'GEMINI_BASE_URL',
-      apiKeyEnvVars: <String>['GEMINI_API_KEY', 'GOOGLE_API_KEY'],
-      requiresApiKey: true,
-    ),
-    LlmProviderId.nousPortal: ProviderEndpointSpec(
-      providerId: LlmProviderId.nousPortal,
-      displayName: 'Nous Portal',
-      defaultBaseUrl: defaultNousPortalBaseUrl,
-      baseUrlEnvVar: 'NOUS_BASE_URL',
-      apiKeyEnvVars: <String>['NOUS_API_KEY'],
-      requiresApiKey: true,
-    ),
-    LlmProviderId.opencodeGo: ProviderEndpointSpec(
-      providerId: LlmProviderId.opencodeGo,
-      displayName: 'OpenCode Go',
-      defaultBaseUrl: defaultOpenCodeGoBaseUrl,
-      baseUrlEnvVar: 'OPENCODE_GO_BASE_URL',
-      apiKeyEnvVars: <String>['OPENCODE_API_KEY', 'OPENCODE_GO_API_KEY'],
-      requiresApiKey: true,
-    ),
-    LlmProviderId.openaiCompat: ProviderEndpointSpec(
-      providerId: LlmProviderId.openaiCompat,
-      displayName: 'OpenAI-Compatible',
-      defaultBaseUrl: null,
-      baseUrlEnvVar: 'OPENAI_COMPAT_BASE_URL',
-      apiKeyEnvVars: <String>['OPENAI_COMPAT_API_KEY'],
-      requiresApiKey: false,
-    ),
-  };
+  static final Map<LlmProviderId, ProviderEndpointSpec> specs =
+      Map<LlmProviderId, ProviderEndpointSpec>.unmodifiable(
+    <LlmProviderId, ProviderEndpointSpec>{
+      LlmProviderId.localOllama: const ProviderEndpointSpec(
+        providerId: LlmProviderId.localOllama,
+        displayName: 'Ollama',
+        defaultBaseUrl: defaultLocalOllamaBaseUrl,
+        baseUrlEnvVar: 'OLLAMA_HOST',
+        apiKeyEnvVars: <String>[],
+        requiresApiKey: false,
+      ),
+      LlmProviderId.ollamaCloud: const ProviderEndpointSpec(
+        providerId: LlmProviderId.ollamaCloud,
+        displayName: 'Ollama',
+        defaultBaseUrl: defaultOllamaCloudBaseUrl,
+        baseUrlEnvVar: 'OLLAMA_CLOUD_HOST',
+        apiKeyEnvVars: <String>['OLLAMA_API_KEY', 'OLLAMA_CLOUD_API_KEY'],
+        requiresApiKey: true,
+      ),
+      LlmProviderId.openRouter: const ProviderEndpointSpec(
+        providerId: LlmProviderId.openRouter,
+        displayName: 'OpenRouter',
+        defaultBaseUrl: defaultOpenRouterBaseUrl,
+        baseUrlEnvVar: 'OPENROUTER_BASE_URL',
+        apiKeyEnvVars: <String>['OPENROUTER_API_KEY'],
+        requiresApiKey: true,
+      ),
+      LlmProviderId.openai: const ProviderEndpointSpec(
+        providerId: LlmProviderId.openai,
+        displayName: 'OpenAI',
+        defaultBaseUrl: defaultOpenAiBaseUrl,
+        baseUrlEnvVar: 'OPENAI_BASE_URL',
+        apiKeyEnvVars: <String>['OPENAI_API_KEY'],
+        requiresApiKey: true,
+      ),
+      LlmProviderId.gemini: const ProviderEndpointSpec(
+        providerId: LlmProviderId.gemini,
+        displayName: 'Gemini',
+        defaultBaseUrl: defaultGeminiBaseUrl,
+        baseUrlEnvVar: 'GEMINI_BASE_URL',
+        apiKeyEnvVars: <String>['GEMINI_API_KEY', 'GOOGLE_API_KEY'],
+        requiresApiKey: true,
+      ),
+      LlmProviderId.nousPortal: const ProviderEndpointSpec(
+        providerId: LlmProviderId.nousPortal,
+        displayName: 'Nous Portal',
+        defaultBaseUrl: defaultNousPortalBaseUrl,
+        baseUrlEnvVar: 'NOUS_BASE_URL',
+        apiKeyEnvVars: <String>['NOUS_API_KEY'],
+        requiresApiKey: true,
+      ),
+      LlmProviderId.opencodeGo: const ProviderEndpointSpec(
+        providerId: LlmProviderId.opencodeGo,
+        displayName: 'OpenCode Go',
+        defaultBaseUrl: defaultOpenCodeGoBaseUrl,
+        baseUrlEnvVar: 'OPENCODE_GO_BASE_URL',
+        apiKeyEnvVars: <String>['OPENCODE_API_KEY', 'OPENCODE_GO_API_KEY'],
+        requiresApiKey: true,
+      ),
+      LlmProviderId.openaiCompat: const ProviderEndpointSpec(
+        providerId: LlmProviderId.openaiCompat,
+        displayName: 'OpenAI-Compatible',
+        defaultBaseUrl: null,
+        baseUrlEnvVar: 'OPENAI_COMPAT_BASE_URL',
+        apiKeyEnvVars: <String>['OPENAI_COMPAT_API_KEY'],
+        requiresApiKey: false,
+      ),
+    },
+  );
 
-  /// Returns the [ProviderEndpointSpec] for [provider].
+  /// Returns the [ProviderEndpointSpec] for [provider] (falls back to dynamic `openai-compat` spec).
   static ProviderEndpointSpec specFor(LlmProviderId provider) =>
-      specs[provider]!;
+      specs[provider] ?? ProviderEndpointSpec.dynamicOpenAiCompat(provider);
 
   /// Returns the default base URL for [provider], or `null` when required via config/env.
   static String? defaultBaseUrl(LlmProviderId provider) =>
@@ -170,11 +184,14 @@ final class ProviderEndpointRegistry {
       return explicit;
     }
     final cfg = _nonEmpty(configBaseUrl);
-    final env = resolveEnv(
-      baseUrlEnvVar(provider),
-      envLoader: envLoader,
-      processEnvironment: processEnvironment,
-    );
+    final envVarName = baseUrlEnvVar(provider);
+    final env = envVarName.isEmpty
+        ? null
+        : resolveEnv(
+            envVarName,
+            envLoader: envLoader,
+            processEnvironment: processEnvironment,
+          );
     if (configBeforeEnv) {
       return cfg ?? env ?? defaultBaseUrl(provider);
     }
@@ -214,8 +231,10 @@ final class ProviderEndpointRegistry {
   static bool hasConfiguredApiKey(
     LlmProviderId provider, {
     required LlmEnvLoader envLoader,
+    List<String>? overrideEnvVars,
   }) {
-    for (final envKey in apiKeyEnvVars(provider)) {
+    final envVars = overrideEnvVars ?? apiKeyEnvVars(provider);
+    for (final envKey in envVars) {
       if (envLoader.isConfigured(envKey)) {
         return true;
       }
@@ -384,22 +403,28 @@ final class ProviderEndpointRegistry {
     return uri.replace(path: '$path/v1/responses');
   }
 
-  /// Normalizes a local/self-hosted `openai-compat` base URL to `<normalized>/v1/chat/completions`
-  /// without `/v1/v1` duplication. Throws [LlmDriverException] (`EINVAL`) when unset or invalid.
-  static Uri normalizeOpenAiCompatChatUri(String rawBaseUrl) {
+  /// Normalizes a local/self-hosted or dynamic `openai-compat` base URL to
+  /// `<normalized>/v1/chat/completions` without `/v1/v1` duplication.
+  /// Throws [LlmDriverException] (`EINVAL`) when unset or invalid.
+  static Uri normalizeOpenAiCompatChatUri(
+    String rawBaseUrl, {
+    bool normalizeLoopback = true,
+    String? providerLabel,
+  }) {
+    final label = providerLabel ?? 'openai-compat';
     var trimmed = rawBaseUrl.trim();
     if (trimmed.isEmpty) {
-      throw const LlmDriverException(
+      throw LlmDriverException(
         SyscallError(
           code: SyscallErrorCode.einval,
           reason: 'MISSING_BASE_URL',
-          message: 'OPENAI_COMPAT_BASE_URL is not configured for openai-compat.',
+          message: 'Base URL is not configured for $label.',
           recoverable: true,
-          hint: 'Set OPENAI_COMPAT_BASE_URL or baseUrl in .agent_os/models.json.',
+          hint: 'Set OPENAI_COMPAT_BASE_URL, --provider-url, or baseUrl in .agent_os/models.json.',
         ),
       );
     }
-    if (!trimmed.contains('://')) {
+    if (normalizeLoopback && !trimmed.contains('://')) {
       if (trimmed == '::') {
         trimmed = '[::]';
       }
@@ -411,12 +436,14 @@ final class ProviderEndpointRegistry {
         SyscallError(
           code: SyscallErrorCode.einval,
           reason: 'INVALID_BASE_URL',
-          message: 'Invalid OPENAI_COMPAT_BASE_URL: "$rawBaseUrl".',
+          message: 'Invalid base URL for $label: "$rawBaseUrl".',
           recoverable: true,
         ),
       );
     }
-    uri = _normalizeLoopbackHost(uri);
+    if (normalizeLoopback) {
+      uri = _normalizeLoopbackHost(uri);
+    }
 
     final path = _stripTrailingSlashes(uri.path);
     if (path.endsWith('/chat/completions')) {
@@ -429,8 +456,14 @@ final class ProviderEndpointRegistry {
   }
 
   /// Derives the server root URI (without `/v1` or `/chat/completions`) for `openai-compat` `/props` probing.
-  static Uri deriveOpenAiCompatRootUri(String rawBaseUrl) {
-    final chatUri = normalizeOpenAiCompatChatUri(rawBaseUrl);
+  static Uri deriveOpenAiCompatRootUri(
+    String rawBaseUrl, {
+    bool normalizeLoopback = true,
+  }) {
+    final chatUri = normalizeOpenAiCompatChatUri(
+      rawBaseUrl,
+      normalizeLoopback: normalizeLoopback,
+    );
     var path = chatUri.path;
     if (path.endsWith('/chat/completions')) {
       path = path.substring(0, path.length - '/chat/completions'.length);

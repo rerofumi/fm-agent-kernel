@@ -39,6 +39,7 @@ class DecisionRouter implements DecisionDriver {
     this.modelsConfig,
     this.envLoader,
     this.processEnvironment,
+    Map<String, String> providerBaseUrls = const <String, String>{},
     http.Client? httpClient,
     SecretRedactor? redactor,
     this.executionQueue,
@@ -46,7 +47,12 @@ class DecisionRouter implements DecisionDriver {
     DecisionBaseUrlValidator? baseUrlValidator,
     DnsLookupCallback? dnsLookup,
     this.requestTimeout = const Duration(seconds: 60),
-  })  : _httpClient = httpClient ?? http.Client(),
+  })  : providerBaseUrls = Map<String, String>.unmodifiable(<String, String>{
+          for (final entry in providerBaseUrls.entries)
+            if (entry.key.trim().isNotEmpty && entry.value.trim().isNotEmpty)
+              entry.key.trim(): entry.value.trim(),
+        }),
+        _httpClient = httpClient ?? http.Client(),
         _ownsHttpClient = httpClient == null,
         redactor = redactor ?? SecretRedactor(),
         _ollamaMetadataClient = ollamaMetadataClient,
@@ -62,6 +68,7 @@ class DecisionRouter implements DecisionDriver {
   final ModelsConfig? modelsConfig;
   final LlmEnvLoader? envLoader;
   final Map<String, String>? processEnvironment;
+  final Map<String, String> providerBaseUrls;
   final http.Client _httpClient;
   final bool _ownsHttpClient;
   final SecretRedactor redactor;
@@ -71,7 +78,7 @@ class DecisionRouter implements DecisionDriver {
   final Duration requestTimeout;
   bool _closed = false;
 
-  /// Returns the provider's default maximum questions per single HTTP request ([D-3004]).
+  /// Returns the provider's default maximum questions per single HTTP request ([D-3004], [D-3206]).
   static int defaultMaxQuestionsFor(
     LlmProviderId provider, {
     DecisionWireFormat wireFormat = DecisionWireFormat.auto,
@@ -82,9 +89,8 @@ class DecisionRouter implements DecisionDriver {
       LlmProviderId.openRouter => 64,
       LlmProviderId.openai => 400,
       LlmProviderId.gemini => 1000,
-      LlmProviderId.openaiCompat =>
-        wireFormat == DecisionWireFormat.openaiDecisions ? 400 : 64,
       LlmProviderId.nousPortal || LlmProviderId.opencodeGo => 0,
+      _ => wireFormat == DecisionWireFormat.openaiDecisions ? 400 : 64,
     };
   }
 
@@ -116,23 +122,29 @@ class DecisionRouter implements DecisionDriver {
 
     final effectiveDecisionCfg =
         request.decisionConfig ?? modelsConfig?.decision;
-    final effectiveWireFormat = provider == LlmProviderId.openaiCompat
+    final isOpenAiCompatFamily =
+        provider == LlmProviderId.openaiCompat || !provider.isBuiltin;
+    final effectiveWireFormat = isOpenAiCompatFamily
         ? (effectiveDecisionCfg?.effectiveOpenAiCompatWireFormat ??
             DecisionWireFormat.systemone)
         : DecisionWireFormat.auto;
     final useOpenAiArrayDialect = provider == LlmProviderId.openai ||
-        (provider == LlmProviderId.openaiCompat &&
+        (isOpenAiCompatFamily &&
             effectiveWireFormat == DecisionWireFormat.openaiDecisions);
 
-    // 3. Resolve API key and register with SecretRedactor BEFORE building requests ([D-3005]).
-    final apiKeyEnvOverride = effectiveDecisionCfg?.apiKeyEnv;
+    // 3. Resolve API key and register with SecretRedactor BEFORE building requests ([D-3005], [D-3206]).
+    final apiKeyEnvOverride = effectiveDecisionCfg?.apiKeyEnv ??
+        (!provider.isBuiltin
+            ? modelsConfig?.forProvider(provider).apiKeyEnv
+            : null);
     final apiKey = ProviderEndpointRegistry.resolveApiKey(
       provider,
       envLoader: envLoader,
       redactor: redactor,
       processEnvironment: processEnvironment,
-      overrideEnvVars:
-          apiKeyEnvOverride != null ? <String>[apiKeyEnvOverride] : null,
+      overrideEnvVars: apiKeyEnvOverride != null
+          ? <String>[apiKeyEnvOverride]
+          : (!provider.isBuiltin ? const <String>[] : null),
     );
     final requiresKey =
         ProviderEndpointRegistry.specFor(provider).requiresApiKey ||
@@ -152,20 +164,24 @@ class DecisionRouter implements DecisionDriver {
       );
     }
 
-    // 4. Resolve base URL & enforce SSRF validation BEFORE loopback rewrite for custom baseUrl ([D-3005]).
+    // 4. Resolve base URL & enforce SSRF validation BEFORE loopback rewrite for custom baseUrl ([D-3005], [D-3206]).
     final customDecisionBase = _nonEmpty(effectiveDecisionCfg?.baseUrl);
+    final customOverrideBase = _nonEmpty(providerBaseUrls[provider.id]);
     final customProviderBase =
         _nonEmpty(modelsConfig?.forProvider(provider).baseUrl);
-    final customBaseUrl = customDecisionBase ?? customProviderBase;
+    final customBaseUrl =
+        customDecisionBase ?? customOverrideBase ?? customProviderBase;
     final isCustomBaseUrl = customBaseUrl != null;
 
     final rawBaseUrl = isCustomBaseUrl
         ? customBaseUrl
-        : ProviderEndpointRegistry.resolveRawBaseUrl(
-            provider,
-            envLoader: envLoader,
-            processEnvironment: processEnvironment,
-          );
+        : (provider.isBuiltin
+            ? ProviderEndpointRegistry.resolveRawBaseUrl(
+                provider,
+                envLoader: envLoader,
+                processEnvironment: processEnvironment,
+              )
+            : null);
     if (rawBaseUrl == null || rawBaseUrl.trim().isEmpty) {
       return DecisionExecutionResult.failure(
         SyscallError(
@@ -265,6 +281,7 @@ class DecisionRouter implements DecisionDriver {
       modelsConfig: modelsConfig,
       envLoader: envLoader,
       processEnvironment: processEnvironment,
+      providerBaseUrls: providerBaseUrls,
     );
     if (executionQueue != null && bucketSpec.isDedicated) {
       executionQueue!.configureBucket(
@@ -516,14 +533,14 @@ class DecisionRouter implements DecisionDriver {
         ProviderEndpointRegistry.normalizeOpenAiDecisionsUri(rawBaseUrl),
       LlmProviderId.openRouter =>
         ProviderEndpointRegistry.normalizeOpenRouterDecisionsUri(rawBaseUrl),
-      LlmProviderId.openaiCompat =>
+      LlmProviderId.nousPortal || LlmProviderId.opencodeGo =>
+        throw StateError('Unreachable ${provider.id}'),
+      _ =>
         ProviderEndpointRegistry.normalizeOpenAiCompatDecisionsUri(
           rawBaseUrl,
           openAiDecisionsDialect: useOpenAiArrayDialect,
           normalizeLoopback: normalizeLoopbackForCompat,
         ),
-      LlmProviderId.nousPortal || LlmProviderId.opencodeGo =>
-        throw StateError('Unreachable ${provider.id}'),
     };
   }
 

@@ -50,6 +50,7 @@ build\acp_kanban_app.exe `
 | `--default-model <provider>/<model>` | | なし | マルチペルソナ時のフォールバック既定モデル（`--model` 未設定時に適用） |
 | `--reasoning-effort <level>` | | なし | 起動時の推論強度（`default` \| `off` \| `minimal` \| `low` \| `medium` \| `high` \| `xhigh` \| `max`） |
 | `--ollama-url <url>` | | 環境変数 | Local Ollama ベース URL 上書き |
+| `--provider-url <id>=<url>` | | なし | プロバイダ ID 単位のベース URL 上書き（組み込み・動的 `openai-compat` 両対応、複数指定可・後勝ち、子デーモンへ転送。不正形式は終了コード `64`） |
 | `--max-steps <n>` | | `64` | チャットセッション 1 ターンあたりの最大 ReAct ステップ数（CLI 起動時は `1` 以上、UI `/api/settings/runtime` 更新時は `1..1000`） |
 | `--kanban-max-steps <n>` | | `max(200, maxSteps)` | カンバンカード実行・レビュー 1 ターンあたりの最大 ReAct ステップ数（`1..1000`） |
 | `--max-syscalls <n>` | | 自動算出 | 1 ターンあたりの最大システムコール数 |

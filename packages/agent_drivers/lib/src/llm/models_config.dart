@@ -9,7 +9,7 @@ import '../common/host_path_utils.dart';
 import 'llm_env_loader.dart';
 import 'provider_endpoint_registry.dart';
 
-/// Per-provider configuration loaded from `.agent_os/models.json` ([D-406], [D-407], [D-816]).
+/// Per-provider configuration loaded from `.agent_os/models.json` ([D-406], [D-407], [D-816], [D-3204]).
 class ProviderModelsConfig {
   ProviderModelsConfig({
     required this.provider,
@@ -18,18 +18,46 @@ class ProviderModelsConfig {
     List<String> models = const <String>[],
     String? baseUrl,
     this.maxConcurrentRequests,
+    String? type,
+    String? apiKeyEnv,
+    bool? isLocal,
+    this.echoReasoningContent = false,
   })  : models = List<String>.unmodifiable(models),
-        baseUrl = _normalizeOptionalString(baseUrl);
+        baseUrl = _normalizeOptionalString(baseUrl),
+        type = _normalizeOptionalString(type),
+        apiKeyEnv = _normalizeOptionalString(apiKeyEnv),
+        isLocal = isLocal ?? defaultIsLocal(provider);
 
   /// Returns the default configuration for [provider] (`enable: true`, `autoFetch: true`, `models: []`).
   factory ProviderModelsConfig.defaults(LlmProviderId provider) {
     return ProviderModelsConfig(provider: provider);
   }
 
-  /// Default concurrency limit for [provider] when `maxConcurrentRequests` is omitted ([D-816] §4.2).
+  /// Default locality classification for [provider] ([D-3204]).
+  ///
+  /// Local/compatible and dynamic providers default to `true`; cloud built-ins default to `false`.
+  static bool defaultIsLocal(LlmProviderId provider) {
+    return switch (provider) {
+      LlmProviderId.localOllama || LlmProviderId.openaiCompat => true,
+      LlmProviderId.ollamaCloud ||
+      LlmProviderId.openRouter ||
+      LlmProviderId.openai ||
+      LlmProviderId.gemini ||
+      LlmProviderId.nousPortal ||
+      LlmProviderId.opencodeGo =>
+        false,
+      _ => true,
+    };
+  }
+
+  /// Default concurrency limit for [provider] when `maxConcurrentRequests` is omitted ([D-816] §4.2, [D-3204]).
   ///
   /// Local/compatible providers default to `1`; cloud providers default to `4`.
-  static int defaultMaxConcurrentRequests(LlmProviderId provider) {
+  /// For dynamic providers, uses `isLocal ? 1 : 4`.
+  static int defaultMaxConcurrentRequests(
+    LlmProviderId provider, {
+    bool? isLocal,
+  }) {
     return switch (provider) {
       LlmProviderId.localOllama || LlmProviderId.openaiCompat => 1,
       LlmProviderId.ollamaCloud ||
@@ -39,6 +67,7 @@ class ProviderModelsConfig {
       LlmProviderId.nousPortal ||
       LlmProviderId.opencodeGo =>
         4,
+      _ => (isLocal ?? true) ? 1 : 4,
     };
   }
 
@@ -51,11 +80,27 @@ class ProviderModelsConfig {
   /// Optional explicit positive integer concurrency limit for `ProviderExecutionQueue` ([D-816]).
   final int? maxConcurrentRequests;
 
+  /// Dynamic provider driver type (e.g. `'openai-compat'`) ([D-3204]).
+  final String? type;
+
+  /// Environment variable name holding the optional API key for dynamic providers ([D-3204]).
+  final String? apiKeyEnv;
+
+  /// Whether this provider is treated as local/self-hosted (`true` by default for dynamic providers) ([D-3204]).
+  final bool isLocal;
+
+  /// Whether to echo back `reasoning_content` / `reasoning_details` on same-model continuation turns ([D-3204]).
+  final bool echoReasoningContent;
+
+  /// True when this entry represents a dynamically declared `openai-compat` provider.
+  bool get isDynamicOpenAiCompat =>
+      !provider.isBuiltin && type == 'openai-compat';
+
   /// Effective concurrency limit (configured positive integer or provider default).
   int get effectiveMaxConcurrentRequests =>
       (maxConcurrentRequests != null && maxConcurrentRequests! > 0)
           ? maxConcurrentRequests!
-          : defaultMaxConcurrentRequests(provider);
+          : defaultMaxConcurrentRequests(provider, isLocal: isLocal);
 
   /// Normalizes a manual model entry by stripping a leading `<provider.id>/` prefix if present ([D-406]).
   static String normalizeModelName(LlmProviderId provider, String raw) {
@@ -131,23 +176,25 @@ final class DecisionModelConfig {
           : DecisionWireFormat.systemone;
 }
 
-/// Parsed `.agent_os/models.json` configuration across all supported providers ([D-406], [D-3001]).
+/// Parsed `.agent_os/models.json` configuration across all supported providers ([D-406], [D-3001], [D-3204]).
 class ModelsConfig {
   ModelsConfig({
-    Map<LlmProviderId, ProviderModelsConfig> providers =
-        const <LlmProviderId, ProviderModelsConfig>{},
+    Map<LlmProviderId, ProviderModelsConfig>? providers,
     this.decision,
   }) : _providers = Map<LlmProviderId, ProviderModelsConfig>.unmodifiable(
           <LlmProviderId, ProviderModelsConfig>{
             for (final id in LlmProviderId.values)
-              id: providers[id] ?? ProviderModelsConfig.defaults(id),
+              id: providers?[id] ?? ProviderModelsConfig.defaults(id),
+            if (providers != null)
+              for (final entry in providers.entries)
+                if (!entry.key.isBuiltin) entry.key: entry.value,
           },
         );
 
-  /// Default configuration where all providers have `enable: true`, `autoFetch: true`, `models: []`.
+  /// Default configuration where all built-in providers have `enable: true`, `autoFetch: true`, `models: []`.
   factory ModelsConfig.defaults() => ModelsConfig();
 
-  static const Set<String> _forbiddenDecisionSecretKeys = <String>{
+  static const Set<String> _forbiddenSecretKeys = <String>{
     'apikey',
     'api_key',
     'token',
@@ -168,9 +215,42 @@ class ModelsConfig {
   UnmodifiableMapView<LlmProviderId, ProviderModelsConfig> get providers =>
       UnmodifiableMapView<LlmProviderId, ProviderModelsConfig>(_providers);
 
+  /// Returns `true` when [id] is a built-in provider or a declared dynamic provider ([D-3204]).
+  bool hasProvider(LlmProviderId id) =>
+      id.isBuiltin || _providers.containsKey(id);
+
+  /// Ordered list of built-in 8 providers followed by all declared dynamic providers ([D-3204]).
+  List<LlmProviderId> get configuredProviderIds =>
+      List<LlmProviderId>.unmodifiable(<LlmProviderId>[
+        ...LlmProviderId.values,
+        for (final id in _providers.keys)
+          if (!id.isBuiltin) id,
+      ]);
+
+  /// Unmodifiable list of all declared dynamic provider configurations ([D-3204]).
+  List<ProviderModelsConfig> get dynamicProviders =>
+      List<ProviderModelsConfig>.unmodifiable(<ProviderModelsConfig>[
+        for (final cfg in _providers.values)
+          if (!cfg.provider.isBuiltin) cfg,
+      ]);
+
   /// Returns the configuration for [provider].
-  ProviderModelsConfig forProvider(LlmProviderId provider) =>
-      _providers[provider] ?? ProviderModelsConfig.defaults(provider);
+  ///
+  /// Undeclared dynamic providers return a disabled config (`enable: false, autoFetch: false`) ([D-3204]).
+  ProviderModelsConfig forProvider(LlmProviderId provider) {
+    final existing = _providers[provider];
+    if (existing != null) {
+      return existing;
+    }
+    if (provider.isBuiltin) {
+      return ProviderModelsConfig.defaults(provider);
+    }
+    return ProviderModelsConfig(
+      provider: provider,
+      enable: false,
+      autoFetch: false,
+    );
+  }
 
   /// Parses [rawJson] into a [ModelsConfigLoadResult] without throwing on syntax or schema errors ([D-406]).
   static ModelsConfigLoadResult parseJsonString(
@@ -237,6 +317,85 @@ class ModelsConfig {
           continue;
         }
 
+        // Reject raw secret keys unconditionally without echoing any raw value ([D-3204]).
+        String? forbiddenKey;
+        for (final fieldKey in rawCfg.keys) {
+          final keyStr = fieldKey.toString();
+          if (_forbiddenSecretKeys.contains(keyStr.trim().toLowerCase())) {
+            forbiddenKey = keyStr;
+            break;
+          }
+        }
+        if (forbiddenKey != null) {
+          warnings.add(
+            'RAW_API_KEY_FORBIDDEN_IN_MODELS_JSON: Raw secret key "$forbiddenKey" is forbidden in providers.$rawKey; use "apiKeyEnv" referencing an environment variable instead. Disabling provider "$rawKey".',
+          );
+          if (providerId.isBuiltin) {
+            parsedProviders[providerId] = ProviderModelsConfig(
+              provider: providerId,
+              enable: false,
+              autoFetch: false,
+            );
+          }
+          continue;
+        }
+
+        String? dynamicType;
+        if (!providerId.isBuiltin) {
+          final rawType = rawCfg['type'];
+          if (rawType is! String || rawType.trim() != 'openai-compat') {
+            warnings.add(
+              'Unknown provider "$rawKey" in ${sourcePath ?? 'models.json'} (dynamic providers require "type": "openai-compat"); ignoring.',
+            );
+            continue;
+          }
+          dynamicType = 'openai-compat';
+        }
+
+        var isLocal = ProviderModelsConfig.defaultIsLocal(providerId);
+        final rawLocal = rawCfg['local'];
+        if (rawLocal != null) {
+          if (rawLocal is bool) {
+            isLocal = rawLocal;
+          } else {
+            warnings.add(
+              'Field "providers.$rawKey.local" must be a boolean; defaulting to $isLocal.',
+            );
+          }
+        }
+
+        var echoReasoningContent = false;
+        final rawEchoReasoning = rawCfg['echoReasoningContent'];
+        if (rawEchoReasoning != null) {
+          if (rawEchoReasoning is bool) {
+            echoReasoningContent = rawEchoReasoning;
+          } else {
+            warnings.add(
+              'Field "providers.$rawKey.echoReasoningContent" must be a boolean; defaulting to false.',
+            );
+          }
+        }
+
+        String? apiKeyEnv;
+        final rawApiKeyEnv = rawCfg['apiKeyEnv'];
+        if (rawApiKeyEnv != null) {
+          if (rawApiKeyEnv is! String ||
+              !_envVarNamePattern.hasMatch(rawApiKeyEnv.trim())) {
+            warnings.add(
+              'INVALID_PROVIDER_API_KEY_ENV: Field "providers.$rawKey.apiKeyEnv" must be a valid environment variable name (^[A-Za-z_][A-Za-z0-9_]{0,127}\$). Disabling provider "$rawKey".',
+            );
+            if (providerId.isBuiltin) {
+              parsedProviders[providerId] = ProviderModelsConfig(
+                provider: providerId,
+                enable: false,
+                autoFetch: false,
+              );
+            }
+            continue;
+          }
+          apiKeyEnv = rawApiKeyEnv.trim();
+        }
+
         var enable = true;
         final rawEnable = rawCfg['enable'];
         if (rawEnable != null) {
@@ -267,9 +426,22 @@ class ModelsConfig {
           if (rawBaseUrl is String) {
             final trimmed = rawBaseUrl.trim();
             if (trimmed.isNotEmpty) {
+              if (!providerId.isBuiltin &&
+                  !_isValidDynamicProviderBaseUrl(trimmed, isLocal: isLocal)) {
+                warnings.add(
+                  'INVALID_PROVIDER_BASE_URL: Field "providers.$rawKey.baseUrl" is not a valid URL. Disabling provider "$rawKey".',
+                );
+                continue;
+              }
               baseUrl = trimmed;
             }
           } else {
+            if (!providerId.isBuiltin) {
+              warnings.add(
+                'INVALID_PROVIDER_BASE_URL: Field "providers.$rawKey.baseUrl" must be a string. Disabling provider "$rawKey".',
+              );
+              continue;
+            }
             warnings.add(
               'Field "providers.$rawKey.baseUrl" must be a string; ignoring.',
             );
@@ -308,8 +480,10 @@ class ModelsConfig {
           if (rawMaxConc is int && rawMaxConc > 0) {
             maxConcurrentRequests = rawMaxConc;
           } else {
-            final fallback =
-                ProviderModelsConfig.defaultMaxConcurrentRequests(providerId);
+            final fallback = ProviderModelsConfig.defaultMaxConcurrentRequests(
+              providerId,
+              isLocal: isLocal,
+            );
             warnings.add(
               'INVALID_MAX_CONCURRENT_REQUESTS: Field "providers.$rawKey.maxConcurrentRequests" ($rawMaxConc) must be a positive integer; falling back to default $fallback.',
             );
@@ -323,12 +497,17 @@ class ModelsConfig {
           models: normalizedModels,
           baseUrl: baseUrl,
           maxConcurrentRequests: maxConcurrentRequests,
+          type: dynamicType,
+          apiKeyEnv: apiKeyEnv,
+          isLocal: isLocal,
+          echoReasoningContent: echoReasoningContent,
         );
       }
     }
 
     final parsedDecision = _parseDecisionConfig(
       decoded['decision'],
+      parsedProviders: parsedProviders,
       warnings: warnings,
       sourcePath: sourcePath,
     );
@@ -343,8 +522,31 @@ class ModelsConfig {
     );
   }
 
+  static bool _isValidDynamicProviderBaseUrl(
+    String raw, {
+    required bool isLocal,
+  }) {
+    var candidate = raw.trim();
+    if (candidate.isEmpty) {
+      return false;
+    }
+    if (isLocal && !candidate.contains('://')) {
+      if (candidate == '::') {
+        candidate = '[::]';
+      }
+      candidate = 'http://$candidate';
+    }
+    final uri = Uri.tryParse(candidate);
+    if (uri == null || !uri.hasScheme || uri.host.isEmpty) {
+      return false;
+    }
+    final scheme = uri.scheme.toLowerCase();
+    return scheme == 'http' || scheme == 'https';
+  }
+
   static DecisionModelConfig? _parseDecisionConfig(
     Object? rawDecision, {
+    required Map<LlmProviderId, ProviderModelsConfig> parsedProviders,
     required List<String> warnings,
     String? sourcePath,
   }) {
@@ -361,6 +563,13 @@ class ModelsConfig {
         );
         return null;
       }
+      final provider = parsedModel.value!.provider;
+      if (!provider.isBuiltin && !parsedProviders.containsKey(provider)) {
+        warnings.add(
+          'INVALID_DECISION_MODEL: Decision model "${parsedModel.value!.canonicalId}" references undeclared dynamic provider "${provider.id}" in $label. Disabling decision.',
+        );
+        return null;
+      }
       return DecisionModelConfig(model: parsedModel.value!);
     }
 
@@ -374,7 +583,7 @@ class ModelsConfig {
     // Reject raw secret keys unconditionally without echoing any raw value into warnings ([D-3001]).
     for (final entry in rawDecision.entries) {
       final rawKey = entry.key.toString();
-      if (_forbiddenDecisionSecretKeys.contains(rawKey.trim().toLowerCase())) {
+      if (_forbiddenSecretKeys.contains(rawKey.trim().toLowerCase())) {
         warnings.add(
           'RAW_API_KEY_FORBIDDEN_IN_MODELS_JSON: Raw secret key "$rawKey" is forbidden in decision config; use "apiKeyEnv" referencing an environment variable instead. Disabling decision.',
         );
@@ -415,6 +624,14 @@ class ModelsConfig {
     if (!parsedModel.ok || parsedModel.value == null) {
       warnings.add(
         'INVALID_DECISION_MODEL: Field "decision.model" in $label is invalid: ${parsedModel.error?.message ?? 'invalid format'}. Disabling decision.',
+      );
+      return null;
+    }
+    final decisionProvider = parsedModel.value!.provider;
+    if (!decisionProvider.isBuiltin &&
+        !parsedProviders.containsKey(decisionProvider)) {
+      warnings.add(
+        'INVALID_DECISION_MODEL: Decision model "${parsedModel.value!.canonicalId}" references undeclared dynamic provider "${decisionProvider.id}" in $label. Disabling decision.',
       );
       return null;
     }
@@ -604,16 +821,22 @@ class ModelsConfigLoader {
   }
 }
 
-/// Evaluates provider enablement and model allowlists ([D-407]).
+/// Evaluates provider enablement and model allowlists ([D-407], [D-3203], [D-3205]).
 class ModelPolicy {
   ModelPolicy({
     required this.config,
     required this.envLoader,
     String? explicitOpenAiCompatBaseUrl,
-  }) : explicitOpenAiCompatBaseUrl =
+    Map<String, String> providerBaseUrls = const <String, String>{},
+  })  : explicitOpenAiCompatBaseUrl =
             ProviderModelsConfig._normalizeOptionalString(
           explicitOpenAiCompatBaseUrl,
-        );
+        ),
+        providerBaseUrls = Map<String, String>.unmodifiable(<String, String>{
+          for (final entry in providerBaseUrls.entries)
+            if (entry.key.trim().isNotEmpty && entry.value.trim().isNotEmpty)
+              entry.key.trim(): entry.value.trim(),
+        });
 
   /// Convenience factory loading `.agent_os/models.json` and `.env` for [sessionCwd] and optional [agentHomeDir].
   factory ModelPolicy.fromEnvironment({
@@ -623,6 +846,7 @@ class ModelPolicy {
     String? agentHomeDir,
     String? currentDirectoryPath,
     String? explicitOpenAiCompatBaseUrl,
+    Map<String, String> providerBaseUrls = const <String, String>{},
   }) {
     final effectiveConfig = config ??
         ModelsConfigLoader(
@@ -640,32 +864,55 @@ class ModelPolicy {
       config: effectiveConfig,
       envLoader: effectiveEnv,
       explicitOpenAiCompatBaseUrl: explicitOpenAiCompatBaseUrl,
+      providerBaseUrls: providerBaseUrls,
     );
   }
 
   final ModelsConfig config;
   final LlmEnvLoader envLoader;
   final String? explicitOpenAiCompatBaseUrl;
+  final Map<String, String> providerBaseUrls;
 
   /// Returns the [ProviderModelsConfig] for [provider].
   ProviderModelsConfig configFor(LlmProviderId provider) =>
       config.forProvider(provider);
 
-  /// Resolves `openai-compat` baseUrl by precedence:
-  /// explicit arg > `OPENAI_COMPAT_BASE_URL` > `models.json` `baseUrl`.
-  String? resolveOpenAiCompatBaseUrl() {
+  /// Resolves the effective base URL for [provider] ([D-3203]).
+  String? resolveProviderBaseUrl(LlmProviderId provider) {
+    final mapped = providerBaseUrls[provider.id];
+    if (provider == LlmProviderId.openaiCompat) {
+      return ProviderEndpointRegistry.resolveRawBaseUrl(
+        LlmProviderId.openaiCompat,
+        explicitBaseUrl: mapped ?? explicitOpenAiCompatBaseUrl,
+        configBaseUrl: configFor(LlmProviderId.openaiCompat).baseUrl,
+        configBeforeEnv: false,
+        envLoader: envLoader,
+      );
+    }
+    if (!provider.isBuiltin) {
+      return mapped ?? configFor(provider).baseUrl;
+    }
     return ProviderEndpointRegistry.resolveRawBaseUrl(
-      LlmProviderId.openaiCompat,
-      explicitBaseUrl: explicitOpenAiCompatBaseUrl,
-      configBaseUrl: configFor(LlmProviderId.openaiCompat).baseUrl,
-      configBeforeEnv: false,
+      provider,
+      explicitBaseUrl: mapped,
+      configBaseUrl: configFor(provider).baseUrl,
+      configBeforeEnv: true,
       envLoader: envLoader,
     );
   }
 
-  /// Returns whether [provider] is enabled after applying `enable` and credential/URL rules ([D-407]).
+  /// Resolves `openai-compat` baseUrl by precedence:
+  /// `providerBaseUrls['openai-compat']` > explicit arg > `OPENAI_COMPAT_BASE_URL` > `models.json` `baseUrl`.
+  String? resolveOpenAiCompatBaseUrl() =>
+      resolveProviderBaseUrl(LlmProviderId.openaiCompat);
+
+  /// Returns whether [provider] is enabled after applying `enable` and credential/URL rules ([D-407], [D-3205]).
   bool isProviderEnabled(LlmProviderId provider) {
-    if (!configFor(provider).enable) {
+    if (!config.hasProvider(provider)) {
+      return false;
+    }
+    final cfg = configFor(provider);
+    if (!cfg.enable) {
       return false;
     }
     if (provider == LlmProviderId.localOllama) {
@@ -674,14 +921,32 @@ class ModelPolicy {
     if (provider == LlmProviderId.openaiCompat) {
       return resolveOpenAiCompatBaseUrl() != null;
     }
+    if (!provider.isBuiltin) {
+      if (resolveProviderBaseUrl(provider) == null) {
+        return false;
+      }
+      if (cfg.apiKeyEnv != null) {
+        return envLoader.isConfigured(cfg.apiKeyEnv!);
+      }
+      return true;
+    }
     return ProviderEndpointRegistry.hasConfiguredApiKey(
       provider,
       envLoader: envLoader,
     );
   }
 
-  /// Validates whether [model] is allowed under this policy, returning `EINVAL` if rejected ([D-407]).
+  /// Validates whether [model] is allowed under this policy, returning `EINVAL` if rejected ([D-407], [D-3205]).
   SyscallError? validateModel(ModelIdentifier model) {
+    if (!config.hasProvider(model.provider)) {
+      return SyscallError(
+        code: SyscallErrorCode.einval,
+        reason: 'UNKNOWN_PROVIDER',
+        message:
+            'Provider "${model.provider.id}" is not declared in .agent_os/models.json.',
+        recoverable: true,
+      );
+    }
     if (!isProviderEnabled(model.provider)) {
       return SyscallError(
         code: SyscallErrorCode.einval,

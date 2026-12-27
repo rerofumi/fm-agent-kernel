@@ -125,6 +125,7 @@ class ModelRuntimeConfig {
     this.nousPortalBaseUrl,
     this.openCodeGoBaseUrl,
     this.openAiCompatBaseUrl,
+    this.providerBaseUrls = const <String, String>{},
     this.keepAlive = '15m',
     this.requestTimeout = const Duration(seconds: 120),
     this.maxContextTokens,
@@ -164,6 +165,7 @@ class ModelRuntimeConfig {
   final String? nousPortalBaseUrl;
   final String? openCodeGoBaseUrl;
   final String? openAiCompatBaseUrl;
+  final Map<String, String> providerBaseUrls;
   final String keepAlive;
   final Duration requestTimeout;
   final int? maxContextTokens;
@@ -205,6 +207,7 @@ class ModelRuntimeConfig {
     String? nousPortalBaseUrl,
     String? openCodeGoBaseUrl,
     String? openAiCompatBaseUrl,
+    Map<String, String>? providerBaseUrls,
     String? keepAlive,
     Duration? requestTimeout,
     int? maxContextTokens,
@@ -240,6 +243,7 @@ class ModelRuntimeConfig {
       nousPortalBaseUrl: nousPortalBaseUrl ?? this.nousPortalBaseUrl,
       openCodeGoBaseUrl: openCodeGoBaseUrl ?? this.openCodeGoBaseUrl,
       openAiCompatBaseUrl: openAiCompatBaseUrl ?? this.openAiCompatBaseUrl,
+      providerBaseUrls: providerBaseUrls ?? this.providerBaseUrls,
       keepAlive: keepAlive ?? this.keepAlive,
       requestTimeout: requestTimeout ?? this.requestTimeout,
       maxContextTokens: maxContextTokens ?? this.maxContextTokens,
@@ -675,6 +679,7 @@ class KernelBootstrapConfig {
     String? nousPortalBaseUrl,
     String? openCodeGoBaseUrl,
     String? openAiCompatBaseUrl,
+    Map<String, String> providerBaseUrls = const <String, String>{},
     ModelPolicy? modelPolicy,
     ExecPolicyConfig? execPolicy,
     void Function(String message)? onExecPolicyWarning,
@@ -775,6 +780,7 @@ class KernelBootstrapConfig {
           nousPortalBaseUrl: nousPortalBaseUrl,
           openCodeGoBaseUrl: openCodeGoBaseUrl,
           openAiCompatBaseUrl: openAiCompatBaseUrl,
+          providerBaseUrls: providerBaseUrls,
           keepAlive: keepAlive,
           requestTimeout: requestTimeout,
           maxContextTokens: maxContextTokens,
@@ -900,6 +906,7 @@ class KernelBootstrapConfig {
   String? get nousPortalBaseUrl => modelRuntime.nousPortalBaseUrl;
   String? get openCodeGoBaseUrl => modelRuntime.openCodeGoBaseUrl;
   String? get openAiCompatBaseUrl => modelRuntime.openAiCompatBaseUrl;
+  Map<String, String> get providerBaseUrls => modelRuntime.providerBaseUrls;
   String get keepAlive => modelRuntime.keepAlive;
   Duration get requestTimeout => modelRuntime.requestTimeout;
   int? get maxContextTokens => modelRuntime.maxContextTokens;
@@ -1040,6 +1047,7 @@ class KernelBootstrapConfig {
     String? nousPortalBaseUrl,
     String? openCodeGoBaseUrl,
     String? openAiCompatBaseUrl,
+    Map<String, String>? providerBaseUrls,
     String? keepAlive,
     Duration? requestTimeout,
     int? maxContextTokens,
@@ -1157,6 +1165,7 @@ class KernelBootstrapConfig {
         nousPortalBaseUrl: nousPortalBaseUrl,
         openCodeGoBaseUrl: openCodeGoBaseUrl,
         openAiCompatBaseUrl: openAiCompatBaseUrl,
+        providerBaseUrls: providerBaseUrls,
         keepAlive: keepAlive,
         requestTimeout: requestTimeout,
         maxContextTokens: maxContextTokens,

@@ -1487,5 +1487,206 @@ void main() {
         expect(failClosedRes.accumulatedUsage.totalTokens, 100);
       },
     );
+
+    test(
+      'dynamic openai-compat supports systemone & openai_decisions dialects, providerBaseUrls, apiKeyEnv + SecretRedactor, SSRF block, and redirect block ([D-3206])',
+      () async {
+        final capturedPaths = <String>[];
+        final capturedAuth = <String?>[];
+        var returnRedirect = false;
+
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+
+        server.listen((HttpRequest req) async {
+          capturedPaths.add(req.uri.path);
+          capturedAuth.add(req.headers.value('authorization'));
+          if (returnRedirect) {
+            req.response
+              ..statusCode = 302
+              ..headers.set('location', 'http://169.254.169.254/latest/meta-data');
+            await req.response.close();
+            return;
+          }
+          final body = jsonDecode(await utf8.decoder.bind(req).join())
+              as Map<String, dynamic>;
+          if (req.uri.path.endsWith('/systemone')) {
+            expect(body['questions'], isA<Map<String, dynamic>>());
+            req.response
+              ..statusCode = 200
+              ..headers.contentType = ContentType.json
+              ..write(
+                jsonEncode(<String, dynamic>{
+                  'answers': <String, dynamic>{
+                    'q1': <String, dynamic>{'type': 'noul', 'noul': 0.88},
+                  },
+                  'usage': <String, dynamic>{
+                    'input_tokens': 40,
+                    'output_tokens': 0,
+                  },
+                }),
+              );
+          } else {
+            expect(req.uri.path, '/v1/decisions');
+            expect(body['questions'], isA<List<dynamic>>());
+            req.response
+              ..statusCode = 200
+              ..headers.contentType = ContentType.json
+              ..write(
+                jsonEncode(<String, dynamic>{
+                  'answers': <Map<String, dynamic>>[
+                    <String, dynamic>{
+                      'type': 'predicate',
+                      'name': 'q1',
+                      'probability': 0.61,
+                    },
+                  ],
+                  'usage': <String, dynamic>{
+                    'input_tokens': 45,
+                    'output_tokens': 0,
+                  },
+                }),
+              );
+          }
+          await req.response.close();
+        });
+
+        final dynProvider = LlmProviderId.tryParse('my-vllm')!;
+        final modelsConfig = ModelsConfig(
+          providers: <LlmProviderId, ProviderModelsConfig>{
+            dynProvider: ProviderModelsConfig(
+              provider: dynProvider,
+              type: 'openai-compat',
+              baseUrl: 'http://127.0.0.1:${server.port}/v1',
+              apiKeyEnv: 'MY_VLLM_DECISION_KEY',
+              isLocal: true,
+            ),
+          },
+          decision: DecisionModelConfig(
+            model: ModelIdentifier(provider: dynProvider, modelName: 'judge-v1'),
+            wireFormat: DecisionWireFormat.systemone,
+          ),
+        );
+
+        final redactor = SecretRedactor();
+        final router = DecisionRouter(
+          modelsConfig: modelsConfig,
+          redactor: redactor,
+          processEnvironment: const <String, String>{
+            'MY_VLLM_DECISION_KEY': 'dyn-decision-secret-xyz',
+          },
+        );
+        addTearDown(router.close);
+
+        // 1. systemone dialect with provider-level apiKeyEnv fallback & SecretRedactor registration.
+        final sysRes = await router.evaluate(
+          DecisionRequest(
+            model: ModelIdentifier(provider: dynProvider, modelName: 'judge-v1'),
+            stateText: 'Check patch.',
+            questions: const <DecisionQuestion>[
+              DecisionPredicateQuestion(id: 'q1', instructions: 'Is safe?'),
+            ],
+          ),
+        );
+        expect(sysRes.ok, isTrue);
+        expect(
+          (sysRes.response!.answers['q1']! as DecisionPredicateAnswer).probability,
+          closeTo(0.88, 1e-9),
+        );
+        expect(capturedPaths.last, '/v1/systemone');
+        expect(capturedAuth.last, 'Bearer dyn-decision-secret-xyz');
+        expect(
+          redactor.redactString('leak dyn-decision-secret-xyz'),
+          isNot(contains('dyn-decision-secret-xyz')),
+        );
+
+        // 2. openai_decisions dialect + providerBaseUrls override.
+        final arrayRouter = DecisionRouter(
+          modelsConfig: ModelsConfig(
+            providers: <LlmProviderId, ProviderModelsConfig>{
+              dynProvider: ProviderModelsConfig(
+                provider: dynProvider,
+                type: 'openai-compat',
+                apiKeyEnv: 'MY_VLLM_DECISION_KEY',
+              ),
+            },
+            decision: DecisionModelConfig(
+              model: ModelIdentifier(provider: dynProvider, modelName: 'judge-v1'),
+              wireFormat: DecisionWireFormat.openaiDecisions,
+            ),
+          ),
+          providerBaseUrls: <String, String>{
+            'my-vllm': 'http://127.0.0.1:${server.port}/v1',
+          },
+          processEnvironment: const <String, String>{
+            'MY_VLLM_DECISION_KEY': 'dyn-decision-secret-xyz',
+          },
+        );
+        addTearDown(arrayRouter.close);
+
+        final arrRes = await arrayRouter.evaluate(
+          DecisionRequest(
+            model: ModelIdentifier(provider: dynProvider, modelName: 'judge-v1'),
+            stateText: 'Check patch array.',
+            questions: const <DecisionQuestion>[
+              DecisionPredicateQuestion(id: 'q1', instructions: 'Is safe?'),
+            ],
+          ),
+        );
+        expect(arrRes.ok, isTrue);
+        expect(
+          (arrRes.response!.answers['q1']! as DecisionPredicateAnswer).probability,
+          closeTo(0.61, 1e-9),
+        );
+        expect(capturedPaths.last, '/v1/decisions');
+
+        // 3. HTTP 302 redirect is blocked (followRedirects = false).
+        returnRedirect = true;
+        final redirRes = await router.evaluate(
+          DecisionRequest(
+            model: ModelIdentifier(provider: dynProvider, modelName: 'judge-v1'),
+            stateText: 'Redirect test.',
+            questions: const <DecisionQuestion>[
+              DecisionPredicateQuestion(id: 'q1', instructions: 'Is safe?'),
+            ],
+          ),
+        );
+        expect(redirRes.ok, isFalse);
+        expect(redirRes.error!.reason, 'SSRF_REDIRECT_BLOCKED');
+
+        // 4. SSRF blocks 0.0.0.0 and metadata IP with 0 HTTP.
+        final ssrfZero = await router.evaluate(
+          DecisionRequest(
+            model: ModelIdentifier(provider: dynProvider, modelName: 'judge-v1'),
+            stateText: 'SSRF 0.0.0.0',
+            decisionConfig: DecisionModelConfig(
+              model: ModelIdentifier(provider: dynProvider, modelName: 'judge-v1'),
+              baseUrl: 'http://0.0.0.0:${server.port}/v1',
+            ),
+            questions: const <DecisionQuestion>[
+              DecisionPredicateQuestion(id: 'q1', instructions: 'Is safe?'),
+            ],
+          ),
+        );
+        expect(ssrfZero.ok, isFalse);
+        expect(ssrfZero.error!.code, SyscallErrorCode.eacces);
+
+        final ssrfMeta = await router.evaluate(
+          DecisionRequest(
+            model: ModelIdentifier(provider: dynProvider, modelName: 'judge-v1'),
+            stateText: 'SSRF metadata',
+            decisionConfig: DecisionModelConfig(
+              model: ModelIdentifier(provider: dynProvider, modelName: 'judge-v1'),
+              baseUrl: 'http://169.254.169.254/v1',
+            ),
+            questions: const <DecisionQuestion>[
+              DecisionPredicateQuestion(id: 'q1', instructions: 'Is safe?'),
+            ],
+          ),
+        );
+        expect(ssrfMeta.ok, isFalse);
+        expect(ssrfMeta.error!.code, SyscallErrorCode.eacces);
+      },
+    );
   });
 }

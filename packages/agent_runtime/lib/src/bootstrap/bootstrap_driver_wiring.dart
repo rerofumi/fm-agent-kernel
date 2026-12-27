@@ -215,6 +215,7 @@ final class BootstrapDriverWiring {
       nousPortalBaseUrl: config.nousPortalBaseUrl,
       openCodeGoBaseUrl: config.openCodeGoBaseUrl,
       openAiCompatBaseUrl: config.openAiCompatBaseUrl,
+      providerBaseUrls: config.providerBaseUrls,
       keepAlive: config.keepAlive,
       requestTimeout: config.requestTimeout,
       clock: clock,

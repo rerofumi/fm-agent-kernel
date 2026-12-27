@@ -94,6 +94,7 @@ final class LlmRuntimeFactory {
     String? nousPortalBaseUrl,
     String? openCodeGoBaseUrl,
     String? openAiCompatBaseUrl,
+    Map<String, String> providerBaseUrls = const <String, String>{},
     String keepAlive = '15m',
     Duration requestTimeout = const Duration(seconds: 120),
     DateTime Function()? clock,
@@ -120,10 +121,22 @@ final class LlmRuntimeFactory {
           config: loadedModelsConfig!.config,
           envLoader: effectiveEnvLoader,
           explicitOpenAiCompatBaseUrl: openAiCompatBaseUrl,
+          providerBaseUrls: providerBaseUrls,
         );
     final modelPolicySourcePath = loadedModelsConfig?.sourcePath;
+    final baseUrlOverrides = ProviderBaseUrlOverrides(
+      localOllamaBaseUrl: localOllamaBaseUrl,
+      ollamaCloudBaseUrl: ollamaCloudBaseUrl,
+      openRouterBaseUrl: openRouterBaseUrl,
+      openAiBaseUrl: openAiBaseUrl,
+      geminiBaseUrl: geminiBaseUrl,
+      nousPortalBaseUrl: nousPortalBaseUrl,
+      openCodeGoBaseUrl: openCodeGoBaseUrl,
+      openAiCompatBaseUrl: openAiCompatBaseUrl,
+      providerBaseUrls: providerBaseUrls,
+    );
     final resolvedOpenAiCompatBaseUrl =
-        _normalizeNonEmpty(openAiCompatBaseUrl) ??
+        baseUrlOverrides.forProvider(LlmProviderId.openaiCompat) ??
             effectiveModelPolicy.resolveOpenAiCompatBaseUrl();
 
     final ownsMetadataClient = ollamaMetadataClient == null;
@@ -157,7 +170,7 @@ final class LlmRuntimeFactory {
       registerDriver(
         LlmProviderId.localOllama,
         () => OllamaDriver.local(
-          baseUrl: localOllamaBaseUrl,
+          baseUrl: baseUrlOverrides.forProvider(LlmProviderId.localOllama),
           envLoader: effectiveEnvLoader,
           redactor: effectiveRedactor,
           metadataClient: effectiveMetadataClient,
@@ -169,7 +182,7 @@ final class LlmRuntimeFactory {
       registerDriver(
         LlmProviderId.ollamaCloud,
         () => OllamaDriver.cloud(
-          baseUrl: ollamaCloudBaseUrl,
+          baseUrl: baseUrlOverrides.forProvider(LlmProviderId.ollamaCloud),
           envLoader: effectiveEnvLoader,
           redactor: effectiveRedactor,
           metadataClient: effectiveMetadataClient,
@@ -181,7 +194,7 @@ final class LlmRuntimeFactory {
       registerDriver(
         LlmProviderId.openRouter,
         () => OpenRouterDriver(
-          baseUrl: openRouterBaseUrl,
+          baseUrl: baseUrlOverrides.forProvider(LlmProviderId.openRouter),
           envLoader: effectiveEnvLoader,
           redactor: effectiveRedactor,
           requestTimeout: requestTimeout,
@@ -190,7 +203,7 @@ final class LlmRuntimeFactory {
       registerDriver(
         LlmProviderId.openai,
         () => OpenAiDriver(
-          baseUrl: openAiBaseUrl,
+          baseUrl: baseUrlOverrides.forProvider(LlmProviderId.openai),
           envLoader: effectiveEnvLoader,
           redactor: effectiveRedactor,
           requestTimeout: requestTimeout,
@@ -199,7 +212,7 @@ final class LlmRuntimeFactory {
       registerDriver(
         LlmProviderId.gemini,
         () => GeminiDriver(
-          baseUrl: geminiBaseUrl,
+          baseUrl: baseUrlOverrides.forProvider(LlmProviderId.gemini),
           envLoader: effectiveEnvLoader,
           redactor: effectiveRedactor,
           requestTimeout: requestTimeout,
@@ -208,7 +221,7 @@ final class LlmRuntimeFactory {
       registerDriver(
         LlmProviderId.nousPortal,
         () => NousPortalDriver(
-          baseUrl: nousPortalBaseUrl,
+          baseUrl: baseUrlOverrides.forProvider(LlmProviderId.nousPortal),
           envLoader: effectiveEnvLoader,
           redactor: effectiveRedactor,
           requestTimeout: requestTimeout,
@@ -217,7 +230,7 @@ final class LlmRuntimeFactory {
       registerDriver(
         LlmProviderId.opencodeGo,
         () => OpenCodeGoDriver(
-          baseUrl: openCodeGoBaseUrl,
+          baseUrl: baseUrlOverrides.forProvider(LlmProviderId.opencodeGo),
           envLoader: effectiveEnvLoader,
           redactor: effectiveRedactor,
           requestTimeout: requestTimeout,
@@ -232,6 +245,22 @@ final class LlmRuntimeFactory {
           requestTimeout: requestTimeout,
         ),
       );
+
+      for (final cfg in effectiveModelPolicy.config.dynamicProviders) {
+        final preset = OpenAiCompatProviderPreset.forDynamicProvider(cfg);
+        registerDriver(
+          cfg.provider,
+          () => PresetOpenAiCompatDriver(
+            preset: preset,
+            baseUrl: baseUrlOverrides.forProvider(cfg.provider) ??
+                effectiveModelPolicy.resolveProviderBaseUrl(cfg.provider) ??
+                cfg.baseUrl,
+            envLoader: effectiveEnvLoader,
+            redactor: effectiveRedactor,
+            requestTimeout: requestTimeout,
+          ),
+        );
+      }
 
       effectiveRouter = LlmRouter(
         drivers: drivers,
@@ -255,6 +284,8 @@ final class LlmRuntimeFactory {
         nousPortalBaseUrl: nousPortalBaseUrl,
         openCodeGoBaseUrl: openCodeGoBaseUrl,
         openAiCompatBaseUrl: resolvedOpenAiCompatBaseUrl,
+        providerBaseUrls: providerBaseUrls,
+        modelsConfig: effectiveModelPolicy.config,
         envLoader: effectiveEnvLoader,
         redactor: effectiveRedactor,
         ollamaMetadataClient: effectiveMetadataClient,
@@ -274,13 +305,5 @@ final class LlmRuntimeFactory {
       ownsWindowResolver: ownsWindowResolver,
       ownsMetadataClient: ownsMetadataClient,
     );
-  }
-
-  static String? _normalizeNonEmpty(String? raw) {
-    if (raw == null) {
-      return null;
-    }
-    final trimmed = raw.trim();
-    return trimmed.isEmpty ? null : trimmed;
   }
 }

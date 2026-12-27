@@ -8,7 +8,9 @@ import 'package:http/http.dart' as http;
 import 'llm_env_loader.dart';
 import 'llm_provider_strategy.dart';
 import 'model_family_catalog.dart';
+import 'models_config.dart';
 import 'ollama_metadata_client.dart';
+import 'open_ai_compat_preset.dart';
 import 'provider_endpoint_registry.dart';
 
 /// Configuration and explicit overrides for [ContextWindowResolver] ([D-203], [D-209], [D-316], [D-405]).
@@ -89,7 +91,9 @@ class ContextWindowResolver implements ContextWindowSource {
     String? nousPortalBaseUrl,
     String? openCodeGoBaseUrl,
     String? openAiCompatBaseUrl,
+    Map<String, String> providerBaseUrls = const <String, String>{},
     ProviderBaseUrlOverrides? baseUrlOverrides,
+    ModelsConfig? modelsConfig,
     LlmEnvLoader? envLoader,
     SecretRedactor? redactor,
     http.Client? httpClient,
@@ -106,7 +110,9 @@ class ContextWindowResolver implements ContextWindowSource {
               nousPortalBaseUrl: nousPortalBaseUrl,
               openCodeGoBaseUrl: openCodeGoBaseUrl,
               openAiCompatBaseUrl: openAiCompatBaseUrl,
+              providerBaseUrls: providerBaseUrls,
             ),
+        _modelsConfig = modelsConfig,
         _envLoader = envLoader,
         _redactor = redactor ?? envLoader?.redactor ?? SecretRedactor(),
         _httpClient = httpClient ?? http.Client(),
@@ -122,6 +128,7 @@ class ContextWindowResolver implements ContextWindowSource {
 
   final ContextWindowConfig config;
   final ProviderBaseUrlOverrides _baseUrlOverrides;
+  final ModelsConfig? _modelsConfig;
   final LlmEnvLoader? _envLoader;
   final SecretRedactor _redactor;
   final http.Client _httpClient;
@@ -195,6 +202,7 @@ class ContextWindowResolver implements ContextWindowSource {
         case LlmProviderId.opencodeGo:
           providerSpec = await _resolveOpenCodeGo(model);
         case LlmProviderId.openaiCompat:
+        default:
           providerSpec = await _resolveOpenAiCompat(
             model,
             forceRefreshPs: forceRefreshPs,
@@ -498,49 +506,112 @@ class ContextWindowResolver implements ContextWindowSource {
     ModelIdentifier model, {
     bool forceRefreshPs = false,
   }) async {
+    final provider = model.provider;
+    final cacheKey = model.canonicalId;
     final modelKey = model.modelName;
     if (!forceRefreshPs) {
-      final cached = _openAiCompatCache[modelKey];
+      final cached = _openAiCompatCache[cacheKey];
       if (cached != null) {
         return cached;
       }
     }
 
-    final rawBase = LlmProviderRegistry.strategyFor(LlmProviderId.openaiCompat)
-        .resolveEffectiveBaseUrl(
-      overrides: _baseUrlOverrides,
-      envLoader: _envLoader,
-      processEnvironment: _processEnvironment,
+    final providerCfg = _modelsConfig?.forProvider(provider);
+    final isLocal =
+        provider == LlmProviderId.openaiCompat ? true : (providerCfg?.isLocal ?? true);
+    final fallbackTokens =
+        isLocal ? config.defaultOpenAiCompatFallback : config.defaultCloudFallback;
+    final fallbackSpec = ContextWindowSpec(
+      contextWindowTokens: fallbackTokens,
+      isLoadedExact: false,
+      source: 'fallback:${provider.id}',
     );
-    if (rawBase == null) {
-      return ContextWindowSpec(
-        contextWindowTokens: config.defaultOpenAiCompatFallback,
-        isLoadedExact: false,
-        source: 'fallback:openai-compat',
+
+    final String? rawBase;
+    if (provider == LlmProviderId.openaiCompat) {
+      rawBase = LlmProviderRegistry.strategyFor(LlmProviderId.openaiCompat)
+          .resolveEffectiveBaseUrl(
+        overrides: _baseUrlOverrides,
+        configBaseUrl: providerCfg?.baseUrl,
+        envLoader: _envLoader,
+        processEnvironment: _processEnvironment,
       );
+    } else {
+      rawBase = _baseUrlOverrides.forProvider(provider) ?? providerCfg?.baseUrl;
+    }
+    if (rawBase == null || rawBase.trim().isEmpty) {
+      return fallbackSpec;
+    }
+
+    final String? apiKey;
+    if (provider == LlmProviderId.openaiCompat) {
+      apiKey = ProviderEndpointRegistry.resolveApiKey(
+        LlmProviderId.openaiCompat,
+        envLoader: _envLoader,
+        redactor: _redactor,
+        processEnvironment: _processEnvironment,
+      );
+    } else {
+      final apiKeyEnv = providerCfg?.apiKeyEnv;
+      apiKey = apiKeyEnv != null
+          ? ProviderEndpointRegistry.resolveApiKey(
+              provider,
+              envLoader: _envLoader,
+              redactor: _redactor,
+              processEnvironment: _processEnvironment,
+              overrideEnvVars: <String>[apiKeyEnv],
+            )
+          : null;
+    }
+    final headers = <String, String>{
+      'Accept': 'application/json',
+      if (apiKey != null) 'Authorization': 'Bearer $apiKey',
+    };
+
+    // Remote dynamic openai-compat (`local: false`): probe `/v1/models` only, then cloud fallback.
+    if (!isLocal) {
+      final preset = OpenAiCompatProviderPreset.forDynamicProvider(
+        providerCfg ??
+            ProviderModelsConfig(
+              provider: provider,
+              type: 'openai-compat',
+              baseUrl: rawBase,
+              isLocal: false,
+            ),
+      );
+      try {
+        final modelsUri = preset.normalizeCatalogUri(rawBase);
+        final response = await _httpClient
+            .get(modelsUri, headers: headers)
+            .timeout(config.remoteProbeTimeout);
+        if (response.statusCode >= 200 && response.statusCode < 300) {
+          final resolved = _extractOpenAiCompatModelsContext(
+            response.body,
+            modelKey: modelKey,
+          );
+          if (resolved != null && resolved.contextLength > 0) {
+            final spec = ContextWindowSpec(
+              contextWindowTokens: resolved.contextLength,
+              maxCompletionTokens: resolved.maxCompletionTokens,
+              isLoadedExact: true,
+              source: '${provider.id}:/v1/models',
+            );
+            _openAiCompatCache[cacheKey] = spec;
+            return spec;
+          }
+        }
+      } catch (_) {
+        // Fall back to defaultCloudFallback.
+      }
+      return fallbackSpec;
     }
 
     final Uri rootUri;
     try {
       rootUri = ProviderEndpointRegistry.deriveOpenAiCompatRootUri(rawBase);
     } on LlmDriverException {
-      return ContextWindowSpec(
-        contextWindowTokens: config.defaultOpenAiCompatFallback,
-        isLoadedExact: false,
-        source: 'fallback:openai-compat',
-      );
+      return fallbackSpec;
     }
-
-    final apiKey = ProviderEndpointRegistry.resolveApiKey(
-      LlmProviderId.openaiCompat,
-      envLoader: _envLoader,
-      redactor: _redactor,
-      processEnvironment: _processEnvironment,
-    );
-    final headers = <String, String>{
-      'Accept': 'application/json',
-      if (apiKey != null) 'Authorization': 'Bearer $apiKey',
-    };
 
     // Step 1: Probe GET <root>/props for llama-server / Strata default_generation_settings.n_ctx ([D-405]).
     final propsUri = ProviderEndpointRegistry.appendPath(rootUri, '/props');
@@ -558,9 +629,9 @@ class ContextWindowResolver implements ContextWindowSource {
               final spec = ContextWindowSpec(
                 contextWindowTokens: nCtx,
                 isLoadedExact: true,
-                source: 'openai-compat:/props',
+                source: '${provider.id}:/props',
               );
-              _openAiCompatCache[modelKey] = spec;
+              _openAiCompatCache[cacheKey] = spec;
               return spec;
             }
           }
@@ -570,48 +641,26 @@ class ContextWindowResolver implements ContextWindowSource {
       // Fall through to /v1/models.
     }
 
-    // Step 2: Probe GET <root>/v1/models for data[].meta.n_ctx or meta.n_ctx_train ([D-405]).
+    // Step 2: Probe GET <root>/v1/models for meta.n_ctx / meta.n_ctx_train / context_length ([D-405], [D-3205]).
     final modelsUri = ProviderEndpointRegistry.appendPath(rootUri, '/v1/models');
     try {
       final response = await _httpClient
           .get(modelsUri, headers: headers)
           .timeout(config.localProbeTimeout);
       if (response.statusCode >= 200 && response.statusCode < 300) {
-        final decoded = jsonDecode(response.body);
-        if (decoded is Map && decoded['data'] is List) {
-          final data = decoded['data'] as List;
-          int? matchedCtx;
-          int? firstCtx;
-          for (final item in data) {
-            if (item is! Map) {
-              continue;
-            }
-            final meta = item['meta'];
-            if (meta is! Map) {
-              continue;
-            }
-            final nCtx = ((meta['n_ctx'] ?? meta['n_ctx_train']) as num?)
-                ?.toInt();
-            if (nCtx == null || nCtx <= 0) {
-              continue;
-            }
-            firstCtx ??= nCtx;
-            final id = item['id'];
-            if (id is String && id.trim() == modelKey.trim()) {
-              matchedCtx = nCtx;
-              break;
-            }
-          }
-          final resolved = matchedCtx ?? firstCtx;
-          if (resolved != null && resolved > 0) {
-            final spec = ContextWindowSpec(
-              contextWindowTokens: resolved,
-              isLoadedExact: false,
-              source: 'openai-compat:/v1/models',
-            );
-            _openAiCompatCache[modelKey] = spec;
-            return spec;
-          }
+        final resolved = _extractOpenAiCompatModelsContext(
+          response.body,
+          modelKey: modelKey,
+        );
+        if (resolved != null && resolved.contextLength > 0) {
+          final spec = ContextWindowSpec(
+            contextWindowTokens: resolved.contextLength,
+            maxCompletionTokens: resolved.maxCompletionTokens,
+            isLoadedExact: false,
+            source: '${provider.id}:/v1/models',
+          );
+          _openAiCompatCache[cacheKey] = spec;
+          return spec;
         }
       }
     } catch (_) {
@@ -625,14 +674,14 @@ class ContextWindowResolver implements ContextWindowSource {
       final spec = ContextWindowSpec(
         contextWindowTokens: psLength,
         isLoadedExact: true,
-        source: 'openai-compat:/api/ps',
+        source: '${provider.id}:/api/ps',
       );
-      _openAiCompatCache[modelKey] = spec;
+      _openAiCompatCache[cacheKey] = spec;
       return spec;
     }
 
     if (forceRefreshPs) {
-      _openAiCompatCache.remove(modelKey);
+      _openAiCompatCache.remove(cacheKey);
     }
 
     final showPayload = await _ollamaMetadataClient.fetchShowForContextWindow(
@@ -646,7 +695,7 @@ class ContextWindowResolver implements ContextWindowSource {
         return ContextWindowSpec(
           contextWindowTokens: numCtx,
           isLoadedExact: false,
-          source: 'openai-compat:/api/show:num_ctx',
+          source: '${provider.id}:/api/show:num_ctx',
         );
       }
 
@@ -656,16 +705,61 @@ class ContextWindowResolver implements ContextWindowSource {
         return ContextWindowSpec(
           contextWindowTokens: math.min(archMax, envCap),
           isLoadedExact: false,
-          source: 'openai-compat:/api/show:capped',
+          source: '${provider.id}:/api/show:capped',
         );
       }
     }
 
-    return ContextWindowSpec(
-      contextWindowTokens: config.defaultOpenAiCompatFallback,
-      isLoadedExact: false,
-      source: 'fallback:openai-compat',
-    );
+    return fallbackSpec;
+  }
+
+  static _CatalogModelMeta? _extractOpenAiCompatModelsContext(
+    String rawBody, {
+    required String modelKey,
+  }) {
+    final decoded = jsonDecode(rawBody);
+    if (decoded is! Map || decoded['data'] is! List) {
+      return null;
+    }
+    final data = decoded['data'] as List;
+    _CatalogModelMeta? matchedMeta;
+    _CatalogModelMeta? firstMeta;
+    for (final item in data) {
+      if (item is! Map) {
+        continue;
+      }
+      int? ctx;
+      int? maxComp;
+      final meta = item['meta'];
+      if (meta is Map) {
+        ctx = ((meta['n_ctx'] ?? meta['n_ctx_train']) as num?)?.toInt();
+      }
+      if (ctx == null || ctx <= 0) {
+        final topProvider = item['top_provider'];
+        if (topProvider is Map) {
+          ctx = (topProvider['context_length'] as num?)?.toInt();
+          maxComp = (topProvider['max_completion_tokens'] as num?)?.toInt();
+        }
+      }
+      if (ctx == null || ctx <= 0) {
+        ctx = (item['context_length'] as num?)?.toInt();
+      }
+      if (ctx == null || ctx <= 0) {
+        continue;
+      }
+      final candidate = _CatalogModelMeta(
+        contextLength: ctx,
+        maxCompletionTokens:
+            (maxComp != null && maxComp > 0) ? maxComp : null,
+      );
+      firstMeta ??= candidate;
+      final id = item['id'];
+      if (id is String && id.trim() == modelKey.trim()) {
+        matchedMeta = candidate;
+        break;
+      }
+    }
+    return matchedMeta ?? firstMeta;
   }
 
   Future<int?> _probeLocalOllamaPs(Uri rootUri, String modelName) async {

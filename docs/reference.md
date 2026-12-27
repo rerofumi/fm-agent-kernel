@@ -28,7 +28,7 @@
 
 ### 3.1 LLM 接続先と `.agent_os/.env`
 
-計 8 プロバイダ（`local-ollama`, `ollama-cloud`, `openrouter`, `openai`, `gemini`, `nous-portal`, `opencode-go`, `openai-compat`）に対応しています。
+計 8 種の組み込みプロバイダ（`local-ollama`, `ollama-cloud`, `openrouter`, `openai`, `gemini`, `nous-portal`, `opencode-go`, `openai-compat`）に加え、`.agent_os/models.json` の `"providers"` で任意の ID を持つ複数の動的 `openai-compat` プロバイダを追加宣言できます。各プロバイダのベース URL は起動時オプション `--provider-url <id>=<url>`（複数指定可・後勝ち、従来の個別 `--*-url` フラグより優先）でも上書き可能です。
 
 1. **Local Ollama**
    - 未指定時の既定 URL は `http://localhost:11434`（環境変数 `OLLAMA_HOST` または起動時 `--ollama-url` で上書き可能。`OLLAMA_CONTEXT_LENGTH` でコンテキスト長の明示上書きも可）。
@@ -77,14 +77,43 @@
 - `enable: false`: 当該プロバイダを無効化。
 - `autoFetch: false`: 初回 `session/new` 時のモデル一覧 API 呼び出しを抑止し、`models` リストのみ許可（リスト外は `EINVAL` 拒否）。
 - 既定モデル（`local-ollama/gemma4:12b`）が無効またはリスト外になった場合はエラー停止するため、`--model <provider>/<model>` の明示指定が必要です。
-- モデル指定形式の例: `local-ollama/gemma4:12b`, `openrouter/openai/gpt-4o-mini`, `ollama-cloud/gpt-oss:120b`, `openai/gpt-4o-mini`, `gemini/gemini-2.5-flash`, `nous-portal/Hermes-3-Llama-3.1-70B`, `opencode-go/deepseek-v4-pro`, `openai-compat/<model>`。
+- モデル指定形式の例: `local-ollama/gemma4:12b`, `openrouter/openai/gpt-4o-mini`, `ollama-cloud/gpt-oss:120b`, `openai/gpt-4o-mini`, `gemini/gemini-2.5-flash`, `nous-portal/Hermes-3-Llama-3.1-70B`, `opencode-go/deepseek-v4-pro`, `openai-compat/<model>`、動的プロバイダ `<providerId>/<model>`。
+
+#### 動的 `openai-compat` プロバイダ宣言（`"providers.<id>"`・複数可）
+
+組み込み 8 種以外の任意プロバイダ ID（パターン `^[a-z0-9][a-z0-9_-]{0,63}$`）に対し `"type": "openai-compat"` を指定することで、複数のローカル／リモート OpenAI 互換エンドポイントを独立したプロバイダ（URL・API キー・コンテキスト長キャッシュ・並列キュー）として併用できます。
+
+```json
+{
+  "providers": {
+    "my-vllm": {
+      "type": "openai-compat",
+      "baseUrl": "http://127.0.0.1:8000/v1",
+      "apiKeyEnv": "MY_VLLM_API_KEY",
+      "local": true,
+      "enable": true,
+      "autoFetch": true,
+      "models": ["qwen2.5-coder:32b"],
+      "maxConcurrentRequests": 2,
+      "echoReasoningContent": false
+    }
+  }
+}
+```
+
+- `type`: 動的プロバイダでは `"openai-compat"` が必須（未指定・未知の `type` は警告して無視し、他プロバイダには影響しません）。
+- `baseUrl`: 接続先ベース URL。省略して起動時 `--provider-url <id>=<url>` のみで供給することも可能です（優先順は `--provider-url` > `models.json` `baseUrl`。複数動的プロバイダ間の衝突防止のためグローバル環境変数へはフォールバックしません）。
+- `apiKeyEnv`: 認証用環境変数名（パターン `^[A-Za-z_][A-Za-z0-9_]{0,127}$` のみ受理）。指定時は `.agent_os/.env` またはプロセス環境変数から解決し、値は自動的に `SecretRedactor` へ登録されます（未指定時は認証任意）。
+- `local`: 既定値 `true`（ローカル／セルフホスト扱い：既定並列数 `1`・ローカルタイムアウト・loopback 正規化・既定コンテキスト長フォールバック `32768`）。リモートゲートウェイの場合は `"local": false` を明示すると、既定並列数 `4`・クラウドタイムアウト・loopback 非書換え・既定コンテキスト長フォールバック `131072` になります。
+- `echoReasoningContent`: 既定値 `false`。`true` の場合、同一モデル継続ターンで `reasoning_content` / `reasoning_details` をエコーバックします。
+- **セキュリティ注意（生 API キー直書き禁止）**: `"providers.<id>"` 内に `apiKey`, `api_key`, `token`, `access_token`, `secret`, `authorization`, `bearer`（大小文字不問）などの生秘密キーを記述すると、Fail-Safe で当該プロバイダが無効化されます（警告に秘密値は一切出力されません）。必ず `apiKeyEnv` と `.agent_os/.env`／プロセス環境変数を使用してください。
 
 #### Decision モデル設定（トップレベル `"decision"`・任意）
 
 Ring 1 `agent_decision` サービス（`evaluate` / `rank`）および OS 内部配線（`Conference` 発言者意図ゲート・`Growth` 自動内省トリアージ）で使用するシステム共通の Decision モデルを、`.agent_os/models.json` のトップレベル `"decision"` で設定できます（`"providers"` を省略して `"decision"` のみ記述することも可能です）。
 
 - **未設定・`enable: false`・対応 API キー未設定時**: 起動時／セッション構築時に外部 HTTP 通信を一切行わず、Segment 0 トークン増分 `0 tok`・ツール非公開となり、既存チャットや `Conference` / `Growth` へ影響しません。
-- **対応プロバイダ（6 種）**: `local-ollama`, `ollama-cloud`, `openrouter`, `openai`, `gemini`, `openai-compat`（`nous-portal`, `opencode-go` は Decisions API 非対応のため 0 HTTP で拒否されます）。
+- **対応プロバイダ**: 組み込み 6 種（`local-ollama`, `ollama-cloud`, `openrouter`, `openai`, `gemini`, `openai-compat`）および `"providers"` で宣言済みの動的 `openai-compat` プロバイダ（`nous-portal`, `opencode-go` は Decisions API 非対応のため 0 HTTP で拒否されます。未宣言の動的 ID は `INVALID_DECISION_MODEL` で拒否されます）。動的プロバイダでは `baseUrl` は `decision.baseUrl` > `--provider-url` > `providers.<id>.baseUrl` の順、`apiKeyEnv` は `decision.apiKeyEnv` > `providers.<id>.apiKeyEnv` の順で解決されます。
 - **チャット設定との独立共存**: `"decision"` はチャット用 `providers.<id>`（特に `openai-compat` や `autoFetch: false`）と干渉しません。また Decision 専用ファミリ（`d3`, `d1`, `clef`, `jev`, `nimble`, `tev1`, `gemini-decision`, `autotrust`）はチャットモデル一覧から自動除外されます（対話兼務モデル `gpt-6-luna` は維持）。
 
 **1. 短縮文字列形式**（既定の接続先・環境変数 API キーをそのまま使う場合）

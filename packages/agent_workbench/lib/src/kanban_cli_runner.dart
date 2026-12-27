@@ -58,6 +58,7 @@ class KanbanCliRunner {
     String? model,
     String? reasoningEffort,
     String? ollamaUrl,
+    List<String> providerUrls = const <String>[],
     int? maxSteps,
     int? kanbanMaxSteps,
     int? maxSyscalls,
@@ -76,6 +77,7 @@ class KanbanCliRunner {
         model: model,
         reasoningEffort: reasoningEffort,
         ollamaUrl: ollamaUrl,
+        providerUrls: providerUrls,
         maxSteps: maxSteps,
         extraDaemonArgs: <String>[
           if (kanbanMaxSteps != null)
@@ -231,6 +233,12 @@ class KanbanCliRunner {
       ..addOption(
         'ollama-url',
         help: 'Override Local Ollama base URL passed to the daemon.',
+      )
+      ..addMultiOption(
+        'provider-url',
+        splitCommas: false,
+        help:
+            'Override provider base URL in <providerId>=<baseUrl> format (repeatable; passed to the daemon).',
       )
       ..addOption(
         'max-steps',
@@ -437,6 +445,17 @@ class KanbanCliRunner {
     }
     final defaultModel = parsed.option('default-model');
     final ollamaUrl = parsed.option('ollama-url');
+    final rawProviderUrls = parsed.multiOption('provider-url');
+    try {
+      ProviderUrlArgParser.parseAll(rawProviderUrls);
+    } on FormatException catch (e) {
+      _err.writeln('Argument error: ${e.message}');
+      return 64;
+    }
+    final providerUrls = rawProviderUrls
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList(growable: false);
     final skillsDirs = parsed
         .multiOption('skills-dir')
         .map((s) => s.trim())
@@ -455,6 +474,7 @@ class KanbanCliRunner {
       model: startupModel,
       reasoningEffort: reasoningEffort,
       ollamaUrl: ollamaUrl,
+      providerUrls: providerUrls,
       maxSteps: maxSteps,
       kanbanMaxSteps: kanbanMaxSteps,
       maxSyscalls: maxSyscalls,

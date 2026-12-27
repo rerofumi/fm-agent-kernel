@@ -58,6 +58,7 @@ class GrowthCoordinator {
     String? nousPortalBaseUrl,
     String? openCodeGoBaseUrl,
     String? openAiCompatBaseUrl,
+    Map<String, String> providerBaseUrls = const <String, String>{},
   })  : _clock = clock ?? DateTime.now,
         _jjCliRunner = JjCliRunner(jjExecutable: jjExecutable),
         _executor = executor ??
@@ -78,6 +79,7 @@ class GrowthCoordinator {
               nousPortalBaseUrl: nousPortalBaseUrl,
               openCodeGoBaseUrl: openCodeGoBaseUrl,
               openAiCompatBaseUrl: openAiCompatBaseUrl,
+              providerBaseUrls: providerBaseUrls,
             ) {
     _statusInspector = GrowthStatusInspector(
       repoLockRegistry: repoLockRegistry,

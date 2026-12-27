@@ -26,6 +26,7 @@ export 'src/llm/nous_portal_driver.dart';
 export 'src/llm/ollama_driver.dart';
 export 'src/llm/ollama_metadata_client.dart';
 export 'src/llm/open_ai_compat_driver.dart';
+export 'src/llm/open_ai_compat_preset.dart';
 export 'src/llm/openai_driver.dart';
 export 'src/llm/openai_responses_stream_parser.dart';
 export 'src/llm/openai_responses_wire_codec.dart';

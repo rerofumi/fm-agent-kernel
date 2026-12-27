@@ -34,6 +34,7 @@ class PersonaInspectionService {
     List<String> skillsDirs = const <String>[],
     String? skillsDirEnv,
     String? openAiCompatBaseUrl,
+    Map<String, String> providerBaseUrls = const <String, String>{},
     Map<String, String?>? directChatSessionSelectedModels,
   }) {
     if (agentHomeDir == null || agentHomeDir.trim().isEmpty) {
@@ -93,6 +94,7 @@ class PersonaInspectionService {
           skillsDirs: skillsDirs,
           skillsDirEnv: skillsDirEnv,
           explicitOpenAiCompatBaseUrl: openAiCompatBaseUrl,
+          providerBaseUrls: providerBaseUrls,
         ),
       );
       if (inspectRes.ok && inspectRes.value != null) {
@@ -250,6 +252,7 @@ class PersonaInspectionService {
     List<String> skillsDirs = const <String>[],
     String? skillsDirEnv,
     String? openAiCompatBaseUrl,
+    Map<String, String> providerBaseUrls = const <String, String>{},
   }) async {
     final homeDir = p.normalize(p.absolute(agentHomeDir.trim()));
     final trimmedPersonaId = personaId.trim();
@@ -282,6 +285,7 @@ class PersonaInspectionService {
         skillsDirs: skillsDirs,
         skillsDirEnv: skillsDirEnv,
         explicitOpenAiCompatBaseUrl: openAiCompatBaseUrl,
+        providerBaseUrls: providerBaseUrls,
       ),
     );
     if (!inspectRes.ok) {

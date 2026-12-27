@@ -6,22 +6,47 @@ import 'prompt_cache_miss_monitor.dart';
 import 'reasoning_effort.dart';
 import 'syscall_error.dart';
 
-/// Supported LLM provider identifiers ([D-002], [D-008], [D-009], [D-402]).
-enum LlmProviderId {
-  localOllama('local-ollama'),
-  ollamaCloud('ollama-cloud'),
-  openRouter('openrouter'),
-  openai('openai'),
-  gemini('gemini'),
-  nousPortal('nous-portal'),
-  opencodeGo('opencode-go'),
-  openaiCompat('openai-compat');
-
-  const LlmProviderId(this.id);
+/// Supported LLM provider identifiers ([D-002], [D-008], [D-009], [D-402], [D-3201]).
+final class LlmProviderId {
+  const LlmProviderId._(this.id, {required this.isBuiltin});
 
   final String id;
+  final bool isBuiltin;
 
-  static LlmProviderId? tryParse(String raw) {
+  /// Valid syntax pattern for provider identifiers ([D-3201]).
+  static final RegExp idPattern = RegExp(r'^[a-z0-9][a-z0-9_-]{0,63}$');
+
+  static const LlmProviderId localOllama =
+      LlmProviderId._('local-ollama', isBuiltin: true);
+  static const LlmProviderId ollamaCloud =
+      LlmProviderId._('ollama-cloud', isBuiltin: true);
+  static const LlmProviderId openRouter =
+      LlmProviderId._('openrouter', isBuiltin: true);
+  static const LlmProviderId openai =
+      LlmProviderId._('openai', isBuiltin: true);
+  static const LlmProviderId gemini =
+      LlmProviderId._('gemini', isBuiltin: true);
+  static const LlmProviderId nousPortal =
+      LlmProviderId._('nous-portal', isBuiltin: true);
+  static const LlmProviderId opencodeGo =
+      LlmProviderId._('opencode-go', isBuiltin: true);
+  static const LlmProviderId openaiCompat =
+      LlmProviderId._('openai-compat', isBuiltin: true);
+
+  /// Built-in 8 providers in canonical order ([D-3201]).
+  static const List<LlmProviderId> values = <LlmProviderId>[
+    localOllama,
+    ollamaCloud,
+    openRouter,
+    openai,
+    gemini,
+    nousPortal,
+    opencodeGo,
+    openaiCompat,
+  ];
+
+  /// Parses [raw] only when it exactly matches one of the 8 built-in providers ([D-3201]).
+  static LlmProviderId? tryParseBuiltin(String raw) {
     for (final value in values) {
       if (value.id == raw) {
         return value;
@@ -29,9 +54,30 @@ enum LlmProviderId {
     }
     return null;
   }
+
+  /// Parses [raw] as a built-in provider or a syntactically valid dynamic provider ID ([D-3201]).
+  static LlmProviderId? tryParse(String raw) {
+    final builtin = tryParseBuiltin(raw);
+    if (builtin != null) {
+      return builtin;
+    }
+    if (idPattern.hasMatch(raw)) {
+      return LlmProviderId._(raw, isBuiltin: false);
+    }
+    return null;
+  }
+
+  @override
+  bool operator ==(Object other) => other is LlmProviderId && other.id == id;
+
+  @override
+  int get hashCode => id.hashCode;
+
+  @override
+  String toString() => 'LlmProviderId($id)';
 }
 
-/// Normalized `<providerId>/<modelName>` identifier split on the first `/` ([D-002]).
+/// Normalized `<providerId>/<modelName>` identifier split on the first `/` ([D-002], [D-3201]).
 class ModelIdentifier {
   const ModelIdentifier({
     required this.provider,
@@ -44,7 +90,7 @@ class ModelIdentifier {
   /// Canonical `<providerId>/<modelName>` string.
   String get canonicalId => '${provider.id}/$modelName';
 
-  /// Parses [raw] by splitting on the first `/`, returning `EINVAL` on unknown provider or empty model.
+  /// Parses [raw] by splitting on the first `/`, returning `EINVAL` on invalid provider syntax or empty model.
   static SyscallResult<ModelIdentifier> parse(String raw) {
     final trimmed = raw.trim();
     final slashIdx = trimmed.indexOf('/');
@@ -57,7 +103,7 @@ class ModelIdentifier {
               'Model identifier "$raw" must follow "<providerId>/<modelName>" format.',
           recoverable: true,
           hint:
-              'Use local-ollama/<model>, ollama-cloud/<model>, openrouter/<model>, openai/<model>, gemini/<model>, nous-portal/<model>, opencode-go/<model>, or openai-compat/<model>.',
+              'Use local-ollama/<model>, ollama-cloud/<model>, openrouter/<model>, openai/<model>, gemini/<model>, nous-portal/<model>, opencode-go/<model>, openai-compat/<model>, or <dynamicProviderId>/<model>.',
         ),
       );
     }
@@ -69,11 +115,11 @@ class ModelIdentifier {
       return SyscallResult<ModelIdentifier>.failure(
         SyscallError(
           code: SyscallErrorCode.einval,
-          reason: 'UNKNOWN_PROVIDER',
-          message: 'Unknown LLM provider "$providerStr" in "$raw".',
+          reason: 'INVALID_PROVIDER_ID',
+          message: 'Invalid LLM provider identifier "$providerStr" in "$raw".',
           recoverable: true,
           hint:
-              'Supported providers: local-ollama, ollama-cloud, openrouter, openai, gemini, nous-portal, opencode-go, openai-compat.',
+              'Provider ID must match ^[a-z0-9][a-z0-9_-]{0,63}\$ (e.g. local-ollama, openai-compat, or a configured dynamic provider ID).',
         ),
       );
     }

@@ -56,6 +56,7 @@ class AcpServerConfig {
     this.nousPortalBaseUrl,
     this.openCodeGoBaseUrl,
     this.openAiCompatBaseUrl,
+    this.providerBaseUrls = const <String, String>{},
     this.modelPolicy,
     this.execPolicy,
     this.modelCatalogService,
@@ -108,6 +109,41 @@ class AcpServerConfig {
   final String? nousPortalBaseUrl;
   final String? openCodeGoBaseUrl;
   final String? openAiCompatBaseUrl;
+
+  /// Per-provider base URL overrides keyed by canonical provider ID ([D-3203]).
+  ///
+  /// Takes precedence over the legacy 8 `*BaseUrl` fields when both specify the same provider.
+  final Map<String, String> providerBaseUrls;
+
+  /// Merged map of legacy 8 `*BaseUrl` fields and [providerBaseUrls], with
+  /// [providerBaseUrls] taking precedence on conflicts ([D-3203]).
+  Map<String, String> get effectiveProviderBaseUrls {
+    final merged = <String, String>{};
+    void putIfPresent(String providerId, String? raw) {
+      final trimmed = raw?.trim();
+      if (trimmed != null && trimmed.isNotEmpty) {
+        merged[providerId] = trimmed;
+      }
+    }
+
+    putIfPresent(LlmProviderId.localOllama.id, localOllamaBaseUrl);
+    putIfPresent(LlmProviderId.ollamaCloud.id, ollamaCloudBaseUrl);
+    putIfPresent(LlmProviderId.openRouter.id, openRouterBaseUrl);
+    putIfPresent(LlmProviderId.openai.id, openAiBaseUrl);
+    putIfPresent(LlmProviderId.gemini.id, geminiBaseUrl);
+    putIfPresent(LlmProviderId.nousPortal.id, nousPortalBaseUrl);
+    putIfPresent(LlmProviderId.opencodeGo.id, openCodeGoBaseUrl);
+    putIfPresent(LlmProviderId.openaiCompat.id, openAiCompatBaseUrl);
+
+    for (final entry in providerBaseUrls.entries) {
+      final key = entry.key.trim();
+      final value = entry.value.trim();
+      if (key.isNotEmpty && value.isNotEmpty) {
+        merged[key] = value;
+      }
+    }
+    return Map<String, String>.unmodifiable(merged);
+  }
 
   /// Optional explicit [ModelPolicy] override (primarily for tests, [D-410]).
   final ModelPolicy? modelPolicy;

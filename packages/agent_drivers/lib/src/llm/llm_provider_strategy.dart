@@ -4,19 +4,17 @@ import 'package:http/http.dart' as http;
 import 'context_window_resolver.dart';
 import 'gemini_driver.dart';
 import 'llm_env_loader.dart';
-import 'local_openai_compat_driver.dart';
 import 'model_catalog_service.dart';
 import 'model_family_catalog.dart';
 import 'models_config.dart';
-import 'nous_portal_driver.dart';
 import 'ollama_driver.dart';
 import 'ollama_metadata_client.dart';
+import 'open_ai_compat_preset.dart';
 import 'openai_driver.dart';
-import 'opencode_go_driver.dart';
 import 'openrouter_driver.dart';
 import 'provider_endpoint_registry.dart';
 
-/// Bundles optional per-provider base URL overrides while preserving legacy named parameters ([D-1907]).
+/// Bundles optional per-provider base URL overrides while preserving legacy named parameters ([D-1907], [D-3203]).
 final class ProviderBaseUrlOverrides {
   const ProviderBaseUrlOverrides({
     this.openRouterBaseUrl,
@@ -27,6 +25,7 @@ final class ProviderBaseUrlOverrides {
     this.openAiCompatBaseUrl,
     this.nousPortalBaseUrl,
     this.openCodeGoBaseUrl,
+    this.providerBaseUrls = const <String, String>{},
   });
 
   final String? openRouterBaseUrl;
@@ -37,9 +36,16 @@ final class ProviderBaseUrlOverrides {
   final String? openAiCompatBaseUrl;
   final String? nousPortalBaseUrl;
   final String? openCodeGoBaseUrl;
+  final Map<String, String> providerBaseUrls;
 
   /// Returns the explicit base URL override for [provider], if configured.
+  ///
+  /// [providerBaseUrls] takes precedence over legacy named `*BaseUrl` fields ([D-3203]).
   String? forProvider(LlmProviderId provider) {
+    final mapped = providerBaseUrls[provider.id];
+    if (mapped != null && mapped.trim().isNotEmpty) {
+      return mapped.trim();
+    }
     return switch (provider) {
       LlmProviderId.openRouter => openRouterBaseUrl,
       LlmProviderId.openai => openAiBaseUrl,
@@ -49,6 +55,7 @@ final class ProviderBaseUrlOverrides {
       LlmProviderId.openaiCompat => openAiCompatBaseUrl,
       LlmProviderId.nousPortal => nousPortalBaseUrl,
       LlmProviderId.opencodeGo => openCodeGoBaseUrl,
+      _ => null,
     };
   }
 }
@@ -529,287 +536,52 @@ final class _GeminiStrategy extends LlmProviderStrategy {
   }
 }
 
-final class _NousPortalStrategy extends LlmProviderStrategy {
-  const _NousPortalStrategy();
-
-  @override
-  LlmProviderId get providerId => LlmProviderId.nousPortal;
-
-  @override
-  bool get usesLocalTimeout => false;
-
-  @override
-  Uri normalizeModelsCatalogUri(String rawBaseUrl) {
-    return ProviderEndpointRegistry.normalizeV1ModelsUri(
-      rawBaseUrl,
-      defaultApiPrefix: '/v1',
-      defaultScheme: 'https',
-    );
-  }
-
-  @override
-  List<ModelCatalogEntry> parseCatalogResponse(Map<dynamic, dynamic> json) {
-    final rawData = json['data'];
-    if (rawData is! List) {
-      return const <ModelCatalogEntry>[];
-    }
-    final entries = <ModelCatalogEntry>[];
-    for (final item in rawData) {
-      if (item is! Map) {
-        continue;
-      }
-      final id = item['id']?.toString().trim() ?? '';
-      if (id.isEmpty) {
-        continue;
-      }
-      final lower = id.toLowerCase();
-      if (lower.endsWith(':batch')) {
-        continue;
-      }
-      final arch = item['architecture'];
-      if (arch is Map && arch['output_modalities'] is List) {
-        final modalities = arch['output_modalities'] as List;
-        if (!modalities.contains('text')) {
-          continue;
-        }
-      } else if (ModelFamilyCatalog.isExcludedEmbeddingOrRerankFamily(id) ||
-          ModelFamilyCatalog.isExcludedDecisionOnlyFamily(id)) {
-        continue;
-      }
-      final bool? supportsVision =
-          (arch is Map && arch['input_modalities'] is List)
-              ? (arch['input_modalities'] as List).contains('image')
-              : null;
-      entries.add(
-        ModelCatalogEntry(
-          id: '${LlmProviderId.nousPortal.id}/$id',
-          provider: LlmProviderId.nousPortal,
-          modelName: id,
-          displayName: '${LlmProviderId.nousPortal.id}/$id',
-          description: 'Fetched from nous-portal',
-          supportsVision: supportsVision,
-        ),
-      );
-    }
-    return entries;
-  }
-
-  @override
-  int defaultContextFallback(ContextWindowConfig config) =>
-      config.defaultNousPortalFallback;
-
-  @override
-  LlmDriver createDefaultDriver({
-    String? baseUrl,
-    required LlmEnvLoader envLoader,
-    required SecretRedactor redactor,
-    http.Client? httpClient,
-    OllamaMetadataClient? ollamaMetadataClient,
-    String keepAlive = '15m',
-    Duration requestTimeout = const Duration(seconds: 120),
-  }) {
-    return NousPortalDriver(
-      baseUrl: baseUrl,
-      envLoader: envLoader,
-      redactor: redactor,
-      httpClient: httpClient,
-      requestTimeout: requestTimeout,
-    );
-  }
-}
-
-final class _OpenCodeGoStrategy extends LlmProviderStrategy {
-  const _OpenCodeGoStrategy();
-
-  @override
-  LlmProviderId get providerId => LlmProviderId.opencodeGo;
-
-  @override
-  bool get usesLocalTimeout => false;
-
-  @override
-  Uri normalizeModelsCatalogUri(String rawBaseUrl) {
-    return ProviderEndpointRegistry.normalizeOpenCodeGoModelsUri(rawBaseUrl);
-  }
-
-  @override
-  List<ModelCatalogEntry> parseCatalogResponse(Map<dynamic, dynamic> json) {
-    final rawData = json['data'];
-    if (rawData is! List) {
-      return const <ModelCatalogEntry>[];
-    }
-    final entries = <ModelCatalogEntry>[];
-    for (final item in rawData) {
-      if (item is! Map) {
-        continue;
-      }
-      final id = item['id']?.toString().trim() ?? '';
-      if (id.isEmpty) {
-        continue;
-      }
-      final arch = item['architecture'];
-      if (arch is Map && arch['output_modalities'] is List) {
-        final modalities = arch['output_modalities'] as List;
-        if (!modalities.contains('text')) {
-          continue;
-        }
-      } else if (ModelFamilyCatalog.isExcludedEmbeddingOrRerankFamily(id) ||
-          ModelFamilyCatalog.isExcludedDecisionOnlyFamily(id)) {
-        continue;
-      }
-      final bool? supportsVision =
-          (arch is Map && arch['input_modalities'] is List)
-              ? (arch['input_modalities'] as List).contains('image')
-              : null;
-      final name = item['name']?.toString().trim();
-      entries.add(
-        ModelCatalogEntry(
-          id: '${LlmProviderId.opencodeGo.id}/$id',
-          provider: LlmProviderId.opencodeGo,
-          modelName: id,
-          displayName: (name != null && name.isNotEmpty)
-              ? '${LlmProviderId.opencodeGo.id}/$id ($name)'
-              : '${LlmProviderId.opencodeGo.id}/$id',
-          description: 'Fetched from opencode-go',
-          supportsVision: supportsVision,
-        ),
-      );
-    }
-    return entries;
-  }
-
-  @override
-  int defaultContextFallback(ContextWindowConfig config) =>
-      config.defaultOpenCodeGoFallback;
-
-  @override
-  LlmDriver createDefaultDriver({
-    String? baseUrl,
-    required LlmEnvLoader envLoader,
-    required SecretRedactor redactor,
-    http.Client? httpClient,
-    OllamaMetadataClient? ollamaMetadataClient,
-    String keepAlive = '15m',
-    Duration requestTimeout = const Duration(seconds: 120),
-  }) {
-    return OpenCodeGoDriver(
-      baseUrl: baseUrl,
-      envLoader: envLoader,
-      redactor: redactor,
-      httpClient: httpClient,
-      requestTimeout: requestTimeout,
-    );
-  }
-}
-
-final class _OpenAiCompatStrategy extends LlmProviderStrategy {
-  const _OpenAiCompatStrategy();
-
-  @override
-  LlmProviderId get providerId => LlmProviderId.openaiCompat;
-
-  @override
-  bool get usesLocalTimeout => true;
-
-  @override
-  Uri normalizeModelsCatalogUri(String rawBaseUrl) {
-    return ProviderEndpointRegistry.normalizeV1ModelsUri(
-      rawBaseUrl,
-      defaultApiPrefix: '/v1',
-      defaultScheme: 'http',
-      normalizeLoopback: true,
-    );
-  }
-
-  @override
-  ({Uri uri, Map<String, String> headers}) buildCatalogRequest({
-    required ModelPolicy policy,
-    required SecretRedactor redactor,
-    ProviderBaseUrlOverrides overrides = const ProviderBaseUrlOverrides(),
-  }) {
-    final raw =
-        overrides.openAiCompatBaseUrl ?? policy.resolveOpenAiCompatBaseUrl();
-    if (raw == null || raw.trim().isEmpty) {
-      throw StateError('openai-compat baseUrl is not configured.');
-    }
-    return (
-      uri: normalizeModelsCatalogUri(raw),
-      headers: buildCatalogHeaders(policy: policy, redactor: redactor),
-    );
-  }
-
-  @override
-  List<ModelCatalogEntry> parseCatalogResponse(Map<dynamic, dynamic> json) {
-    final rawData = json['data'];
-    if (rawData is! List) {
-      return const <ModelCatalogEntry>[];
-    }
-    final entries = <ModelCatalogEntry>[];
-    for (final item in rawData) {
-      if (item is! Map) {
-        continue;
-      }
-      final id = item['id']?.toString().trim() ?? '';
-      if (id.isEmpty ||
-          ModelFamilyCatalog.isExcludedEmbeddingOrRerankFamily(id) ||
-          ModelFamilyCatalog.isExcludedDecisionOnlyFamily(id)) {
-        continue;
-      }
-      entries.add(
-        ModelCatalogEntry(
-          id: '${LlmProviderId.openaiCompat.id}/$id',
-          provider: LlmProviderId.openaiCompat,
-          modelName: id,
-          displayName: '${LlmProviderId.openaiCompat.id}/$id',
-          description: 'Fetched from openai-compat',
-        ),
-      );
-    }
-    return entries;
-  }
-
-  @override
-  int defaultContextFallback(ContextWindowConfig config) =>
-      config.defaultOpenAiCompatFallback;
-
-  @override
-  LlmDriver createDefaultDriver({
-    String? baseUrl,
-    required LlmEnvLoader envLoader,
-    required SecretRedactor redactor,
-    http.Client? httpClient,
-    OllamaMetadataClient? ollamaMetadataClient,
-    String keepAlive = '15m',
-    Duration requestTimeout = const Duration(seconds: 120),
-  }) {
-    return LocalOpenAiCompatDriver(
-      baseUrl: baseUrl,
-      envLoader: envLoader,
-      redactor: redactor,
-      httpClient: httpClient,
-      requestTimeout: requestTimeout,
-    );
-  }
-}
-
-/// Central registry mapping each [LlmProviderId] to its [LlmProviderStrategy] ([D-1907]).
+/// Central registry mapping each [LlmProviderId] to its [LlmProviderStrategy] ([D-1907], [D-3202], [D-3205]).
 abstract final class LlmProviderRegistry {
-  static const Map<LlmProviderId, LlmProviderStrategy> _strategies =
-      <LlmProviderId, LlmProviderStrategy>{
-    LlmProviderId.localOllama: _LocalOllamaStrategy(),
-    LlmProviderId.ollamaCloud: _OllamaCloudStrategy(),
-    LlmProviderId.openRouter: _OpenRouterStrategy(),
-    LlmProviderId.openai: _OpenAiStrategy(),
-    LlmProviderId.gemini: _GeminiStrategy(),
-    LlmProviderId.nousPortal: _NousPortalStrategy(),
-    LlmProviderId.opencodeGo: _OpenCodeGoStrategy(),
-    LlmProviderId.openaiCompat: _OpenAiCompatStrategy(),
-  };
+  static final Map<LlmProviderId, LlmProviderStrategy> _strategies =
+      Map<LlmProviderId, LlmProviderStrategy>.unmodifiable(
+    <LlmProviderId, LlmProviderStrategy>{
+      LlmProviderId.localOllama: const _LocalOllamaStrategy(),
+      LlmProviderId.ollamaCloud: const _OllamaCloudStrategy(),
+      LlmProviderId.openRouter: const _OpenRouterStrategy(),
+      LlmProviderId.openai: const _OpenAiStrategy(),
+      LlmProviderId.gemini: const _GeminiStrategy(),
+      LlmProviderId.nousPortal: const OpenAiCompatProviderStrategy(
+        preset: OpenAiCompatProviderPreset.nousPortal,
+      ),
+      LlmProviderId.opencodeGo: const OpenAiCompatProviderStrategy(
+        preset: OpenAiCompatProviderPreset.opencodeGo,
+      ),
+      LlmProviderId.openaiCompat: const OpenAiCompatProviderStrategy(
+        preset: OpenAiCompatProviderPreset.openaiCompat,
+      ),
+    },
+  );
 
   /// Returns the strategy for [id].
-  static LlmProviderStrategy strategyFor(LlmProviderId id) => _strategies[id]!;
+  ///
+  /// For dynamic (non-builtin) providers, builds an [OpenAiCompatProviderStrategy]
+  /// from [config] (or a safe local `openai-compat` default when omitted).
+  static LlmProviderStrategy strategyFor(
+    LlmProviderId id, {
+    ProviderModelsConfig? config,
+  }) {
+    final builtin = _strategies[id];
+    if (builtin != null) {
+      return builtin;
+    }
+    final effectiveConfig = config ??
+        ProviderModelsConfig(
+          provider: id,
+          type: 'openai-compat',
+          isLocal: true,
+        );
+    return OpenAiCompatProviderStrategy(
+      preset: OpenAiCompatProviderPreset.forDynamicProvider(effectiveConfig),
+    );
+  }
 
-  /// Unmodifiable list of all registered provider strategies in enum order.
+  /// Unmodifiable list of all registered built-in provider strategies in canonical order.
   static List<LlmProviderStrategy> get allStrategies =>
       List<LlmProviderStrategy>.unmodifiable(
         LlmProviderId.values.map(strategyFor),

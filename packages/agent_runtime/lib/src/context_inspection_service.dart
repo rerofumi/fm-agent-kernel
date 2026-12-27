@@ -29,6 +29,7 @@ class ContextInspectionRequest {
     this.snapshotGeneration = 1,
     this.leadCspace,
     this.explicitOpenAiCompatBaseUrl,
+    this.providerBaseUrls = const <String, String>{},
     this.enableStructuredStopSyscalls = false,
     this.services = const <SystemService>[],
   });
@@ -52,6 +53,7 @@ class ContextInspectionRequest {
   final int snapshotGeneration;
   final CapabilityTable? leadCspace;
   final String? explicitOpenAiCompatBaseUrl;
+  final Map<String, String> providerBaseUrls;
 
   /// Explicitly enables `sys_request_input` / `sys_report_blocked` in Mode A,
   /// matching [KernelBootstrapConfig.enableStructuredStopSyscalls] ([D-1302]).
@@ -211,6 +213,7 @@ class ContextInspectionService {
       LlmProviderId.nousPortal ||
       LlmProviderId.opencodeGo =>
         lowerName.contains('haiku') ? 2048 : 1024,
+      _ => 0,
     };
   }
 
@@ -311,6 +314,7 @@ class ContextInspectionService {
       config: modelsLoad.config,
       envLoader: envLoader,
       explicitOpenAiCompatBaseUrl: request.explicitOpenAiCompatBaseUrl,
+      providerBaseUrls: request.providerBaseUrls,
     );
     final resolver = ModelResolver(
       cliExplicitModel: request.cliExplicitModel,

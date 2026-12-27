@@ -325,4 +325,146 @@ void main() {
       );
     });
   });
+
+  group('KanbanCliRunner --provider-url validation & forwarding [D-3203]', () {
+    late Directory tempDir;
+    late Directory repoDir;
+    late File dummyDaemonFile;
+
+    setUp(() {
+      tempDir = Directory.systemTemp.createTempSync('fm_kanban_provider_url_');
+      repoDir = Directory(p.join(tempDir.path, 'repo'))..createSync();
+      Directory(p.join(repoDir.path, '.jj')).createSync();
+      dummyDaemonFile = File(p.join(tempDir.path, 'dummy_daemon.exe'))
+        ..writeAsStringSync('stub');
+    });
+
+    tearDown(() {
+      if (tempDir.existsSync()) {
+        tempDir.deleteSync(recursive: true);
+      }
+    });
+
+    test('buildArgParser accepts repeatable --provider-url without comma splitting', () {
+      final parser = KanbanCliRunner.buildArgParser();
+      final parsed = parser.parse(<String>[
+        '--provider-url',
+        'my-vllm=http://127.0.0.1:8001/v1?tags=a,b',
+        '--provider-url',
+        'local-ollama=http://127.0.0.1:11435',
+      ]);
+      expect(
+        parsed.multiOption('provider-url'),
+        equals(<String>[
+          'my-vllm=http://127.0.0.1:8001/v1?tags=a,b',
+          'local-ollama=http://127.0.0.1:11435',
+        ]),
+      );
+    });
+
+    test('resolveDaemonLaunch forwards repeatable providerUrls to SharedDaemonLauncher', () {
+      final spec = KanbanCliRunner.resolveDaemonLaunch(
+        explicitDaemonPath: dummyDaemonFile.path,
+        providerUrls: const <String>[
+          'my-vllm=http://127.0.0.1:8001/v1',
+          'remote-gw=https://gw.example/v1',
+        ],
+      );
+      expect(spec, isNotNull);
+      expect(
+        spec!.arguments,
+        containsAllInOrder(<String>[
+          '--provider-url',
+          'my-vllm=http://127.0.0.1:8001/v1',
+          '--provider-url',
+          'remote-gw=https://gw.example/v1',
+        ]),
+      );
+    });
+
+    test('run() forwards valid repeatable --provider-url to child daemon launch spec', () async {
+      KanbanDaemonLaunchSpec? captured;
+      final out = StringBuffer();
+      final err = StringBuffer();
+      final runner = KanbanCliRunner(
+        out: out,
+        err: err,
+        daemonLaunchOverride: (resolved) {
+          captured = resolved;
+          return KanbanDaemonLaunchSpec(
+            executable: p.join(tempDir.path, 'nonexistent_daemon_binary.exe'),
+            arguments: resolved.arguments,
+          );
+        },
+      );
+
+      final exitCode = await runner.run(<String>[
+        '--cwd',
+        repoDir.path,
+        '--daemon',
+        dummyDaemonFile.path,
+        '--no-open-browser',
+        '--provider-url',
+        'my-vllm=http://127.0.0.1:8001/v1',
+        '--provider-url',
+        'local-ollama=http://127.0.0.1:11435',
+      ]);
+
+      // Non-existent override executable fails at spawn with exit 1 after forwarding.
+      expect(exitCode, equals(1));
+      expect(captured, isNotNull);
+      expect(
+        captured!.arguments,
+        containsAllInOrder(<String>[
+          '--provider-url',
+          'my-vllm=http://127.0.0.1:8001/v1',
+          '--provider-url',
+          'local-ollama=http://127.0.0.1:11435',
+        ]),
+      );
+    });
+
+    test('run() exits with 64 on malformed --provider-url values', () async {
+      final invalidSpecs = <String>[
+        'missing-equals',
+        '=http://127.0.0.1:8000/v1',
+        'UPPER_ID=http://127.0.0.1:8000/v1',
+        'my-vllm=',
+        'my-vllm=   ',
+      ];
+
+      for (final badSpec in invalidSpecs) {
+        var overrideCalled = false;
+        final out = StringBuffer();
+        final err = StringBuffer();
+        final runner = KanbanCliRunner(
+          out: out,
+          err: err,
+          daemonLaunchOverride: (resolved) {
+            overrideCalled = true;
+            return resolved;
+          },
+        );
+        final code = await runner.run(<String>[
+          '--cwd',
+          repoDir.path,
+          '--daemon',
+          dummyDaemonFile.path,
+          '--provider-url',
+          badSpec,
+        ]);
+        expect(
+          code,
+          equals(64),
+          reason: 'Expected exit 64 for --provider-url "$badSpec"',
+        );
+        expect(
+          err.toString(),
+          contains('Argument error:'),
+          reason: 'Expected Argument error for --provider-url "$badSpec"',
+        );
+        expect(overrideCalled, isFalse);
+      }
+    });
+  });
 }

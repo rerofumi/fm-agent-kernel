@@ -65,6 +65,7 @@ build\agent_os_daemon.exe `
 | `--nous-url <url>` | | 公式 URL | Nous Portal ベース URL 上書き |
 | `--opencode-go-url <url>` | | 公式 URL | OpenCode Go ベース URL 上書き |
 | `--openai-compat-url <url>` | | 環境変数 | OpenAI 互換ローカル LLM のベース URL 上書き |
+| `--provider-url <id>=<url>` | | なし | プロバイダ ID 単位のベース URL 上書き（組み込み・動的 `openai-compat` 両対応、複数指定可・後勝ち、個別 `--*-url` より優先。不正形式は `exitCode = 64`） |
 | `--system-file <path>` | | なし | Segment 0 システムプロンプト末尾へ追記する UTF-8 ファイル |
 | `--max-steps <n>` | | `64` | チャットセッション 1 ターンあたりの最大 ReAct ステップ数（`1..1000`） |
 | `--kanban-max-steps <n>` | | `max(200, maxSteps)` | カンバンタスク／レビュー 1 ターンあたりの最大 ReAct ステップ数（`1..1000`。Kanban マウント時のみ有効） |

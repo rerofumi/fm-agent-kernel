@@ -140,7 +140,10 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
             cliMcpServers: config.mcpServers,
           ),
         if (ids.contains('decision'))
-          DecisionSystemService(clock: config.clock),
+          DecisionSystemService(
+          clock: config.clock,
+          providerBaseUrls: config.effectiveProviderBaseUrls,
+        ),
         ...config.extraServices,
       ];
     } else {
@@ -160,7 +163,10 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
           clock: config.clock,
           cliMcpServers: config.mcpServers,
         ),
-        DecisionSystemService(clock: config.clock),
+        DecisionSystemService(
+          clock: config.clock,
+          providerBaseUrls: config.effectiveProviderBaseUrls,
+        ),
         ...config.extraServices,
       ];
     }
@@ -249,6 +255,7 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
         nousPortalBaseUrl: config.nousPortalBaseUrl,
         openCodeGoBaseUrl: config.openCodeGoBaseUrl,
         openAiCompatBaseUrl: config.openAiCompatBaseUrl,
+        providerBaseUrls: config.effectiveProviderBaseUrls,
         jjExecutable: config.jjExecutable,
         clock: config.clock,
       );

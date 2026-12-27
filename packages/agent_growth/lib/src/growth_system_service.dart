@@ -34,6 +34,7 @@ final class GrowthSystemService implements SystemService {
     this.nousPortalBaseUrl,
     this.openCodeGoBaseUrl,
     this.openAiCompatBaseUrl,
+    this.providerBaseUrls = const <String, String>{},
     this.jjExecutable,
     this.redactor,
     this.clock,
@@ -84,6 +85,7 @@ final class GrowthSystemService implements SystemService {
   final String? nousPortalBaseUrl;
   final String? openCodeGoBaseUrl;
   final String? openAiCompatBaseUrl;
+  final Map<String, String> providerBaseUrls;
   final String? jjExecutable;
   final SecretRedactor? redactor;
   final DateTime Function()? clock;
@@ -140,6 +142,7 @@ final class GrowthSystemService implements SystemService {
           nousPortalBaseUrl: nousPortalBaseUrl,
           openCodeGoBaseUrl: openCodeGoBaseUrl,
           openAiCompatBaseUrl: openAiCompatBaseUrl,
+          providerBaseUrls: providerBaseUrls,
           jjExecutable: effectiveJjExecutable,
           redactor: redactor,
           clock: effectiveClock,

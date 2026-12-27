@@ -187,6 +187,7 @@ class SessionLifecycleRpcHandlers {
           fallbackConfigDir: hasFallbackCwd ? configuredFallbackCwd : null,
         ),
         explicitOpenAiCompatBaseUrl: host.config.openAiCompatBaseUrl,
+        providerBaseUrls: host.config.effectiveProviderBaseUrls,
       );
     }
 

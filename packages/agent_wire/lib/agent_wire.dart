@@ -6,6 +6,7 @@ export 'src/acp_protocol_constants.dart';
 export 'src/command_splitter.dart';
 export 'src/json_rpc_peer.dart';
 export 'src/mcp_server_spec.dart';
+export 'src/provider_url_arg_parser.dart';
 export 'src/reasoning_effort_wire.dart';
 export 'src/secret_redactor.dart';
 export 'src/shared_daemon_launcher.dart';

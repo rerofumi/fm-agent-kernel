@@ -93,6 +93,7 @@ class RetrospectiveRunner implements RetrospectiveJobExecutor {
     this.nousPortalBaseUrl,
     this.openCodeGoBaseUrl,
     this.openAiCompatBaseUrl,
+    this.providerBaseUrls = const <String, String>{},
     this.contextWindowSource,
     this.ollamaMetadataClient,
     this.keepAlive = '15m',
@@ -124,6 +125,7 @@ class RetrospectiveRunner implements RetrospectiveJobExecutor {
   final String? nousPortalBaseUrl;
   final String? openCodeGoBaseUrl;
   final String? openAiCompatBaseUrl;
+  final Map<String, String> providerBaseUrls;
   final ContextWindowSource? contextWindowSource;
   final OllamaMetadataClient? ollamaMetadataClient;
   final String keepAlive;
@@ -157,6 +159,7 @@ class RetrospectiveRunner implements RetrospectiveJobExecutor {
       nousPortalBaseUrl: nousPortalBaseUrl,
       openCodeGoBaseUrl: openCodeGoBaseUrl,
       openAiCompatBaseUrl: openAiCompatBaseUrl,
+      providerBaseUrls: providerBaseUrls,
       keepAlive: keepAlive,
       requestTimeout: requestTimeout,
       modelPolicy: modelPolicy,
@@ -609,6 +612,7 @@ class RetrospectiveRunner implements RetrospectiveJobExecutor {
       nousPortalBaseUrl: nousPortalBaseUrl,
       openCodeGoBaseUrl: openCodeGoBaseUrl,
       openAiCompatBaseUrl: openAiCompatBaseUrl,
+      providerBaseUrls: providerBaseUrls,
       keepAlive: keepAlive,
       requestTimeout: requestTimeout,
       modelPolicy: modelPolicy,
@@ -654,6 +658,7 @@ class RetrospectiveRunner implements RetrospectiveJobExecutor {
       nousPortalBaseUrl: config.nousPortalBaseUrl,
       openCodeGoBaseUrl: config.openCodeGoBaseUrl,
       openAiCompatBaseUrl: config.openAiCompatBaseUrl,
+      providerBaseUrls: config.providerBaseUrls,
       keepAlive: config.keepAlive,
       requestTimeout: config.requestTimeout,
       clock: config.clock ?? _clock,

@@ -59,6 +59,7 @@ final class DecisionAvailabilityResolver {
     String? preloadedSourcePath,
     LlmEnvLoader? preloadedEnvLoader,
     Map<String, String>? processEnvironment,
+    Map<String, String> providerBaseUrls = const <String, String>{},
     SessionRunPhase? runPhase,
   }) {
     final ModelsConfig modelsConfig;
@@ -110,29 +111,37 @@ final class DecisionAvailabilityResolver {
             ? math.min(providerMax, configuredMax)
             : providerMax;
 
-    final apiKeyEnvOverride = decision.apiKeyEnv;
+    final isDynamicProvider =
+        !provider.isBuiltin && modelsConfig.hasProvider(provider);
+    final apiKeyEnvOverride = decision.apiKeyEnv ??
+        (isDynamicProvider ? modelsConfig.forProvider(provider).apiKeyEnv : null);
     final resolvedApiKey = ProviderEndpointRegistry.resolveApiKey(
       provider,
       envLoader: envLoader,
       processEnvironment: processEnvironment,
-      overrideEnvVars:
-          apiKeyEnvOverride != null ? <String>[apiKeyEnvOverride] : null,
+      overrideEnvVars: apiKeyEnvOverride != null
+          ? <String>[apiKeyEnvOverride]
+          : (!provider.isBuiltin ? const <String>[] : null),
     );
     final hasApiKey = resolvedApiKey != null && resolvedApiKey.isNotEmpty;
 
     final customDecisionBase = _nonEmpty(decision.baseUrl);
+    final customOverrideBase = _nonEmpty(providerBaseUrls[provider.id]);
     final customProviderBase =
         _nonEmpty(modelsConfig.forProvider(provider).baseUrl);
-    final customBaseUrl = customDecisionBase ?? customProviderBase;
+    final customBaseUrl =
+        customDecisionBase ?? customOverrideBase ?? customProviderBase;
     final isCustomBaseUrl = customBaseUrl != null;
 
     final rawBaseUrl = isCustomBaseUrl
         ? customBaseUrl
-        : ProviderEndpointRegistry.resolveRawBaseUrl(
-            provider,
-            envLoader: envLoader,
-            processEnvironment: processEnvironment,
-          );
+        : (provider.isBuiltin
+            ? ProviderEndpointRegistry.resolveRawBaseUrl(
+                provider,
+                envLoader: envLoader,
+                processEnvironment: processEnvironment,
+              )
+            : null);
 
     String? baseUrlOrigin;
     String? baseUrlErrorReason;
@@ -163,6 +172,7 @@ final class DecisionAvailabilityResolver {
             modelsConfig: modelsConfig,
             envLoader: envLoader,
             processEnvironment: processEnvironment,
+            providerBaseUrls: providerBaseUrls,
           ).bucketId;
 
     String? unavailableReason;
@@ -216,9 +226,8 @@ final class DecisionAvailabilityResolver {
       LlmProviderId.openRouter =>
         'systemone',
       LlmProviderId.openai => 'openai_decisions',
-      LlmProviderId.openaiCompat =>
-        decision.effectiveOpenAiCompatWireFormat.wireValue,
       LlmProviderId.nousPortal || LlmProviderId.opencodeGo => null,
+      _ => decision.effectiveOpenAiCompatWireFormat.wireValue,
     };
   }
 

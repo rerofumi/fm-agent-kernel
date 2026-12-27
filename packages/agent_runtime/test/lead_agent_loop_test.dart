@@ -53,7 +53,7 @@ void main() {
 
     test('rejects invalid model identifiers with EINVAL without overwriting valid state', () {
       final resolver = ModelResolver(startupModel: 'local-ollama/gemma4:12b');
-      final badSet = resolver.setSessionModel('unknown-provider/gpt-4o');
+      final badSet = resolver.setSessionModel('INVALID_PROVIDER/gpt-4o');
       expect(badSet.ok, isFalse);
       expect(badSet.error!.code, equals(SyscallErrorCode.einval));
       expect(
@@ -64,6 +64,26 @@ void main() {
       final badTurn = resolver.resolveForTurn(turnOverride: 'invalid_no_slash');
       expect(badTurn.ok, isFalse);
       expect(badTurn.error!.code, equals(SyscallErrorCode.einval));
+
+      // Plan A ([D-3201]): syntactically valid undeclared dynamic provider is rejected
+      // downstream when modelValidator is attached.
+      final policy = ModelPolicy(
+        config: ModelsConfig.defaults(),
+        envLoader: LlmEnvLoader(processEnvironment: const <String, String>{}),
+      );
+      final validatedResolver = ModelResolver(
+        startupModel: 'local-ollama/gemma4:12b',
+        modelValidator: policy.validateModel,
+      );
+      final undeclaredSet =
+          validatedResolver.setSessionModel('unknown-provider/gpt-4o');
+      expect(undeclaredSet.ok, isFalse);
+      expect(undeclaredSet.error!.code, equals(SyscallErrorCode.einval));
+      expect(undeclaredSet.error!.reason, equals('UNKNOWN_PROVIDER'));
+      expect(
+        validatedResolver.resolveForTurn().value!.canonicalId,
+        equals('local-ollama/gemma4:12b'),
+      );
     });
   });
 

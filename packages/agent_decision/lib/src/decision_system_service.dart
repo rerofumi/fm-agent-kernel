@@ -39,6 +39,7 @@ final class DecisionSystemService
     http.Client? httpClient,
     DnsLookupCallback? dnsLookup,
     Map<String, String>? processEnvironment,
+    Map<String, String> providerBaseUrls = const <String, String>{},
     OllamaMetadataClient? ollamaMetadataClient,
   })  : _clock = clock,
         _injectedHttpClient = httpClient,
@@ -46,6 +47,11 @@ final class DecisionSystemService
         _processEnvironment = processEnvironment == null
             ? null
             : Map<String, String>.unmodifiable(processEnvironment),
+        _providerBaseUrls = Map<String, String>.unmodifiable(<String, String>{
+          for (final entry in providerBaseUrls.entries)
+            if (entry.key.trim().isNotEmpty && entry.value.trim().isNotEmpty)
+              entry.key.trim(): entry.value.trim(),
+        }),
         _ollamaMetadataClient = ollamaMetadataClient;
 
   static const String kServiceId = 'decision';
@@ -66,6 +72,7 @@ final class DecisionSystemService
   final http.Client? _injectedHttpClient;
   final DnsLookupCallback? _dnsLookup;
   final Map<String, String>? _processEnvironment;
+  final Map<String, String> _providerBaseUrls;
   final OllamaMetadataClient? _ollamaMetadataClient;
 
   final DecisionServiceStats stats = DecisionServiceStats();
@@ -108,6 +115,8 @@ final class DecisionSystemService
 
   @override
   Map<String, String>? get processEnvironment => _processEnvironment;
+
+  Map<String, String> get providerBaseUrls => _providerBaseUrls;
 
   http.Client get _sharedHttpClient =>
       _injectedHttpClient ?? (_ownedHttpClient ??= http.Client());
@@ -153,6 +162,7 @@ final class DecisionSystemService
         cwd: cwd,
         agentHomeDir: agentHomeDir,
         processEnvironment: _processEnvironment,
+        providerBaseUrls: _providerBaseUrls,
       ),
       stats: stats,
     ).registerRoutes(registrar);
@@ -178,6 +188,7 @@ final class DecisionSystemService
       preloadedConfig: ctx.modelsConfig,
       preloadedEnvLoader: ctx.envLoader,
       processEnvironment: ctx.environment ?? _processEnvironment,
+      providerBaseUrls: _providerBaseUrls,
       runPhase: ctx.runPhaseOverride,
     );
     if (!snapshot.available) {
@@ -208,6 +219,7 @@ final class DecisionSystemService
       preloadedSourcePath: session?.bootstrap.modelPolicySourcePath,
       preloadedEnvLoader: session?.bootstrap.envLoader,
       processEnvironment: _processEnvironment,
+      providerBaseUrls: _providerBaseUrls,
     );
 
     return <String, dynamic>{
@@ -278,6 +290,7 @@ final class DecisionSystemService
       preloadedSourcePath: bootstrap.modelPolicySourcePath,
       preloadedEnvLoader: bootstrap.envLoader,
       processEnvironment: _processEnvironment,
+      providerBaseUrls: _providerBaseUrls,
       runPhase: bootstrap.runPhase,
     );
   }
@@ -291,6 +304,7 @@ final class DecisionSystemService
       modelsConfig: snapshot.modelsConfig,
       envLoader: snapshot.envLoader,
       processEnvironment: _processEnvironment,
+      providerBaseUrls: _providerBaseUrls,
       httpClient: _sharedHttpClient,
       redactor: sessionContext.bootstrap.redactor,
       executionQueue: _runtime?.providerQueue,
@@ -381,6 +395,7 @@ final class DecisionSystemService
       cwd: query.cwd,
       agentHomeDir: query.agentHomeDir,
       processEnvironment: _processEnvironment,
+      providerBaseUrls: _providerBaseUrls,
     );
     if (!snapshot.available ||
         snapshot.decisionConfig == null ||
@@ -394,6 +409,7 @@ final class DecisionSystemService
       modelsConfig: snapshot.modelsConfig,
       envLoader: snapshot.envLoader,
       processEnvironment: _processEnvironment,
+      providerBaseUrls: _providerBaseUrls,
       httpClient: _sharedHttpClient,
       redactor: redactor,
       executionQueue: _runtime?.providerQueue,
@@ -485,6 +501,7 @@ final class _InternalDecisionEvaluationPort
       cwd: cwd,
       agentHomeDir: agentHomeDir,
       processEnvironment: _service.processEnvironment,
+      providerBaseUrls: _service.providerBaseUrls,
     ).available;
   }
 

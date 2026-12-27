@@ -196,7 +196,7 @@ abstract final class ModelFamilyCatalog {
   static final List<ModelFamilySpec> _openAiReasoningSpecs = <ModelFamilySpec>[
     ModelFamilySpec(
       familyId: 'openai-o-series',
-      providerScope: const <LlmProviderId>{LlmProviderId.openai},
+      providerScope: <LlmProviderId>{LlmProviderId.openai},
       matchesModel: (m) =>
           matchesTokenPrefix(m, 'o1') ||
           matchesTokenPrefix(m, 'o3') ||
@@ -207,7 +207,7 @@ abstract final class ModelFamilyCatalog {
     ),
     ModelFamilySpec(
       familyId: 'openai-gpt-5.4-pro',
-      providerScope: const <LlmProviderId>{LlmProviderId.openai},
+      providerScope: <LlmProviderId>{LlmProviderId.openai},
       matchesModel: (m) => matchesTokenPrefix(m, 'gpt-5.4-pro'),
       supportedEfforts: _mediumHighXhigh,
       openAiReasoningSummaryMode: OpenAiReasoningSummaryMode.encryptedContent,
@@ -215,7 +215,7 @@ abstract final class ModelFamilyCatalog {
     ),
     ModelFamilySpec(
       familyId: 'openai-gpt-5.2-to-5.4',
-      providerScope: const <LlmProviderId>{LlmProviderId.openai},
+      providerScope: <LlmProviderId>{LlmProviderId.openai},
       matchesModel: (m) =>
           matchesTokenPrefix(m, 'gpt-5.2') ||
           matchesTokenPrefix(m, 'gpt-5.3') ||
@@ -226,7 +226,7 @@ abstract final class ModelFamilyCatalog {
     ),
     ModelFamilySpec(
       familyId: 'openai-gpt-5.1',
-      providerScope: const <LlmProviderId>{LlmProviderId.openai},
+      providerScope: <LlmProviderId>{LlmProviderId.openai},
       matchesModel: (m) => matchesTokenPrefix(m, 'gpt-5.1'),
       supportedEfforts: _offLowMediumHigh,
       openAiReasoningSummaryMode: OpenAiReasoningSummaryMode.encryptedContent,
@@ -234,7 +234,7 @@ abstract final class ModelFamilyCatalog {
     ),
     ModelFamilySpec(
       familyId: 'openai-gpt-5.5-plus',
-      providerScope: const <LlmProviderId>{LlmProviderId.openai},
+      providerScope: <LlmProviderId>{LlmProviderId.openai},
       matchesModel: (m) => _openAiGpt55PlusPattern.hasMatch(m),
       supportedEfforts: _allSevenLevels,
       openAiReasoningSummaryMode: OpenAiReasoningSummaryMode.encryptedContent,
@@ -242,7 +242,7 @@ abstract final class ModelFamilyCatalog {
     ),
     ModelFamilySpec(
       familyId: 'openai-gpt-5-other',
-      providerScope: const <LlmProviderId>{LlmProviderId.openai},
+      providerScope: <LlmProviderId>{LlmProviderId.openai},
       matchesModel: (m) => matchesTokenPrefix(m, 'gpt-5'),
       supportedEfforts: _minimalLowMediumHigh,
       openAiReasoningSummaryMode: OpenAiReasoningSummaryMode.encryptedContent,
@@ -250,7 +250,7 @@ abstract final class ModelFamilyCatalog {
     ),
     ModelFamilySpec(
       familyId: 'openai-gpt-6.1-sol',
-      providerScope: const <LlmProviderId>{LlmProviderId.openai},
+      providerScope: <LlmProviderId>{LlmProviderId.openai},
       matchesModel: (m) => matchesTokenPrefix(m, 'gpt-6.1-sol'),
       supportedEfforts: _lowMediumHighXhighMax,
       openAiReasoningSummaryMode: OpenAiReasoningSummaryMode.encryptedContent,
@@ -258,7 +258,7 @@ abstract final class ModelFamilyCatalog {
     ),
     ModelFamilySpec(
       familyId: 'openai-gpt-6-astra-sol',
-      providerScope: const <LlmProviderId>{LlmProviderId.openai},
+      providerScope: <LlmProviderId>{LlmProviderId.openai},
       matchesModel: (m) =>
           matchesTokenPrefix(m, 'gpt-6-astra') ||
           matchesTokenPrefix(m, 'gpt-6.2-astra') ||
@@ -269,7 +269,7 @@ abstract final class ModelFamilyCatalog {
     ),
     ModelFamilySpec(
       familyId: 'openai-gpt-6-plus-future',
-      providerScope: const <LlmProviderId>{LlmProviderId.openai},
+      providerScope: <LlmProviderId>{LlmProviderId.openai},
       matchesModel: (m) => _openAiReasoningModelPattern.hasMatch(m),
       supportedEfforts: _allSevenLevels,
       openAiReasoningSummaryMode: OpenAiReasoningSummaryMode.encryptedContent,
@@ -280,7 +280,7 @@ abstract final class ModelFamilyCatalog {
   static final List<ModelFamilySpec> _geminiReasoningSpecs = <ModelFamilySpec>[
     ModelFamilySpec(
       familyId: 'gemini-3.1-pro',
-      providerScope: const <LlmProviderId>{LlmProviderId.gemini},
+      providerScope: <LlmProviderId>{LlmProviderId.gemini},
       matchesModel: (m) => m.startsWith('gemini-3.1-pro'),
       supportedEfforts: _lowMediumHigh,
       geminiThinkingWireKind: GeminiThinkingWireKind.thinkingLevel,
@@ -288,7 +288,7 @@ abstract final class ModelFamilyCatalog {
     ),
     ModelFamilySpec(
       familyId: 'gemini-3-pro',
-      providerScope: const <LlmProviderId>{LlmProviderId.gemini},
+      providerScope: <LlmProviderId>{LlmProviderId.gemini},
       matchesModel: (m) =>
           m.startsWith('gemini-3-pro') || m.startsWith('gemini-3.0-pro'),
       supportedEfforts: _lowHigh,
@@ -297,7 +297,7 @@ abstract final class ModelFamilyCatalog {
     ),
     ModelFamilySpec(
       familyId: 'gemini-3-flash-minimal',
-      providerScope: const <LlmProviderId>{LlmProviderId.gemini},
+      providerScope: <LlmProviderId>{LlmProviderId.gemini},
       matchesModel: (m) =>
           m.startsWith('gemini-3-flash') ||
           m.startsWith('gemini-3.0-flash') ||
@@ -310,7 +310,7 @@ abstract final class ModelFamilyCatalog {
     ),
     ModelFamilySpec(
       familyId: 'gemini-3.8-4-lmh',
-      providerScope: const <LlmProviderId>{LlmProviderId.gemini},
+      providerScope: <LlmProviderId>{LlmProviderId.gemini},
       matchesModel: (m) =>
           m.startsWith('gemini-3.8-flash') ||
           m.startsWith('gemini-4-carbon') ||
@@ -320,7 +320,7 @@ abstract final class ModelFamilyCatalog {
     ),
     ModelFamilySpec(
       familyId: 'gemini-4-lmhx',
-      providerScope: const <LlmProviderId>{LlmProviderId.gemini},
+      providerScope: <LlmProviderId>{LlmProviderId.gemini},
       matchesModel: (m) =>
           m.startsWith('gemini-4-neon') || m.startsWith('gemini-4-hydrogen'),
       supportedEfforts: _lowMediumHighXhigh,
@@ -328,7 +328,7 @@ abstract final class ModelFamilyCatalog {
     ),
     ModelFamilySpec(
       familyId: 'gemini-3-plus-generic',
-      providerScope: const <LlmProviderId>{LlmProviderId.gemini},
+      providerScope: <LlmProviderId>{LlmProviderId.gemini},
       matchesModel: (m) => _gemini3OrNewerPattern.hasMatch(m),
       supportedEfforts: _lowMediumHigh,
       geminiThinkingWireKind: GeminiThinkingWireKind.thinkingLevel,
@@ -339,7 +339,7 @@ abstract final class ModelFamilyCatalog {
   static final List<ModelFamilySpec> _ollamaReasoningSpecs = <ModelFamilySpec>[
     ModelFamilySpec(
       familyId: 'ollama-gpt-oss',
-      providerScope: const <LlmProviderId>{
+      providerScope: <LlmProviderId>{
         LlmProviderId.localOllama,
         LlmProviderId.ollamaCloud,
       },
@@ -350,7 +350,7 @@ abstract final class ModelFamilyCatalog {
     ),
     ModelFamilySpec(
       familyId: 'ollama-qwen3.8',
-      providerScope: const <LlmProviderId>{
+      providerScope: <LlmProviderId>{
         LlmProviderId.localOllama,
         LlmProviderId.ollamaCloud,
       },
@@ -361,7 +361,7 @@ abstract final class ModelFamilyCatalog {
     ),
     ModelFamilySpec(
       familyId: 'ollama-boolean-thinking',
-      providerScope: const <LlmProviderId>{
+      providerScope: <LlmProviderId>{
         LlmProviderId.localOllama,
         LlmProviderId.ollamaCloud,
       },
@@ -374,7 +374,7 @@ abstract final class ModelFamilyCatalog {
     ),
     ModelFamilySpec(
       familyId: 'ollama-non-thinking',
-      providerScope: const <LlmProviderId>{
+      providerScope: <LlmProviderId>{
         LlmProviderId.localOllama,
         LlmProviderId.ollamaCloud,
       },
@@ -397,32 +397,32 @@ abstract final class ModelFamilyCatalog {
       <ModelFamilySpec>[
     ModelFamilySpec(
       familyId: 'openai-ctx-gpt-4.1',
-      providerScope: const <LlmProviderId>{LlmProviderId.openai},
+      providerScope: <LlmProviderId>{LlmProviderId.openai},
       matchesModel: (m) => m.startsWith('gpt-4.1'),
       defaultContextWindowTokens: 1047576,
     ),
     ModelFamilySpec(
       familyId: 'openai-ctx-o-series',
-      providerScope: const <LlmProviderId>{LlmProviderId.openai},
+      providerScope: <LlmProviderId>{LlmProviderId.openai},
       matchesModel: (m) =>
           m.startsWith('o1') || m.startsWith('o3') || m.startsWith('o4'),
       defaultContextWindowTokens: 200000,
     ),
     ModelFamilySpec(
       familyId: 'openai-ctx-gpt-5',
-      providerScope: const <LlmProviderId>{LlmProviderId.openai},
+      providerScope: <LlmProviderId>{LlmProviderId.openai},
       matchesModel: (m) => m.startsWith('gpt-5'),
       defaultContextWindowTokens: 200000,
     ),
     ModelFamilySpec(
       familyId: 'openai-ctx-gpt-6',
-      providerScope: const <LlmProviderId>{LlmProviderId.openai},
+      providerScope: <LlmProviderId>{LlmProviderId.openai},
       matchesModel: (m) => m.startsWith('gpt-6'),
       defaultContextWindowTokens: 272000,
     ),
     ModelFamilySpec(
       familyId: 'openai-ctx-gpt-4o-turbo',
-      providerScope: const <LlmProviderId>{LlmProviderId.openai},
+      providerScope: <LlmProviderId>{LlmProviderId.openai},
       matchesModel: (m) =>
           m.startsWith('gpt-4o') || m.startsWith('gpt-4-turbo'),
       defaultContextWindowTokens: 128000,
@@ -573,10 +573,7 @@ abstract final class ModelFamilyCatalog {
         }
         return null;
 
-      case LlmProviderId.openRouter:
-      case LlmProviderId.nousPortal:
-      case LlmProviderId.opencodeGo:
-      case LlmProviderId.openaiCompat:
+      default:
         return null;
     }
   }
@@ -634,12 +631,7 @@ abstract final class ModelFamilyCatalog {
         }
         return null;
 
-      case LlmProviderId.openRouter:
-      case LlmProviderId.nousPortal:
-      case LlmProviderId.opencodeGo:
-      case LlmProviderId.openaiCompat:
-      case LlmProviderId.localOllama:
-      case LlmProviderId.ollamaCloud:
+      default:
         if (lower.contains('embed')) {
           return false;
         }

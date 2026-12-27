@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:agent_drivers/agent_drivers.dart';
 import 'package:agent_kernel/agent_kernel.dart';
@@ -107,7 +108,15 @@ void main() {
 
   group('OpenCodeGoDriver', () {
     test('returns EPROVIDER MISSING_API_KEY when OPENCODE_API_KEY is unset', () async {
+      final emptyDir =
+          Directory.systemTemp.createTempSync('opencode_go_env_empty_');
+      addTearDown(() {
+        if (emptyDir.existsSync()) {
+          emptyDir.deleteSync(recursive: true);
+        }
+      });
       final envLoader = LlmEnvLoader(
+        currentDirectoryPath: emptyDir.path,
         processEnvironment: const <String, String>{},
       );
       final driver = OpenCodeGoDriver(envLoader: envLoader);
@@ -118,7 +127,15 @@ void main() {
     });
 
     test('supports OPENCODE_API_KEY and fallback OPENCODE_GO_API_KEY', () {
+      final emptyDir =
+          Directory.systemTemp.createTempSync('opencode_go_env_fallback_');
+      addTearDown(() {
+        if (emptyDir.existsSync()) {
+          emptyDir.deleteSync(recursive: true);
+        }
+      });
       final primaryEnv = LlmEnvLoader(
+        currentDirectoryPath: emptyDir.path,
         processEnvironment: const <String, String>{
           'OPENCODE_API_KEY': 'oc_sk_primary',
           'OPENCODE_GO_API_KEY': 'oc_sk_fallback',
@@ -130,6 +147,7 @@ void main() {
       );
 
       final fallbackEnv = LlmEnvLoader(
+        currentDirectoryPath: emptyDir.path,
         processEnvironment: const <String, String>{
           'OPENCODE_GO_API_KEY': 'oc_sk_fallback',
         },

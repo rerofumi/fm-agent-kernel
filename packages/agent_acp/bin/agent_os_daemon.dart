@@ -84,6 +84,12 @@ Future<void> _runDaemon(List<String> args) async {
       'openai-compat-url',
       help: 'Override OpenAI-compatible local LLM base URL.',
     )
+    ..addMultiOption(
+      'provider-url',
+      splitCommas: false,
+      help:
+          'Override provider base URL in <providerId>=<baseUrl> format (repeatable; takes precedence over legacy --*-url flags, last-write-wins).',
+    )
     ..addOption(
       'system-file',
       help: 'Optional UTF-8 file appended to Segment 0 system instruction.',
@@ -274,11 +280,23 @@ Future<void> _runDaemon(List<String> args) async {
     stderr.writeln('[models_config] $warning');
   }
 
+  final Map<String, String> providerBaseUrls;
+  try {
+    providerBaseUrls = ProviderUrlArgParser.parseAll(
+      parsed.multiOption('provider-url'),
+    );
+  } on FormatException catch (e) {
+    stderr.writeln('Argument error: ${e.message}');
+    exitCode = 64;
+    return;
+  }
+
   final openAiCompatUrl = parsed.option('openai-compat-url');
   final startupPolicy = ModelPolicy(
     config: modelsLoadResult.config,
     envLoader: envLoader,
     explicitOpenAiCompatBaseUrl: openAiCompatUrl,
+    providerBaseUrls: providerBaseUrls,
   );
 
   final hasStartupModel = startupModel != null && startupModel.trim().isNotEmpty;
@@ -353,6 +371,7 @@ Future<void> _runDaemon(List<String> args) async {
     nousPortalBaseUrl: parsed.option('nous-url'),
     openCodeGoBaseUrl: parsed.option('opencode-go-url'),
     openAiCompatBaseUrl: openAiCompatUrl,
+    providerBaseUrls: providerBaseUrls,
     onWarning: (msg) => stderr.writeln('[model_catalog] $msg'),
   );
 
@@ -387,6 +406,7 @@ Future<void> _runDaemon(List<String> args) async {
       nousPortalBaseUrl: parsed.option('nous-url'),
       openCodeGoBaseUrl: parsed.option('opencode-go-url'),
       openAiCompatBaseUrl: openAiCompatUrl,
+      providerBaseUrls: providerBaseUrls,
       modelCatalogService: catalogService,
       maxStepsPerTurn: maxSteps,
       kanbanMaxStepsPerTurn: kanbanMaxSteps,

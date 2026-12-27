@@ -77,6 +77,7 @@ class ModelCatalogService {
     this.nousPortalBaseUrl,
     this.openCodeGoBaseUrl,
     this.openAiCompatBaseUrl,
+    Map<String, String> providerBaseUrls = const <String, String>{},
     ProviderBaseUrlOverrides? baseUrlOverrides,
   })  : _httpClient = httpClient ?? http.Client(),
         _ownsClient = httpClient == null,
@@ -92,6 +93,7 @@ class ModelCatalogService {
               nousPortalBaseUrl: nousPortalBaseUrl,
               openCodeGoBaseUrl: openCodeGoBaseUrl,
               openAiCompatBaseUrl: openAiCompatBaseUrl,
+              providerBaseUrls: providerBaseUrls,
             );
 
   static const String defaultOpenAiBaseUrl =
@@ -156,10 +158,11 @@ class ModelCatalogService {
   }
 
   /// Resolves the available chat models under [policy], fetching each enabled
-  /// `autoFetch: true` provider at most once in parallel ([D-409], [D-407]).
+  /// `autoFetch: true` provider at most once in parallel ([D-409], [D-407], [D-3205]).
   Future<List<ModelCatalogEntry>> resolveOptions(ModelPolicy policy) async {
+    final providerIds = policy.config.configuredProviderIds;
     final fetchFutures = <Future<List<ModelCatalogEntry>>>[];
-    for (final provider in LlmProviderId.values) {
+    for (final provider in providerIds) {
       if (!policy.isProviderEnabled(provider) ||
           !policy.configFor(provider).autoFetch) {
         continue;
@@ -182,7 +185,7 @@ class ModelCatalogService {
     }
 
     final resolved = <ModelCatalogEntry>[];
-    for (final provider in LlmProviderId.values) {
+    for (final provider in providerIds) {
       if (!policy.isProviderEnabled(provider)) {
         continue;
       }
@@ -235,7 +238,10 @@ class ModelCatalogService {
     LlmProviderId provider,
     ModelPolicy policy,
   ) async {
-    final strategy = LlmProviderRegistry.strategyFor(provider);
+    final strategy = LlmProviderRegistry.strategyFor(
+      provider,
+      config: policy.configFor(provider),
+    );
     final timeout = strategy.usesLocalTimeout ? localTimeout : cloudTimeout;
     try {
       final entries = await _fetchProvider(strategy, policy).timeout(timeout);

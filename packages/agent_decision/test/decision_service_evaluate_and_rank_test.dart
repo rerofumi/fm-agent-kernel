@@ -311,6 +311,23 @@ void main() {
           equals('UNSUPPORTED_DECISION_PROVIDER'),
         );
 
+        final openCodeGoSnap = DecisionAvailabilityResolver.inspectOffline(
+          cwd: wsDir.path,
+          preloadedConfig: ModelsConfig(
+            decision: DecisionModelConfig(
+              model: ModelIdentifier.parse('opencode-go/minimax-m2.5').value!,
+            ),
+          ),
+          processEnvironment: const <String, String>{
+            'OPENCODE_GO_API_KEY': 'secret',
+          },
+        );
+        expect(openCodeGoSnap.available, isFalse);
+        expect(
+          openCodeGoSnap.unavailableReason,
+          equals('UNSUPPORTED_DECISION_PROVIDER'),
+        );
+
         final ssrfSnap = DecisionAvailabilityResolver.inspectOffline(
           cwd: wsDir.path,
           preloadedConfig: ModelsConfig(
@@ -1028,6 +1045,395 @@ void main() {
         expect(env.host.decisionEvaluationPort, isNull);
         expect(port.isAvailableForScope(cwd: env.wsDir.path), isFalse);
         await env.service.dispose();
+      },
+    );
+  });
+
+  group('Dynamic openai-compat provider offline diagnostics & DecisionSystemService ([D-3203], [D-3206])', () {
+    test(
+      'inspectOffline resolves dynamic openai-compat apiKeyEnv fallback/override, providerBaseUrls, wireFormat, SSRF, and queueBucketId with 0 HTTP / 0 DNS',
+      () {
+        final wsDir = Directory(p.join(tempDir.path, 'ws_dyn_offline'))
+          ..createSync(recursive: true);
+        final myVllm = LlmProviderId.tryParse('my-vllm')!;
+        final isolatedEnv = LlmEnvLoader(
+          sessionCwd: wsDir.path,
+          currentDirectoryPath: wsDir.path,
+          processEnvironment: const <String, String>{},
+        );
+
+        // 1. apiKeyEnv falls back to providers.<id>.apiKeyEnv; missing env -> MISSING_API_KEY
+        final cfgFallbackKey = ModelsConfig(
+          providers: <LlmProviderId, ProviderModelsConfig>{
+            myVllm: ProviderModelsConfig(
+              provider: myVllm,
+              type: 'openai-compat',
+              baseUrl: 'http://127.0.0.1:8000/v1',
+              apiKeyEnv: 'MY_VLLM_KEY',
+              isLocal: true,
+            ),
+          },
+          decision: DecisionModelConfig(
+            enable: true,
+            model: ModelIdentifier.parse('my-vllm/qwen2.5-decision').value!,
+            wireFormat: DecisionWireFormat.systemone,
+          ),
+        );
+        final missingKeySnap = DecisionAvailabilityResolver.inspectOffline(
+          cwd: wsDir.path,
+          preloadedConfig: cfgFallbackKey,
+          preloadedEnvLoader: isolatedEnv,
+          processEnvironment: const <String, String>{},
+        );
+        expect(missingKeySnap.available, isFalse);
+        expect(missingKeySnap.unavailableReason, equals('MISSING_API_KEY'));
+        expect(missingKeySnap.apiKeyEnv, equals('MY_VLLM_KEY'));
+        expect(missingKeySnap.effectiveWireFormat, equals('systemone'));
+        expect(missingKeySnap.maxQuestionsPerCall, equals(64));
+        expect(missingKeySnap.queueBucketId, equals('my-vllm'));
+
+        // With env present -> available=true
+        final envWithFallbackKey = LlmEnvLoader(
+          sessionCwd: wsDir.path,
+          currentDirectoryPath: wsDir.path,
+          processEnvironment: const <String, String>{
+            'MY_VLLM_KEY': 'secret-fallback',
+          },
+        );
+        final okFallbackSnap = DecisionAvailabilityResolver.inspectOffline(
+          cwd: wsDir.path,
+          preloadedConfig: cfgFallbackKey,
+          preloadedEnvLoader: envWithFallbackKey,
+          processEnvironment: const <String, String>{
+            'MY_VLLM_KEY': 'secret-fallback',
+          },
+        );
+        expect(okFallbackSnap.available, isTrue);
+        expect(okFallbackSnap.hasApiKey, isTrue);
+        expect(okFallbackSnap.apiKeyEnv, equals('MY_VLLM_KEY'));
+        expect(okFallbackSnap.baseUrlOrigin, equals('http://127.0.0.1:8000'));
+        expect(okFallbackSnap.queueBucketId, equals('my-vllm'));
+
+        // 2. decision.apiKeyEnv overrides providers.<id>.apiKeyEnv; openai_decisions dialect -> 400 maxQuestions
+        final cfgOverrideKey = ModelsConfig(
+          providers: <LlmProviderId, ProviderModelsConfig>{
+            myVllm: ProviderModelsConfig(
+              provider: myVllm,
+              type: 'openai-compat',
+              baseUrl: 'http://127.0.0.1:8000/v1',
+              apiKeyEnv: 'MY_VLLM_KEY',
+              isLocal: true,
+            ),
+          },
+          decision: DecisionModelConfig(
+            enable: true,
+            model: ModelIdentifier.parse('my-vllm/qwen2.5-decision').value!,
+            wireFormat: DecisionWireFormat.openaiDecisions,
+            apiKeyEnv: 'DECISION_OVERRIDE_KEY',
+          ),
+        );
+        final overrideMissingSnap = DecisionAvailabilityResolver.inspectOffline(
+          cwd: wsDir.path,
+          preloadedConfig: cfgOverrideKey,
+          preloadedEnvLoader: envWithFallbackKey,
+          processEnvironment: const <String, String>{
+            'MY_VLLM_KEY': 'secret-fallback',
+          },
+        );
+        expect(overrideMissingSnap.available, isFalse);
+        expect(
+          overrideMissingSnap.unavailableReason,
+          equals('MISSING_API_KEY'),
+        );
+        expect(overrideMissingSnap.apiKeyEnv, equals('DECISION_OVERRIDE_KEY'));
+        expect(
+          overrideMissingSnap.effectiveWireFormat,
+          equals('openai_decisions'),
+        );
+        expect(overrideMissingSnap.maxQuestionsPerCall, equals(400));
+
+        // 3. No apiKeyEnv and no baseUrl in models.json: supplied via providerBaseUrls -> available=true
+        final cfgNoBaseNoKey = ModelsConfig(
+          providers: <LlmProviderId, ProviderModelsConfig>{
+            myVllm: ProviderModelsConfig(
+              provider: myVllm,
+              type: 'openai-compat',
+              isLocal: true,
+            ),
+          },
+          decision: DecisionModelConfig(
+            enable: true,
+            model: ModelIdentifier.parse('my-vllm/qwen2.5-decision').value!,
+          ),
+        );
+        final missingBaseSnap = DecisionAvailabilityResolver.inspectOffline(
+          cwd: wsDir.path,
+          preloadedConfig: cfgNoBaseNoKey,
+          preloadedEnvLoader: isolatedEnv,
+          processEnvironment: const <String, String>{},
+        );
+        expect(missingBaseSnap.available, isFalse);
+        expect(missingBaseSnap.unavailableReason, equals('MISSING_BASE_URL'));
+
+        final suppliedBaseSnap = DecisionAvailabilityResolver.inspectOffline(
+          cwd: wsDir.path,
+          preloadedConfig: cfgNoBaseNoKey,
+          preloadedEnvLoader: isolatedEnv,
+          processEnvironment: const <String, String>{},
+          providerBaseUrls: const <String, String>{
+            'my-vllm': 'http://127.0.0.1:8001/v1',
+          },
+        );
+        expect(suppliedBaseSnap.available, isTrue);
+        expect(suppliedBaseSnap.hasApiKey, isFalse);
+        expect(suppliedBaseSnap.apiKeyEnv, isNull);
+        expect(
+          suppliedBaseSnap.baseUrlOrigin,
+          equals('http://127.0.0.1:8001'),
+        );
+        expect(suppliedBaseSnap.queueBucketId, equals('my-vllm'));
+
+        // 4. Static SSRF check blocks 0.0.0.0 / metadata IP via providerBaseUrls before any rewrite
+        final ssrfZeroSnap = DecisionAvailabilityResolver.inspectOffline(
+          cwd: wsDir.path,
+          preloadedConfig: cfgNoBaseNoKey,
+          preloadedEnvLoader: isolatedEnv,
+          processEnvironment: const <String, String>{},
+          providerBaseUrls: const <String, String>{
+            'my-vllm': 'http://0.0.0.0:8001/v1',
+          },
+        );
+        expect(ssrfZeroSnap.available, isFalse);
+        expect(ssrfZeroSnap.unavailableReason, equals('SSRF_BLOCKED_ADDRESS'));
+
+        final ssrfMetaSnap = DecisionAvailabilityResolver.inspectOffline(
+          cwd: wsDir.path,
+          preloadedConfig: cfgNoBaseNoKey,
+          preloadedEnvLoader: isolatedEnv,
+          processEnvironment: const <String, String>{},
+          providerBaseUrls: const <String, String>{
+            'my-vllm': 'http://169.254.169.254/v1',
+          },
+        );
+        expect(ssrfMetaSnap.available, isFalse);
+        expect(ssrfMetaSnap.unavailableReason, equals('SSRF_BLOCKED_ADDRESS'));
+
+        // 5. Different decision.baseUrl origin vs providerBaseUrls -> dedicated queue bucket
+        final cfgDedicatedOrigin = ModelsConfig(
+          providers: <LlmProviderId, ProviderModelsConfig>{
+            myVllm: ProviderModelsConfig(
+              provider: myVllm,
+              type: 'openai-compat',
+              isLocal: true,
+            ),
+          },
+          decision: DecisionModelConfig(
+            enable: true,
+            model: ModelIdentifier.parse('my-vllm/qwen2.5-decision').value!,
+            baseUrl: 'http://127.0.0.1:9002/v1',
+          ),
+        );
+        final dedicatedBucketSnap = DecisionAvailabilityResolver.inspectOffline(
+          cwd: wsDir.path,
+          preloadedConfig: cfgDedicatedOrigin,
+          preloadedEnvLoader: isolatedEnv,
+          processEnvironment: const <String, String>{},
+          providerBaseUrls: const <String, String>{
+            'my-vllm': 'http://127.0.0.1:8001/v1',
+          },
+        );
+        expect(dedicatedBucketSnap.available, isTrue);
+        expect(
+          dedicatedBucketSnap.baseUrlOrigin,
+          equals('http://127.0.0.1:9002'),
+        );
+        expect(
+          dedicatedBucketSnap.queueBucketId,
+          equals('decision:my-vllm:http://127.0.0.1:9002'),
+        );
+      },
+    );
+
+    test(
+      'DecisionSystemService propagates providerBaseUrls to inspectOffline, status RPC, evaluate, and internal gate for dynamic openai-compat provider',
+      () async {
+        final receivedAuthHeaders = <String?>[];
+        final receivedPaths = <String>[];
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+
+        server.listen((HttpRequest req) async {
+          receivedAuthHeaders.add(req.headers.value(HttpHeaders.authorizationHeader));
+          receivedPaths.add(req.uri.path);
+          final body = jsonDecode(await utf8.decoder.bind(req).join())
+              as Map<String, dynamic>;
+          final questions = body['questions'] as Map<String, dynamic>;
+          final answers = <String, dynamic>{
+            for (final qid in questions.keys)
+              qid: <String, dynamic>{
+                'type': 'noul',
+                'probability': 0.91,
+                'confidence': 0.88,
+              },
+          };
+          req.response
+            ..statusCode = 200
+            ..headers.contentType = ContentType.json
+            ..write(
+              jsonEncode(<String, dynamic>{
+                'answers': answers,
+                'usage': <String, dynamic>{
+                  'prompt_tokens': 42,
+                  'completion_tokens': 0,
+                  'total_tokens': 42,
+                },
+              }),
+            );
+          await req.response.close();
+        });
+
+        final wsDir = Directory(p.join(tempDir.path, 'ws_dyn_e2e'))
+          ..createSync(recursive: true);
+        final agentOsDir = Directory(p.join(wsDir.path, '.agent_os'))
+          ..createSync(recursive: true);
+        File(p.join(agentOsDir.path, 'models.json')).writeAsStringSync(
+          jsonEncode(<String, dynamic>{
+            'providers': <String, dynamic>{
+              'my-vllm': <String, dynamic>{
+                'type': 'openai-compat',
+                'apiKeyEnv': 'MY_VLLM_KEY',
+                'local': true,
+                'enable': true,
+              },
+            },
+            'decision': <String, dynamic>{
+              'enable': true,
+              'model': 'my-vllm/qwen2.5-decision',
+              'wireFormat': 'systemone',
+            },
+          }),
+        );
+
+        final envMap = const <String, String>{
+          'MY_VLLM_KEY': 'dyn-secret-xyz',
+        };
+        final baseUrls = <String, String>{
+          'my-vllm': 'http://127.0.0.1:${server.port}/v1',
+        };
+        final host = _TestDecisionHost(activeWorkspaceCwd: wsDir.path);
+        final service = DecisionSystemService(
+          processEnvironment: envMap,
+          providerBaseUrls: baseUrls,
+        );
+        service.mountWith(core: host, workspace: host, runtime: host);
+        addTearDown(service.dispose);
+
+        // 1. status RPC (0 HTTP)
+        final registrar = _FakeRpcRegistrar();
+        service.registerRpcRoutes(registrar);
+        final statusPayload =
+            await registrar.requests[AcpMethods.decisionStatus]!(
+          <String, dynamic>{},
+        ) as Map<String, dynamic>;
+        expect(receivedPaths, isEmpty);
+        expect(statusPayload['configured'], isTrue);
+        expect(statusPayload['available'], isTrue);
+        expect(statusPayload['model'], equals('my-vllm/qwen2.5-decision'));
+        expect(statusPayload['effectiveWireFormat'], equals('systemone'));
+        expect(statusPayload['apiKeyEnv'], equals('MY_VLLM_KEY'));
+        expect(
+          statusPayload['baseUrlOrigin'],
+          equals('http://127.0.0.1:${server.port}'),
+        );
+
+        // 2. contributeToSession + sys_service_call decision.evaluate
+        late KernelBootstrap bootstrap;
+        final registry = ServiceRegistry(
+          <SystemService>[service],
+          bindingContextProvider: () => ServiceCommandBindingContext(
+            bootstrap: bootstrap,
+            sessionId: bootstrap.sessionId,
+          ),
+        );
+        final contrib = service.contributeToSession(
+          ServiceSessionCompilationContext(
+            roots: ExecutionRoots(
+              targetWorkspaceDir: wsDir.path,
+              isTargetDerivedFromAgentHome: false,
+            ),
+            stage: 3,
+            isGroupChatSession: false,
+            isConsultSession: false,
+            environment: envMap,
+          ),
+        );
+        expect(contrib.extraServiceCapabilities, isNotEmpty);
+
+        bootstrap = KernelBootstrap.create(
+          KernelBootstrapConfig(
+            workspaceHostRoot: wsDir.path,
+            sessionId: 'sess_dyn_eval',
+            enableStage3Team: true,
+            serviceRegistry: registry,
+            extraServiceCapabilities: contrib.extraServiceCapabilities,
+            envLoader: LlmEnvLoader(
+              sessionCwd: wsDir.path,
+              processEnvironment: envMap,
+            ),
+          ),
+        );
+        addTearDown(bootstrap.dispose);
+
+        final evalRes = await bootstrap.syscallGate.invoke(
+          SyscallContext(
+            pid: bootstrap.pcb.pid,
+            capHandle: bootstrap.capHandle,
+            sessionId: bootstrap.sessionId,
+          ),
+          SyscallRequest(
+            name: 'sys_service_call',
+            args: <String, dynamic>{
+              'service': 'decision',
+              'command': 'evaluate',
+              'args': <String, dynamic>{
+                'target': <String, dynamic>{
+                  'kind': 'inline',
+                  'text': 'dynamic provider test',
+                },
+                'questions': <Map<String, dynamic>>[
+                  <String, dynamic>{
+                    'id': 'q1',
+                    'type': 'predicate',
+                    'instructions': 'Is valid?',
+                  },
+                ],
+              },
+            },
+          ),
+        );
+        expect(evalRes.ok, isTrue, reason: evalRes.error?.toString());
+        expect(evalRes.value!['answers']['q1']['probability'], equals(0.91));
+        expect(receivedPaths, equals(<String>['/v1/systemone']));
+        expect(
+          receivedAuthHeaders,
+          equals(<String?>['Bearer dyn-secret-xyz']),
+        );
+
+        // 3. internal gate also uses providerBaseUrls
+        final port = host.decisionEvaluationPort!;
+        expect(port.isAvailableForScope(cwd: wsDir.path), isTrue);
+        final gateOutcome = await port.evaluatePredicateOrNull(
+          RuntimeDecisionPredicateQuery(
+            callerTag: 'test.dyn_gate',
+            cwd: wsDir.path,
+            stateText: 'gate input',
+            questionId: 'q_gate',
+            instructions: 'Pass gate?',
+          ),
+        );
+        expect(gateOutcome, isNotNull);
+        expect(gateOutcome!.probability, equals(0.91));
+        expect(receivedPaths.length, equals(2));
       },
     );
   });

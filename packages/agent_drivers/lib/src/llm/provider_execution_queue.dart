@@ -79,9 +79,9 @@ class ProviderExecutionQueue {
   final Map<String, _ProviderBucket> _buckets = <String, _ProviderBucket>{};
   int _arrivalSeq = 0;
 
-  /// Returns the safe default concurrency limit for [providerId] ([D-816] §4.2).
+  /// Returns the safe default concurrency limit for [providerId] ([D-816] §4.2, [D-3205]).
   static int defaultMaxConcurrentFor(String providerId) {
-    final parsed = LlmProviderId.tryParse(providerId);
+    final parsed = LlmProviderId.tryParseBuiltin(providerId);
     if (parsed != null) {
       return ProviderModelsConfig.defaultMaxConcurrentRequests(parsed);
     }
@@ -125,6 +125,7 @@ class ProviderExecutionQueue {
     ModelsConfig? modelsConfig,
     LlmEnvLoader? envLoader,
     Map<String, String>? processEnvironment,
+    Map<String, String> providerBaseUrls = const <String, String>{},
   }) {
     final provider = decision.model.provider;
     final rawDecisionBase = decision.baseUrl?.trim();
@@ -135,12 +136,18 @@ class ProviderExecutionQueue {
     if (decisionUri != null) {
       final decisionOrigin =
           ProviderEndpointRegistry.normalizeOriginKey(decisionUri);
-      final rawChatBase = ProviderEndpointRegistry.resolveRawBaseUrl(
-        provider,
-        configBaseUrl: modelsConfig?.forProvider(provider).baseUrl,
-        envLoader: envLoader,
-        processEnvironment: processEnvironment,
-      );
+      final overrideChatBase = providerBaseUrls[provider.id]?.trim();
+      final rawChatBase =
+          (overrideChatBase != null && overrideChatBase.isNotEmpty)
+              ? overrideChatBase
+              : (provider.isBuiltin
+                  ? ProviderEndpointRegistry.resolveRawBaseUrl(
+                      provider,
+                      configBaseUrl: modelsConfig?.forProvider(provider).baseUrl,
+                      envLoader: envLoader,
+                      processEnvironment: processEnvironment,
+                    )
+                  : modelsConfig?.forProvider(provider).baseUrl);
       final chatUri = (rawChatBase != null && rawChatBase.trim().isNotEmpty)
           ? _tryParseNormalizedOriginUri(rawChatBase, provider: provider)
           : null;
@@ -183,8 +190,9 @@ class ProviderExecutionQueue {
     ModelsConfig config, {
     LlmEnvLoader? envLoader,
     Map<String, String>? processEnvironment,
+    Map<String, String> providerBaseUrls = const <String, String>{},
   }) {
-    for (final provider in LlmProviderId.values) {
+    for (final provider in config.configuredProviderIds) {
       final cfg = config.forProvider(provider);
       configureBucket(provider.id, cfg.effectiveMaxConcurrentRequests);
     }
@@ -195,6 +203,7 @@ class ProviderExecutionQueue {
         modelsConfig: config,
         envLoader: envLoader,
         processEnvironment: processEnvironment,
+        providerBaseUrls: providerBaseUrls,
       );
       if (resolved.isDedicated) {
         configureBucket(resolved.bucketId, resolved.maxConcurrent);

@@ -815,5 +815,211 @@ void main() {
         expect(withSpecsCtx.sessionMcpServers, equals(specs));
       },
     );
+
+    test(
+      'LlmRuntimeFactory wires dynamic openai-compat providers with providerBaseUrls, runs inference, and disposes owned drivers ([D-3203], [D-3205])',
+      () async {
+        final tempRoot = Directory.systemTemp.createTempSync(
+          'fm_dynamic_compat_factory_',
+        );
+        addTearDown(() => safeDeleteDir(tempRoot));
+
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(server.close);
+        final receivedAuthHeaders = <String?>[];
+        final receivedModels = <String?>[];
+        server.listen((HttpRequest req) async {
+          receivedAuthHeaders.add(req.headers.value('authorization'));
+          final bodyStr = await utf8.decoder.bind(req).join();
+          final decoded = jsonDecode(bodyStr) as Map<String, dynamic>;
+          receivedModels.add(decoded['model'] as String?);
+          req.response.statusCode = 200;
+          req.response.headers.contentType =
+              ContentType('text', 'event-stream', charset: 'utf-8');
+          req.response.write(
+            'data: {"id":"chatcmpl-dyn","choices":[{"index":0,"delta":{"role":"assistant","content":"hello-dynamic"},"finish_reason":null}]}\n\n',
+          );
+          req.response.write(
+            'data: {"id":"chatcmpl-dyn","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":3,"total_tokens":8}}\n\n',
+          );
+          req.response.write('data: [DONE]\n\n');
+          await req.response.close();
+        });
+
+        final agentOsDir = Directory(p.join(tempRoot.path, '.agent_os'))
+          ..createSync(recursive: true);
+        File(p.join(agentOsDir.path, 'models.json')).writeAsStringSync('''
+{
+  "providers": {
+    "my-vllm": {
+      "type": "openai-compat",
+      "baseUrl": "http://127.0.0.1:19999/v1",
+      "apiKeyEnv": "MY_VLLM_KEY",
+      "local": true,
+      "models": ["qwen2.5-coder"]
+    },
+    "remote-gw": {
+      "type": "openai-compat",
+      "baseUrl": "https://gw.example/v1",
+      "apiKeyEnv": "REMOTE_GW_KEY",
+      "local": false
+    }
+  }
+}
+''');
+
+        final overriddenUrl = 'http://127.0.0.1:${server.port}/v1';
+        final bundle = LlmRuntimeFactory.build(
+          workspaceHostRoot: tempRoot.path,
+          envLoader: LlmEnvLoader(
+            sessionCwd: tempRoot.path,
+            currentDirectoryPath: tempRoot.path,
+            processEnvironment: const <String, String>{
+              'MY_VLLM_KEY': 'vllm-secret-token',
+              'REMOTE_GW_KEY': 'remote-gw-secret',
+            },
+          ),
+          providerBaseUrls: <String, String>{
+            'my-vllm': overriddenUrl,
+          },
+        );
+
+        final myVllmId = LlmProviderId.tryParse('my-vllm')!;
+        final remoteGwId = LlmProviderId.tryParse('remote-gw')!;
+        final vllmDriver = bundle.router.driverFor(myVllmId);
+        final remoteDriver = bundle.router.driverFor(remoteGwId);
+
+        expect(vllmDriver, isA<PresetOpenAiCompatDriver>());
+        expect(remoteDriver, isA<PresetOpenAiCompatDriver>());
+        expect(bundle.ownedDrivers, contains(vllmDriver));
+        expect(bundle.ownedDrivers, contains(remoteDriver));
+        expect(
+          (vllmDriver as PresetOpenAiCompatDriver).resolveEndpoint().toString(),
+          equals('$overriddenUrl/chat/completions'),
+        );
+        expect(
+          (remoteDriver as PresetOpenAiCompatDriver)
+              .resolveEndpoint()
+              .toString(),
+          equals('https://gw.example/v1/chat/completions'),
+        );
+
+        // Execute inference against the local test server via LlmRouter.
+        final events = await bundle.router
+            .chatStream(
+              LlmChatRequest(
+                sessionId: 'sess-dyn-1',
+                sessionUuid: 'uuid-dyn-1',
+                model: ModelIdentifier.parse('my-vllm/qwen2.5-coder').value!,
+                prompt: ProjectedPrompt(
+                  messages: <ProjectedMessage>[
+                    ProjectedMessage(
+                      role: ProjectedRole.user,
+                      content: 'ping',
+                      segmentIndex: 2,
+                    ),
+                  ],
+                  tools: const <SyscallToolSchema>[],
+                ),
+              ),
+            )
+            .toList();
+
+        expect(receivedAuthHeaders, equals(<String?>['Bearer vllm-secret-token']));
+        expect(receivedModels, equals(<String?>['qwen2.5-coder']));
+        final textContent = events
+            .whereType<LlmTextDelta>()
+            .map((e) => e.text)
+            .join();
+        expect(textContent, equals('hello-dynamic'));
+
+        // Secret was registered with redactor.
+        expect(
+          bundle.envLoader.redactor.redactString('leak vllm-secret-token'),
+          isNot(contains('vllm-secret-token')),
+        );
+
+        // dispose() closes owned dynamic PresetOpenAiCompatDrivers cleanly.
+        await bundle.dispose();
+        await expectLater(
+          bundle.router
+              .chatStream(
+                LlmChatRequest(
+                  sessionId: 'sess-dyn-2',
+                  sessionUuid: 'uuid-dyn-2',
+                  model: ModelIdentifier.parse('my-vllm/qwen2.5-coder').value!,
+                  prompt: ProjectedPrompt(
+                    messages: <ProjectedMessage>[
+                      ProjectedMessage(
+                        role: ProjectedRole.user,
+                        content: 'after-dispose',
+                        segmentIndex: 2,
+                      ),
+                    ],
+                    tools: const <SyscallToolSchema>[],
+                  ),
+                ),
+              )
+              .toList(),
+          throwsA(anything),
+        );
+      },
+    );
+
+    test(
+      'ContextInspectionService resolves dynamic openai-compat model with providerBaseUrls offline (0 HTTP) ([D-3203], [D-3205])',
+      () {
+        final tempRoot = Directory.systemTemp.createTempSync(
+          'fm_dynamic_compat_inspect_',
+        );
+        addTearDown(() => safeDeleteDir(tempRoot));
+        Directory(p.join(tempRoot.path, '.jj', 'repo', 'store'))
+            .createSync(recursive: true);
+        final agentOsDir = Directory(p.join(tempRoot.path, '.agent_os'))
+          ..createSync(recursive: true);
+        // baseUrl omitted in models.json; supplied purely via providerBaseUrls.
+        File(p.join(agentOsDir.path, 'models.json')).writeAsStringSync('''
+{
+  "providers": {
+    "my-vllm": {
+      "type": "openai-compat",
+      "local": true,
+      "autoFetch": false,
+      "models": ["qwen2.5-coder"]
+    }
+  }
+}
+''');
+
+        const inspector = ContextInspectionService();
+
+        // Without providerBaseUrls, dynamic provider without baseUrl is disabled.
+        final missingUrlRes = inspector.inspect(
+          ContextInspectionRequest(
+            cwd: tempRoot.path,
+            cliExplicitModel: 'my-vllm/qwen2.5-coder',
+            environment: const <String, String>{},
+          ),
+        );
+        expect(missingUrlRes.ok, isFalse);
+        expect(missingUrlRes.error!.reason, equals('PROVIDER_DISABLED'));
+
+        // With providerBaseUrls, offline inspection succeeds with 0 HTTP and minCacheTokens == 0.
+        final okRes = inspector.inspect(
+          ContextInspectionRequest(
+            cwd: tempRoot.path,
+            cliExplicitModel: 'my-vllm/qwen2.5-coder',
+            providerBaseUrls: const <String, String>{
+              'my-vllm': 'http://127.0.0.1:8001/v1',
+            },
+            environment: const <String, String>{},
+          ),
+        );
+        expect(okRes.ok, isTrue, reason: okRes.error?.message);
+        final report = okRes.value!;
+        expect(report.effectiveModel.canonicalId, equals('my-vllm/qwen2.5-coder'));
+        expect(report.providerMinCacheTokens, equals(0));
+      },
+    );
   });
 }

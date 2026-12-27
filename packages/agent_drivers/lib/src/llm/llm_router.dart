@@ -5,8 +5,10 @@ import 'package:http/http.dart' as http;
 
 import 'llm_env_loader.dart';
 import 'llm_provider_strategy.dart';
+import 'models_config.dart';
 import 'ollama_driver.dart';
 import 'ollama_metadata_client.dart';
+import 'open_ai_compat_preset.dart';
 import 'provider_execution_queue.dart';
 import 'reasoning_effort_mapper.dart';
 
@@ -17,14 +19,15 @@ class LlmRouter {
     this.executionQueue,
   }) : _drivers = Map<LlmProviderId, LlmDriver>.unmodifiable(drivers);
 
-  /// Creates a router pre-configured with all 7 providers (`local-ollama`, `ollama-cloud`,
-  /// `openrouter`, `openai`, `gemini`, `nous-portal`, `openai-compat`) ([D-402], [D-1305], [D-1907]).
+  /// Creates a router pre-configured with all 8 built-in providers plus any dynamic
+  /// `openai-compat` providers declared in [modelsConfig] ([D-402], [D-1305], [D-1907], [D-3203], [D-3205]).
   factory LlmRouter.withDefaults({
     LlmEnvLoader? envLoader,
     SecretRedactor? redactor,
     http.Client? httpClient,
     ProviderExecutionQueue? executionQueue,
     OllamaMetadataClient? ollamaMetadataClient,
+    ModelsConfig? modelsConfig,
     String? localOllamaBaseUrl,
     String? ollamaCloudBaseUrl,
     String? openRouterBaseUrl,
@@ -33,6 +36,7 @@ class LlmRouter {
     String? nousPortalBaseUrl,
     String? openCodeGoBaseUrl,
     String? openAiCompatBaseUrl,
+    Map<String, String> providerBaseUrls = const <String, String>{},
     ProviderBaseUrlOverrides? baseUrlOverrides,
     String keepAlive = '15m',
     Duration requestTimeout = const Duration(seconds: 120),
@@ -49,22 +53,39 @@ class LlmRouter {
           nousPortalBaseUrl: nousPortalBaseUrl,
           openCodeGoBaseUrl: openCodeGoBaseUrl,
           openAiCompatBaseUrl: openAiCompatBaseUrl,
+          providerBaseUrls: providerBaseUrls,
         );
+
+    final drivers = <LlmProviderId, LlmDriver>{
+      for (final strategy in LlmProviderRegistry.allStrategies)
+        strategy.providerId: strategy.createDefaultDriver(
+          baseUrl: overrides.forProvider(strategy.providerId),
+          envLoader: effectiveEnv,
+          redactor: effectiveRedactor,
+          httpClient: httpClient,
+          ollamaMetadataClient: ollamaMetadataClient,
+          keepAlive: keepAlive,
+          requestTimeout: requestTimeout,
+        ),
+    };
+
+    if (modelsConfig != null) {
+      for (final cfg in modelsConfig.dynamicProviders) {
+        final preset = OpenAiCompatProviderPreset.forDynamicProvider(cfg);
+        drivers[cfg.provider] = PresetOpenAiCompatDriver(
+          preset: preset,
+          baseUrl: overrides.forProvider(cfg.provider) ?? cfg.baseUrl,
+          envLoader: effectiveEnv,
+          redactor: effectiveRedactor,
+          httpClient: httpClient,
+          requestTimeout: requestTimeout,
+        );
+      }
+    }
 
     return LlmRouter(
       executionQueue: executionQueue,
-      drivers: <LlmProviderId, LlmDriver>{
-        for (final strategy in LlmProviderRegistry.allStrategies)
-          strategy.providerId: strategy.createDefaultDriver(
-            baseUrl: overrides.forProvider(strategy.providerId),
-            envLoader: effectiveEnv,
-            redactor: effectiveRedactor,
-            httpClient: httpClient,
-            ollamaMetadataClient: ollamaMetadataClient,
-            keepAlive: keepAlive,
-            requestTimeout: requestTimeout,
-          ),
-      },
+      drivers: drivers,
     );
   }
 

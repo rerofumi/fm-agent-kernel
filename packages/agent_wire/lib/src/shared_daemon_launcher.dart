@@ -33,6 +33,7 @@ final class SharedDaemonLauncher {
     String? model,
     String? reasoningEffort,
     String? ollamaUrl,
+    List<String> providerUrls = const <String>[],
     int? maxSteps,
     int? maxSyscalls,
     List<String> skillsDirs = const <String>[],
@@ -65,6 +66,8 @@ final class SharedDaemonLauncher {
         '--ollama-url',
         ollamaUrl.trim(),
       ],
+      for (final spec in providerUrls)
+        if (spec.trim().isNotEmpty) ...<String>['--provider-url', spec.trim()],
       if (maxSteps != null) ...<String>['--max-steps', '$maxSteps'],
       if (maxSyscalls != null) ...<String>['--max-syscalls', '$maxSyscalls'],
       for (final dir in skillsDirs)

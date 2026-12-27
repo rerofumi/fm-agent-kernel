@@ -94,6 +94,7 @@ class AcpBootstrapWiring {
       nousPortalBaseUrl: config.nousPortalBaseUrl,
       openCodeGoBaseUrl: config.openCodeGoBaseUrl,
       openAiCompatBaseUrl: config.openAiCompatBaseUrl,
+      providerBaseUrls: config.effectiveProviderBaseUrls,
       modelPolicy: effectivePolicy,
       modelCatalogService:
           base.modelCatalogService ?? _container.modelCatalogService,
@@ -301,6 +302,7 @@ class AcpBootstrapWiring {
       nousPortalBaseUrl: config.nousPortalBaseUrl,
       openCodeGoBaseUrl: config.openCodeGoBaseUrl,
       openAiCompatBaseUrl: config.openAiCompatBaseUrl,
+      providerBaseUrls: config.effectiveProviderBaseUrls,
       modelPolicy: effectivePolicy,
       modelCatalogService:
           base.modelCatalogService ?? _container.modelCatalogService,
@@ -442,6 +444,7 @@ class AcpBootstrapWiring {
         fallbackConfigDir: config.fallbackCwd,
       ),
       explicitOpenAiCompatBaseUrl: config.openAiCompatBaseUrl,
+      providerBaseUrls: config.effectiveProviderBaseUrls,
     );
   }
 
@@ -463,6 +466,7 @@ class AcpBootstrapWiring {
         fallbackConfigDir: config.fallbackCwd ?? base.fallbackConfigDir,
       ),
       explicitOpenAiCompatBaseUrl: config.openAiCompatBaseUrl,
+      providerBaseUrls: config.effectiveProviderBaseUrls,
     );
   }
 
