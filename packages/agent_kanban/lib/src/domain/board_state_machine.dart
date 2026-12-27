@@ -260,7 +260,7 @@ class BoardStateMachine {
                 'Self-approval denied: persona "$botPersonaId" participated in implementing card "${card.cardId}" and cannot approve review -> done.',
             recoverable: false,
             hint:
-                'Have an independent reviewer persona or a human approve this card.',
+                'Do not close this card yourself or call sys_request_input to ask a reviewer; end your turn so an independent reviewer persona or a human can approve this card.',
             details: <String, dynamic>{
               'cardId': card.cardId,
               'actorPersonaId': botPersonaId,

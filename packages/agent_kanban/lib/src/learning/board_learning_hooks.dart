@@ -242,6 +242,15 @@ class CardImplementationTrackerHook extends BaseSyscallHook {
     if (context.isApprovalPrecheck) {
       return const HookAllow();
     }
+    if (_isSelfCloseTransitionAttempt(context)) {
+      return HookBlock(
+        reason: 'WORKER_SELF_CLOSE_DENIED',
+        message:
+            'You are running the implementation session for card "$cardId" and cannot close or approve it (toState: "done") yourself. '
+            'Do NOT call kanban_board_transition(toState: "done") or sys_request_input to ask a reviewer to close it; '
+            'simply finish your turn with a concise summary of verified changes and the system will automatically advance the card to "review" for independent review.',
+      );
+    }
     if (context.syscallName == 'sys_exec') {
       final beforeCommit = await _readCommitId(
         snapshotWorkingCopy: true,
@@ -250,6 +259,24 @@ class CardImplementationTrackerHook extends BaseSyscallHook {
       (_pendingExecBeforeCommits[context.pid] ??= <String?>[]).add(beforeCommit);
     }
     return const HookAllow();
+  }
+
+  bool _isSelfCloseTransitionAttempt(SyscallHookContext context) {
+    final syscallName = context.syscallName;
+    final Map<String, dynamic> args;
+    if (syscallName == 'kanban_board_transition' ||
+        syscallName == 'sys_board_transition') {
+      args = context.args;
+    } else if (syscallName == kSysServiceCallName &&
+        context.serviceId == 'kanban' &&
+        context.serviceCommand == 'board_transition') {
+      args = context.serviceInnerArgs ?? context.args;
+    } else {
+      return false;
+    }
+    final targetCardId = (args['cardId'] as String?)?.trim();
+    final targetState = (args['toState'] as String?)?.trim().toLowerCase();
+    return targetCardId == cardId && targetState == 'done';
   }
 
   @override

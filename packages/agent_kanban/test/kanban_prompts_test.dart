@@ -36,6 +36,7 @@ void main() {
       expect(prompt, contains('/workspace/board/cards/card_01/artifacts/'));
       expect(prompt, contains('sys_request_input'));
       expect(prompt, contains('sys_report_blocked'));
+      expect(prompt, contains('do NOT call `kanban_board_transition`'));
     });
 
     test('buildCardImplementationPrompt external repo and rework feedback branches', () {
@@ -53,6 +54,7 @@ void main() {
       expect(rework, contains('## Rework Feedback (Attempt 1/3)'));
       expect(rework, contains('Fix the failing test'));
       expect(rework, contains('Address all rework feedback thoroughly'));
+      expect(rework, contains('Do NOT call `kanban_board_transition`'));
     });
 
     test('buildCardReviewPrompt includes implementers, diff summary, and mandatory kanban_board_transition', () {

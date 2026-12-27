@@ -68,4 +68,23 @@ final class KanbanWorkspacePaths {
         'ws',
         'task_$taskId',
       );
+
+  /// Returns `true` when [workspacePath] matches a managed isolated card/task
+  /// workspace directory (`<repoRoot>/.agent_os/ws/card_*` or `task_*`).
+  static bool isManagedWorkspacePath(String workspacePath) {
+    final normalized = p.normalize(workspacePath.trim());
+    if (normalized.isEmpty) {
+      return false;
+    }
+    final segments = p.split(normalized);
+    if (segments.length < 3) {
+      return false;
+    }
+    final leaf = segments[segments.length - 1].toLowerCase();
+    final parent = segments[segments.length - 2].toLowerCase();
+    final grandParent = segments[segments.length - 3].toLowerCase();
+    return grandParent == '.agent_os' &&
+        parent == 'ws' &&
+        (leaf.startsWith('card_') || leaf.startsWith('task_'));
+  }
 }

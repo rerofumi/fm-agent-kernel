@@ -74,6 +74,55 @@ class CardCrudService {
     });
   }
 
+  /// Resolves a secondary isolated card/task workspace identity back to its
+  /// parent mainline repository so child cards never nest `.agent_os/ws/card_*`
+  /// inside another card's isolated workspace.
+  JjRepositoryIdentity _resolveCanonicalTargetIdentity(
+    JjRepositoryIdentity targetIdentity,
+  ) {
+    if (!targetIdentity.isSecondaryWorkspace) {
+      return targetIdentity;
+    }
+    for (final existing in _stateStore.cards) {
+      final wsRoot = existing.workspaceRoot.trim();
+      final cardTarget = existing.targetWorkspaceDir.trim();
+      if (wsRoot.isEmpty || cardTarget.isEmpty) {
+        continue;
+      }
+      if (HostPathUtils.pathsEqual(
+        wsRoot,
+        targetIdentity.workspaceRoot,
+        makeAbsolute: true,
+      )) {
+        final parentRes = JjRepositoryIdentity.tryResolve(cardTarget);
+        if (parentRes.ok &&
+            parentRes.value!.canonicalStoreKey ==
+                targetIdentity.canonicalStoreKey &&
+            !parentRes.value!.isSecondaryWorkspace) {
+          return parentRes.value!;
+        }
+      }
+    }
+    if (!KanbanWorkspacePaths.isManagedWorkspacePath(
+      targetIdentity.workspaceRoot,
+    )) {
+      return targetIdentity;
+    }
+    // `storePath` points to `<mainRepo>/.jj/repo`; its grandparent is `<mainRepo>`.
+    final jjDir = p.dirname(targetIdentity.storePath);
+    if (p.basename(jjDir).toLowerCase() != '.jj') {
+      return targetIdentity;
+    }
+    final mainRepoRoot = p.dirname(jjDir);
+    final mainRes = JjRepositoryIdentity.tryResolve(mainRepoRoot);
+    if (mainRes.ok &&
+        mainRes.value!.canonicalStoreKey == targetIdentity.canonicalStoreKey &&
+        !mainRes.value!.isSecondaryWorkspace) {
+      return mainRes.value!;
+    }
+    return targetIdentity;
+  }
+
   /// Creates a new persistent [BoardCard] and its isolated `ws-card-<cardId>` workspace
   /// without advancing the main repository's `@` ([D-905] §4.2, [D-1323], [D-1402]).
   Future<SyscallResult<BoardCard>> createCard({
@@ -416,7 +465,8 @@ class CardCrudService {
             ),
           );
         }
-        final targetIdentity = targetIdentityRes.value!;
+        final targetIdentity =
+            _resolveCanonicalTargetIdentity(targetIdentityRes.value!);
         if (parentCard != null) {
           final parentIdentityRes =
               JjRepositoryIdentity.tryResolve(parentCard.targetWorkspaceDir);
@@ -722,7 +772,7 @@ class CardCrudService {
       final normalizedTargetInput = cleanTargetDir == null
           ? null
           : p.normalize(p.absolute(cleanTargetDir));
-      final targetChanged = normalizedTargetInput != null &&
+      var targetChanged = normalizedTargetInput != null &&
           !HostPathUtils.pathsEqual(
             normalizedTargetInput,
             existing.targetWorkspaceDir,
@@ -760,17 +810,26 @@ class CardCrudService {
             ),
           );
         }
-        newTargetIdentity = idRes.value!;
-        if (_dagInspector.hasDescendants(cardId)) {
-          return SyscallResult<BoardCard>.failure(
-            SyscallError(
-              code: SyscallErrorCode.econflict,
-              reason: 'WORKSPACE_HAS_CHANGES',
-              message:
-                  'Cannot retarget card "$cardId" to another repository while descendant cards exist.',
-              recoverable: true,
-            ),
-          );
+        final resolvedIdentity = _resolveCanonicalTargetIdentity(idRes.value!);
+        if (HostPathUtils.pathsEqual(
+          resolvedIdentity.workspaceRoot,
+          existing.targetWorkspaceDir,
+          makeAbsolute: true,
+        )) {
+          targetChanged = false;
+        } else {
+          newTargetIdentity = resolvedIdentity;
+          if (_dagInspector.hasDescendants(cardId)) {
+            return SyscallResult<BoardCard>.failure(
+              SyscallError(
+                code: SyscallErrorCode.econflict,
+                reason: 'WORKSPACE_HAS_CHANGES',
+                message:
+                    'Cannot retarget card "$cardId" to another repository while descendant cards exist.',
+                recoverable: true,
+              ),
+            );
+          }
         }
       }
 

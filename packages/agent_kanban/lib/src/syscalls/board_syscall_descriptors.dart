@@ -63,6 +63,79 @@ List<ServiceCommandSpec> buildBoardCommandSpecs({
     return (streamContextId: resolved, originPersonaId: originPersona);
   }
 
+  String? extractCardIdFromContextId(String? rawContextId) {
+    final trimmed = rawContextId?.trim();
+    if (trimmed == null || !trimmed.startsWith('card:')) {
+      return null;
+    }
+    var rest = trimmed.substring('card:'.length);
+    if (rest.endsWith(':review')) {
+      rest = rest.substring(0, rest.length - ':review'.length);
+    }
+    final clean = rest.trim();
+    return clean.isEmpty ? null : clean;
+  }
+
+  BoardCard? resolveCurrentCard(
+    ServiceCommandBindingContext sessionContext,
+    BoardCoordinator coordinator,
+  ) {
+    final rawCtx = sessionContextIdProvider?.call(sessionContext);
+    final contextCardId = extractCardIdFromContextId(rawCtx);
+    if (contextCardId != null) {
+      final byContext = coordinator.getCard(contextCardId);
+      if (byContext != null) {
+        return byContext;
+      }
+    }
+    final hostRoot = sessionContext.bootstrap.workspaceHostRoot.trim();
+    if (hostRoot.isNotEmpty) {
+      for (final card in coordinator.cards) {
+        final wsRoot = card.workspaceRoot.trim();
+        if (wsRoot.isNotEmpty &&
+            HostPathUtils.pathsEqual(wsRoot, hostRoot, makeAbsolute: true)) {
+          return card;
+        }
+      }
+    }
+    return null;
+  }
+
+  bool isVirtualWorkspaceAlias(String path) {
+    final normalized = path.trim().replaceAll(r'\', '/');
+    return normalized == '/workspace' || normalized == '/workspace/';
+  }
+
+  String resolveEffectiveTargetWorkspaceDir(
+    ServiceCommandBindingContext sessionContext,
+    BoardCoordinator coordinator, {
+    String? explicitTargetDir,
+    String? parentTaskId,
+    BoardCard? currentCard,
+  }) {
+    final cleanExplicit = explicitTargetDir?.trim();
+    if (cleanExplicit != null &&
+        cleanExplicit.isNotEmpty &&
+        !isVirtualWorkspaceAlias(cleanExplicit)) {
+      return cleanExplicit;
+    }
+    final cleanParentId = parentTaskId?.trim();
+    if (cleanParentId != null && cleanParentId.isNotEmpty) {
+      final parentTarget =
+          coordinator.getCard(cleanParentId)?.targetWorkspaceDir.trim();
+      if (parentTarget != null && parentTarget.isNotEmpty) {
+        return parentTarget;
+      }
+    }
+    final activeCard =
+        currentCard ?? resolveCurrentCard(sessionContext, coordinator);
+    final activeTarget = activeCard?.targetWorkspaceDir.trim();
+    if (activeTarget != null && activeTarget.isNotEmpty) {
+      return activeTarget;
+    }
+    return sessionContext.bootstrap.workspaceHostRoot;
+  }
+
   void emitTeam(ServiceCommandBindingContext sessionContext, TeamEvent event) {
     onTeamEvent?.call(event);
     boardCoordinatorProvider(sessionContext)?.emitTeamEvent(event);
@@ -404,13 +477,26 @@ List<ServiceCommandSpec> buildBoardCommandSpecs({
               ),
             );
           }
-          final effectiveTargetDir = reader.optionalString(
-                'targetWorkspaceDir',
-                trim: true,
-                emptyAsNull: true,
-              ) ??
-              bootstrap.workspaceHostRoot;
+          final parentTaskId = reader.optionalString('parentTaskId', trim: true);
+          final currentCard = resolveCurrentCard(sessionContext, coordinator);
+          final effectiveTargetDir = resolveEffectiveTargetWorkspaceDir(
+            sessionContext,
+            coordinator,
+            explicitTargetDir: reader.optionalString(
+              'targetWorkspaceDir',
+              trim: true,
+              emptyAsNull: true,
+            ),
+            parentTaskId: parentTaskId,
+            currentCard: currentCard,
+          );
           final originChat = resolveOriginChat(sessionContext);
+          final effectiveOriginChatContextId =
+              originChat.streamContextId ?? currentCard?.originChatContextId;
+          final effectiveOriginPersonaId =
+              originChat.streamContextId != null
+                  ? originChat.originPersonaId
+                  : currentCard?.originPersonaId;
 
           final unmetForAutoStart = <String>[];
           if (autoStart && dependsOnCardIds.isNotEmpty) {
@@ -445,7 +531,7 @@ List<ServiceCommandSpec> buildBoardCommandSpecs({
                 .requireString('description', trim: false, allowEmpty: true)
                 .trim(),
             acceptanceCriteria: reader.requireString('acceptanceCriteria'),
-            parentTaskId: reader.optionalString('parentTaskId', trim: true),
+            parentTaskId: parentTaskId,
             targetWorkspaceDir: effectiveTargetDir,
             assigneePersonaId: resolvedAssignee,
             reviewerPersonaId: resolvedReviewer,
@@ -469,8 +555,8 @@ List<ServiceCommandSpec> buildBoardCommandSpecs({
                 BoardCard.defaultMaxReplans,
             budget: budget,
             position: rawPosition?.toLowerCase(),
-            originChatContextId: originChat.streamContextId,
-            originPersonaId: originChat.originPersonaId,
+            originChatContextId: effectiveOriginChatContextId,
+            originPersonaId: effectiveOriginPersonaId,
             dependsOnCardIds: dependsOnCardIds,
             actorType: BoardActorType.bot,
             actorId: callerPersonaId,
@@ -754,7 +840,10 @@ List<ServiceCommandSpec> buildBoardCommandSpecs({
             'onlyCurrentWorkspace',
             defaultValue: false,
           );
-          final currentWs = bootstrap.workspaceHostRoot;
+          final currentWs = resolveEffectiveTargetWorkspaceDir(
+            sessionContext,
+            coordinator,
+          );
 
           final filtered = coordinator.cards.where((c) {
             if (colFilter != null && c.resolveColumn() != colFilter) {
@@ -1358,7 +1447,7 @@ const Map<String, dynamic> _dispatchCardInputSchema = <String, dynamic>{
     'targetWorkspaceDir': <String, dynamic>{
       'type': 'string',
       'description':
-          'Optional target Jujutsu repository directory (defaults to Bot Home / current workspace).',
+          'Optional target Jujutsu repository directory. Omit to inherit the current card\'s targetWorkspaceDir (inside a card session) or the current workspace repository.',
     },
     'parentTaskId': <String, dynamic>{
       'type': 'string',

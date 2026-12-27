@@ -51,11 +51,17 @@ abstract final class KanbanPrompts {
         ..writeln('## Rework Feedback (Attempt ${card.reworkCount}/${card.maxReworks})')
         ..writeln(latestReworkComment.trim())
         ..writeln()
-        ..writeln('Address all rework feedback thoroughly before finishing.');
+        ..writeln(
+          'Address all rework feedback thoroughly before finishing. '
+          'Do NOT call `kanban_board_transition` to mark this card `done` (or `review`) and do NOT use `sys_request_input` to ask a reviewer to approve it; '
+          'finish with a concise summary of verified changes so the system automatically advances the card to `review` for independent review.',
+        );
     } else {
       buf.writeln(
         'Complete the implementation cleanly. If you require a user decision, call `sys_request_input`. '
-        'If blocked, call `sys_report_blocked`. Otherwise finish with a concise summary of verified changes.',
+        'If blocked, call `sys_report_blocked`. Otherwise finish with a concise summary of verified changes — '
+        'do NOT call `kanban_board_transition` to mark this card `done` (or `review`) and do NOT use `sys_request_input` to ask a reviewer to approve it; '
+        'ending your turn automatically advances the card to `review` for independent review.',
       );
     }
     return buf.toString().trimRight();
