@@ -1068,12 +1068,12 @@ void main() {
         "diag === 'INTEGRATION_INTERRUPTED_ON_RESTART'",
         'function parsePlanAcceptanceHeader(card)',
         'function formatIntegrationBadgeInfo(card)',
-        '🔄 本流統合中',
-        '📦 Squash済 (',
-        '✅ 本流統合済',
-        '⚪ 変更なし統合完',
-        '⚠️ 本流競合 (',
-        '❌ 統合失敗',
+        '本流統合中',
+        'Squash済 (',
+        '本流統合済',
+        '変更なし統合完',
+        '本流競合 (',
+        '統合失敗',
         'UNMET_CARD_DEPENDENCIES',
       ]) {
         expect(stateJs, contains(token), reason: '01_state_and_api.js missing $token');
@@ -1081,9 +1081,9 @@ void main() {
 
       // Kanban card badges, drag-and-drop UNMET_CARD_DEPENDENCIES, detail buttons, bulk/force delete, and decompose dependsOnCardIds
       for (final token in const <String>[
-        '⏳ 依存待機 (',
+        '依存待機 (',
         'formatIntegrationBadgeInfo(card)',
-        '🗄 WS回収済',
+        'WS回収済',
         '本流へ再統合',
         'WSアーカイブ',
         'プラン一括 Squash',

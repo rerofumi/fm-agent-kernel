@@ -1,4 +1,4 @@
-// Right Pane Tab 4 (Self-Improvement & Skills) & Tab 5 (Logs & Processes) ([D-1423]).
+// Right Pane Tab 3 (Skills & Learning History) & Tab 4 (Logs & Processes) ([D-1423], [D-3302]..[D-3304]).
 
 async function refreshGrowthStatus({ force = false } = {}) {
   if (!state.botMode) return;
@@ -45,11 +45,11 @@ async function triggerReflectNow() {
   const personaId = (sel && sel.value) || selectedPersonaId || 'default';
   try {
     await api('/api/growth/reflect', 'POST', { personaId, wait: false });
-    showToast('内省ジョブを起動しました: @' + personaId, 'ok');
+    showToast('学習ジョブを起動しました: @' + personaId, 'ok');
     growthStatusStale = true;
     await refreshGrowthStatus({ force: true });
   } catch (err) {
-    showToast('内省実行エラー: ' + err.message, 'error');
+    showToast('学習実行エラー: ' + err.message, 'error');
   }
 }
 
@@ -74,7 +74,7 @@ async function revertGrowthItem({ changeId, jobId }) {
       changeId: changeId || undefined,
       jobId: jobId || undefined
     });
-    showToast('成長変更を Revert しました', 'ok');
+    showToast('変更を取り消しました', 'ok');
     personaInspectorStale = true;
     growthTimelineStale = true;
     growthStatusStale = true;
@@ -84,7 +84,7 @@ async function revertGrowthItem({ changeId, jobId }) {
       refreshGrowthStatus({ force: true })
     ]);
   } catch (err) {
-    showToast('Revert エラー: ' + err.message, 'error');
+    showToast('取り消しエラー: ' + err.message, 'error');
   }
 }
 
@@ -122,18 +122,22 @@ function renderGrowthTab() {
     if (pList.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'muted-text';
-      empty.textContent = '内省ステータスデータがありません。「状態更新」を押して取得してください。';
+      empty.textContent = '学習ジョブの状態データがありません。「状態更新」を押して取得してください。';
       tableWrap.appendChild(empty);
     } else {
       const table = document.createElement('table');
       table.className = 'growth-table';
       const thead = document.createElement('thead');
       const hr = document.createElement('tr');
-      for (const col of ['Persona', '状態', '未蒸留ターン', '摩擦', 'タイマー残', '直近結果']) {
+      const cols = ['Persona', '状態', '未蒸留ターン', '摩擦', '残り時間', '直近結果'];
+      cols.forEach((col, idx) => {
         const th = document.createElement('th');
+        if (idx === 2 || idx === 3 || idx === 4) {
+          th.className = 'col-num';
+        }
         th.textContent = col;
         hr.appendChild(th);
-      }
+      });
       thead.appendChild(hr);
       table.appendChild(thead);
 
@@ -145,25 +149,31 @@ function renderGrowthTab() {
         const last = p.lastCompletedOrTerminalJob || null;
 
         const statusLabel = p.isReflecting
-          ? 'REFLECTING'
-          : (timer.active ? 'TIMER WAITING' : 'IDLE');
-        const remSec = timer.active ? (Math.ceil((timer.remainingMs || 0) / 1000) + 's') : '-';
+          ? '学習中'
+          : (timer.active ? '待機タイマー' : '待機中');
+        const remSec = timer.active
+          ? (formatNumber(Math.ceil((timer.remainingMs || 0) / 1000)) + 's')
+          : '-';
         const lastSummary = last
           ? (last.status + (last.noopReason ? (' (' + last.noopReason + ')') : (last.errorMessage ? (' (' + last.errorMessage + ')') : '')))
           : '-';
 
-        for (const val of [
+        const rowVals = [
           '@' + p.personaId,
           statusLabel,
-          String(buf.bufferedTurnCount || 0),
-          String(buf.bufferedFrictionCount || 0),
+          formatNumber(buf.bufferedTurnCount || 0),
+          formatNumber(buf.bufferedFrictionCount || 0),
           remSec,
           lastSummary
-        ]) {
+        ];
+        rowVals.forEach((val, idx) => {
           const td = document.createElement('td');
+          if (idx === 2 || idx === 3 || idx === 4) {
+            td.className = 'col-num';
+          }
           td.textContent = val;
           tr.appendChild(td);
-        }
+        });
         tbody.appendChild(tr);
       }
       table.appendChild(tbody);
@@ -179,7 +189,7 @@ function renderGrowthTab() {
     if (jobs.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'muted-text';
-      empty.textContent = '内省ジョブ履歴はまだありません。';
+      empty.textContent = 'ジョブ履歴はまだありません。';
       jobsEl.appendChild(empty);
     } else {
       for (const job of jobs) {
@@ -238,8 +248,8 @@ function renderGrowthTab() {
           actions.className = 'card-actions';
           const discardBtn = document.createElement('button');
           discardBtn.type = 'button';
-          discardBtn.className = 'danger small';
-          discardBtn.textContent = '競合ジョブを破棄 (Revert Growth)';
+          discardBtn.className = 'danger-ghost small';
+          discardBtn.textContent = '競合ジョブを破棄';
           discardBtn.addEventListener('click', () => revertGrowthItem({ jobId: job.jobId }));
           actions.appendChild(discardBtn);
           item.appendChild(actions);
@@ -283,11 +293,11 @@ function renderGrowthTab() {
 
         const stats = sk.stats || {};
         const statSpan = document.createElement('span');
-        statSpan.className = 'muted-text';
+        statSpan.className = 'muted-text tabular-nums';
         statSpan.textContent =
-          'act:' + (stats.activated_count || 0) +
-          ' ok:' + (stats.success_count || 0) +
-          ' rw:' + (stats.rework_count || 0);
+          'act:' + formatNumber(stats.activated_count || 0) +
+          ' ok:' + formatNumber(stats.success_count || 0) +
+          ' rw:' + formatNumber(stats.rework_count || 0);
         head.appendChild(statSpan);
         card.appendChild(head);
 
@@ -316,8 +326,8 @@ function renderGrowthTab() {
           actions.className = 'card-actions';
           const promBtn = document.createElement('button');
           promBtn.type = 'button';
-          promBtn.className = 'ok small';
-          promBtn.textContent = 'Promote to Shared';
+          promBtn.className = 'subtle small';
+          promBtn.textContent = '共有スキルへ昇格';
           promBtn.addEventListener('click', () => {
             promoteSkill(selectedPersonaId || 'default', sk.name);
           });
@@ -355,8 +365,9 @@ function renderGrowthTab() {
         pid.textContent = '@' + (c.personaId || 'default');
         head.appendChild(pid);
         const ts = document.createElement('span');
-        ts.className = 'muted-text';
-        ts.textContent = c.timestamp || '';
+        ts.className = 'muted-text tabular-nums';
+        const formattedTs = formatDateTime(c.timestamp);
+        ts.textContent = formattedTs !== '-' ? formattedTs : (c.timestamp || '-');
         head.appendChild(ts);
         item.appendChild(head);
 
@@ -377,8 +388,8 @@ function renderGrowthTab() {
           actions.className = 'card-actions';
           const revBtn = document.createElement('button');
           revBtn.type = 'button';
-          revBtn.className = 'danger small';
-          revBtn.textContent = 'Revert Growth';
+          revBtn.className = 'danger-ghost small';
+          revBtn.textContent = '変更を取り消す';
           revBtn.addEventListener('click', () => revertGrowthItem({ changeId: c.changeId }));
           actions.appendChild(revBtn);
           item.appendChild(actions);
@@ -410,23 +421,23 @@ function renderLogsTab() {
         const head = document.createElement('div');
         head.className = 'badge-row';
         const pidBadge = document.createElement('span');
-        pidBadge.className = 'badge accent';
-        pidBadge.textContent = 'PID ' + (pr.pid != null ? pr.pid : '-');
+        pidBadge.className = 'badge accent tabular-nums';
+        pidBadge.textContent = 'PID ' + (pr.pid != null ? formatNumber(pr.pid) : '-');
         head.appendChild(pidBadge);
         const nameEl = document.createElement('strong');
         nameEl.textContent = (pr.profile || pr.name || 'process') + ' [' + (pr.state || 'unknown') + ']';
         head.appendChild(nameEl);
         if (pr.step != null) {
           const stepSpan = document.createElement('span');
-          stepSpan.className = 'muted-text';
-          stepSpan.textContent = 'step ' + pr.step;
+          stepSpan.className = 'muted-text tabular-nums';
+          stepSpan.textContent = 'step ' + formatNumber(pr.step);
           head.appendChild(stepSpan);
         }
         item.appendChild(head);
 
         const actions = document.createElement('div');
         actions.className = 'card-actions';
-        for (const [sig, cls] of [['SIGSTOP', 'warn'], ['SIGCONT', 'ok'], ['SIGKILL', 'danger']]) {
+        for (const [sig, cls] of [['SIGSTOP', 'subtle'], ['SIGCONT', 'subtle'], ['SIGKILL', 'danger-ghost']]) {
           const btn = document.createElement('button');
           btn.type = 'button';
           btn.className = cls + ' small';
@@ -434,7 +445,7 @@ function renderLogsTab() {
           btn.addEventListener('click', async () => {
             try {
               await api('/api/signal', 'POST', { signal: sig, pid: pr.pid });
-              showToast('シグナル送信: ' + sig + ' (PID ' + pr.pid + ')', 'ok');
+              showToast('シグナル送信: ' + sig + ' (PID ' + formatNumber(pr.pid) + ')', 'ok');
               scheduleStateOnlyRefresh();
             } catch (err) {
               showToast('シグナルエラー: ' + err.message, 'error');

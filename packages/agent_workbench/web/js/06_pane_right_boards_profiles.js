@@ -1,4 +1,4 @@
-// Right Pane Tab 2 (Shared Text Board) & Tab 3 (Profile Settings CRUD) ([D-1421], [D-1422]).
+// Right Pane Tab 2 (Shared Notes) & Settings Dialog Section 3 (Profile Management CRUD) ([D-1421], [D-1422], [D-3301], [D-3302], [D-3307]).
 
 // --- Tab 2: Shared Text Board ---
 
@@ -63,9 +63,7 @@ function renderSharedBoardTab() {
       const by = activeSharedBoard.lastEditedById
         ? ('@' + activeSharedBoard.lastEditedById)
         : (activeSharedBoard.lastEditedByActorType || '-');
-      const at = activeSharedBoard.updatedAtUtc
-        ? String(activeSharedBoard.updatedAtUtc).replace('T', ' ').slice(0, 19)
-        : '-';
+      const at = formatDateTime(activeSharedBoard.updatedAtUtc);
       metaEl.textContent = '最終更新: ' + by + ' (' + at + ')';
     }
   } else if (metaEl) {
@@ -317,7 +315,12 @@ function populateProfileFormFromInspected(data) {
   setVal('pf-allowed-tools', Array.isArray(manifest.allowedTools) ? manifest.allowedTools.join('\n') : '');
   setVal('pf-writable-subpaths', Array.isArray(manifest.writableSubpaths) ? manifest.writableSubpaths.join('\n') : '');
 
-  profileEditorIcon = data.icon || manifest.icon || '';
+  const rawIcon = String(data.icon || manifest.icon || '').trim();
+  const isValidIcon =
+    ICON_PRESETS.some(p => p.value === rawIcon) ||
+    /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(rawIcon) ||
+    /^[A-Za-z0-9]{1,4}$/.test(rawIcon);
+  profileEditorIcon = isValidIcon ? rawIcon : '';
   const files = data.files || {};
   profileFileDrafts = {
     'SOUL.md': (files['SOUL.md'] && files['SOUL.md'].content) || '',
@@ -333,6 +336,41 @@ function renderProfilesTab() {
   if (notice) notice.classList.toggle('hidden', state.botMode);
   if (wrap) wrap.classList.toggle('hidden', !state.botMode);
   if (!state.botMode) return;
+
+  const targetSel = document.getElementById('pf-target-selector');
+  if (targetSel) {
+    targetSel.replaceChildren();
+    if (profileEditorIsNew) {
+      const newOpt = document.createElement('option');
+      newOpt.value = '__new__';
+      newOpt.textContent = '(新規プロファイル作成中)';
+      newOpt.selected = true;
+      targetSel.appendChild(newOpt);
+    }
+    const personasList = Array.isArray(state.personas) && state.personas.length > 0
+      ? state.personas
+      : [{ personaId: selectedPersonaId || 'default', displayName: selectedPersonaId || 'default' }];
+    const seenPids = new Set();
+    for (const p of personasList) {
+      const pid = String((p && p.personaId) || '').trim();
+      if (!pid || pid === 'mode_a' || seenPids.has(pid)) continue;
+      seenPids.add(pid);
+      const opt = document.createElement('option');
+      opt.value = pid;
+      opt.textContent = p.displayName
+        ? (p.displayName + ' (@' + pid + ')')
+        : ('@' + pid);
+      targetSel.appendChild(opt);
+    }
+    const activePid = selectedPersonaId || 'default';
+    if (!profileEditorIsNew && !seenPids.has(activePid)) {
+      const fallbackOpt = document.createElement('option');
+      fallbackOpt.value = activePid;
+      fallbackOpt.textContent = '@' + activePid;
+      targetSel.appendChild(fallbackOpt);
+    }
+    targetSel.value = profileEditorIsNew ? '__new__' : activePid;
+  }
 
   const modeLabel = document.getElementById('profile-editor-mode-label');
   const idInput = document.getElementById('pf-persona-id');
@@ -411,10 +449,10 @@ async function submitProfileForm() {
       await api('/api/personas/create', 'POST', payload);
       selectedPersonaId = pid;
       profileEditorIsNew = false;
-      showToast('プロファイルを作成し即時反映しました: @' + pid, 'ok');
+      showToast('プロファイルを作成しました: @' + pid, 'ok');
     } else {
       await api('/api/personas/update', 'POST', payload);
-      showToast('プロファイルを保存し即時反映しました: @' + pid, 'ok');
+      showToast('プロファイルを保存しました: @' + pid, 'ok');
     }
     personaInspectorStale = true;
     await refreshStateOnly();

@@ -31,10 +31,14 @@ let state = {
 
 let selectedPersonaId = 'default';
 let activeChatMode = 'single'; // 'single' | 'group'
-let activeRightTab = 'kanban'; // 'kanban' | 'shared-board' | 'profiles' | 'growth' | 'logs'
+let activeRightTab = 'kanban'; // 'kanban' | 'shared-board' | 'growth' | 'logs'
+let activeSettingsTab = 'workspace'; // 'workspace' | 'runtime' | 'profiles' | 'system'
 let activePaneMode = 'all'; // 'all' | 'left' | 'center' | 'right'
 let activeWorkspaceFilter = 'all'; // 'current' | 'all'
 let activeExceptionFilter = 'all';
+
+let permDrawerCollapsed = false;
+let lastPendingPermCount = 0;
 
 let inspectedPersona = null;
 let loadedPersonaInspectorId = null;
@@ -87,6 +91,7 @@ const activeReviewCardIds = new Set();
 const continuingCardIds = new Set();
 const unifiedEventLogs = [];
 const unreadRightTabs = new Set();
+const VALID_RIGHT_TABS = new Set(['kanban', 'shared-board', 'growth', 'logs']);
 
 const ICON_PRESETS = [
   { value: 'preset:lead', label: 'Lead', glyph: 'LD' },
@@ -95,8 +100,7 @@ const ICON_PRESETS = [
   { value: 'preset:reviewer', label: 'Reviewer', glyph: 'RV' },
   { value: 'preset:tester', label: 'Tester', glyph: 'TS' },
   { value: 'preset:security', label: 'Security', glyph: 'SC' },
-  { value: 'preset:docs', label: 'Docs', glyph: 'DC' },
-  { value: 'preset:spark', label: 'Spark', glyph: 'SP' }
+  { value: 'preset:docs', label: 'Docs', glyph: 'DC' }
 ];
 
 // Image attachment limits mirror the daemon contract
@@ -136,14 +140,107 @@ function escapeHtml(raw) {
     .replace(/'/g, '&#39;');
 }
 
+function _parseValidDate(isoOrDate) {
+  if (isoOrDate == null || isoOrDate === '' || typeof isoOrDate === 'boolean') {
+    return null;
+  }
+  if (isoOrDate instanceof Date) {
+    return Number.isNaN(isoOrDate.getTime()) ? null : isoOrDate;
+  }
+  if (typeof isoOrDate === 'string' && !isoOrDate.trim()) {
+    return null;
+  }
+  const d = new Date(isoOrDate);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function _pad2(n) {
+  return String(n).padStart(2, '0');
+}
+
+function formatDateTime(isoOrDate) {
+  const d = _parseValidDate(isoOrDate);
+  if (!d) return '-';
+  return (
+    d.getFullYear() + '-' +
+    _pad2(d.getMonth() + 1) + '-' +
+    _pad2(d.getDate()) + ' ' +
+    _pad2(d.getHours()) + ':' +
+    _pad2(d.getMinutes())
+  );
+}
+
+function formatTime(isoOrDate) {
+  const d = _parseValidDate(isoOrDate);
+  if (!d) return '-';
+  return (
+    _pad2(d.getHours()) + ':' +
+    _pad2(d.getMinutes()) + ':' +
+    _pad2(d.getSeconds())
+  );
+}
+
+function formatNumber(value) {
+  if (value == null || value === '' || typeof value === 'boolean') {
+    return '-';
+  }
+  if (typeof value === 'string' && !value.trim()) {
+    return '-';
+  }
+  const num = typeof value === 'number' ? value : Number(String(value).trim());
+  if (!Number.isFinite(num)) {
+    return '-';
+  }
+  const intVal = Math.trunc(num);
+  if (intVal === 0) return '0';
+  const sign = intVal < 0 ? '-' : '';
+  const digits = String(Math.abs(intVal)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return sign + digits;
+}
+
+function formatBytes(bytes) {
+  if (bytes == null || bytes === '' || typeof bytes === 'boolean') {
+    return '-';
+  }
+  if (typeof bytes === 'string' && !bytes.trim()) {
+    return '-';
+  }
+  const b = typeof bytes === 'number' ? bytes : Number(String(bytes).trim());
+  if (!Number.isFinite(b) || b < 0) {
+    return '-';
+  }
+  if (b < 1024) {
+    return formatNumber(Math.trunc(b)) + ' B';
+  }
+  if (b < 1048576) {
+    return (b / 1024).toFixed(1).replace(/\.0$/, '') + ' KB';
+  }
+  return (b / 1048576).toFixed(1).replace(/\.0$/, '') + ' MB';
+}
+
+function formatRatio(current, max) {
+  const curStr = formatNumber(current == null ? 0 : current);
+  const maxStr = (max == null || max === '-' || max === '') ? '-' : formatNumber(max);
+  return curStr + ' / ' + maxStr;
+}
+
 function showToast(message, kind = 'ok') {
   const el = document.getElementById('toast-bar');
   if (!el) return;
   el.textContent = String(message || '');
   el.className = 'toast-bar visible ' + kind;
+  if (typeof el.hidePopover === 'function') {
+    try { el.hidePopover(); } catch (_) {}
+  }
+  if (typeof el.showPopover === 'function') {
+    try { el.showPopover(); } catch (_) {}
+  }
   clearTimeout(showToast._timer);
   showToast._timer = setTimeout(() => {
     el.className = 'toast-bar';
+    if (typeof el.hidePopover === 'function') {
+      try { el.hidePopover(); } catch (_) {}
+    }
   }, 4500);
 }
 
@@ -185,14 +282,24 @@ async function api(path, method = 'GET', body = null) {
 function showKanbanErrorBanner(message) {
   const el = document.getElementById('kanban-error-banner');
   if (!el) return;
-  el.textContent = String(message || '');
+  const msgEl = document.getElementById('kanban-error-msg');
+  if (msgEl) {
+    msgEl.textContent = String(message || '');
+  } else {
+    el.textContent = String(message || '');
+  }
   el.classList.remove('hidden');
 }
 
 function clearKanbanErrorBanner() {
   const el = document.getElementById('kanban-error-banner');
   if (!el) return;
-  el.textContent = '';
+  const msgEl = document.getElementById('kanban-error-msg');
+  if (msgEl) {
+    msgEl.textContent = '';
+  } else {
+    el.textContent = '';
+  }
   el.classList.add('hidden');
 }
 
@@ -394,30 +501,30 @@ function formatIntegrationBadgeInfo(card) {
   if (!card || typeof card !== 'object') return null;
   const integ = String(card.integrationStatus || 'not_integrated').toLowerCase();
   if (integ === 'integrating') {
-    return { label: '🔄 本流統合中', cls: 'integ-running' };
+    return { label: '本流統合中', cls: 'integ-running' };
   }
   if (integ === 'integrated') {
     if (card.squashedCommitId) {
       return {
-        label: '📦 Squash済 (' + shortCommitId(card.squashedCommitId) + ')',
+        label: 'Squash済 (' + shortCommitId(card.squashedCommitId) + ')',
         cls: 'integ-squashed'
       };
     }
     const shortId = shortCommitId(card.integratedCommitId);
     return {
-      label: shortId ? ('✅ 本流統合済 (' + shortId + ')') : '✅ 本流統合済',
+      label: shortId ? ('本流統合済 (' + shortId + ')') : '本流統合済',
       cls: 'integ-ok'
     };
   }
   if (integ === 'skipped_empty') {
-    return { label: '⚪ 変更なし統合完', cls: 'integ-empty' };
+    return { label: '変更なし統合完', cls: 'integ-empty' };
   }
   if (integ === 'conflict') {
     const cnt = Array.isArray(card.conflictedFiles) ? card.conflictedFiles.length : 0;
-    return { label: '⚠️ 本流競合 (' + cnt + '件)', cls: 'integ-conflict' };
+    return { label: '本流競合 (' + formatNumber(cnt) + '件)', cls: 'integ-conflict' };
   }
   if (integ === 'failed') {
-    return { label: '❌ 統合失敗', cls: 'integ-failed' };
+    return { label: '統合失敗', cls: 'integ-failed' };
   }
   return null;
 }
@@ -477,7 +584,7 @@ function formatLayerLabel(layer) {
     case 'default_model':
       return '既定';
     case 'policy_blocked':
-      return '⚠ ポリシー制限';
+      return 'ポリシー制限';
     default:
       return String(layer || '').trim() || '既定';
   }
@@ -712,15 +819,19 @@ function renderAvatarInto(containerEl, persona) {
     containerEl.textContent = preset.glyph;
     return;
   }
-  if (icon && icon.length <= 4 && !icon.includes(':')) {
-    containerEl.textContent = icon;
+  if (icon && /^[A-Za-z0-9]{1,4}$/.test(icon)) {
+    containerEl.textContent = icon.toUpperCase();
     return;
   }
-  const label = (persona && (persona.displayName || persona.personaId)) || 'A';
-  containerEl.textContent = label.slice(0, 2).toUpperCase();
+  const rawLabel = String((persona && (persona.displayName || persona.personaId)) || 'AG')
+    .replace(/^@+/, '')
+    .trim();
+  const fallback = rawLabel ? rawLabel.slice(0, 2).toUpperCase() : 'AG';
+  containerEl.textContent = fallback || 'AG';
 }
 
 function markTabUnread(tabKey) {
+  if (!VALID_RIGHT_TABS.has(tabKey)) return;
   if (activeRightTab === tabKey) return;
   unreadRightTabs.add(tabKey);
   const dot = document.querySelector('.tab-unread-dot[data-dot="' + tabKey + '"]');
@@ -734,24 +845,29 @@ function clearTabUnread(tabKey) {
 }
 
 function selectRightTab(tabKey) {
-  activeRightTab = tabKey;
-  clearTabUnread(tabKey);
+  if (tabKey === 'profiles') {
+    if (typeof openSettingsDialog === 'function') {
+      openSettingsDialog('profiles');
+    }
+    return;
+  }
+  const nextTab = VALID_RIGHT_TABS.has(tabKey) ? tabKey : 'kanban';
+  activeRightTab = nextTab;
+  clearTabUnread(nextTab);
   document.querySelectorAll('.rtab').forEach(btn => {
-    const isAct = btn.getAttribute('data-rtab') === tabKey;
+    const isAct = btn.getAttribute('data-rtab') === nextTab;
     btn.classList.toggle('active', isAct);
     btn.setAttribute('aria-selected', isAct ? 'true' : 'false');
   });
   document.querySelectorAll('.rtab-panel').forEach(panel => {
-    const isAct = panel.id === 'rtab-panel-' + tabKey;
+    const isAct = panel.id === 'rtab-panel-' + nextTab;
     panel.classList.toggle('hidden', !isAct);
     panel.classList.toggle('active', isAct);
   });
 
-  if (tabKey === 'shared-board' && state.botMode && sharedBoardsStale) {
+  if (nextTab === 'shared-board' && state.botMode && sharedBoardsStale) {
     refreshSharedBoards({ force: false });
-  } else if (tabKey === 'profiles' && state.botMode && personaInspectorStale) {
-    inspectSelectedPersona({ force: false });
-  } else if (tabKey === 'growth' && state.botMode) {
+  } else if (nextTab === 'growth' && state.botMode) {
     if (growthStatusStale) refreshGrowthStatus({ force: false });
     if (growthTimelineStale) refreshGrowthTimeline({ force: false });
     if (personaInspectorStale) inspectSelectedPersona({ force: false });
@@ -785,7 +901,9 @@ function getCacheState() {
     growthStatusStale,
     sharedBoardsStale,
     activeChatMode,
-    activeRightTab
+    activeRightTab,
+    activeSettingsTab,
+    permDrawerCollapsed
   };
 }
 
@@ -794,7 +912,7 @@ function pushUnifiedLog(category, title, detail) {
     category,
     title: String(title || ''),
     detail: String(detail || ''),
-    timestamp: new Date().toLocaleTimeString()
+    timestamp: formatTime(new Date())
   });
   if (unifiedEventLogs.length > 400) {
     unifiedEventLogs.shift();
@@ -815,19 +933,19 @@ async function openDiffViewerDialog(cardId, title) {
     conflictsEl.textContent = '';
     conflictsEl.classList.add('hidden');
   }
-  contentEl.textContent = 'Loading diff...';
+  contentEl.textContent = '差分を読み込み中...';
   if (typeof dlg.showModal === 'function' && !dlg.open) {
     dlg.showModal();
   }
   try {
     const res = await api('/api/diff', 'POST', cardId ? { taskId: cardId } : {});
-    contentEl.textContent = (res && res.diff) ? res.diff : '(No diff changes)';
+    contentEl.textContent = (res && res.diff) ? res.diff : '(変更差分なし)';
     if (conflictsEl && res && Array.isArray(res.conflictedFiles) && res.conflictedFiles.length > 0) {
-      conflictsEl.textContent = 'Conflicted files: ' + res.conflictedFiles.join(', ');
+      conflictsEl.textContent = '競合ファイル: ' + res.conflictedFiles.join(', ');
       conflictsEl.classList.remove('hidden');
     }
   } catch (err) {
-    contentEl.textContent = 'Error loading diff: ' + err.message;
+    contentEl.textContent = '差分読込エラー: ' + err.message;
   }
 }
 

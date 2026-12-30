@@ -1,5 +1,5 @@
-// Center Pane: Single / Group Chat with Distinct Theme, maxBotTurns, Stream Isolation,
-// and Inline Task Notification Cards ([D-1419]).
+// Center Pane: 1-on-1 / Group Chat, Permanent 28px Activity Status Footer,
+// Stream Isolation, and Inline Task Notification Cards ([D-3301]..[D-3307]).
 
 function setChatMode(mode) {
   activeChatMode = mode === 'group' ? 'group' : 'single';
@@ -283,7 +283,6 @@ function handleChatEvent(msg) {
     const bubbleKey = streamKey + '::' + pid;
     const list = getOrCreateTimeline(streamKey);
 
-    // Replace active streaming bubble if matching bot_message arrives
     if (entry.kind === 'bot_message' && streamingBubbleByKey.has(bubbleKey)) {
       const streamingEntry = streamingBubbleByKey.get(bubbleKey);
       const idx = list.indexOf(streamingEntry);
@@ -378,7 +377,7 @@ function buildTaskNotificationCardEl(entry) {
     cardEl.appendChild(infoEl);
   }
 
-  // Inline needs_input form inside notification card (including one-click Continue for STEP_LIMIT_REACHED [D-1518])
+  // Inline needs_input form inside notification card (secondary subtle buttons only, zero emojis [D-3301], [D-3304])
   if (toState === 'needs_input') {
     const liveCard = (state.cards || []).find(c => cardIdOf(c) === cardId);
     const pendingInput = meta.pendingInput || (liveCard && liveCard.pendingInput) || {};
@@ -395,8 +394,8 @@ function buildTaskNotificationCardEl(entry) {
       contRow.className = 'card-actions';
       const contBtn = document.createElement('button');
       contBtn.type = 'button';
-      contBtn.className = 'primary small btn-continue-paused';
-      contBtn.textContent = stillNeedsInput ? '▶ 続けて' : '再開済み';
+      contBtn.className = 'subtle small btn-continue-paused';
+      contBtn.textContent = stillNeedsInput ? '続けて' : '再開済み';
       contBtn.disabled = !stillNeedsInput || continuingCardIds.has(cardId);
       contBtn.addEventListener('click', async () => {
         contBtn.disabled = true;
@@ -436,7 +435,7 @@ function buildTaskNotificationCardEl(entry) {
 
     const ansBtn = document.createElement('button');
     ansBtn.type = 'button';
-    ansBtn.className = 'ok small';
+    ansBtn.className = 'subtle small';
     ansBtn.textContent = '回答して再開';
     ansBtn.addEventListener('click', async () => {
       const val = ansInput.value.trim();
@@ -456,7 +455,7 @@ function buildTaskNotificationCardEl(entry) {
     cardEl.appendChild(formWrap);
   }
 
-  // Action buttons row
+  // Action buttons row (secondary subtle buttons only so #chat-send-btn remains the sole .primary)
   const actions = document.createElement('div');
   actions.className = 'card-actions';
 
@@ -464,7 +463,7 @@ function buildTaskNotificationCardEl(entry) {
     const diffBtn = document.createElement('button');
     diffBtn.type = 'button';
     diffBtn.className = 'subtle small';
-    diffBtn.textContent = '差分 (jj diff) を確認';
+    diffBtn.textContent = '差分 (jj diff)';
     diffBtn.addEventListener('click', () => openDiffViewerDialog(cardId, title));
     actions.appendChild(diffBtn);
   }
@@ -472,8 +471,8 @@ function buildTaskNotificationCardEl(entry) {
   if (toState === 'review' && cardId) {
     const approveBtn = document.createElement('button');
     approveBtn.type = 'button';
-    approveBtn.className = 'ok small';
-    approveBtn.textContent = '承認して Done へ';
+    approveBtn.className = 'subtle small';
+    approveBtn.textContent = '承認して完了';
     approveBtn.addEventListener('click', async () => {
       try {
         await api('/api/board/transition', 'POST', {
@@ -481,7 +480,7 @@ function buildTaskNotificationCardEl(entry) {
           toState: 'done',
           actorType: 'human'
         });
-        showToast('カードを Done へ承認しました', 'ok');
+        showToast('カードを承認して完了しました', 'ok');
         scheduleStateOnlyRefresh();
       } catch (err) {
         showToast('承認エラー: ' + err.message, 'error');
@@ -496,7 +495,7 @@ function buildTaskNotificationCardEl(entry) {
     rwInput.placeholder = '差し戻し理由 (必須)...';
     const rwSubmit = document.createElement('button');
     rwSubmit.type = 'button';
-    rwSubmit.className = 'warn small';
+    rwSubmit.className = 'subtle small';
     rwSubmit.textContent = '差し戻し確定';
     rwSubmit.addEventListener('click', async () => {
       const comment = rwInput.value.trim();
@@ -511,7 +510,7 @@ function buildTaskNotificationCardEl(entry) {
           comment,
           actorType: 'human'
         });
-        showToast('カードを Rework 差し戻ししました', 'ok');
+        showToast('カードを差し戻しました', 'ok');
         reworkWrap.classList.add('hidden');
         scheduleStateOnlyRefresh();
       } catch (err) {
@@ -523,8 +522,8 @@ function buildTaskNotificationCardEl(entry) {
 
     const rwToggle = document.createElement('button');
     rwToggle.type = 'button';
-    rwToggle.className = 'warn small';
-    rwToggle.textContent = '差し戻し (Rework)';
+    rwToggle.className = 'subtle small';
+    rwToggle.textContent = '差し戻し';
     rwToggle.addEventListener('click', () => {
       reworkWrap.classList.toggle('hidden');
     });
@@ -539,7 +538,7 @@ function buildTaskNotificationCardEl(entry) {
     if (nextReady) {
       const nextBtn = document.createElement('button');
       nextBtn.type = 'button';
-      nextBtn.className = 'primary small';
+      nextBtn.className = 'subtle small';
       nextBtn.textContent = '次の Ready タスクを開始 (' + nextReady.title + ')';
       nextBtn.addEventListener('click', async () => {
         if (state.botMode) {
@@ -576,10 +575,10 @@ function renderCenterChat() {
 
   const badge = document.getElementById('chat-stream-badge');
   if (badge) {
-    badge.textContent = activeChatMode === 'group' ? '全員参加ルーム' : '1対1 対話';
+    badge.textContent = activeChatMode === 'group' ? 'グループ' : '1対1';
+    badge.classList.add('hidden');
   }
 
-  // Single chat header & group controls
   const singleBar = document.getElementById('single-chat-header');
   const groupControls = document.getElementById('group-controls-bar');
   const modeANotice = document.getElementById('chat-mode-a-notice');
@@ -607,14 +606,18 @@ function renderCenterChat() {
   if (activeChatMode === 'single' && selectedPersona) {
     renderAvatarInto(document.getElementById('single-chat-target-avatar'), selectedPersona);
     const nameEl = document.getElementById('single-chat-target-name');
-    if (nameEl) nameEl.textContent = '1対1 対話相手: ' + (selectedPersona.displayName || selectedPersona.personaId);
+    if (nameEl) nameEl.textContent = selectedPersona.displayName || selectedPersona.personaId;
     const metaEl = document.getElementById('single-chat-target-meta');
     if (metaEl) {
-      const modelTxt = selectedPersona.directChatEffectiveModel || selectedPersona.effectiveModel || (state.session && state.session.currentModel) || '-';
+      const s = state.session || {};
+      const modelTxt = selectedPersona.directChatEffectiveModel || selectedPersona.effectiveModel || s.currentModel || '-';
       const layer = selectedPersona.directChatModelResolutionLayer || selectedPersona.modelResolutionLayer || selectedPersona.effectiveModelLayer || '';
-      const layerSuffix = layer ? (' [' + formatLayerLabel(layer) + ']') : '';
-      const effortTxt = (state.session && state.session.currentReasoningEffort) || 'default';
-      metaEl.textContent = '@' + selectedPersona.personaId + ' | Model: ' + modelTxt + layerSuffix + ' | Effort: ' + effortTxt;
+      const layerLabel = selectedPersona.modelPolicyWarning ? 'ポリシー制限' : (layer ? formatLayerLabel(layer) : '');
+      const layerSuffix = layerLabel ? (' [' + layerLabel + ']') : '';
+      const effortTxt = s.currentReasoningEffort || 'default';
+      const summary = '@' + selectedPersona.personaId + ' · ' + modelTxt + layerSuffix + ' · Effort: ' + effortTxt;
+      metaEl.textContent = summary;
+      metaEl.setAttribute('title', summary + ' (クリックして設定を開く)');
     }
   }
 
@@ -624,7 +627,7 @@ function renderCenterChat() {
   if (counterEl) {
     const maxInput = document.getElementById('group-max-turns');
     const maxVal = maxInput ? (parseInt(maxInput.value, 10) || groupTurnMax) : groupTurnMax;
-    counterEl.textContent = '発言 ' + groupTurnCurrent + ' / ' + maxVal + (groupChatRunning ? ' (議論中)' : '');
+    counterEl.textContent = '発言 ' + formatRatio(groupTurnCurrent, maxVal) + (groupChatRunning ? ' (議論中)' : '');
   }
 
   const streamEl = document.getElementById('chat-stream');
@@ -656,13 +659,15 @@ function renderCenterChat() {
     head.className = 'msg-head';
     const who = document.createElement('strong');
     who.textContent = isUser
-      ? 'You'
-      : (isSys ? 'System' : ((entry.displayName || entry.personaId || 'Bot') + (entry.personaId ? ' (@' + entry.personaId + ')' : '')));
+      ? 'あなた'
+      : (isSys ? 'システム' : ((entry.displayName || entry.personaId || 'Bot') + (entry.personaId ? ' (@' + entry.personaId + ')' : '')));
     head.appendChild(who);
 
     if (entry.timestampUtc) {
       const ts = document.createElement('span');
-      ts.textContent = String(entry.timestampUtc).slice(11, 19);
+      ts.className = 'tabular-nums';
+      ts.textContent = formatTime(entry.timestampUtc);
+      ts.setAttribute('title', formatDateTime(entry.timestampUtc));
       head.appendChild(ts);
     }
     item.appendChild(head);
@@ -682,6 +687,24 @@ function renderCenterChat() {
 function renderChatStreamIndicator() {
   const bar = document.getElementById('chat-activity-bar');
   if (!bar) return;
+  // Permanent 28px status footer: NEVER hide #chat-activity-bar ([D-3306].4).
+  bar.classList.remove('hidden');
+
+  let statusEl = document.getElementById('chat-activity-status');
+  let modelBtn = document.getElementById('btn-chat-model-shortcut');
+  if (!statusEl) {
+    statusEl = document.createElement('span');
+    statusEl.id = 'chat-activity-status';
+    statusEl.className = 'chat-activity-status';
+    bar.appendChild(statusEl);
+  }
+  if (!modelBtn) {
+    modelBtn = document.createElement('button');
+    modelBtn.id = 'btn-chat-model-shortcut';
+    modelBtn.type = 'button';
+    modelBtn.className = 'ghost small chat-model-shortcut tabular-nums';
+    bar.appendChild(modelBtn);
+  }
 
   const activeItems = [];
   const personas = getEffectivePersonasList();
@@ -699,46 +722,80 @@ function renderChatStreamIndicator() {
 
     if (subproc || (act.spawnedChildCount && act.spawnedChildCount > 0)) {
       const label = subproc ? (subproc.title || subproc.syscallName || 'subprocess') : 'subprocess';
-      activeItems.push('@' + pid + ' がサブプロセスを実行中: ' + label);
+      activeItems.push('@' + pid + ' サブプロセス実行中: ' + label);
     } else if (tool) {
-      activeItems.push('@' + pid + ' がツールを実行中: ' + (tool.title || tool.syscallName || 'tool'));
+      activeItems.push('@' + pid + ' ツール実行中: ' + (tool.title || tool.syscallName || 'tool'));
     } else if (act.speaking) {
-      activeItems.push('@' + pid + ' が思考・応答中...');
+      activeItems.push('@' + pid + ' 応答中');
     } else if (act.checkingIntent) {
-      activeItems.push('@' + pid + ' の発言意思を確認中...');
+      activeItems.push('@' + pid + ' 発言確認中');
     }
   }
 
-  if (activeItems.length === 0) {
-    bar.textContent = '';
-    bar.classList.add('hidden');
-    return;
+  const maxInput = document.getElementById('group-max-turns');
+  const maxVal = maxInput ? (parseInt(maxInput.value, 10) || groupTurnMax) : groupTurnMax;
+  if (activeItems.length > 0) {
+    const turnSuffix = activeChatMode === 'group'
+      ? (' (発言 ' + formatRatio(groupTurnCurrent, maxVal) + ')')
+      : '';
+    statusEl.textContent = activeItems.join(' · ') + turnSuffix;
+  } else if (activeChatMode === 'group' && groupChatRunning) {
+    statusEl.textContent = '議論進行中 (発言 ' + formatRatio(groupTurnCurrent, maxVal) + ')';
+  } else {
+    statusEl.textContent = '待機中';
   }
 
-  const turnSuffix = activeChatMode === 'group'
-    ? (' (発言 ' + groupTurnCurrent + '/' + groupTurnMax + ')')
-    : '';
-  bar.textContent = activeItems.join(' | ') + turnSuffix;
-  bar.classList.remove('hidden');
+  // Sync current effective model display on #btn-chat-model-shortcut
+  if (activeChatMode === 'group' && state.botMode) {
+    modelBtn.textContent = '各プロファイル設定';
+    modelBtn.setAttribute('title', 'グループチャット（各プロファイル設定モデルを使用） — クリックして設定を開く');
+  } else {
+    const s = state.session || {};
+    const targetPid = state.botMode ? selectedPersonaId : 'mode_a';
+    const activePersona = personas.find(p => p.personaId === targetPid) || personas[0] || null;
+    const fallbackInfo = typeof resolveDefaultFallbackModelInfo === 'function'
+      ? resolveDefaultFallbackModelInfo()
+      : { model: s.currentModel || '-', reasonLabel: '既定' };
+    const rawModel = (activePersona && (
+      activePersona.directChatEffectiveModel ||
+      activePersona.sessionSelectedModel ||
+      activePersona.baseEffectiveModel ||
+      activePersona.effectiveModel
+    )) || s.sessionSelectedModel || s.currentModel || fallbackInfo.model || '-';
+    const shortModel = rawModel.includes('/') ? rawModel.split('/').slice(1).join('/') : rawModel;
+    const rawLayer = (activePersona && (
+      activePersona.directChatModelResolutionLayer ||
+      (activePersona.sessionSelectedModel ? 'session_selected' : (
+        activePersona.baseModelResolutionLayer ||
+        activePersona.modelResolutionLayer ||
+        activePersona.effectiveModelLayer
+      ))
+    )) || s.modelResolutionLayer || 'default_model';
+    const layerLabel = (activePersona && activePersona.modelPolicyWarning)
+      ? 'ポリシー制限'
+      : formatLayerLabel(rawLayer);
+    modelBtn.textContent = shortModel + ' · ' + layerLabel;
+    modelBtn.setAttribute('title', rawModel + ' (' + layerLabel + ') — クリックして設定を開く');
+  }
 }
 
 function buildChatImageMetaChips(images) {
   const row = document.createElement('div');
   row.className = 'chat-attachment-chips';
   const countChip = document.createElement('span');
-  countChip.className = 'chat-attachment-chip';
-  countChip.textContent = '🖼 ' + images.length + ' 枚';
+  countChip.className = 'chat-attachment-chip tabular-nums';
+  countChip.textContent = '画像 ' + formatNumber(images.length) + ' 枚';
   row.appendChild(countChip);
   for (const img of images) {
     const chip = document.createElement('span');
-    chip.className = 'chat-attachment-chip';
+    chip.className = 'chat-attachment-chip tabular-nums';
     const parts = [];
     if (img && img.mimeType) parts.push(String(img.mimeType));
     if (img && typeof img.width === 'number' && typeof img.height === 'number') {
       parts.push(img.width + 'x' + img.height);
     }
     if (img && typeof img.byteLength === 'number') {
-      parts.push('(' + img.byteLength + ' bytes)');
+      parts.push('(' + formatBytes(img.byteLength) + ')');
     }
     chip.textContent = parts.join(' ');
     row.appendChild(chip);
@@ -750,7 +807,7 @@ function updateChatAttachmentNote() {
   const note = document.getElementById('chat-attachment-note');
   if (!note) return;
   const count = pendingChatAttachments.length;
-  note.textContent = count > 0 ? (count + ' 枚添付中') : '';
+  note.textContent = count > 0 ? (formatNumber(count) + ' 枚添付中') : '';
 }
 
 function renderChatAttachmentPreview() {
@@ -775,8 +832,8 @@ function renderChatAttachmentPreview() {
       item.appendChild(thumb);
     }
     const label = document.createElement('span');
-    label.className = 'muted-text';
-    label.textContent = attachment.name + ' (' + attachment.size + ' bytes)';
+    label.className = 'muted-text tabular-nums';
+    label.textContent = attachment.name + ' (' + formatBytes(attachment.size) + ')';
     item.appendChild(label);
     const removeBtn = document.createElement('button');
     removeBtn.type = 'button';
@@ -806,7 +863,7 @@ function addChatAttachmentFiles(fileList) {
   for (const file of Array.from(fileList)) {
     const name = String((file && file.name) || 'image');
     if (pendingChatAttachments.length + pendingChatAttachmentReadCount >= CHAT_ATTACHMENT_MAX_COUNT) {
-      showToast('画像は最大 4 枚まで添付できます', 'error');
+      showToast('画像は最大 ' + formatNumber(CHAT_ATTACHMENT_MAX_COUNT) + ' 枚まで添付できます', 'error');
       break;
     }
     const mimeType = resolveChatAttachmentMimeType(file);
@@ -816,7 +873,7 @@ function addChatAttachmentFiles(fileList) {
     }
     const size = typeof file.size === 'number' ? file.size : 0;
     if (size > CHAT_ATTACHMENT_MAX_BYTES) {
-      showToast('画像は 1 枚 5 MiB 以下にしてください: ' + name, 'error');
+      showToast('画像は 1 枚 ' + formatBytes(CHAT_ATTACHMENT_MAX_BYTES) + ' 以下にしてください: ' + name, 'error');
       continue;
     }
     if (size === 0) {
@@ -825,7 +882,7 @@ function addChatAttachmentFiles(fileList) {
     }
     const confirmedBytes = pendingChatAttachments.reduce((sum, a) => sum + a.size, 0);
     if (confirmedBytes + pendingChatAttachmentReadBytes + size > CHAT_ATTACHMENT_MAX_TOTAL_BYTES) {
-      showToast('添付画像の合計は 12 MiB 以下にしてください: ' + name, 'error');
+      showToast('添付画像の合計は ' + formatBytes(CHAT_ATTACHMENT_MAX_TOTAL_BYTES) + ' 以下にしてください: ' + name, 'error');
       continue;
     }
     pendingChatAttachmentReadCount += 1;
@@ -844,12 +901,12 @@ function addChatAttachmentFiles(fileList) {
         return;
       }
       if (pendingChatAttachments.length >= CHAT_ATTACHMENT_MAX_COUNT) {
-        showToast('画像は最大 4 枚まで添付できます', 'error');
+        showToast('画像は最大 ' + formatNumber(CHAT_ATTACHMENT_MAX_COUNT) + ' 枚まで添付できます', 'error');
         return;
       }
       const confirmedAfter = pendingChatAttachments.reduce((sum, a) => sum + a.size, 0);
       if (confirmedAfter + size > CHAT_ATTACHMENT_MAX_TOTAL_BYTES) {
-        showToast('添付画像の合計は 12 MiB 以下にしてください: ' + name, 'error');
+        showToast('添付画像の合計は ' + formatBytes(CHAT_ATTACHMENT_MAX_TOTAL_BYTES) + ' 以下にしてください: ' + name, 'error');
         return;
       }
       pendingChatAttachments.push({
@@ -931,7 +988,7 @@ async function submitChatMessage() {
   if (activeChatMode === 'group') {
     if (!state.botMode) {
       showToast('グループチャットには Bot フォルダの接続が必要です', 'error');
-      openWorkspaceSwitchDialog('botHome');
+      openSettingsDialog('workspace', { target: 'botHome' });
       return;
     }
     const maxInput = document.getElementById('group-max-turns');
@@ -978,7 +1035,7 @@ async function submitChatMessage() {
     entryId: localEntryId,
     streamContextId: streamKey,
     kind: 'user_message',
-    text: message || ('[Attached ' + attachments.length + ' image(s)]'),
+    text: message || ('[画像 ' + formatNumber(attachments.length) + ' 枚]'),
     timestampUtc: new Date().toISOString()
   });
   const act = getPersonaActivity(targetPid);

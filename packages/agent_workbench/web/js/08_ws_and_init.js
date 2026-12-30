@@ -311,14 +311,112 @@ function bindWorkbenchEvents() {
     }
   });
 
-  // Workspace switcher triggers
-  document.getElementById('btn-open-workspace-dialog')?.addEventListener('click', () => openWorkspaceSwitchDialog('cwd'));
-  document.getElementById('btn-connect-bothome')?.addEventListener('click', () => openWorkspaceSwitchDialog('botHome'));
-  document.getElementById('btn-chat-connect-bothome')?.addEventListener('click', () => openWorkspaceSwitchDialog('botHome'));
-  document.getElementById('btn-sb-connect-bothome')?.addEventListener('click', () => openWorkspaceSwitchDialog('botHome'));
-  document.getElementById('btn-pf-connect-bothome')?.addEventListener('click', () => openWorkspaceSwitchDialog('botHome'));
-  document.getElementById('btn-growth-connect-bothome')?.addEventListener('click', () => openWorkspaceSwitchDialog('botHome'));
+  // Unified Settings Dialog (#settings-dialog) controls ([D-3307], RV-001, RV-005)
+  document.querySelectorAll('.settings-nav-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const stab = btn.getAttribute('data-stab') || 'workspace';
+      openSettingsDialog(stab);
+    });
+  });
+  document.getElementById('btn-settings-close')?.addEventListener('click', () => {
+    const dlg = document.getElementById('settings-dialog');
+    if (dlg && dlg.open) dlg.close();
+  });
+  document.getElementById('btn-settings-jump-perm')?.addEventListener('click', () => {
+    document.querySelectorAll('dialog[open]').forEach(d => d.close());
+    permDrawerCollapsed = false;
+    if (typeof renderPermissions === 'function') renderPermissions();
+    const banner = document.getElementById('permission-banner');
+    const firstBtn = banner ? banner.querySelector('.perm-floating-body button') : null;
+    if (firstBtn && typeof firstBtn.focus === 'function') {
+      firstBtn.focus();
+    } else {
+      banner?.focus?.();
+    }
+  });
+  document.getElementById('pf-target-selector')?.addEventListener('change', async (ev) => {
+    const val = ev.target.value;
+    if (val && val !== '__new__') {
+      profileEditorIsNew = false;
+      await selectPersona(val);
+    }
+  });
 
+  // 5 entry points for openSettingsDialog ([D-3307].3)
+  document.getElementById('btn-open-settings')?.addEventListener('click', () => {
+    openSettingsDialog(activeSettingsTab || 'workspace');
+  });
+  document.getElementById('btn-open-workspace-dialog')?.addEventListener('click', () => {
+    openSettingsDialog('workspace', { target: 'cwd' });
+  });
+  document.getElementById('cwd-display-pill')?.addEventListener('click', () => {
+    openSettingsDialog('workspace', { target: 'cwd' });
+  });
+  document.getElementById('bothome-pill')?.addEventListener('click', () => {
+    openSettingsDialog('workspace', { target: 'botHome' });
+  });
+  document.getElementById('btn-connect-bothome')?.addEventListener('click', () => {
+    openSettingsDialog('workspace', { target: 'botHome' });
+  });
+  document.getElementById('btn-chat-model-shortcut')?.addEventListener('click', () => {
+    openSettingsDialog('runtime');
+  });
+  const singleTargetMetaEl = document.getElementById('single-chat-target-meta');
+  if (singleTargetMetaEl) {
+    singleTargetMetaEl.addEventListener('click', () => {
+      openSettingsDialog('runtime');
+    });
+    singleTargetMetaEl.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' || ev.key === ' ') {
+        ev.preventDefault();
+        openSettingsDialog('runtime');
+      }
+    });
+  }
+  document.getElementById('btn-runtime-limits')?.addEventListener('click', () => {
+    openSettingsDialog('runtime');
+  });
+  document.getElementById('btn-left-new-persona')?.addEventListener('click', () => {
+    openSettingsDialog('profiles', { newProfile: true });
+  });
+  document.getElementById('btn-chat-connect-bothome')?.addEventListener('click', () => {
+    openSettingsDialog('workspace', { target: 'botHome' });
+  });
+  document.getElementById('btn-sb-connect-bothome')?.addEventListener('click', () => {
+    openSettingsDialog('workspace', { target: 'botHome' });
+  });
+  document.getElementById('btn-pf-connect-bothome')?.addEventListener('click', () => {
+    openSettingsDialog('workspace', { target: 'botHome' });
+  });
+  document.getElementById('btn-growth-connect-bothome')?.addEventListener('click', () => {
+    openSettingsDialog('workspace', { target: 'botHome' });
+  });
+
+  // Floating permission drawer & overlay notification banners ([D-3306], RV-003, RV-004)
+  document.getElementById('btn-perm-collapse')?.addEventListener('click', () => {
+    permDrawerCollapsed = !permDrawerCollapsed;
+    if (typeof renderPermissions === 'function') renderPermissions();
+  });
+  document.getElementById('btn-topbar-permissions')?.addEventListener('click', () => {
+    permDrawerCollapsed = false;
+    if (typeof renderPermissions === 'function') renderPermissions();
+    const banner = document.getElementById('permission-banner');
+    const firstBtn = banner ? banner.querySelector('.perm-floating-body button') : null;
+    if (firstBtn && typeof firstBtn.focus === 'function') {
+      firstBtn.focus();
+    } else {
+      banner?.focus?.();
+    }
+  });
+  document.getElementById('btn-kanban-error-close')?.addEventListener('click', () => {
+    clearKanbanErrorBanner();
+  });
+  document.getElementById('btn-sb-external-dismiss')?.addEventListener('click', () => {
+    pendingExternalBoardUpdate = null;
+    renderSharedBoardTab();
+  });
+
+  // Workspace browser & switch controls
   document.getElementById('btn-ws-browse-cwd')?.addEventListener('click', () => setWsBrowserTarget('cwd'));
   document.getElementById('btn-ws-browse-bothome')?.addEventListener('click', () => setWsBrowserTarget('botHome'));
   document.getElementById('btn-ws-browse-up')?.addEventListener('click', () => {
@@ -326,19 +424,10 @@ function bindWorkbenchEvents() {
   });
   document.getElementById('btn-ws-browse-roots')?.addEventListener('click', () => browseWorkspacePath('__roots__'));
   document.getElementById('btn-ws-switch-submit')?.addEventListener('click', submitWorkspaceSwitch);
-  document.getElementById('btn-ws-switch-cancel')?.addEventListener('click', () => {
-    const dlg = document.getElementById('workspace-switch-dialog');
-    if (dlg && dlg.open) dlg.close();
-  });
 
-  // Auto-Approve Toggle & Runtime Limits Dialog ([D-1516])
+  // Auto-Approve Toggle & Runtime Limits Save ([D-1516], [D-3307])
   document.getElementById('auto-approve-toggle')?.addEventListener('click', toggleAutoApprovePolicy);
-  document.getElementById('btn-runtime-limits')?.addEventListener('click', openRuntimeLimitsDialog);
   document.getElementById('btn-save-runtime-limits')?.addEventListener('click', saveRuntimeLimitsDialog);
-  document.getElementById('btn-cancel-runtime-limits')?.addEventListener('click', () => {
-    const dlg = document.getElementById('runtime-limits-dialog');
-    if (dlg && dlg.open) dlg.close();
-  });
 
   // Model & Reasoning Effort
   document.getElementById('session-model')?.addEventListener('change', async (ev) => {
@@ -399,18 +488,15 @@ function bindWorkbenchEvents() {
     }
   });
   document.getElementById('btn-shutdown')?.addEventListener('click', async () => {
+    if (typeof window.confirm === 'function' && !window.confirm('ワークベンチを終了しますか？')) {
+      return;
+    }
     try {
       await api('/api/shutdown', 'POST', {});
       showToast('ワークベンチを終了しています...', 'ok');
     } catch (err) {
       showToast('終了エラー: ' + err.message, 'error');
     }
-  });
-
-  // Left pane new persona button
-  document.getElementById('btn-left-new-persona')?.addEventListener('click', () => {
-    selectRightTab('profiles');
-    enterProfileNewMode();
   });
 
   // Center pane chat mode & controls
@@ -486,7 +572,7 @@ function bindWorkbenchEvents() {
     openDecomposePreview({ requirementText: reqText || '現在の会話・要件をサブタスクへ分解してください' });
   });
 
-  // Right pane 5 tabs
+  // Right pane 4 tabs
   document.querySelectorAll('.rtab').forEach(btn => {
     btn.addEventListener('click', () => {
       const tabKey = btn.getAttribute('data-rtab') || 'kanban';
@@ -578,7 +664,7 @@ function bindWorkbenchEvents() {
         comment,
         actorType: 'human'
       });
-      showToast('カードを Rework 差し戻ししました', 'ok');
+      showToast('カードを差し戻しました', 'ok');
       const dlg = document.getElementById('card-editor-dialog');
       if (dlg && dlg.open) dlg.close();
       scheduleStateOnlyRefresh();
@@ -672,7 +758,7 @@ function bindWorkbenchEvents() {
     }
   });
 
-  // Profile Settings tab controls
+  // Profile Management controls (#spanel-profiles)
   document.getElementById('btn-profile-new-mode')?.addEventListener('click', enterProfileNewMode);
   document.getElementById('btn-persona-reload')?.addEventListener('click', async () => {
     try {
@@ -681,7 +767,7 @@ function bindWorkbenchEvents() {
       await inspectSelectedPersona({ force: true });
       showToast('コンテキストを再読み込みしました', 'ok');
     } catch (err) {
-      showToast('Reload Context エラー: ' + err.message, 'error');
+      showToast('再読み込みエラー: ' + err.message, 'error');
     }
   });
   document.getElementById('btn-profile-delete')?.addEventListener('click', deleteSelectedPersona);
@@ -697,7 +783,7 @@ function bindWorkbenchEvents() {
     const file = ev.target.files && ev.target.files[0];
     if (!file) return;
     if (file.size > 65536) {
-      showToast('アイコン画像は 64 KiB 以下にしてください', 'error');
+      showToast('アイコン画像は 64 KB 以下にしてください', 'error');
       ev.target.value = '';
       return;
     }
@@ -749,7 +835,7 @@ function bindWorkbenchEvents() {
   });
 }
 
-// Expose deterministic helpers for automated UI & purity tests ([D-1424], [D-1516]..[D-1518]).
+// Expose deterministic helpers for automated UI & purity tests ([D-1424], [D-1516]..[D-1518], [D-3302], [D-3307]).
 window.__fmWorkbenchHelpers = {
   escapeHtml,
   renderSafeMarkdown,
@@ -775,7 +861,13 @@ window.__fmWorkbenchHelpers = {
   planSquashApi,
   openDoneClearDialog,
   openBatchDeleteDialog,
-  toggleKanbanBulkMode
+  toggleKanbanBulkMode,
+  formatDateTime,
+  formatTime,
+  formatNumber,
+  formatBytes,
+  formatRatio,
+  openSettingsDialog
 };
 
 bindWorkbenchEvents();

@@ -6,29 +6,34 @@
 /// Strictly contains zero external network URLs or CDN references.
 const String kanbanUiStyles = r'''
 :root {
-  --bg: #0b1120;
-  --surface: #131c31;
-  --surface-2: #1c2841;
-  --surface-3: #243352;
-  --border: #304163;
-  --text: #f1f5f9;
-  --muted: #94a3b8;
-  --accent: #38bdf8;
-  --accent-soft: rgba(56, 189, 248, 0.14);
-  --teal: #14b8a6;
-  --teal-soft: rgba(20, 184, 166, 0.14);
-  --ok: #22c55e;
-  --ok-soft: rgba(34, 197, 94, 0.15);
-  --warn: #f59e0b;
-  --warn-soft: rgba(245, 158, 11, 0.16);
-  --danger: #ef4444;
-  --danger-soft: rgba(239, 68, 68, 0.16);
-  --purple: #a78bfa;
-  --purple-soft: rgba(167, 139, 250, 0.16);
-  --chat-accent: #38bdf8;
-  --chat-room-tint: transparent;
+  --bg: #09090b;
+  --surface: #111114;
+  --surface-2: #18181c;
+  --surface-3: #222228;
+  --surface-hover: rgba(255, 255, 255, 0.045);
+  --border: #27272a;
+  --border-strong: #3f3f46;
+  --text: #fafafa;
+  --text-sub: #d4d4d8;
+  --muted: #a1a1aa;
+  --accent: #2563eb;
+  --accent-text: #60a5fa;
+  --accent-soft: rgba(37, 99, 235, 0.16);
+  --ok: #16a34a;
+  --ok-text: #4ade80;
+  --ok-soft: rgba(22, 163, 74, 0.16);
+  --warn: #d97706;
+  --warn-text: #fbbf24;
+  --warn-soft: rgba(217, 119, 6, 0.16);
+  --danger: #dc2626;
+  --danger-text: #f87171;
+  --danger-soft: rgba(220, 38, 38, 0.16);
 }
-* { box-sizing: border-box; }
+
+* {
+  box-sizing: border-box;
+}
+
 body {
   margin: 0;
   font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -38,265 +43,687 @@ body {
   display: flex;
   flex-direction: column;
   font-size: 13px;
+  line-height: 1.45;
   overflow: hidden;
 }
-.hidden { display: none !important; }
-.spacer { flex: 1; }
-.flex-1 { flex: 1; }
-.full-width { width: 100%; }
-.muted-text { color: var(--muted); font-size: 11.5px; }
 
-header.topbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 10px;
-  padding: 8px 12px;
-  background: var(--surface);
-  border-bottom: 1px solid var(--border);
-  flex-shrink: 0;
-}
-.brand {
-  font-weight: 700;
-  font-size: 14px;
-  color: var(--accent);
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  white-space: nowrap;
-}
-.mode-badge {
-  font-size: 11px;
-  font-weight: 700;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--accent-soft);
-  border: 1px solid var(--accent);
-  color: var(--accent);
-  white-space: nowrap;
-}
-.mode-badge.bot {
-  background: var(--purple-soft);
-  border-color: var(--purple);
-  color: var(--purple);
-}
-.mode-badge.bootstrap {
-  background: var(--warn-soft);
-  border-color: var(--warn);
-  color: var(--warn);
-}
-.cwd-bar, .topbar-controls, .topbar-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-.ctrl-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 11.5px;
-  color: var(--muted);
-}
-.meta-pill {
-  font-size: 11px;
-  padding: 3px 8px;
-  border-radius: 999px;
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  color: var(--muted);
-  max-width: 240px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.cwd-pill {
-  color: var(--text);
-  border-color: #3b527e;
-  max-width: 280px;
-}
-.bothome-pill {
-  color: var(--purple);
-  border-color: rgba(167, 139, 250, 0.4);
-  max-width: 200px;
-}
-.pane-tabs {
-  display: flex;
-  gap: 3px;
-  background: var(--bg);
-  padding: 2px;
-  border-radius: 7px;
-  border: 1px solid var(--border);
-}
-.pane-tabs button {
-  background: transparent;
-  border: none;
-  padding: 3px 8px;
-  font-size: 11.5px;
-  color: var(--muted);
-  border-radius: 5px;
-}
-.pane-tabs button.active {
-  background: var(--surface-3);
-  color: var(--text);
+.hidden {
+  display: none !important;
 }
 
-select, input, textarea, button {
+.spacer {
+  flex: 1 1 auto;
+}
+
+.flex-1 {
+  flex: 1 1 0%;
+}
+
+.full-width {
+  width: 100%;
+}
+
+.muted-text {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* Tabular Numbers & Right-Aligned Numeric Columns ([D-3302]) */
+.tabular-nums,
+.lane-count,
+.badge,
+.meta-pill,
+.perm-count-badge,
+#group-turn-counter,
+#chat-activity-bar,
+.growth-table td,
+.growth-table th.col-num,
+.md-table td,
+.detail-grid,
+.budget-meter,
+.msg-head span,
+input[type="number"],
+.col-num {
+  font-variant-numeric: tabular-nums;
+}
+
+.col-num,
+.growth-table th.col-num,
+.growth-table td.col-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Controls & Strict Button Hierarchy ([D-3303], [D-3304], [D-3305]) */
+select,
+input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+textarea,
+button {
   font-family: inherit;
   font-size: 12px;
   border-radius: 6px;
   border: 1px solid var(--border);
   background: var(--surface-2);
   color: var(--text);
-  padding: 5px 8px;
 }
-textarea { resize: vertical; }
-button { cursor: pointer; font-weight: 600; transition: opacity 0.15s, border-color 0.15s; }
-button:hover:not(:disabled) { opacity: 0.92; }
-button.primary { background: #0284c7; border-color: #0369a1; color: #fff; }
-button.warn { background: #b45309; border-color: #92400e; color: #fff; }
-button.danger { background: #b91c1c; border-color: #991b1b; color: #fff; }
-button.ok { background: #15803d; border-color: #166534; color: #fff; }
-button.subtle { background: var(--surface-2); color: var(--muted); }
-button.small { padding: 3px 7px; font-size: 11px; }
-button:disabled { opacity: 0.45; cursor: not-allowed; }
-.num-narrow { width: 62px; text-align: center; }
 
+select,
+input:not([type="checkbox"]):not([type="radio"]):not([type="file"]) {
+  height: 32px;
+  padding: 0 8px;
+}
+
+textarea {
+  padding: 8px;
+  resize: vertical;
+}
+
+input[type="checkbox"],
+input[type="radio"] {
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+button {
+  height: 32px;
+  padding: 0 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  font-weight: 500;
+  color: var(--text-sub);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  white-space: nowrap;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+button:hover:not(:disabled) {
+  background: var(--surface-3);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+button.small {
+  height: 28px;
+  min-height: 28px;
+  padding: 0 8px;
+  font-size: 11.5px;
+  gap: 4px;
+}
+
+/* Secondary neutral aliases (solid green/amber abolished per [D-3304]) */
+button.subtle,
+button.ok,
+button.warn {
+  background: var(--surface-2);
+  border-color: var(--border);
+  color: var(--text-sub);
+}
+
+button.subtle:hover:not(:disabled),
+button.ok:hover:not(:disabled),
+button.warn:hover:not(:disabled) {
+  background: var(--surface-3);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+/* Primary action (max 1 per active view/dialog, 0 in topbar) */
+button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+button.primary:hover:not(:disabled) {
+  background: #1d4ed8;
+  border-color: #1d4ed8;
+  color: #ffffff;
+}
+
+/* Ghost & Danger-Ghost (neutral at rest, subtle red only on hover) */
+button.ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--muted);
+}
+
+button.ghost:hover:not(:disabled) {
+  background: var(--surface-hover);
+  border-color: transparent;
+  color: var(--text);
+}
+
+button.danger-ghost,
+.card-quick-delete,
+.lane-clear-btn {
+  background: transparent;
+  border-color: transparent;
+  color: var(--muted);
+}
+
+button.danger-ghost:hover:not(:disabled),
+.card-quick-delete:hover:not(:disabled),
+.lane-clear-btn:hover:not(:disabled) {
+  background: var(--danger-soft);
+  border-color: rgba(220, 38, 38, 0.35);
+  color: var(--danger-text);
+}
+
+/* Solid red reserved strictly for final delete confirmation modal (#btn-delete-confirm) */
+button.danger {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+button.danger:hover:not(:disabled) {
+  background: #b91c1c;
+  border-color: #b91c1c;
+  color: #ffffff;
+}
+
+button.warn-pill {
+  background: var(--warn-soft);
+  border-color: rgba(217, 119, 6, 0.4);
+  color: var(--warn-text);
+}
+
+button.warn-pill:hover:not(:disabled) {
+  background: rgba(217, 119, 6, 0.24);
+  border-color: var(--warn);
+  color: var(--warn-text);
+}
+
+.num-narrow {
+  width: 64px;
+  text-align: right;
+}
+
+/* Slim 44px Topbar ([D-3305], [D-3306], [D-3307]) */
+header.topbar {
+  height: 44px;
+  min-height: 44px;
+  max-height: 44px;
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 8px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+.brand {
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--text);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.mode-badge {
+  font-size: 11px;
+  font-weight: 600;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  color: var(--text-sub);
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.mode-badge.bot {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.mode-badge.bootstrap {
+  background: var(--warn-soft);
+  color: var(--warn-text);
+}
+
+.cwd-bar,
+.topbar-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+
+.cwd-bar {
+  flex: 0 1 auto;
+  overflow: hidden;
+}
+
+.topbar-controls {
+  flex-shrink: 0;
+}
+
+.ctrl-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.meta-pill {
+  font-size: 11px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 4px;
+  border: none;
+  background: var(--surface-2);
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  max-width: 200px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cwd-pill {
+  color: var(--text-sub);
+  max-width: 220px;
+  cursor: pointer;
+}
+
+.cwd-pill:hover,
+.bothome-pill:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+.bothome-pill {
+  color: var(--text-sub);
+  max-width: 180px;
+  cursor: pointer;
+}
+
+#change-pill {
+  max-width: 130px;
+}
+
+.perm-indicator-btn {
+  color: var(--warn-text);
+  background: var(--warn-soft);
+}
+
+.perm-indicator-btn:hover:not(:disabled) {
+  background: rgba(217, 119, 6, 0.24);
+  color: var(--warn-text);
+}
+
+.perm-count-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--warn);
+  color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.pane-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  background: var(--bg);
+  padding: 2px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.pane-tabs button {
+  height: 24px;
+  min-height: 24px;
+  background: transparent;
+  border: none;
+  padding: 0 8px;
+  font-size: 11.5px;
+  color: var(--muted);
+  border-radius: 4px;
+}
+
+.pane-tabs button:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.pane-tabs button.active {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+.settings-open-btn {
+  flex-shrink: 0;
+}
+
+/* Fixed Bottom-Right Toast with Top-Layer Popover Reset ([D-3306].1) */
 .toast-bar {
   display: none;
-  margin: 6px 12px 0 12px;
-  padding: 7px 12px;
-  border-radius: 8px;
+  position: fixed;
+  inset: auto 16px 16px auto;
+  right: 16px;
+  bottom: 16px;
+  z-index: 900;
+  margin: 0;
+  padding: 8px 12px;
+  max-width: min(420px, calc(100vw - 32px));
+  border-radius: 6px;
   font-size: 12px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   background: var(--surface-2);
-  flex-shrink: 0;
+  color: var(--text);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
 }
-.toast-bar.visible { display: block; }
-.toast-bar.error { border-color: var(--danger); background: var(--danger-soft); color: #fecaca; }
-.toast-bar.ok { border-color: var(--ok); background: var(--ok-soft); color: #bbf7d0; }
 
+.toast-bar.visible,
+.toast-bar:popover-open {
+  display: block;
+  position: fixed;
+  inset: auto 16px 16px auto;
+  right: 16px;
+  bottom: 16px;
+  margin: 0;
+}
+
+.toast-bar.error {
+  border-color: var(--danger);
+  background: var(--surface-2);
+  color: var(--danger-text);
+}
+
+.toast-bar.ok {
+  border-color: var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+/* Fixed Bottom-Right Floating Permission Drawer ([D-3306].2) */
 .perm-banner {
   display: none;
+  position: fixed;
+  right: 16px;
+  bottom: 60px;
+  z-index: 850;
+  width: min(400px, calc(100vw - 32px));
+  max-height: min(55vh, 440px);
+  padding: 0;
+  margin: 0;
   flex-direction: column;
-  gap: 6px;
-  padding: 8px 12px 0 12px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  overflow: hidden;
+}
+
+.perm-banner.visible {
+  display: flex;
+}
+
+.perm-floating-head {
+  height: 36px;
+  min-height: 36px;
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--warn-text);
   flex-shrink: 0;
 }
-.perm-banner.visible { display: flex; }
+
+.perm-floating-body {
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+  max-height: calc(min(55vh, 440px) - 36px);
+}
+
+.perm-banner.is-collapsed .perm-floating-body {
+  display: none;
+}
+
+.perm-banner.is-collapsed .perm-floating-head {
+  border-bottom: none;
+}
+
 .perm-box {
-  background: var(--surface);
-  border: 1px solid var(--warn);
-  border-radius: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--warn);
+  border-radius: 6px;
   padding: 8px 10px;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
 }
-.perm-title { font-weight: 700; font-size: 12.5px; color: var(--warn); }
-.perm-reason { font-size: 12px; color: var(--text); word-break: break-word; }
 
-/* Main 3-Pane Integrated Grid [D-1418] */
+.perm-title {
+  font-weight: 600;
+  font-size: 12px;
+  color: var(--warn-text);
+}
+
+.perm-reason {
+  font-size: 11.5px;
+  color: var(--text-sub);
+  word-break: break-word;
+}
+
+.dialog-perm-jump {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  margin-bottom: 8px;
+  border-radius: 6px;
+  background: var(--warn-soft);
+  color: var(--warn-text);
+  font-size: 12px;
+}
+
+/* Full-Bleed 1px Split 3-Pane Workbench ([D-3305].1 & .4) */
 main#workbench-layout.workbench {
   flex: 1;
   display: grid;
-  grid-template-columns: 236px minmax(360px, 1.1fr) minmax(460px, 1.45fr);
-  gap: 10px;
-  padding: 10px 12px 12px 12px;
+  grid-template-columns: 240px minmax(360px, 1.05fr) minmax(480px, 1.45fr);
+  gap: 0;
+  padding: 0;
   min-height: 0;
   overflow: hidden;
 }
+
 main#workbench-layout.workbench.single-pane {
   grid-template-columns: 1fr;
 }
 
 .pane {
   background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 10px;
+  border: none;
+  border-radius: 0;
+  border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
 }
+
+#pane-right-workspace,
+main#workbench-layout.workbench.single-pane .pane {
+  border-right: none;
+}
+
+/* Strictly Aligned 40px Pane Headers across Left / Center / Right ([D-3305].4) */
 .pane-header {
-  padding: 8px 10px;
+  height: 40px;
+  min-height: 40px;
+  max-height: 40px;
+  padding: 0 12px;
   border-bottom: 1px solid var(--border);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  background: var(--surface-2);
+  gap: 8px;
+  flex-wrap: nowrap;
+  background: var(--surface);
   flex-shrink: 0;
+  overflow: hidden;
 }
-.pane-title { font-weight: 700; font-size: 12.5px; }
-.pane-body {
-  padding: 8px;
+
+.pane-header button,
+#single-chat-header button,
+.kanban-toolbar button,
+header.topbar button {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.pane-title {
+  font-weight: 600;
+  font-size: 12.5px;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.pane-body,
+.left-body,
+.chat-body,
+.right-body {
+  padding: 0;
+  gap: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
   flex: 1;
   min-height: 0;
   overflow: hidden;
 }
 
-/* Left Pane: Bot List & Dual Indicators (Selected / Activity) */
-.left-body { padding: 6px; }
+/* Left Pane: Flat Bot List & Monogram Avatars ([D-3301], [D-3304], [D-3305]) */
 .bot-list {
   flex: 1;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 0;
   min-height: 0;
 }
+
 .left-footer {
-  padding-top: 6px;
+  padding: 8px 12px;
   border-top: 1px solid var(--border);
   flex-shrink: 0;
 }
+
 .bot-list-item {
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  padding: 8px 8px 8px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--border);
-  border-left: 4px solid transparent;
-  background: var(--surface-2);
+  gap: 4px;
+  padding: 8px 12px;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
   cursor: pointer;
-  transition: border-color 0.15s, background 0.15s;
+  transition: background 0.12s ease;
 }
-.bot-list-item:hover { border-color: #476293; }
-/* System 1: Selected Indicator */
+
+.bot-list-item:hover {
+  background: var(--surface-hover);
+}
+
 .bot-list-item.is-selected {
-  border-left-color: #38bdf8;
-  border-color: rgba(56, 189, 248, 0.55);
-  background: rgba(56, 189, 248, 0.1);
+  background: var(--surface-2);
+  box-shadow: inset 2px 0 0 var(--accent);
 }
+
 .bot-item-top {
   display: flex;
   align-items: center;
   gap: 8px;
 }
+
+.bot-item-edit-btn {
+  height: 24px;
+  min-height: 24px;
+  padding: 0 6px;
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
 .avatar-chip {
   width: 28px;
   height: 28px;
-  border-radius: 50%;
+  border-radius: 6px;
   background: var(--surface-3);
   border: 1px solid var(--border);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 13px;
-  font-weight: 700;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--text-sub);
   flex-shrink: 0;
   overflow: hidden;
 }
-.avatar-chip.small { width: 22px; height: 22px; font-size: 11px; }
-.avatar-chip.large { width: 42px; height: 42px; font-size: 18px; }
-.avatar-chip img { width: 100%; height: 100%; object-fit: cover; }
+
+.avatar-chip.small {
+  width: 22px;
+  height: 22px;
+  font-size: 10px;
+}
+
+.avatar-chip.large {
+  width: 40px;
+  height: 40px;
+  font-size: 14px;
+}
+
+.avatar-chip img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
 .bot-item-meta {
   flex: 1;
   min-width: 0;
@@ -304,13 +731,16 @@ main#workbench-layout.workbench.single-pane {
   flex-direction: column;
   gap: 1px;
 }
+
 .bot-item-name {
-  font-weight: 700;
+  font-weight: 600;
   font-size: 12.5px;
+  color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
 .bot-item-handle {
   font-size: 11px;
   color: var(--muted);
@@ -318,173 +748,285 @@ main#workbench-layout.workbench.single-pane {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
 .bot-item-model {
   font-size: 10.5px;
-  color: #7dd3fc;
+  color: var(--muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
 .bot-indicators-row {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
   align-items: center;
 }
+
 .selected-badge {
   font-size: 10px;
-  font-weight: 700;
+  font-weight: 600;
   padding: 1px 6px;
-  border-radius: 999px;
+  border-radius: 4px;
+  border: none;
   background: var(--accent-soft);
-  border: 1px solid var(--accent);
-  color: var(--accent);
+  color: var(--accent-text);
 }
-/* System 2: Independent Activity Indicators */
-.activity-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 10px;
-  font-weight: 700;
-  padding: 1px 6px;
-  border-radius: 999px;
-}
+
+/* Status Dots & Activity Pills ([D-3301], [D-3303], [D-3305]) */
+.status-dot,
 .pulse-dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
   display: inline-block;
-  animation: pulseDot 1.2s ease-in-out infinite;
-}
-@keyframes pulseDot {
-  0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.35; transform: scale(0.75); }
-}
-.activity-speaking {
-  background: rgba(16, 185, 129, 0.18);
-  border: 1px solid #10b981;
-  color: #6ee7b7;
-}
-.activity-speaking .pulse-dot { background: #10b981; }
-.activity-checking {
-  background: var(--warn-soft);
-  border: 1px solid var(--warn);
-  color: #fcd34d;
-}
-.activity-checking .pulse-dot { background: var(--warn); }
-.activity-working {
-  background: rgba(59, 130, 246, 0.18);
-  border: 1px solid #3b82f6;
-  color: #93c5fd;
-}
-.activity-reflecting {
-  background: var(--purple-soft);
-  border: 1px solid var(--purple);
-  color: #ddd6fe;
+  flex-shrink: 0;
+  background: currentColor;
 }
 
-/* Center Pane: Single vs Group Theme [D-1419] */
-#pane-center-chat[data-chat-mode="single"] {
-  --chat-accent: #38bdf8;
-  --chat-room-tint: transparent;
-  border-color: var(--border);
+.pulse-dot {
+  animation: pulseDot 1.2s ease-in-out infinite;
 }
+
+@keyframes pulseDot {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.35;
+    transform: scale(0.75);
+  }
+}
+
+.activity-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: none;
+}
+
+.activity-speaking {
+  background: var(--ok-soft);
+  color: var(--ok-text);
+}
+
+.activity-speaking .pulse-dot {
+  background: var(--ok-text);
+}
+
+.activity-checking {
+  background: var(--warn-soft);
+  color: var(--warn-text);
+}
+
+.activity-checking .pulse-dot {
+  background: var(--warn-text);
+}
+
+.activity-working {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.activity-reflecting {
+  background: var(--surface-3);
+  color: var(--text-sub);
+}
+
+.activity-tool {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.activity-tool .pulse-dot {
+  background: var(--accent-text);
+}
+
+.activity-subprocess {
+  background: var(--warn-soft);
+  color: var(--warn-text);
+}
+
+.activity-subprocess .pulse-dot {
+  background: var(--warn-text);
+}
+
+/* Center Pane: Achromatic Single / Group Chat ([D-3303], [D-3305], [D-3306]) */
+#pane-center-chat[data-chat-mode="single"],
 #pane-center-chat[data-chat-mode="group"] {
-  --chat-accent: #14b8a6;
-  --chat-room-tint: rgba(20, 184, 166, 0.09);
-  border-color: rgba(20, 184, 166, 0.65);
-  box-shadow: inset 0 0 0 1px rgba(20, 184, 166, 0.2);
+  background: var(--surface);
+  box-shadow: none;
 }
-#pane-center-chat[data-chat-mode="group"] .chat-mode-header,
-#pane-center-chat[data-chat-mode="group"] .chat-subbar,
-#pane-center-chat[data-chat-mode="group"] .chat-form {
-  background: linear-gradient(180deg, rgba(20, 184, 166, 0.14), rgba(245, 158, 11, 0.05));
-}
+
 .chat-mode-tabs {
   display: flex;
+  align-items: center;
   gap: 4px;
+  flex-wrap: nowrap;
 }
+
 .mode-tab {
+  height: 28px;
+  min-height: 28px;
   background: transparent;
   border: 1px solid transparent;
   color: var(--muted);
-  padding: 4px 10px;
+  padding: 0 10px;
   font-size: 12px;
   border-radius: 6px;
 }
-.mode-tab.active {
-  background: var(--surface-3);
-  border-color: var(--chat-accent);
+
+.mode-tab:hover:not(:disabled) {
+  background: var(--surface-hover);
+  border-color: transparent;
   color: var(--text);
 }
-.chat-subbar {
+
+.mode-tab.active {
+  background: var(--surface-3);
+  border-color: var(--border-strong);
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* 40px 1-Row Fixed Single Chat Subbar (top: 84px, bottom: 124px) ([D-3305].4, [D-3306].3) */
+#single-chat-header.chat-subbar {
+  height: 40px;
+  min-height: 40px;
+  max-height: 40px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 10px;
-  border-bottom: 1px solid var(--border);
-  background: rgba(15, 23, 42, 0.55);
+  flex-wrap: nowrap;
   flex-shrink: 0;
-  flex-wrap: wrap;
+  overflow: hidden;
 }
+
 .single-target-info {
   display: flex;
-  flex-direction: column;
-  gap: 1px;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
   min-width: 0;
+  overflow: hidden;
 }
-.chat-body {
-  background: var(--chat-room-tint);
+
+#single-chat-target-name {
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-size: 12.5px;
+  color: var(--text);
 }
+
+#single-chat-target-meta {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+#single-chat-target-meta:hover {
+  color: var(--text);
+  text-decoration: underline;
+}
+
 .bootstrap-banner {
   display: none;
-  padding: 8px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--warn);
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
   background: var(--warn-soft);
-  color: #fde68a;
+  color: var(--warn-text);
   font-size: 12px;
   line-height: 1.45;
   flex-shrink: 0;
 }
-.bootstrap-banner.visible { display: block; }
+
+.bootstrap-banner.visible {
+  display: block;
+}
+
 .mode-a-notice {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 9px 11px;
-  border-radius: 8px;
-  border: 1px solid var(--accent);
-  background: var(--accent-soft);
-  color: #e0f2fe;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-sub);
   font-size: 12px;
   flex-shrink: 0;
 }
+
 .stream-list {
   flex: 1;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  min-height: 100px;
-  padding-right: 3px;
+  gap: 0;
+  min-height: 80px;
 }
-.compact-list { max-height: 220px; min-height: 60px; }
+
+#chat-stream {
+  padding: 0;
+}
+
+#chat-stream > .muted-text {
+  padding: 12px;
+}
+
+.compact-list {
+  max-height: 240px;
+  min-height: 48px;
+}
+
 .msg-item {
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 8px 10px;
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  padding: 8px 12px;
   display: flex;
   flex-direction: column;
   gap: 4px;
+  transition: background 0.12s ease;
 }
-.msg-item.user { border-left: 3px solid var(--chat-accent); }
-.msg-item.bot { border-left: 3px solid var(--purple); }
-.msg-item.system { border-left: 3px solid var(--muted); font-size: 12px; }
-.msg-item.event { border-left: 3px solid var(--ok); font-size: 11.5px; }
+
+.msg-item:hover {
+  background: var(--surface-hover);
+}
+
+.msg-item.user {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.msg-item.bot {
+  box-shadow: none;
+}
+
+.msg-item.system {
+  font-size: 12px;
+  color: var(--text-sub);
+}
+
+.msg-item.event {
+  font-size: 11.5px;
+}
+
 .msg-head {
   display: flex;
   flex-wrap: wrap;
@@ -493,28 +1035,48 @@ main#workbench-layout.workbench.single-pane {
   font-size: 11px;
   color: var(--muted);
 }
+
+.msg-head strong {
+  color: var(--text);
+}
+
 .msg-body {
   white-space: pre-wrap;
   word-break: break-word;
   font-size: 12.5px;
-  line-height: 1.48;
+  line-height: 1.5;
+  color: var(--text);
 }
 
-/* Inline Task Notification Card in Chat [D-1419] */
+/* Inline Task Notification Card in Chat */
 .chat-task-notify-card {
-  background: linear-gradient(135deg, rgba(30, 41, 59, 0.95), rgba(19, 28, 49, 0.95));
-  border: 1px solid var(--accent);
-  border-left: 4px solid var(--accent);
-  border-radius: 8px;
-  padding: 9px 11px;
+  background: var(--surface-2);
+  border: none;
+  border-bottom: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 0;
+  padding: 10px 12px;
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
-.chat-task-notify-card.state-done { border-color: var(--ok); border-left-color: var(--ok); }
-.chat-task-notify-card.state-review { border-color: var(--accent); border-left-color: var(--accent); }
-.chat-task-notify-card.state-blocked { border-color: var(--warn); border-left-color: var(--warn); }
-.chat-task-notify-card.state-failed { border-color: var(--danger); border-left-color: var(--danger); }
+
+.chat-task-notify-card.state-done {
+  border-left-color: var(--ok);
+}
+
+.chat-task-notify-card.state-review {
+  border-left-color: var(--accent);
+}
+
+.chat-task-notify-card.state-blocked {
+  border-left-color: var(--warn);
+}
+
+.chat-task-notify-card.state-failed {
+  border-left-color: var(--danger);
+}
+
 .notify-header {
   display: flex;
   align-items: center;
@@ -522,185 +1084,386 @@ main#workbench-layout.workbench.single-pane {
   gap: 6px;
   flex-wrap: wrap;
 }
+
 .notify-inline-form {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding-top: 4px;
-  border-top: 1px solid rgba(148, 163, 184, 0.2);
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
+.notify-review-quote {
+  margin: 4px 0;
+  padding: 6px 10px;
+  border-left: 2px solid var(--border-strong);
+  background: var(--surface-3);
+  color: var(--text-sub);
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .group-controls-bar {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
-  padding: 6px 8px;
-  border-radius: 7px;
-  border: 1px solid rgba(20, 184, 166, 0.45);
-  background: rgba(20, 184, 166, 0.1);
+  flex-wrap: nowrap;
+  height: 36px;
+  min-height: 36px;
+  padding: 0 12px;
+  border-top: 1px solid var(--border);
+  background: var(--surface-2);
+  flex-shrink: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.group-controls-bar select,
+.group-controls-bar input {
+  height: 28px;
+}
+
+/* Permanent 28px Chat Status Footer ([D-3306].4) */
+#chat-activity-bar.chat-activity-bar {
+  height: 28px;
+  min-height: 28px;
+  max-height: 28px;
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 11.5px;
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+#chat-activity-status {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-model-shortcut {
+  height: 22px;
+  min-height: 22px;
+  padding: 0 6px;
+  font-size: 11px;
   flex-shrink: 0;
 }
+
 .chat-form {
   border-top: 1px solid var(--border);
-  padding: 8px 6px 2px 6px;
-  border-radius: 6px;
+  padding: 8px 12px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
+  background: var(--surface);
   flex-shrink: 0;
 }
+
 .chat-controls {
   display: flex;
   gap: 6px;
   align-items: center;
   flex-wrap: wrap;
 }
-.chat-attachment-bar { display: flex; flex-direction: column; gap: 4px; }
-.chat-attachment-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.chat-attachment-preview { display: flex; gap: 6px; flex-wrap: wrap; }
-.chat-attachment-item { display: flex; align-items: center; gap: 4px; border: 1px solid var(--border); border-radius: 6px; padding: 2px 4px; }
-.chat-attachment-thumb { width: 56px; height: 56px; object-fit: cover; border-radius: 4px; }
-.chat-attachment-remove { background: transparent; border: 1px solid var(--border); border-radius: 4px; cursor: pointer; }
-.chat-form.is-dragover { outline: 1px dashed var(--accent); }
-.chat-attachment-chips { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 2px; }
-.chat-attachment-chip { font-size: 11px; color: var(--muted); border: 1px solid var(--border); border-radius: 10px; padding: 0 6px; }
 
-/* Right Pane: 5 Tabs */
-.right-tab-header { padding: 6px 8px; }
-.right-tabs {
+.chat-attachment-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.chat-attachment-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.chat-attachment-preview {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.chat-attachment-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 2px 6px;
+  background: var(--surface-2);
+}
+
+.chat-attachment-thumb {
+  width: 48px;
+  height: 48px;
+  object-fit: cover;
+  border-radius: 4px;
+}
+
+.chat-attachment-remove {
+  height: 22px;
+  min-height: 22px;
+  padding: 0 6px;
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.chat-form.is-dragover {
+  outline: 1px dashed var(--accent);
+}
+
+.chat-attachment-chips {
   display: flex;
   gap: 4px;
   flex-wrap: wrap;
-  width: 100%;
+  margin-top: 2px;
 }
+
+.chat-attachment-chip {
+  font-size: 11px;
+  color: var(--muted);
+  background: var(--surface-2);
+  border-radius: 4px;
+  padding: 1px 6px;
+}
+
+/* Right Pane: 4 Practical Tabs ([D-3305].4, [D-3307].1) */
+.right-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: nowrap;
+  width: 100%;
+  overflow: hidden;
+}
+
 .rtab {
   position: relative;
+  height: 28px;
+  min-height: 28px;
   background: transparent;
   border: 1px solid transparent;
   color: var(--muted);
-  padding: 5px 10px;
+  padding: 0 10px;
   font-size: 12px;
   border-radius: 6px;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
+  flex-shrink: 0;
 }
-.rtab.active {
-  background: var(--surface-3);
-  border-color: var(--accent);
+
+.rtab:hover:not(:disabled) {
+  background: var(--surface-hover);
+  border-color: transparent;
   color: var(--text);
 }
+
+.rtab.active {
+  background: var(--surface-3);
+  border-color: var(--border-strong);
+  color: var(--text);
+  font-weight: 600;
+}
+
 .tab-unread-dot {
   display: none;
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
-  background: var(--warn);
+  background: var(--accent-text);
 }
-.tab-unread-dot.visible { display: inline-block; }
-.right-body { padding: 8px; overflow: hidden; }
+
+.tab-unread-dot.visible {
+  display: inline-block;
+}
+
 .rtab-panel {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 0;
   flex: 1;
   min-height: 0;
   overflow: hidden;
 }
 
-/* Kanban: Horizontal 1-Row 6-Column Non-Wrapping Lanes [D-1420] */
+#rtab-panel-growth,
+#rtab-panel-logs {
+  overflow-y: auto;
+}
+
+/* Kanban: 40px Fixed 1-Row Toolbar & 6-Column Borderless Lanes ([D-3305], [D-3306]) */
 .kanban-toolbar {
+  height: 40px;
+  min-height: 40px;
+  max-height: 40px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
   display: flex;
   align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
+  gap: 6px;
+  flex-wrap: nowrap;
   flex-shrink: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
 }
+
+.kanban-toolbar::-webkit-scrollbar {
+  display: none;
+}
+
+.kanban-toolbar select {
+  height: 28px;
+  max-width: 120px;
+  text-overflow: ellipsis;
+}
+
+#board-exception-filter {
+  max-width: 100px;
+}
+
+/* Non-Shifting Kanban Error Overlay ([D-3306].5) */
+#kanban-error-banner.kanban-error-banner {
+  position: absolute;
+  top: 48px;
+  left: 12px;
+  right: 12px;
+  z-index: 30;
+  margin: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--danger);
+  color: var(--danger-text);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
 #kanban-lanes.kanban-lanes {
   display: flex;
   flex-direction: row;
   flex-wrap: nowrap;
   overflow-x: auto;
-  gap: 10px;
+  gap: 8px;
+  padding: 12px;
   flex: 1;
   min-height: 0;
   align-items: stretch;
-  padding-bottom: 4px;
 }
+
 .lane {
-  flex: 0 0 230px;
+  flex: 0 0 228px;
   display: flex;
   flex-direction: column;
-  background: rgba(11, 17, 32, 0.72);
-  border: 1px solid var(--border);
+  background: var(--surface-2);
+  border: none;
+  box-shadow: none;
   border-radius: 8px;
   min-height: 0;
   overflow: hidden;
 }
+
 .lane.lane-blocked {
-  border-color: var(--warn);
-  box-shadow: inset 0 0 0 1px rgba(245, 158, 11, 0.25);
+  border: none;
+  box-shadow: none;
 }
-.lane.lane-blocked .lane-header {
-  background: rgba(245, 158, 11, 0.16);
-  color: #fde68a;
-  border-bottom-color: rgba(245, 158, 11, 0.45);
-}
+
 .lane-header {
-  padding: 7px 9px;
-  background: var(--surface-2);
+  height: 36px;
+  min-height: 36px;
+  padding: 0 10px;
   border-bottom: 1px solid var(--border);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-weight: 700;
+  font-weight: 600;
   font-size: 12px;
+  color: var(--text-sub);
   flex-shrink: 0;
 }
+
+.lane.lane-blocked .lane-header {
+  background: var(--warn-soft);
+  color: var(--warn-text);
+  border-bottom-color: rgba(217, 119, 6, 0.25);
+}
+
 .lane-header-actions {
   display: inline-flex;
   align-items: center;
   gap: 6px;
 }
+
 .lane-clear-btn {
-  padding: 1px 6px;
+  height: 22px;
+  min-height: 22px;
+  padding: 0 6px;
   font-size: 10.5px;
-  line-height: 1.3;
 }
+
 .lane-count {
   font-size: 11px;
   padding: 1px 6px;
   border-radius: 999px;
+  border: none;
   background: var(--surface-3);
   color: var(--muted);
 }
+
 .lane-body {
   flex: 1;
   overflow-y: auto;
-  padding: 7px;
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  min-height: 0;
-}
-.kanban-card {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 7px;
   padding: 8px;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 8px;
+  min-height: 0;
+}
+
+.kanban-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
   cursor: pointer;
-  transition: border-color 0.15s;
+  transition: background 0.12s ease, border-color 0.12s ease;
 }
-.kanban-card:hover { border-color: var(--accent); }
-.kanban-card.drag-over { border-color: var(--teal); border-style: dashed; }
+
+.kanban-card:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+}
+
+.kanban-card.drag-over {
+  border-color: var(--accent);
+  border-style: dashed;
+}
+
 .kanban-card.bulk-selected {
-  border-color: var(--danger);
-  background: rgba(239, 68, 68, 0.08);
+  border-color: var(--accent);
+  background: var(--accent-soft);
 }
+
 .card-bulk-row {
   display: flex;
   align-items: center;
@@ -708,14 +1471,18 @@ main#workbench-layout.workbench.single-pane {
   font-size: 11px;
   color: var(--muted);
 }
+
 .card-quick-delete {
-  padding: 1px 6px;
-  font-size: 10.5px;
-  line-height: 1.3;
+  height: 24px;
+  min-height: 24px;
+  padding: 0 6px;
+  font-size: 11px;
 }
+
 .delete-target-list {
   margin: 8px 0;
-  padding: 6px 10px 6px 24px;
+  padding: 4px 0;
+  list-style: none;
   max-height: 160px;
   overflow-y: auto;
   background: var(--surface-2);
@@ -724,92 +1491,257 @@ main#workbench-layout.workbench.single-pane {
   font-size: 11.5px;
   color: var(--text);
 }
+
 .delete-target-list li {
-  margin: 2px 0;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--border);
   word-break: break-word;
 }
+
+.delete-target-list li:last-child {
+  border-bottom: none;
+}
+
+.delete-target-list li:hover {
+  background: var(--surface-hover);
+}
+
 .force-highlight {
   padding: 6px 8px;
   border-radius: 6px;
-  border: 1px solid var(--warn);
+  border: 1px solid rgba(217, 119, 6, 0.4);
   background: var(--warn-soft);
 }
-.card-title { font-weight: 700; font-size: 12.5px; word-break: break-word; }
-.card-sub { font-size: 11px; color: var(--muted); word-break: break-word; }
-.badge-row { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
-.badge {
-  font-size: 10px;
-  font-weight: 700;
-  padding: 1px 6px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--surface-2);
-  color: var(--muted);
-}
-.badge.needs-input { border-color: var(--warn); background: var(--warn-soft); color: #fde68a; }
-.badge.blocked { border-color: var(--warn); background: var(--warn-soft); color: #fcd34d; }
-.badge.conflict { border-color: var(--danger); background: var(--danger-soft); color: #fecaca; }
-.badge.failed { border-color: var(--danger); background: var(--danger-soft); color: #fca5a5; }
-.badge.ok { border-color: var(--ok); background: var(--ok-soft); color: #bbf7d0; }
-.badge.accent { border-color: var(--accent); background: var(--accent-soft); color: #bae6fd; }
-.badge.purple { border-color: var(--purple); background: var(--purple-soft); color: #ddd6fe; }
-.card-actions { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
-.card-reorder-row {
-  display: flex;
-  gap: 3px;
-  align-items: center;
-  padding-top: 3px;
-  border-top: 1px solid rgba(48, 65, 99, 0.5);
+
+.card-title {
+  font-weight: 600;
+  font-size: 12.5px;
+  color: var(--text);
+  word-break: break-word;
 }
 
-/* Shared Text Board & Safe Markdown [D-1421] */
-.shared-board-wrap, .profiles-wrap, .growth-wrap {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
+.card-sub {
+  font-size: 11.5px;
+  color: var(--muted);
+  word-break: break-word;
 }
-.shared-board-wrap { overflow: hidden; }
-.sb-toolbar {
+
+.badge-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+}
+
+/* Borderless Semantic & Neutral Badges ([D-3303], [D-3305].2) */
+.badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: none;
+  background: var(--surface-3);
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.badge.subtle,
+.badge.purple,
+.badge.integ-empty,
+.badge.ws-archived {
+  background: var(--surface-3);
+  color: var(--text-sub);
+}
+
+.badge.needs-input,
+.badge.blocked,
+.badge.step-limit,
+.badge.dep-wait {
+  background: var(--warn-soft);
+  color: var(--warn-text);
+}
+
+.badge.conflict,
+.badge.failed,
+.badge.integ-conflict,
+.badge.integ-failed {
+  background: var(--danger-soft);
+  color: var(--danger-text);
+}
+
+.badge.ok,
+.badge.integ-ok,
+.badge.integ-squashed {
+  background: var(--ok-soft);
+  color: var(--ok-text);
+}
+
+.badge.accent,
+.badge.integ-running {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.card-reorder-row {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
+.card-reorder-row button {
+  height: 24px;
+  min-height: 24px;
+  padding: 0 6px;
+  font-size: 11px;
+}
+
+.card-live-tool {
   display: flex;
   align-items: center;
   gap: 6px;
+  font-size: 11px;
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  border-radius: 4px;
+  padding: 3px 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card-review-summary {
+  color: var(--text-sub);
+}
+
+.card-model-footer {
+  font-size: 10.5px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Shared Notes, Growth, Logs & Constrained Max-Width ([D-3305].3) */
+.shared-board-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.growth-wrap,
+.logs-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding: 8px 16px 16px 16px;
+  max-width: 960px;
+  width: 100%;
+}
+
+.logs-wrap {
+  flex: 1;
+  min-height: 0;
+}
+
+.profiles-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sb-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   flex-wrap: wrap;
   flex-shrink: 0;
 }
-.sb-title-input { flex: 1; min-width: 140px; }
-.subtab-row { display: flex; gap: 4px; flex-wrap: wrap; }
+
+.sb-toolbar select {
+  height: 28px;
+}
+
+.sb-title-input {
+  flex: 1;
+  min-width: 140px;
+  height: 28px !important;
+}
+
+.subtab-row {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
 .subtab-row button.active {
   background: var(--accent-soft);
   border-color: var(--accent);
-  color: var(--accent);
+  color: var(--accent-text);
 }
-.external-update-banner {
+
+/* Bottom-Right Non-Obstructing Shared Board External Update Overlay ([D-3306].5) */
+#shared-board-external-banner.external-update-banner {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  top: auto;
+  z-index: 30;
+  max-width: min(460px, calc(100% - 32px));
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 7px 10px;
-  border-radius: 7px;
-  border: 1px solid var(--warn);
-  background: var(--warn-soft);
-  color: #fde68a;
+  padding: 8px 12px;
+  border-radius: 6px;
+  border: 1px solid rgba(217, 119, 6, 0.45);
+  background: var(--surface-2);
+  color: var(--warn-text);
   font-size: 12px;
-  flex-shrink: 0;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
 }
+
 .sb-workspace {
   flex: 1;
   min-height: 0;
   display: grid;
   gap: 8px;
 }
-.sb-workspace.mode-split { grid-template-columns: 1fr 1fr; }
-.sb-workspace.mode-edit { grid-template-columns: 1fr; }
-.sb-workspace.mode-edit .sb-preview { display: none; }
-.sb-workspace.mode-preview { grid-template-columns: 1fr; }
-.sb-workspace.mode-preview .sb-editor { display: none; }
+
+.sb-workspace.mode-split {
+  grid-template-columns: 1fr 1fr;
+}
+
+.sb-workspace.mode-edit {
+  grid-template-columns: 1fr;
+}
+
+.sb-workspace.mode-edit .sb-preview {
+  display: none;
+}
+
+.sb-workspace.mode-preview {
+  grid-template-columns: 1fr;
+}
+
+.sb-workspace.mode-preview .sb-editor {
+  display: none;
+}
+
 .sb-editor {
   width: 100%;
   height: 100%;
@@ -819,12 +1751,13 @@ main#workbench-layout.workbench.single-pane {
   line-height: 1.5;
   resize: none;
 }
+
 .sb-preview {
   overflow-y: auto;
-  padding: 10px 12px;
+  padding: 12px;
   border: 1px solid var(--border);
   border-radius: 6px;
-  background: rgba(11, 17, 32, 0.65);
+  background: var(--bg);
   min-height: 220px;
 }
 
@@ -835,19 +1768,52 @@ main#workbench-layout.workbench.single-pane {
   color: var(--text);
   word-break: break-word;
 }
-.md-body h1, .md-body h2, .md-body h3, .md-body h4, .md-body h5, .md-body h6 {
-  margin: 10px 0 6px 0;
-  color: #e2e8f0;
-  border-bottom: 1px solid rgba(48, 65, 99, 0.55);
-  padding-bottom: 3px;
+
+.md-body h1,
+.md-body h2,
+.md-body h3,
+.md-body h4,
+.md-body h5,
+.md-body h6 {
+  margin: 12px 0 6px 0;
+  color: var(--text);
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 4px;
 }
-.md-body h1 { font-size: 17px; }
-.md-body h2 { font-size: 15px; }
-.md-body h3 { font-size: 13.5px; border-bottom: none; }
-.md-body p { margin: 0 0 8px 0; }
-.md-body ul, .md-body ol { margin: 0 0 8px 0; padding-left: 20px; }
-.md-body li { margin: 2px 0; }
-.md-body hr { border: none; border-top: 1px solid var(--border); margin: 10px 0; }
+
+.md-body h1 {
+  font-size: 16px;
+}
+
+.md-body h2 {
+  font-size: 14.5px;
+}
+
+.md-body h3 {
+  font-size: 13.5px;
+  border-bottom: none;
+}
+
+.md-body p {
+  margin: 0 0 8px 0;
+}
+
+.md-body ul,
+.md-body ol {
+  margin: 0 0 8px 0;
+  padding-left: 20px;
+}
+
+.md-body li {
+  margin: 2px 0;
+}
+
+.md-body hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 12px 0;
+}
+
 .md-body code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 11.5px;
@@ -855,163 +1821,394 @@ main#workbench-layout.workbench.single-pane {
   padding: 1px 4px;
   border-radius: 4px;
 }
+
 .md-code {
-  background: #070c17;
+  background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 6px;
-  padding: 8px 10px;
+  padding: 8px 12px;
   overflow-x: auto;
-  margin: 6px 0;
+  margin: 8px 0;
 }
-.md-code code { background: transparent; padding: 0; font-size: 11.5px; }
+
+.md-code code {
+  background: transparent;
+  padding: 0;
+  font-size: 11.5px;
+}
+
 .md-code-lang {
   display: inline-block;
   font-size: 10px;
-  color: var(--accent);
+  color: var(--muted);
   margin-bottom: 4px;
 }
+
 .md-quote {
-  margin: 6px 0;
-  padding: 5px 10px;
-  border-left: 3px solid var(--accent);
-  background: rgba(56, 189, 248, 0.08);
-  color: #cbd5e1;
+  margin: 8px 0;
+  padding: 6px 12px;
+  border-left: 2px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text-sub);
 }
+
 .md-table {
   width: 100%;
   border-collapse: collapse;
-  margin: 6px 0;
+  margin: 8px 0;
   font-size: 12px;
 }
-.md-table th, .md-table td {
-  border: 1px solid var(--border);
-  padding: 5px 8px;
+
+.md-table th,
+.md-table td {
+  border-bottom: 1px solid var(--border);
+  padding: 6px 8px;
   text-align: left;
 }
-.md-table th { background: var(--surface-2); font-weight: 700; }
-.md-body a { color: var(--accent); text-decoration: underline; }
-.md-check { margin-right: 6px; }
 
-/* Profile Settings [D-1422] */
-.profile-form { display: flex; flex-direction: column; gap: 10px; }
-.icon-picker-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.icon-preset-grid { display: flex; gap: 4px; flex-wrap: wrap; }
-.icon-preset-btn {
-  padding: 3px 7px;
-  font-size: 11px;
+.md-table th {
   background: var(--surface-2);
-  border: 1px solid var(--border);
-}
-.icon-preset-btn.active { border-color: var(--accent); background: var(--accent-soft); }
-.file-upload-btn {
-  display: inline-flex;
-  align-items: center;
-  padding: 4px 8px;
-  border-radius: 6px;
-  border: 1px solid var(--border);
-  background: var(--surface-2);
-  color: var(--text);
-  cursor: pointer;
-  font-size: 11px;
+  color: var(--text-sub);
   font-weight: 600;
 }
-.pf-md-section { display: flex; flex-direction: column; gap: 6px; }
-.pf-md-preview {
-  min-height: 150px;
-  max-height: 300px;
-  overflow-y: auto;
-  padding: 8px 10px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: rgba(11, 17, 32, 0.65);
+
+.md-table tbody tr:hover {
+  background: var(--surface-hover);
 }
 
-/* Growth & Logs [D-1423] */
+.md-body a {
+  color: var(--accent-text);
+  text-decoration: underline;
+}
+
+.md-check {
+  margin-right: 6px;
+}
+
+/* Flat Sections & Tables ([D-3304].2, [D-3305].2) */
 .section-box {
-  background: rgba(11, 17, 32, 0.55);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 8px 10px;
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  padding: 12px 0;
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 8px;
 }
-.flex-grow-box { flex: 1; min-height: 0; overflow: hidden; }
+
+.section-box:last-child {
+  border-bottom: none;
+}
+
+.flex-grow-box {
+  flex: 1;
+  min-height: 200px;
+}
+
 .section-title {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   flex-wrap: wrap;
-  font-weight: 700;
-  font-size: 12.5px;
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--text);
 }
+
 .section-subtitle {
   font-size: 11.5px;
-  font-weight: 700;
+  font-weight: 600;
   color: var(--muted);
-  margin-top: 2px;
+  margin-top: 4px;
 }
-.growth-table-wrap { overflow-x: auto; }
+
+.growth-table-wrap {
+  overflow-x: auto;
+}
+
 .growth-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 11.5px;
+  font-size: 12px;
 }
-.growth-table th, .growth-table td {
-  border: 1px solid var(--border);
-  padding: 5px 7px;
+
+.growth-table th,
+.growth-table td {
+  border-bottom: 1px solid var(--border);
+  padding: 6px 8px;
   text-align: left;
 }
-.growth-table th { background: var(--surface-2); color: var(--muted); }
 
-/* Forms & Dialogs */
+.growth-table th {
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 11px;
+  background: var(--surface-2);
+}
+
+.growth-table tbody tr:hover {
+  background: var(--surface-hover);
+}
+
+/* Profile Form Elements */
+.profile-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.icon-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.icon-preset-grid {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.icon-preset-btn {
+  height: 28px;
+  min-height: 28px;
+  padding: 0 8px;
+  font-size: 11px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
+.icon-preset-btn.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.file-upload-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-sub);
+  cursor: pointer;
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.file-upload-btn:hover {
+  background: var(--surface-3);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.pf-md-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pf-md-preview {
+  min-height: 160px;
+  max-height: 300px;
+  overflow-y: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+}
+
+/* Forms & 2-Tier Width Dialogs ([D-3305].3, [D-3307].2) */
 .form-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  gap: 12px;
 }
-.form-row { display: flex; flex-direction: column; gap: 3px; }
-.form-row.full { grid-column: 1 / -1; }
-.form-row label { font-size: 11.5px; color: var(--muted); }
+
+.form-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.form-row.full {
+  grid-column: 1 / -1;
+}
+
+.form-row label {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
 .checkbox-label {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   font-size: 12px;
-  color: var(--text);
+  color: var(--text) !important;
   cursor: pointer;
 }
-.input-with-btn { display: flex; gap: 6px; align-items: center; }
-.input-with-btn input { flex: 1; }
-.pill-row { display: flex; flex-wrap: wrap; gap: 5px; }
+
+.input-with-btn {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.input-with-btn input,
+.input-with-btn select {
+  flex: 1;
+  min-width: 0;
+}
+
+.pill-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
 
 dialog.wb-dialog {
   background: var(--surface);
   color: var(--text);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 14px 16px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  padding: 16px;
+  width: min(520px, 92vw);
   max-width: 92vw;
   max-height: 90vh;
   overflow-y: auto;
-  width: 560px;
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.6);
 }
-dialog.wb-dialog.wide-dialog { width: 760px; }
-dialog.wb-dialog::backdrop { background: rgba(2, 6, 23, 0.72); }
-dialog.wb-dialog h3 { margin: 0 0 10px 0; font-size: 15px; }
+
+dialog.wb-dialog.wide-dialog {
+  width: min(840px, 94vw);
+  max-width: 94vw;
+}
+
+dialog.wb-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.65);
+}
+
+dialog.wb-dialog h3 {
+  margin: 0 0 12px 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+/* Integrated Settings Dialog (Left Sidebar Nav + 4 Panels) ([D-3307].2) */
+dialog.wb-dialog.settings-dialog {
+  padding: 0;
+  overflow: hidden;
+}
+
+dialog.wb-dialog.settings-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  height: min(680px, 88vh);
+}
+
+.settings-header {
+  height: 44px;
+  min-height: 44px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.settings-header h3 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.settings-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 180px minmax(0, 1fr);
+  overflow: hidden;
+}
+
+.settings-nav {
+  border-right: 1px solid var(--border);
+  background: var(--bg);
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow-y: auto;
+}
+
+.settings-nav-btn {
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  justify-content: flex-start;
+  text-align: left;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.settings-nav-btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+  border-color: transparent;
+  color: var(--text);
+}
+
+.settings-nav-btn.active {
+  background: var(--surface-3);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.settings-panels {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 20px;
+}
+
+.settings-panel-inner {
+  max-width: 960px;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.settings-section-heading {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
 .dialog-footer {
   margin-top: 12px;
-  padding-top: 10px;
+  padding-top: 12px;
   border-top: 1px solid var(--border);
 }
+
 .dialog-error {
   margin-top: 8px;
-  padding: 7px 10px;
+  padding: 8px 10px;
   border-radius: 6px;
   border: 1px solid var(--danger);
   background: var(--danger-soft);
-  color: #fecaca;
+  color: var(--danger-text);
   font-size: 12px;
 }
 
@@ -1020,57 +2217,71 @@ dialog.wb-dialog h3 { margin: 0 0 10px 0; font-size: 15px; }
   overflow-y: auto;
   border: 1px solid var(--border);
   border-radius: 6px;
-  background: rgba(11, 17, 32, 0.65);
-  padding: 4px;
+  background: var(--bg);
   display: flex;
   flex-direction: column;
-  gap: 3px;
 }
+
 .dir-entry {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  padding: 5px 8px;
-  border-radius: 5px;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
   cursor: pointer;
   font-size: 12px;
 }
-.dir-entry:hover { background: var(--surface-2); }
+
+.dir-entry:last-child {
+  border-bottom: none;
+}
+
+.dir-entry:hover {
+  background: var(--surface-hover);
+}
 
 .governance-section {
-  margin-top: 10px;
-  padding-top: 10px;
+  margin-top: 12px;
+  padding-top: 12px;
   border-top: 1px solid var(--border);
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
+
 .detail-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 4px 10px;
+  gap: 4px 12px;
   font-size: 11.5px;
-  background: rgba(11, 17, 32, 0.55);
-  padding: 8px;
+  background: var(--surface-2);
+  padding: 8px 10px;
   border-radius: 6px;
-  border: 1px solid var(--border);
 }
-.budget-meter { display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; }
-.needs-input-box {
-  padding: 9px;
-  border-radius: 7px;
-  border: 1px solid var(--warn);
-  background: var(--warn-soft);
+
+.budget-meter {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
+  font-size: 11.5px;
 }
+
+.needs-input-box {
+  padding: 10px 12px;
+  border-radius: 6px;
+  border-left: 3px solid var(--warn);
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 .code-viewer {
-  background: #070c17;
+  background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 6px;
-  padding: 8px 10px;
+  padding: 10px 12px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 11.5px;
   white-space: pre-wrap;
@@ -1078,18 +2289,22 @@ dialog.wb-dialog h3 { margin: 0 0 10px 0; font-size: 15px; }
   overflow-y: auto;
   margin: 0;
 }
-.diff-viewer-pre { min-height: 200px; max-height: 60vh; }
+
+.diff-viewer-pre {
+  min-height: 200px;
+  max-height: 60vh;
+}
 
 /* Decomposition Preview Dialog */
 .dec-summary {
   padding: 8px 10px;
   border-radius: 6px;
   background: var(--surface-2);
-  border: 1px solid var(--border);
   font-size: 12px;
   margin-bottom: 10px;
   white-space: pre-wrap;
 }
+
 .dec-items-list {
   display: flex;
   flex-direction: column;
@@ -1098,145 +2313,107 @@ dialog.wb-dialog h3 { margin: 0 0 10px 0; font-size: 15px; }
   overflow-y: auto;
   margin-bottom: 10px;
 }
+
 .dec-item-card {
-  background: rgba(11, 17, 32, 0.6);
+  background: var(--surface-2);
   border: 1px solid var(--border);
-  border-radius: 7px;
-  padding: 8px;
+  border-radius: 6px;
+  padding: 8px 10px;
   display: flex;
   flex-direction: column;
   gap: 6px;
+  transition: background 0.12s ease, border-color 0.12s ease;
 }
 
-/* WP-4 Practical Improvements ([D-1516]..[D-1518]) */
+.dec-item-card:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+}
+
+/* Auto-Approve Switch & Model Resolution Badges */
 .auto-approve-btn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 3px 9px;
-  font-size: 11px;
-  border-radius: 999px;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  font-size: 12px;
+  border-radius: 6px;
   border: 1px solid var(--border);
   background: var(--surface-2);
-  color: var(--muted);
+  color: var(--text-sub);
 }
+
 .auto-approve-btn.is-on {
   background: var(--warn-soft);
-  border-color: var(--warn);
-  color: #fcd34d;
+  border-color: rgba(217, 119, 6, 0.45);
+  color: var(--warn-text);
 }
+
 .model-reason-badge {
-  font-size: 10.5px;
-  max-width: 150px;
-}
-.model-reason-badge.is-warn {
-  border-color: var(--danger);
-  background: var(--danger-soft);
-  color: #fecaca;
-}
-.activity-tool {
-  background: rgba(56, 189, 248, 0.18);
-  border: 1px solid var(--accent);
-  color: #7dd3fc;
-}
-.activity-tool .pulse-dot { background: var(--accent); }
-.activity-subprocess {
-  background: rgba(245, 158, 11, 0.2);
-  border: 1px solid var(--warn);
-  color: #fcd34d;
-}
-.activity-subprocess .pulse-dot { background: var(--warn); }
-.chat-activity-bar {
-  padding: 5px 10px;
-  border-radius: 6px;
-  border: 1px solid rgba(56, 189, 248, 0.4);
-  background: rgba(56, 189, 248, 0.1);
-  color: #bae6fd;
-  font-size: 11.5px;
+  font-size: 11px;
+  max-width: 180px;
   flex-shrink: 0;
 }
-.notify-review-quote {
-  margin: 6px 0;
-  padding: 6px 10px;
-  border-left: 3px solid var(--purple);
-  background: rgba(167, 139, 250, 0.1);
-  color: var(--text);
-  font-size: 12px;
-  white-space: pre-wrap;
-  word-break: break-word;
+
+.model-reason-badge.is-warn {
+  background: var(--danger-soft);
+  color: var(--danger-text);
 }
-.badge.step-limit {
-  background: var(--warn-soft);
-  border-color: var(--warn);
-  color: #fcd34d;
-}
-.card-live-tool {
-  font-size: 11px;
-  color: #7dd3fc;
-  background: rgba(56, 189, 248, 0.12);
-  border: 1px solid rgba(56, 189, 248, 0.35);
-  border-radius: 5px;
-  padding: 2px 6px;
-  margin-top: 4px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.card-review-summary {
-  margin-top: 3px;
-  color: #cbd5e1;
-  font-style: italic;
-}
-.card-model-footer {
-  margin-top: 4px;
-  font-size: 10.5px;
-  color: var(--muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+
 .effective-models-preview {
-  background: rgba(11, 17, 32, 0.6);
-  border: 1px solid var(--border);
+  background: var(--surface-2);
   border-radius: 6px;
-  padding: 7px 10px;
+  padding: 8px 10px;
   display: flex;
   flex-direction: column;
   gap: 4px;
   font-size: 11.5px;
 }
+
 .preview-model-row {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
 }
+
 .discussion-section {
   display: flex;
   flex-direction: column;
   gap: 6px;
   margin-top: 4px;
 }
+
 .discussion-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
   max-height: 220px;
   overflow-y: auto;
-  padding: 6px;
   border: 1px solid var(--border);
   border-radius: 6px;
-  background: rgba(11, 17, 32, 0.55);
+  background: var(--bg);
 }
+
 .discussion-entry {
-  padding: 6px 8px;
-  border-radius: 5px;
-  background: var(--surface-2);
-  border: 1px solid var(--border);
+  padding: 8px 10px;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
   display: flex;
   flex-direction: column;
   gap: 4px;
 }
+
+.discussion-entry:last-child {
+  border-bottom: none;
+}
+
+.discussion-entry:hover {
+  background: var(--surface-hover);
+}
+
 .discussion-entry-head {
   display: flex;
   align-items: center;
@@ -1244,6 +2421,7 @@ dialog.wb-dialog h3 { margin: 0 0 10px 0; font-size: 15px; }
   gap: 6px;
   font-size: 11px;
 }
+
 .discussion-entry-body {
   font-size: 12px;
   white-space: pre-wrap;
@@ -1251,65 +2429,31 @@ dialog.wb-dialog h3 { margin: 0 0 10px 0; font-size: 15px; }
   color: var(--text);
 }
 
-/* Mainline Integration, Dependencies & Archive Badges ([D-1820]) */
 .dep-checkbox-list {
   display: flex;
-  flex-wrap: wrap;
-  gap: 6px 10px;
+  flex-direction: column;
+  gap: 2px;
   max-height: 120px;
   overflow-y: auto;
-  padding: 6px 8px;
+  padding: 4px;
   border: 1px solid var(--border);
   border-radius: 6px;
-  background: rgba(11, 17, 32, 0.55);
+  background: var(--bg);
 }
+
 .dep-checkbox-item {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 4px;
   font-size: 11.5px;
   color: var(--text);
   cursor: pointer;
 }
-.badge.dep-wait {
-  border-color: var(--warn);
-  background: var(--warn-soft);
-  color: #fde68a;
-}
-.badge.integ-running {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  color: #bae6fd;
-}
-.badge.integ-ok {
-  border-color: var(--ok);
-  background: var(--ok-soft);
-  color: #bbf7d0;
-}
-.badge.integ-squashed {
-  border-color: var(--teal);
-  background: var(--teal-soft);
-  color: #99f6e4;
-}
-.badge.integ-empty {
-  border-color: var(--border);
-  background: var(--surface-2);
-  color: var(--muted);
-}
-.badge.integ-conflict {
-  border-color: var(--danger);
-  background: var(--danger-soft);
-  color: #fecaca;
-}
-.badge.integ-failed {
-  border-color: var(--danger);
-  background: var(--danger-soft);
-  color: #fca5a5;
-}
-.badge.ws-archived {
-  border-color: var(--purple);
-  background: var(--purple-soft);
-  color: #ddd6fe;
+
+.dep-checkbox-item:hover {
+  background: var(--surface-hover);
 }''';
 
 /// Embedded Vanilla ES2022 JS bundle for the self-contained 3-pane Bot & Kanban Workbench UI ([D-918], [D-1325], [D-1326]).
@@ -1349,10 +2493,14 @@ let state = {
 
 let selectedPersonaId = 'default';
 let activeChatMode = 'single'; // 'single' | 'group'
-let activeRightTab = 'kanban'; // 'kanban' | 'shared-board' | 'profiles' | 'growth' | 'logs'
+let activeRightTab = 'kanban'; // 'kanban' | 'shared-board' | 'growth' | 'logs'
+let activeSettingsTab = 'workspace'; // 'workspace' | 'runtime' | 'profiles' | 'system'
 let activePaneMode = 'all'; // 'all' | 'left' | 'center' | 'right'
 let activeWorkspaceFilter = 'all'; // 'current' | 'all'
 let activeExceptionFilter = 'all';
+
+let permDrawerCollapsed = false;
+let lastPendingPermCount = 0;
 
 let inspectedPersona = null;
 let loadedPersonaInspectorId = null;
@@ -1405,6 +2553,7 @@ const activeReviewCardIds = new Set();
 const continuingCardIds = new Set();
 const unifiedEventLogs = [];
 const unreadRightTabs = new Set();
+const VALID_RIGHT_TABS = new Set(['kanban', 'shared-board', 'growth', 'logs']);
 
 const ICON_PRESETS = [
   { value: 'preset:lead', label: 'Lead', glyph: 'LD' },
@@ -1413,8 +2562,7 @@ const ICON_PRESETS = [
   { value: 'preset:reviewer', label: 'Reviewer', glyph: 'RV' },
   { value: 'preset:tester', label: 'Tester', glyph: 'TS' },
   { value: 'preset:security', label: 'Security', glyph: 'SC' },
-  { value: 'preset:docs', label: 'Docs', glyph: 'DC' },
-  { value: 'preset:spark', label: 'Spark', glyph: 'SP' }
+  { value: 'preset:docs', label: 'Docs', glyph: 'DC' }
 ];
 
 // Image attachment limits mirror the daemon contract
@@ -1454,14 +2602,107 @@ function escapeHtml(raw) {
     .replace(/'/g, '&#39;');
 }
 
+function _parseValidDate(isoOrDate) {
+  if (isoOrDate == null || isoOrDate === '' || typeof isoOrDate === 'boolean') {
+    return null;
+  }
+  if (isoOrDate instanceof Date) {
+    return Number.isNaN(isoOrDate.getTime()) ? null : isoOrDate;
+  }
+  if (typeof isoOrDate === 'string' && !isoOrDate.trim()) {
+    return null;
+  }
+  const d = new Date(isoOrDate);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function _pad2(n) {
+  return String(n).padStart(2, '0');
+}
+
+function formatDateTime(isoOrDate) {
+  const d = _parseValidDate(isoOrDate);
+  if (!d) return '-';
+  return (
+    d.getFullYear() + '-' +
+    _pad2(d.getMonth() + 1) + '-' +
+    _pad2(d.getDate()) + ' ' +
+    _pad2(d.getHours()) + ':' +
+    _pad2(d.getMinutes())
+  );
+}
+
+function formatTime(isoOrDate) {
+  const d = _parseValidDate(isoOrDate);
+  if (!d) return '-';
+  return (
+    _pad2(d.getHours()) + ':' +
+    _pad2(d.getMinutes()) + ':' +
+    _pad2(d.getSeconds())
+  );
+}
+
+function formatNumber(value) {
+  if (value == null || value === '' || typeof value === 'boolean') {
+    return '-';
+  }
+  if (typeof value === 'string' && !value.trim()) {
+    return '-';
+  }
+  const num = typeof value === 'number' ? value : Number(String(value).trim());
+  if (!Number.isFinite(num)) {
+    return '-';
+  }
+  const intVal = Math.trunc(num);
+  if (intVal === 0) return '0';
+  const sign = intVal < 0 ? '-' : '';
+  const digits = String(Math.abs(intVal)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return sign + digits;
+}
+
+function formatBytes(bytes) {
+  if (bytes == null || bytes === '' || typeof bytes === 'boolean') {
+    return '-';
+  }
+  if (typeof bytes === 'string' && !bytes.trim()) {
+    return '-';
+  }
+  const b = typeof bytes === 'number' ? bytes : Number(String(bytes).trim());
+  if (!Number.isFinite(b) || b < 0) {
+    return '-';
+  }
+  if (b < 1024) {
+    return formatNumber(Math.trunc(b)) + ' B';
+  }
+  if (b < 1048576) {
+    return (b / 1024).toFixed(1).replace(/\.0$/, '') + ' KB';
+  }
+  return (b / 1048576).toFixed(1).replace(/\.0$/, '') + ' MB';
+}
+
+function formatRatio(current, max) {
+  const curStr = formatNumber(current == null ? 0 : current);
+  const maxStr = (max == null || max === '-' || max === '') ? '-' : formatNumber(max);
+  return curStr + ' / ' + maxStr;
+}
+
 function showToast(message, kind = 'ok') {
   const el = document.getElementById('toast-bar');
   if (!el) return;
   el.textContent = String(message || '');
   el.className = 'toast-bar visible ' + kind;
+  if (typeof el.hidePopover === 'function') {
+    try { el.hidePopover(); } catch (_) {}
+  }
+  if (typeof el.showPopover === 'function') {
+    try { el.showPopover(); } catch (_) {}
+  }
   clearTimeout(showToast._timer);
   showToast._timer = setTimeout(() => {
     el.className = 'toast-bar';
+    if (typeof el.hidePopover === 'function') {
+      try { el.hidePopover(); } catch (_) {}
+    }
   }, 4500);
 }
 
@@ -1503,14 +2744,24 @@ async function api(path, method = 'GET', body = null) {
 function showKanbanErrorBanner(message) {
   const el = document.getElementById('kanban-error-banner');
   if (!el) return;
-  el.textContent = String(message || '');
+  const msgEl = document.getElementById('kanban-error-msg');
+  if (msgEl) {
+    msgEl.textContent = String(message || '');
+  } else {
+    el.textContent = String(message || '');
+  }
   el.classList.remove('hidden');
 }
 
 function clearKanbanErrorBanner() {
   const el = document.getElementById('kanban-error-banner');
   if (!el) return;
-  el.textContent = '';
+  const msgEl = document.getElementById('kanban-error-msg');
+  if (msgEl) {
+    msgEl.textContent = '';
+  } else {
+    el.textContent = '';
+  }
   el.classList.add('hidden');
 }
 
@@ -1712,30 +2963,30 @@ function formatIntegrationBadgeInfo(card) {
   if (!card || typeof card !== 'object') return null;
   const integ = String(card.integrationStatus || 'not_integrated').toLowerCase();
   if (integ === 'integrating') {
-    return { label: '🔄 本流統合中', cls: 'integ-running' };
+    return { label: '本流統合中', cls: 'integ-running' };
   }
   if (integ === 'integrated') {
     if (card.squashedCommitId) {
       return {
-        label: '📦 Squash済 (' + shortCommitId(card.squashedCommitId) + ')',
+        label: 'Squash済 (' + shortCommitId(card.squashedCommitId) + ')',
         cls: 'integ-squashed'
       };
     }
     const shortId = shortCommitId(card.integratedCommitId);
     return {
-      label: shortId ? ('✅ 本流統合済 (' + shortId + ')') : '✅ 本流統合済',
+      label: shortId ? ('本流統合済 (' + shortId + ')') : '本流統合済',
       cls: 'integ-ok'
     };
   }
   if (integ === 'skipped_empty') {
-    return { label: '⚪ 変更なし統合完', cls: 'integ-empty' };
+    return { label: '変更なし統合完', cls: 'integ-empty' };
   }
   if (integ === 'conflict') {
     const cnt = Array.isArray(card.conflictedFiles) ? card.conflictedFiles.length : 0;
-    return { label: '⚠️ 本流競合 (' + cnt + '件)', cls: 'integ-conflict' };
+    return { label: '本流競合 (' + formatNumber(cnt) + '件)', cls: 'integ-conflict' };
   }
   if (integ === 'failed') {
-    return { label: '❌ 統合失敗', cls: 'integ-failed' };
+    return { label: '統合失敗', cls: 'integ-failed' };
   }
   return null;
 }
@@ -1795,7 +3046,7 @@ function formatLayerLabel(layer) {
     case 'default_model':
       return '既定';
     case 'policy_blocked':
-      return '⚠ ポリシー制限';
+      return 'ポリシー制限';
     default:
       return String(layer || '').trim() || '既定';
   }
@@ -2030,15 +3281,19 @@ function renderAvatarInto(containerEl, persona) {
     containerEl.textContent = preset.glyph;
     return;
   }
-  if (icon && icon.length <= 4 && !icon.includes(':')) {
-    containerEl.textContent = icon;
+  if (icon && /^[A-Za-z0-9]{1,4}$/.test(icon)) {
+    containerEl.textContent = icon.toUpperCase();
     return;
   }
-  const label = (persona && (persona.displayName || persona.personaId)) || 'A';
-  containerEl.textContent = label.slice(0, 2).toUpperCase();
+  const rawLabel = String((persona && (persona.displayName || persona.personaId)) || 'AG')
+    .replace(/^@+/, '')
+    .trim();
+  const fallback = rawLabel ? rawLabel.slice(0, 2).toUpperCase() : 'AG';
+  containerEl.textContent = fallback || 'AG';
 }
 
 function markTabUnread(tabKey) {
+  if (!VALID_RIGHT_TABS.has(tabKey)) return;
   if (activeRightTab === tabKey) return;
   unreadRightTabs.add(tabKey);
   const dot = document.querySelector('.tab-unread-dot[data-dot="' + tabKey + '"]');
@@ -2052,24 +3307,29 @@ function clearTabUnread(tabKey) {
 }
 
 function selectRightTab(tabKey) {
-  activeRightTab = tabKey;
-  clearTabUnread(tabKey);
+  if (tabKey === 'profiles') {
+    if (typeof openSettingsDialog === 'function') {
+      openSettingsDialog('profiles');
+    }
+    return;
+  }
+  const nextTab = VALID_RIGHT_TABS.has(tabKey) ? tabKey : 'kanban';
+  activeRightTab = nextTab;
+  clearTabUnread(nextTab);
   document.querySelectorAll('.rtab').forEach(btn => {
-    const isAct = btn.getAttribute('data-rtab') === tabKey;
+    const isAct = btn.getAttribute('data-rtab') === nextTab;
     btn.classList.toggle('active', isAct);
     btn.setAttribute('aria-selected', isAct ? 'true' : 'false');
   });
   document.querySelectorAll('.rtab-panel').forEach(panel => {
-    const isAct = panel.id === 'rtab-panel-' + tabKey;
+    const isAct = panel.id === 'rtab-panel-' + nextTab;
     panel.classList.toggle('hidden', !isAct);
     panel.classList.toggle('active', isAct);
   });
 
-  if (tabKey === 'shared-board' && state.botMode && sharedBoardsStale) {
+  if (nextTab === 'shared-board' && state.botMode && sharedBoardsStale) {
     refreshSharedBoards({ force: false });
-  } else if (tabKey === 'profiles' && state.botMode && personaInspectorStale) {
-    inspectSelectedPersona({ force: false });
-  } else if (tabKey === 'growth' && state.botMode) {
+  } else if (nextTab === 'growth' && state.botMode) {
     if (growthStatusStale) refreshGrowthStatus({ force: false });
     if (growthTimelineStale) refreshGrowthTimeline({ force: false });
     if (personaInspectorStale) inspectSelectedPersona({ force: false });
@@ -2103,7 +3363,9 @@ function getCacheState() {
     growthStatusStale,
     sharedBoardsStale,
     activeChatMode,
-    activeRightTab
+    activeRightTab,
+    activeSettingsTab,
+    permDrawerCollapsed
   };
 }
 
@@ -2112,7 +3374,7 @@ function pushUnifiedLog(category, title, detail) {
     category,
     title: String(title || ''),
     detail: String(detail || ''),
-    timestamp: new Date().toLocaleTimeString()
+    timestamp: formatTime(new Date())
   });
   if (unifiedEventLogs.length > 400) {
     unifiedEventLogs.shift();
@@ -2133,19 +3395,19 @@ async function openDiffViewerDialog(cardId, title) {
     conflictsEl.textContent = '';
     conflictsEl.classList.add('hidden');
   }
-  contentEl.textContent = 'Loading diff...';
+  contentEl.textContent = '差分を読み込み中...';
   if (typeof dlg.showModal === 'function' && !dlg.open) {
     dlg.showModal();
   }
   try {
     const res = await api('/api/diff', 'POST', cardId ? { taskId: cardId } : {});
-    contentEl.textContent = (res && res.diff) ? res.diff : '(No diff changes)';
+    contentEl.textContent = (res && res.diff) ? res.diff : '(変更差分なし)';
     if (conflictsEl && res && Array.isArray(res.conflictedFiles) && res.conflictedFiles.length > 0) {
-      conflictsEl.textContent = 'Conflicted files: ' + res.conflictedFiles.join(', ');
+      conflictsEl.textContent = '競合ファイル: ' + res.conflictedFiles.join(', ');
       conflictsEl.classList.remove('hidden');
     }
   } catch (err) {
-    contentEl.textContent = 'Error loading diff: ' + err.message;
+    contentEl.textContent = '差分読込エラー: ' + err.message;
   }
 }
 
@@ -2498,7 +3760,10 @@ function renderSafeMarkdown(containerEl, markdownSource) {
   }
 }
 
-// Topbar, Workspace Switcher Dialog, Permissions Banner, and Left Pane Bot List ([D-1418]).
+// Topbar, Unified Settings Dialog (4 Sections), Floating Permissions Drawer,
+// and Left Pane Bot Profile List ([D-3301]..[D-3307]).
+
+const VALID_SETTINGS_TABS = ['workspace', 'runtime', 'profiles', 'system'];
 
 function formatShortCwd(fullPath) {
   const raw = String(fullPath || '').trim();
@@ -2513,7 +3778,7 @@ function renderHeader() {
   const modeBadge = document.getElementById('mode-badge');
   if (modeBadge) {
     if (state.botMode) {
-      modeBadge.textContent = state.needsBootstrap ? 'Bootstrap' : 'Bot Workbench';
+      modeBadge.textContent = state.needsBootstrap ? '初期設定' : 'Bot 接続中';
       modeBadge.className = 'mode-badge ' + (state.needsBootstrap ? 'bootstrap' : 'bot');
     } else {
       modeBadge.textContent = 'Mode A';
@@ -2525,7 +3790,7 @@ function renderHeader() {
   if (cwdPill) {
     const cwdVal = s.cwd || '-';
     cwdPill.textContent = 'cwd: ' + formatShortCwd(cwdVal);
-    cwdPill.setAttribute('title', cwdVal);
+    cwdPill.setAttribute('title', cwdVal + ' (クリックして設定を開く)');
   }
 
   const changePill = document.getElementById('change-pill');
@@ -2537,14 +3802,14 @@ function renderHeader() {
   if (botHomePill) {
     if (state.botMode && state.botHome) {
       botHomePill.textContent = 'Bot Home: ' + formatShortCwd(state.botHome);
-      botHomePill.setAttribute('title', state.botHome);
+      botHomePill.setAttribute('title', state.botHome + ' (クリックして設定を開く)');
     } else {
       botHomePill.textContent = 'Bot Home: 未接続';
-      botHomePill.setAttribute('title', 'Bot Home 未接続 (Mode A)');
+      botHomePill.setAttribute('title', 'Bot Home 未接続 (クリックして設定を開く)');
     }
   }
 
-  // Model selector ([D-1516]: 1on1 'default' auto reset + group mode disable + reason badge)
+  // Model selector inside #spanel-runtime ([D-1516], [D-3307])
   const modelSel = document.getElementById('session-model');
   const reasonBadge = document.getElementById('session-model-reason-badge');
   if (modelSel) {
@@ -2608,7 +3873,7 @@ function renderHeader() {
       modelSel.value = sessionSelected || 'default';
 
       if (reasonBadge) {
-        reasonBadge.textContent = policyWarn ? '⚠ ポリシー制限' : formatLayerLabel(directLayer);
+        reasonBadge.textContent = policyWarn ? 'ポリシー制限' : formatLayerLabel(directLayer);
         reasonBadge.className = 'meta-pill model-reason-badge' + (policyWarn ? ' is-warn' : '');
         reasonBadge.setAttribute('title', policyWarn || ('解決階層: ' + directLayer));
       }
@@ -2626,11 +3891,11 @@ function renderHeader() {
     }
   }
 
-  // Auto-approve toggle ([D-1516])
+  // Auto-approve toggle ([D-1516], [D-3307])
   const autoToggle = document.getElementById('auto-approve-toggle');
   const autoBadge = document.getElementById('auto-approve-badge');
+  const autoOn = Boolean(state.autoApprove);
   if (autoToggle) {
-    const autoOn = Boolean(state.autoApprove);
     autoToggle.setAttribute('aria-checked', autoOn ? 'true' : 'false');
     autoToggle.classList.toggle('is-on', autoOn);
     if (autoBadge) {
@@ -2638,13 +3903,14 @@ function renderHeader() {
     }
   }
 
-  // Runtime step limits pill ([D-1516])
+  // Topbar runtime summary pill button ([D-3307].3)
   const limitsBtn = document.getElementById('btn-runtime-limits');
   if (limitsBtn) {
     const rs = state.runtimeSettings || {};
     const chatMax = rs.chatMaxStepsPerTurn || 64;
     const kanbanMax = rs.kanbanMaxStepsPerTurn || 200;
-    limitsBtn.textContent = '上限 Chat:' + chatMax + ' / Kanban:' + kanbanMax;
+    const autoLabel = autoOn ? '自動承認 ON' : '手動承認';
+    limitsBtn.textContent = autoLabel + ' · 上限 ' + formatNumber(chatMax) + ' / ' + formatNumber(kanbanMax);
   }
 
   // Reasoning effort selector ([D-1012])
@@ -2670,6 +3936,10 @@ function renderHeader() {
     }
     effortSel.value = currentEffort;
   }
+
+  if (typeof renderChatStreamIndicator === 'function') {
+    renderChatStreamIndicator();
+  }
 }
 
 async function toggleAutoApprovePolicy() {
@@ -2683,8 +3953,8 @@ async function toggleAutoApprovePolicy() {
       const resolved = typeof res.resolvedCount === 'number' ? res.resolvedCount : 0;
       showToast(
         resolved > 0
-          ? ('自動承認 ON に切替（保留中 ' + resolved + ' 件を即時承認しました）')
-          : '自動承認 ON に切り替えました (allow_once)',
+          ? ('自動承認 ON に切替（保留中 ' + formatNumber(resolved) + ' 件を即時承認しました）')
+          : '自動承認 ON に切り替えました',
         'ok'
       );
     } else {
@@ -2696,9 +3966,7 @@ async function toggleAutoApprovePolicy() {
   }
 }
 
-function openRuntimeLimitsDialog() {
-  const dlg = document.getElementById('runtime-limits-dialog');
-  if (!dlg) return;
+function _syncRuntimeLimitsInputsFromState() {
   const rs = state.runtimeSettings || {};
   const chatInput = document.getElementById('input-chat-max-steps');
   const kanbanInput = document.getElementById('input-kanban-max-steps');
@@ -2709,13 +3977,125 @@ function openRuntimeLimitsDialog() {
     errEl.textContent = '';
     errEl.classList.add('hidden');
   }
-  if (typeof dlg.showModal === 'function' && !dlg.open) {
-    dlg.showModal();
+}
+
+function _syncWorkspaceInputsFromState() {
+  const cwdInput = document.getElementById('ws-cwd-input');
+  const homeInput = document.getElementById('ws-bothome-input');
+  const initJj = document.getElementById('ws-init-jj');
+  const errEl = document.getElementById('ws-dialog-error');
+  const recentEl = document.getElementById('ws-recent-list');
+
+  if (cwdInput) cwdInput.value = (state.session && state.session.cwd) || '';
+  if (homeInput) homeInput.value = state.botHome || '';
+  if (initJj) initJj.checked = false;
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+  }
+
+  if (recentEl) {
+    recentEl.replaceChildren();
+    const recents = Array.isArray(state.recentWorkspaces) ? state.recentWorkspaces : [];
+    if (recents.length === 0) {
+      const empty = document.createElement('span');
+      empty.className = 'muted-text';
+      empty.textContent = '(履歴なし)';
+      recentEl.appendChild(empty);
+    } else {
+      for (const r of recents) {
+        const pill = document.createElement('button');
+        pill.type = 'button';
+        pill.className = 'subtle small';
+        pill.textContent = formatShortCwd(r);
+        pill.setAttribute('title', r);
+        pill.addEventListener('click', () => {
+          if (cwdInput) cwdInput.value = r;
+          browseWorkspacePath(r);
+        });
+        recentEl.appendChild(pill);
+      }
+    }
   }
 }
 
+async function openSettingsDialog(tabKey = 'workspace', options = {}) {
+  const opts = (options && typeof options === 'object') ? options : {};
+  const normalized = VALID_SETTINGS_TABS.includes(tabKey) ? tabKey : 'workspace';
+  activeSettingsTab = normalized;
+
+  for (const key of VALID_SETTINGS_TABS) {
+    const navBtn = document.getElementById('snav-' + key);
+    if (navBtn) {
+      const isAct = key === normalized;
+      navBtn.classList.toggle('active', isAct);
+      navBtn.setAttribute('aria-selected', isAct ? 'true' : 'false');
+    }
+    const panel = document.getElementById('spanel-' + key);
+    if (panel) {
+      const isAct = key === normalized;
+      panel.classList.toggle('hidden', !isAct);
+      panel.classList.toggle('active', isAct);
+    }
+  }
+
+  const wsErr = document.getElementById('ws-dialog-error');
+  if (wsErr) {
+    wsErr.textContent = '';
+    wsErr.classList.add('hidden');
+  }
+  const rtErr = document.getElementById('runtime-limits-error');
+  if (rtErr) {
+    rtErr.textContent = '';
+    rtErr.classList.add('hidden');
+  }
+
+  const dlg = document.getElementById('settings-dialog');
+  if (dlg && typeof dlg.showModal === 'function' && !dlg.open) {
+    dlg.showModal();
+  }
+
+  renderPermissions();
+
+  if (normalized === 'workspace') {
+    _syncWorkspaceInputsFromState();
+    const target = opts.target === 'botHome' ? 'botHome' : 'cwd';
+    setWsBrowserTarget(target);
+    const startPath = (target === 'botHome' && state.botHome)
+      ? state.botHome
+      : ((state.session && state.session.cwd) || '');
+    await browseWorkspacePath(startPath);
+  } else if (normalized === 'runtime') {
+    renderHeader();
+    _syncRuntimeLimitsInputsFromState();
+  } else if (normalized === 'profiles') {
+    if (opts.personaId) {
+      await selectPersona(opts.personaId);
+    }
+    if (opts.newProfile === true) {
+      if (typeof enterProfileNewMode === 'function') {
+        enterProfileNewMode();
+      }
+    } else {
+      if (state.botMode && typeof inspectSelectedPersona === 'function') {
+        await inspectSelectedPersona({ force: false });
+      }
+      if (typeof renderProfilesTab === 'function') {
+        renderProfilesTab();
+      }
+    }
+  }
+}
+
+function openWorkspaceSwitchDialog(initialTarget) {
+  return openSettingsDialog('workspace', { target: initialTarget || 'cwd' });
+}
+
+function openRuntimeLimitsDialog() {
+  return openSettingsDialog('runtime');
+}
+
 async function saveRuntimeLimitsDialog() {
-  const dlg = document.getElementById('runtime-limits-dialog');
   const chatRaw = (document.getElementById('input-chat-max-steps')?.value || '').trim();
   const kanbanRaw = (document.getElementById('input-kanban-max-steps')?.value || '').trim();
   const errEl = document.getElementById('runtime-limits-error');
@@ -2725,10 +4105,15 @@ async function saveRuntimeLimitsDialog() {
   if (!Number.isInteger(chatVal) || chatVal < 1 || chatVal > 1000 ||
       !Number.isInteger(kanbanVal) || kanbanVal < 1 || kanbanVal > 1000) {
     if (errEl) {
-      errEl.textContent = '1〜1000 の整数を入力してください。';
+      errEl.textContent = '1〜1,000 の整数を入力してください。';
       errEl.classList.remove('hidden');
     }
     return;
+  }
+
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
   }
 
   try {
@@ -2738,8 +4123,11 @@ async function saveRuntimeLimitsDialog() {
     });
     state.runtimeSettings = res;
     renderHeader();
-    if (dlg && dlg.open) dlg.close();
-    showToast('ループ上限を更新しました (Chat:' + chatVal + ' / Kanban:' + kanbanVal + ')', 'ok');
+    // Keep #settings-dialog open for continuous configuration; notify via top-layer popover toast ([D-3307].2).
+    showToast(
+      'ループ上限を保存しました (チャット: ' + formatNumber(chatVal) + ' / カンバン: ' + formatNumber(kanbanVal) + ')',
+      'ok'
+    );
   } catch (err) {
     if (errEl) {
       errEl.textContent = err.message;
@@ -2766,7 +4154,7 @@ function buildPermissionBox(perm) {
   if (perm.personaId) metaBits.push('@' + perm.personaId);
   if (perm.taskId) metaBits.push('card:' + perm.taskId);
   if (perm.contextId) metaBits.push(perm.contextId);
-  reason.textContent = metaBits.join(' / ') || 'Approval required';
+  reason.textContent = metaBits.join(' / ') || '承認が必要です';
   box.appendChild(reason);
 
   const actions = document.createElement('div');
@@ -2774,14 +4162,14 @@ function buildPermissionBox(perm) {
   const options = Array.isArray(perm.options) && perm.options.length > 0
     ? perm.options
     : [
-        { optionId: 'allow_once', name: 'Allow Once' },
-        { optionId: 'allow_always', name: 'Allow Always' },
-        { optionId: 'reject_once', name: 'Reject' }
+        { optionId: 'allow_once', name: '1回許可' },
+        { optionId: 'allow_always', name: '常に許可' },
+        { optionId: 'reject_once', name: '拒否' }
       ];
   for (const opt of options) {
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = opt.optionId === 'reject_once' ? 'danger small' : 'ok small';
+    btn.className = opt.optionId === 'reject_once' ? 'danger-ghost small' : 'subtle small';
     btn.textContent = opt.name || opt.optionId;
     btn.addEventListener('click', async () => {
       try {
@@ -2801,16 +4189,88 @@ function buildPermissionBox(perm) {
   return box;
 }
 
-function renderPermissions() {
-  const banner = document.getElementById('permission-banner');
-  if (!banner) return;
-  const perms = Array.isArray(state.pendingPermissions) ? state.pendingPermissions : [];
-  banner.replaceChildren();
-  banner.classList.toggle('visible', perms.length > 0);
-
-  for (const p of perms) {
-    banner.appendChild(buildPermissionBox(p));
+function closeOpenDialogsAndExpandPermissions() {
+  document.querySelectorAll('dialog.wb-dialog[open]').forEach(dlg => {
+    if (typeof dlg.close === 'function') dlg.close();
+  });
+  permDrawerCollapsed = false;
+  renderPermissions();
+  const firstBtn = document.querySelector('#global-permissions button');
+  if (firstBtn && typeof firstBtn.focus === 'function') {
+    firstBtn.focus();
   }
+}
+
+function renderPermissions() {
+  const perms = Array.isArray(state.pendingPermissions) ? state.pendingPermissions : [];
+  if (perms.length > lastPendingPermCount) {
+    permDrawerCollapsed = false;
+  }
+  if (perms.length === 0) {
+    permDrawerCollapsed = false;
+  }
+  lastPendingPermCount = perms.length;
+
+  const countStr = formatNumber(perms.length);
+
+  const topbarBtn = document.getElementById('btn-topbar-permissions');
+  const topbarCount = document.getElementById('topbar-perm-count');
+  if (topbarCount) topbarCount.textContent = countStr;
+  if (topbarBtn) topbarBtn.classList.toggle('hidden', perms.length === 0);
+
+  const banner = document.getElementById('permission-banner');
+  const titleEl = document.getElementById('perm-floating-title');
+  const collapseBtn = document.getElementById('btn-perm-collapse');
+  const bodyEl = document.getElementById('global-permissions') || banner;
+
+  if (titleEl) {
+    titleEl.textContent = '承認リクエスト (' + countStr + ')';
+  }
+  if (collapseBtn) {
+    collapseBtn.textContent = permDrawerCollapsed ? '展開' : '最小化';
+  }
+  if (bodyEl) {
+    bodyEl.replaceChildren();
+    for (const p of perms) {
+      bodyEl.appendChild(buildPermissionBox(p));
+    }
+  }
+  if (banner) {
+    banner.classList.toggle('visible', perms.length > 0);
+    banner.classList.toggle('is-collapsed', perms.length > 0 && permDrawerCollapsed);
+  }
+
+  // Sync modal jump button in #settings-dialog and any other open dialog.wb-dialog ([D-3306].2)
+  const settingsJumpBtn = document.getElementById('btn-settings-jump-perm');
+  if (settingsJumpBtn) {
+    settingsJumpBtn.textContent = '承認待ち ' + countStr + ' 件 — 閉じて確認';
+    settingsJumpBtn.classList.toggle('hidden', perms.length === 0);
+  }
+
+  document.querySelectorAll('dialog.wb-dialog').forEach(dlg => {
+    if (dlg.id === 'settings-dialog') return;
+    let jumpBar = dlg.querySelector('.dialog-perm-jump');
+    if (perms.length > 0 && dlg.open) {
+      if (!jumpBar) {
+        jumpBar = document.createElement('div');
+        jumpBar.className = 'dialog-perm-jump';
+        const msgSpan = document.createElement('span');
+        msgSpan.className = 'dialog-perm-jump-label';
+        const jumpBtn = document.createElement('button');
+        jumpBtn.type = 'button';
+        jumpBtn.className = 'warn-pill small';
+        jumpBtn.textContent = '閉じて承認確認';
+        jumpBtn.addEventListener('click', closeOpenDialogsAndExpandPermissions);
+        jumpBar.appendChild(msgSpan);
+        jumpBar.appendChild(jumpBtn);
+        dlg.insertBefore(jumpBar, dlg.firstChild);
+      }
+      const lbl = jumpBar.querySelector('.dialog-perm-jump-label');
+      if (lbl) lbl.textContent = '承認待ち ' + countStr + ' 件';
+    } else if (jumpBar) {
+      jumpBar.remove();
+    }
+  });
 }
 
 function getEffectivePersonasList() {
@@ -2835,8 +4295,8 @@ function renderLeftBotList() {
   const personas = getEffectivePersonasList();
   const newBtn = document.getElementById('btn-left-new-persona');
   if (newBtn) {
-    newBtn.disabled = !state.botMode;
-    newBtn.title = state.botMode ? '新規プロファイルを追加' : 'Bot フォルダ接続後に利用可能';
+    newBtn.disabled = false;
+    newBtn.title = '新規プロファイルを追加';
   }
 
   for (const p of personas) {
@@ -2881,16 +4341,28 @@ function renderLeftBotList() {
       modelEl.className = 'bot-item-model';
       const shortModel = baseModelText.includes('/') ? baseModelText.split('/').slice(1).join('/') : baseModelText;
       const layer = p.baseModelResolutionLayer || p.modelResolutionLayer || p.effectiveModelLayer || '';
-      const layerTxt = p.modelPolicyWarning ? '⚠ ポリシー制限' : (layer ? formatLayerLabel(layer) : '');
+      const layerTxt = p.modelPolicyWarning ? 'ポリシー制限' : (layer ? formatLayerLabel(layer) : '');
       modelEl.textContent = layerTxt ? (shortModel + ' · ' + layerTxt) : shortModel;
       modelEl.setAttribute('title', p.modelPolicyWarning ? (baseModelText + ' (' + p.modelPolicyWarning + ')') : baseModelText);
       metaWrap.appendChild(modelEl);
     }
 
     topRow.appendChild(metaWrap);
+
+    const editBtn = document.createElement('button');
+    editBtn.type = 'button';
+    editBtn.className = 'ghost small bot-item-edit-btn';
+    editBtn.textContent = '編集';
+    editBtn.title = 'プロファイルを編集';
+    editBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      openSettingsDialog('profiles', { personaId: pid });
+    });
+    topRow.appendChild(editBtn);
+
     item.appendChild(topRow);
 
-    // Dual independent indicator row: System 1 (Selected) + System 2 (Activity)
+    // Dual independent indicator row: System 1 (Selected) + System 2 (Activity) — zero emojis ([D-3301])
     const indRow = document.createElement('div');
     indRow.className = 'bot-indicators-row';
 
@@ -2911,8 +4383,10 @@ function renderLeftBotList() {
       const dot = document.createElement('span');
       dot.className = 'pulse-dot';
       subBadge.appendChild(dot);
-      const subTitle = activeSubproc ? (activeSubproc.title || activeSubproc.syscallName || 'subprocess') : ('子プロセス (' + act.spawnedChildCount + ')');
-      subBadge.appendChild(document.createTextNode('⚙ サブプロセス実行中: ' + String(subTitle).slice(0, 28)));
+      const subTitle = activeSubproc
+        ? (activeSubproc.title || activeSubproc.syscallName || 'subprocess')
+        : ('子プロセス (' + formatNumber(act.spawnedChildCount) + ')');
+      subBadge.appendChild(document.createTextNode('サブプロセス: ' + String(subTitle).slice(0, 28)));
       indRow.appendChild(subBadge);
     } else if (activeTool) {
       const toolBadge = document.createElement('span');
@@ -2920,7 +4394,7 @@ function renderLeftBotList() {
       const dot = document.createElement('span');
       dot.className = 'pulse-dot';
       toolBadge.appendChild(dot);
-      toolBadge.appendChild(document.createTextNode('🔧 ツール実行中: ' + String(activeTool.title || activeTool.syscallName || 'tool').slice(0, 28)));
+      toolBadge.appendChild(document.createTextNode('ツール: ' + String(activeTool.title || activeTool.syscallName || 'tool').slice(0, 28)));
       indRow.appendChild(toolBadge);
     }
 
@@ -2930,7 +4404,7 @@ function renderLeftBotList() {
       const dot = document.createElement('span');
       dot.className = 'pulse-dot';
       sp.appendChild(dot);
-      sp.appendChild(document.createTextNode('💬 発言・思考中'));
+      sp.appendChild(document.createTextNode('応答中'));
       indRow.appendChild(sp);
     }
 
@@ -2940,21 +4414,21 @@ function renderLeftBotList() {
       const dot = document.createElement('span');
       dot.className = 'pulse-dot';
       ch.appendChild(dot);
-      ch.appendChild(document.createTextNode('… 発言確認中'));
+      ch.appendChild(document.createTextNode('発言確認中'));
       indRow.appendChild(ch);
     }
 
     if (workingCount > 0) {
       const wk = document.createElement('span');
-      wk.className = 'activity-pill activity-working';
-      wk.textContent = '作業中 (' + workingCount + ')';
+      wk.className = 'activity-pill activity-working tabular-nums';
+      wk.textContent = '作業中 (' + formatNumber(workingCount) + ')';
       indRow.appendChild(wk);
     }
 
     if (act.reflecting) {
       const rf = document.createElement('span');
       rf.className = 'activity-pill activity-reflecting';
-      rf.textContent = '内省中';
+      rf.textContent = '学習中';
       indRow.appendChild(rf);
     }
 
@@ -2983,14 +4457,20 @@ async function selectPersona(personaId) {
   if (activeChatMode === 'single' && typeof refreshActiveChatHistory === 'function') {
     await refreshActiveChatHistory();
   }
-  if (state.botMode && (activeRightTab === 'profiles' || activeRightTab === 'growth')) {
+
+  const settingsDlg = document.getElementById('settings-dialog');
+  const isProfilesSettingOpen = Boolean(settingsDlg && settingsDlg.open && activeSettingsTab === 'profiles');
+  if (state.botMode && (isProfilesSettingOpen || activeRightTab === 'growth')) {
     if (typeof inspectSelectedPersona === 'function') {
       await inspectSelectedPersona({ force: false });
+    }
+    if (isProfilesSettingOpen && typeof renderProfilesTab === 'function') {
+      renderProfilesTab();
     }
   }
 }
 
-// Workspace & Bot Home Switcher Dialog ([D-1418])
+// Workspace & Bot Home Switcher inside #spanel-workspace ([D-3307].2)
 
 function setWsBrowserTarget(target) {
   wsBrowserTarget = target === 'botHome' ? 'botHome' : 'cwd';
@@ -3018,7 +4498,7 @@ async function browseWorkspacePath(targetPath) {
     wsBrowserCurrentPath = res.currentPath || '';
     wsBrowserParentPath = res.parentPath || null;
     if (pathEl) {
-      pathEl.textContent = wsBrowserCurrentPath || '(roots)';
+      pathEl.textContent = wsBrowserCurrentPath || '(ドライブ一覧)';
       pathEl.setAttribute('title', wsBrowserCurrentPath || '');
     }
     browserEl.replaceChildren();
@@ -3026,6 +4506,7 @@ async function browseWorkspacePath(targetPath) {
     if (entries.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'muted-text';
+      empty.style.padding = '8px 10px';
       empty.textContent = '(サブフォルダがありません)';
       browserEl.appendChild(empty);
       return;
@@ -3043,19 +4524,19 @@ async function browseWorkspacePath(targetPath) {
       if (entry.isJjRepo) {
         const b = document.createElement('span');
         b.className = 'badge ok';
-        b.textContent = '[.jj]';
+        b.textContent = '.jj';
         badges.appendChild(b);
       }
       if (entry.hasBotSoul) {
         const b = document.createElement('span');
-        b.className = 'badge purple';
-        b.textContent = '[SOUL.md]';
+        b.className = 'badge accent';
+        b.textContent = 'SOUL.md';
         badges.appendChild(b);
       }
       if (entry.isGitRepo && !entry.isJjRepo) {
         const b = document.createElement('span');
         b.className = 'badge';
-        b.textContent = '[.git]';
+        b.textContent = '.git';
         badges.appendChild(b);
       }
       const pickBtn = document.createElement('button');
@@ -3088,52 +4569,8 @@ async function browseWorkspacePath(targetPath) {
   }
 }
 
-async function openWorkspaceSwitchDialog(initialTarget) {
-  const dlg = document.getElementById('workspace-switch-dialog');
-  if (!dlg) return;
-  const cwdInput = document.getElementById('ws-cwd-input');
-  const homeInput = document.getElementById('ws-bothome-input');
-  const initJj = document.getElementById('ws-init-jj');
-  const errEl = document.getElementById('ws-dialog-error');
-  const recentEl = document.getElementById('ws-recent-list');
-
-  if (cwdInput) cwdInput.value = (state.session && state.session.cwd) || '';
-  if (homeInput) homeInput.value = state.botHome || '';
-  if (initJj) initJj.checked = false;
-  if (errEl) {
-    errEl.textContent = '';
-    errEl.classList.add('hidden');
-  }
-
-  if (recentEl) {
-    recentEl.replaceChildren();
-    const recents = Array.isArray(state.recentWorkspaces) ? state.recentWorkspaces : [];
-    for (const r of recents) {
-      const pill = document.createElement('button');
-      pill.type = 'button';
-      pill.className = 'subtle small';
-      pill.textContent = formatShortCwd(r);
-      pill.setAttribute('title', r);
-      pill.addEventListener('click', () => {
-        if (cwdInput) cwdInput.value = r;
-        browseWorkspacePath(r);
-      });
-      recentEl.appendChild(pill);
-    }
-  }
-
-  setWsBrowserTarget(initialTarget || 'cwd');
-  if (typeof dlg.showModal === 'function' && !dlg.open) {
-    dlg.showModal();
-  }
-  const startPath = (initialTarget === 'botHome' && state.botHome)
-    ? state.botHome
-    : ((state.session && state.session.cwd) || '');
-  await browseWorkspacePath(startPath);
-}
-
 async function submitWorkspaceSwitch() {
-  const dlg = document.getElementById('workspace-switch-dialog');
+  const dlg = document.getElementById('settings-dialog');
   const cwdVal = (document.getElementById('ws-cwd-input')?.value || '').trim();
   const homeVal = (document.getElementById('ws-bothome-input')?.value || '').trim();
   const initJj = Boolean(document.getElementById('ws-init-jj')?.checked);
@@ -3163,8 +4600,8 @@ async function submitWorkspaceSwitch() {
   }
 }
 
-// Center Pane: Single / Group Chat with Distinct Theme, maxBotTurns, Stream Isolation,
-// and Inline Task Notification Cards ([D-1419]).
+// Center Pane: 1-on-1 / Group Chat, Permanent 28px Activity Status Footer,
+// Stream Isolation, and Inline Task Notification Cards ([D-3301]..[D-3307]).
 
 function setChatMode(mode) {
   activeChatMode = mode === 'group' ? 'group' : 'single';
@@ -3448,7 +4885,6 @@ function handleChatEvent(msg) {
     const bubbleKey = streamKey + '::' + pid;
     const list = getOrCreateTimeline(streamKey);
 
-    // Replace active streaming bubble if matching bot_message arrives
     if (entry.kind === 'bot_message' && streamingBubbleByKey.has(bubbleKey)) {
       const streamingEntry = streamingBubbleByKey.get(bubbleKey);
       const idx = list.indexOf(streamingEntry);
@@ -3543,7 +4979,7 @@ function buildTaskNotificationCardEl(entry) {
     cardEl.appendChild(infoEl);
   }
 
-  // Inline needs_input form inside notification card (including one-click Continue for STEP_LIMIT_REACHED [D-1518])
+  // Inline needs_input form inside notification card (secondary subtle buttons only, zero emojis [D-3301], [D-3304])
   if (toState === 'needs_input') {
     const liveCard = (state.cards || []).find(c => cardIdOf(c) === cardId);
     const pendingInput = meta.pendingInput || (liveCard && liveCard.pendingInput) || {};
@@ -3560,8 +4996,8 @@ function buildTaskNotificationCardEl(entry) {
       contRow.className = 'card-actions';
       const contBtn = document.createElement('button');
       contBtn.type = 'button';
-      contBtn.className = 'primary small btn-continue-paused';
-      contBtn.textContent = stillNeedsInput ? '▶ 続けて' : '再開済み';
+      contBtn.className = 'subtle small btn-continue-paused';
+      contBtn.textContent = stillNeedsInput ? '続けて' : '再開済み';
       contBtn.disabled = !stillNeedsInput || continuingCardIds.has(cardId);
       contBtn.addEventListener('click', async () => {
         contBtn.disabled = true;
@@ -3601,7 +5037,7 @@ function buildTaskNotificationCardEl(entry) {
 
     const ansBtn = document.createElement('button');
     ansBtn.type = 'button';
-    ansBtn.className = 'ok small';
+    ansBtn.className = 'subtle small';
     ansBtn.textContent = '回答して再開';
     ansBtn.addEventListener('click', async () => {
       const val = ansInput.value.trim();
@@ -3621,7 +5057,7 @@ function buildTaskNotificationCardEl(entry) {
     cardEl.appendChild(formWrap);
   }
 
-  // Action buttons row
+  // Action buttons row (secondary subtle buttons only so #chat-send-btn remains the sole .primary)
   const actions = document.createElement('div');
   actions.className = 'card-actions';
 
@@ -3629,7 +5065,7 @@ function buildTaskNotificationCardEl(entry) {
     const diffBtn = document.createElement('button');
     diffBtn.type = 'button';
     diffBtn.className = 'subtle small';
-    diffBtn.textContent = '差分 (jj diff) を確認';
+    diffBtn.textContent = '差分 (jj diff)';
     diffBtn.addEventListener('click', () => openDiffViewerDialog(cardId, title));
     actions.appendChild(diffBtn);
   }
@@ -3637,8 +5073,8 @@ function buildTaskNotificationCardEl(entry) {
   if (toState === 'review' && cardId) {
     const approveBtn = document.createElement('button');
     approveBtn.type = 'button';
-    approveBtn.className = 'ok small';
-    approveBtn.textContent = '承認して Done へ';
+    approveBtn.className = 'subtle small';
+    approveBtn.textContent = '承認して完了';
     approveBtn.addEventListener('click', async () => {
       try {
         await api('/api/board/transition', 'POST', {
@@ -3646,7 +5082,7 @@ function buildTaskNotificationCardEl(entry) {
           toState: 'done',
           actorType: 'human'
         });
-        showToast('カードを Done へ承認しました', 'ok');
+        showToast('カードを承認して完了しました', 'ok');
         scheduleStateOnlyRefresh();
       } catch (err) {
         showToast('承認エラー: ' + err.message, 'error');
@@ -3661,7 +5097,7 @@ function buildTaskNotificationCardEl(entry) {
     rwInput.placeholder = '差し戻し理由 (必須)...';
     const rwSubmit = document.createElement('button');
     rwSubmit.type = 'button';
-    rwSubmit.className = 'warn small';
+    rwSubmit.className = 'subtle small';
     rwSubmit.textContent = '差し戻し確定';
     rwSubmit.addEventListener('click', async () => {
       const comment = rwInput.value.trim();
@@ -3676,7 +5112,7 @@ function buildTaskNotificationCardEl(entry) {
           comment,
           actorType: 'human'
         });
-        showToast('カードを Rework 差し戻ししました', 'ok');
+        showToast('カードを差し戻しました', 'ok');
         reworkWrap.classList.add('hidden');
         scheduleStateOnlyRefresh();
       } catch (err) {
@@ -3688,8 +5124,8 @@ function buildTaskNotificationCardEl(entry) {
 
     const rwToggle = document.createElement('button');
     rwToggle.type = 'button';
-    rwToggle.className = 'warn small';
-    rwToggle.textContent = '差し戻し (Rework)';
+    rwToggle.className = 'subtle small';
+    rwToggle.textContent = '差し戻し';
     rwToggle.addEventListener('click', () => {
       reworkWrap.classList.toggle('hidden');
     });
@@ -3704,7 +5140,7 @@ function buildTaskNotificationCardEl(entry) {
     if (nextReady) {
       const nextBtn = document.createElement('button');
       nextBtn.type = 'button';
-      nextBtn.className = 'primary small';
+      nextBtn.className = 'subtle small';
       nextBtn.textContent = '次の Ready タスクを開始 (' + nextReady.title + ')';
       nextBtn.addEventListener('click', async () => {
         if (state.botMode) {
@@ -3741,10 +5177,10 @@ function renderCenterChat() {
 
   const badge = document.getElementById('chat-stream-badge');
   if (badge) {
-    badge.textContent = activeChatMode === 'group' ? '全員参加ルーム' : '1対1 対話';
+    badge.textContent = activeChatMode === 'group' ? 'グループ' : '1対1';
+    badge.classList.add('hidden');
   }
 
-  // Single chat header & group controls
   const singleBar = document.getElementById('single-chat-header');
   const groupControls = document.getElementById('group-controls-bar');
   const modeANotice = document.getElementById('chat-mode-a-notice');
@@ -3772,14 +5208,18 @@ function renderCenterChat() {
   if (activeChatMode === 'single' && selectedPersona) {
     renderAvatarInto(document.getElementById('single-chat-target-avatar'), selectedPersona);
     const nameEl = document.getElementById('single-chat-target-name');
-    if (nameEl) nameEl.textContent = '1対1 対話相手: ' + (selectedPersona.displayName || selectedPersona.personaId);
+    if (nameEl) nameEl.textContent = selectedPersona.displayName || selectedPersona.personaId;
     const metaEl = document.getElementById('single-chat-target-meta');
     if (metaEl) {
-      const modelTxt = selectedPersona.directChatEffectiveModel || selectedPersona.effectiveModel || (state.session && state.session.currentModel) || '-';
+      const s = state.session || {};
+      const modelTxt = selectedPersona.directChatEffectiveModel || selectedPersona.effectiveModel || s.currentModel || '-';
       const layer = selectedPersona.directChatModelResolutionLayer || selectedPersona.modelResolutionLayer || selectedPersona.effectiveModelLayer || '';
-      const layerSuffix = layer ? (' [' + formatLayerLabel(layer) + ']') : '';
-      const effortTxt = (state.session && state.session.currentReasoningEffort) || 'default';
-      metaEl.textContent = '@' + selectedPersona.personaId + ' | Model: ' + modelTxt + layerSuffix + ' | Effort: ' + effortTxt;
+      const layerLabel = selectedPersona.modelPolicyWarning ? 'ポリシー制限' : (layer ? formatLayerLabel(layer) : '');
+      const layerSuffix = layerLabel ? (' [' + layerLabel + ']') : '';
+      const effortTxt = s.currentReasoningEffort || 'default';
+      const summary = '@' + selectedPersona.personaId + ' · ' + modelTxt + layerSuffix + ' · Effort: ' + effortTxt;
+      metaEl.textContent = summary;
+      metaEl.setAttribute('title', summary + ' (クリックして設定を開く)');
     }
   }
 
@@ -3789,7 +5229,7 @@ function renderCenterChat() {
   if (counterEl) {
     const maxInput = document.getElementById('group-max-turns');
     const maxVal = maxInput ? (parseInt(maxInput.value, 10) || groupTurnMax) : groupTurnMax;
-    counterEl.textContent = '発言 ' + groupTurnCurrent + ' / ' + maxVal + (groupChatRunning ? ' (議論中)' : '');
+    counterEl.textContent = '発言 ' + formatRatio(groupTurnCurrent, maxVal) + (groupChatRunning ? ' (議論中)' : '');
   }
 
   const streamEl = document.getElementById('chat-stream');
@@ -3821,13 +5261,15 @@ function renderCenterChat() {
     head.className = 'msg-head';
     const who = document.createElement('strong');
     who.textContent = isUser
-      ? 'You'
-      : (isSys ? 'System' : ((entry.displayName || entry.personaId || 'Bot') + (entry.personaId ? ' (@' + entry.personaId + ')' : '')));
+      ? 'あなた'
+      : (isSys ? 'システム' : ((entry.displayName || entry.personaId || 'Bot') + (entry.personaId ? ' (@' + entry.personaId + ')' : '')));
     head.appendChild(who);
 
     if (entry.timestampUtc) {
       const ts = document.createElement('span');
-      ts.textContent = String(entry.timestampUtc).slice(11, 19);
+      ts.className = 'tabular-nums';
+      ts.textContent = formatTime(entry.timestampUtc);
+      ts.setAttribute('title', formatDateTime(entry.timestampUtc));
       head.appendChild(ts);
     }
     item.appendChild(head);
@@ -3847,6 +5289,24 @@ function renderCenterChat() {
 function renderChatStreamIndicator() {
   const bar = document.getElementById('chat-activity-bar');
   if (!bar) return;
+  // Permanent 28px status footer: NEVER hide #chat-activity-bar ([D-3306].4).
+  bar.classList.remove('hidden');
+
+  let statusEl = document.getElementById('chat-activity-status');
+  let modelBtn = document.getElementById('btn-chat-model-shortcut');
+  if (!statusEl) {
+    statusEl = document.createElement('span');
+    statusEl.id = 'chat-activity-status';
+    statusEl.className = 'chat-activity-status';
+    bar.appendChild(statusEl);
+  }
+  if (!modelBtn) {
+    modelBtn = document.createElement('button');
+    modelBtn.id = 'btn-chat-model-shortcut';
+    modelBtn.type = 'button';
+    modelBtn.className = 'ghost small chat-model-shortcut tabular-nums';
+    bar.appendChild(modelBtn);
+  }
 
   const activeItems = [];
   const personas = getEffectivePersonasList();
@@ -3864,46 +5324,80 @@ function renderChatStreamIndicator() {
 
     if (subproc || (act.spawnedChildCount && act.spawnedChildCount > 0)) {
       const label = subproc ? (subproc.title || subproc.syscallName || 'subprocess') : 'subprocess';
-      activeItems.push('@' + pid + ' がサブプロセスを実行中: ' + label);
+      activeItems.push('@' + pid + ' サブプロセス実行中: ' + label);
     } else if (tool) {
-      activeItems.push('@' + pid + ' がツールを実行中: ' + (tool.title || tool.syscallName || 'tool'));
+      activeItems.push('@' + pid + ' ツール実行中: ' + (tool.title || tool.syscallName || 'tool'));
     } else if (act.speaking) {
-      activeItems.push('@' + pid + ' が思考・応答中...');
+      activeItems.push('@' + pid + ' 応答中');
     } else if (act.checkingIntent) {
-      activeItems.push('@' + pid + ' の発言意思を確認中...');
+      activeItems.push('@' + pid + ' 発言確認中');
     }
   }
 
-  if (activeItems.length === 0) {
-    bar.textContent = '';
-    bar.classList.add('hidden');
-    return;
+  const maxInput = document.getElementById('group-max-turns');
+  const maxVal = maxInput ? (parseInt(maxInput.value, 10) || groupTurnMax) : groupTurnMax;
+  if (activeItems.length > 0) {
+    const turnSuffix = activeChatMode === 'group'
+      ? (' (発言 ' + formatRatio(groupTurnCurrent, maxVal) + ')')
+      : '';
+    statusEl.textContent = activeItems.join(' · ') + turnSuffix;
+  } else if (activeChatMode === 'group' && groupChatRunning) {
+    statusEl.textContent = '議論進行中 (発言 ' + formatRatio(groupTurnCurrent, maxVal) + ')';
+  } else {
+    statusEl.textContent = '待機中';
   }
 
-  const turnSuffix = activeChatMode === 'group'
-    ? (' (発言 ' + groupTurnCurrent + '/' + groupTurnMax + ')')
-    : '';
-  bar.textContent = activeItems.join(' | ') + turnSuffix;
-  bar.classList.remove('hidden');
+  // Sync current effective model display on #btn-chat-model-shortcut
+  if (activeChatMode === 'group' && state.botMode) {
+    modelBtn.textContent = '各プロファイル設定';
+    modelBtn.setAttribute('title', 'グループチャット（各プロファイル設定モデルを使用） — クリックして設定を開く');
+  } else {
+    const s = state.session || {};
+    const targetPid = state.botMode ? selectedPersonaId : 'mode_a';
+    const activePersona = personas.find(p => p.personaId === targetPid) || personas[0] || null;
+    const fallbackInfo = typeof resolveDefaultFallbackModelInfo === 'function'
+      ? resolveDefaultFallbackModelInfo()
+      : { model: s.currentModel || '-', reasonLabel: '既定' };
+    const rawModel = (activePersona && (
+      activePersona.directChatEffectiveModel ||
+      activePersona.sessionSelectedModel ||
+      activePersona.baseEffectiveModel ||
+      activePersona.effectiveModel
+    )) || s.sessionSelectedModel || s.currentModel || fallbackInfo.model || '-';
+    const shortModel = rawModel.includes('/') ? rawModel.split('/').slice(1).join('/') : rawModel;
+    const rawLayer = (activePersona && (
+      activePersona.directChatModelResolutionLayer ||
+      (activePersona.sessionSelectedModel ? 'session_selected' : (
+        activePersona.baseModelResolutionLayer ||
+        activePersona.modelResolutionLayer ||
+        activePersona.effectiveModelLayer
+      ))
+    )) || s.modelResolutionLayer || 'default_model';
+    const layerLabel = (activePersona && activePersona.modelPolicyWarning)
+      ? 'ポリシー制限'
+      : formatLayerLabel(rawLayer);
+    modelBtn.textContent = shortModel + ' · ' + layerLabel;
+    modelBtn.setAttribute('title', rawModel + ' (' + layerLabel + ') — クリックして設定を開く');
+  }
 }
 
 function buildChatImageMetaChips(images) {
   const row = document.createElement('div');
   row.className = 'chat-attachment-chips';
   const countChip = document.createElement('span');
-  countChip.className = 'chat-attachment-chip';
-  countChip.textContent = '🖼 ' + images.length + ' 枚';
+  countChip.className = 'chat-attachment-chip tabular-nums';
+  countChip.textContent = '画像 ' + formatNumber(images.length) + ' 枚';
   row.appendChild(countChip);
   for (const img of images) {
     const chip = document.createElement('span');
-    chip.className = 'chat-attachment-chip';
+    chip.className = 'chat-attachment-chip tabular-nums';
     const parts = [];
     if (img && img.mimeType) parts.push(String(img.mimeType));
     if (img && typeof img.width === 'number' && typeof img.height === 'number') {
       parts.push(img.width + 'x' + img.height);
     }
     if (img && typeof img.byteLength === 'number') {
-      parts.push('(' + img.byteLength + ' bytes)');
+      parts.push('(' + formatBytes(img.byteLength) + ')');
     }
     chip.textContent = parts.join(' ');
     row.appendChild(chip);
@@ -3915,7 +5409,7 @@ function updateChatAttachmentNote() {
   const note = document.getElementById('chat-attachment-note');
   if (!note) return;
   const count = pendingChatAttachments.length;
-  note.textContent = count > 0 ? (count + ' 枚添付中') : '';
+  note.textContent = count > 0 ? (formatNumber(count) + ' 枚添付中') : '';
 }
 
 function renderChatAttachmentPreview() {
@@ -3940,8 +5434,8 @@ function renderChatAttachmentPreview() {
       item.appendChild(thumb);
     }
     const label = document.createElement('span');
-    label.className = 'muted-text';
-    label.textContent = attachment.name + ' (' + attachment.size + ' bytes)';
+    label.className = 'muted-text tabular-nums';
+    label.textContent = attachment.name + ' (' + formatBytes(attachment.size) + ')';
     item.appendChild(label);
     const removeBtn = document.createElement('button');
     removeBtn.type = 'button';
@@ -3971,7 +5465,7 @@ function addChatAttachmentFiles(fileList) {
   for (const file of Array.from(fileList)) {
     const name = String((file && file.name) || 'image');
     if (pendingChatAttachments.length + pendingChatAttachmentReadCount >= CHAT_ATTACHMENT_MAX_COUNT) {
-      showToast('画像は最大 4 枚まで添付できます', 'error');
+      showToast('画像は最大 ' + formatNumber(CHAT_ATTACHMENT_MAX_COUNT) + ' 枚まで添付できます', 'error');
       break;
     }
     const mimeType = resolveChatAttachmentMimeType(file);
@@ -3981,7 +5475,7 @@ function addChatAttachmentFiles(fileList) {
     }
     const size = typeof file.size === 'number' ? file.size : 0;
     if (size > CHAT_ATTACHMENT_MAX_BYTES) {
-      showToast('画像は 1 枚 5 MiB 以下にしてください: ' + name, 'error');
+      showToast('画像は 1 枚 ' + formatBytes(CHAT_ATTACHMENT_MAX_BYTES) + ' 以下にしてください: ' + name, 'error');
       continue;
     }
     if (size === 0) {
@@ -3990,7 +5484,7 @@ function addChatAttachmentFiles(fileList) {
     }
     const confirmedBytes = pendingChatAttachments.reduce((sum, a) => sum + a.size, 0);
     if (confirmedBytes + pendingChatAttachmentReadBytes + size > CHAT_ATTACHMENT_MAX_TOTAL_BYTES) {
-      showToast('添付画像の合計は 12 MiB 以下にしてください: ' + name, 'error');
+      showToast('添付画像の合計は ' + formatBytes(CHAT_ATTACHMENT_MAX_TOTAL_BYTES) + ' 以下にしてください: ' + name, 'error');
       continue;
     }
     pendingChatAttachmentReadCount += 1;
@@ -4009,12 +5503,12 @@ function addChatAttachmentFiles(fileList) {
         return;
       }
       if (pendingChatAttachments.length >= CHAT_ATTACHMENT_MAX_COUNT) {
-        showToast('画像は最大 4 枚まで添付できます', 'error');
+        showToast('画像は最大 ' + formatNumber(CHAT_ATTACHMENT_MAX_COUNT) + ' 枚まで添付できます', 'error');
         return;
       }
       const confirmedAfter = pendingChatAttachments.reduce((sum, a) => sum + a.size, 0);
       if (confirmedAfter + size > CHAT_ATTACHMENT_MAX_TOTAL_BYTES) {
-        showToast('添付画像の合計は 12 MiB 以下にしてください: ' + name, 'error');
+        showToast('添付画像の合計は ' + formatBytes(CHAT_ATTACHMENT_MAX_TOTAL_BYTES) + ' 以下にしてください: ' + name, 'error');
         return;
       }
       pendingChatAttachments.push({
@@ -4096,7 +5590,7 @@ async function submitChatMessage() {
   if (activeChatMode === 'group') {
     if (!state.botMode) {
       showToast('グループチャットには Bot フォルダの接続が必要です', 'error');
-      openWorkspaceSwitchDialog('botHome');
+      openSettingsDialog('workspace', { target: 'botHome' });
       return;
     }
     const maxInput = document.getElementById('group-max-turns');
@@ -4143,7 +5637,7 @@ async function submitChatMessage() {
     entryId: localEntryId,
     streamContextId: streamKey,
     kind: 'user_message',
-    text: message || ('[Attached ' + attachments.length + ' image(s)]'),
+    text: message || ('[画像 ' + formatNumber(attachments.length) + ' 枚]'),
     timestampUtc: new Date().toISOString()
   });
   const act = getPersonaActivity(targetPid);
@@ -4180,7 +5674,7 @@ async function submitChatMessage() {
 }
 
 // Right Pane Tab 1: Horizontal 6-Column Kanban Board, Card Editor Dialog,
-// and Task Decomposition Preview Dialog ([D-1420]).
+// Plan Squash Pre-Close Deadlock Guard, and Task Decomposition Preview ([D-3301]..[D-3307]).
 
 let draggedCardId = '';
 let pendingSquashTarget = null;
@@ -4206,12 +5700,12 @@ function updateBulkDeleteControls() {
   if (bulkBtn) {
     bulkBtn.setAttribute('aria-pressed', kanbanBulkMode ? 'true' : 'false');
     bulkBtn.textContent = kanbanBulkMode ? '一括整理を終了' : '一括整理';
-    bulkBtn.className = kanbanBulkMode ? 'warn small' : 'subtle small';
+    bulkBtn.className = 'subtle small';
   }
   if (delSelBtn) {
-    delSelBtn.classList.toggle('hidden', !kanbanBulkMode);
+    delSelBtn.className = 'danger-ghost small tabular-nums' + (!kanbanBulkMode ? ' hidden' : '');
     delSelBtn.disabled = selectedBulkCardIds.size === 0;
-    delSelBtn.textContent = '選択削除 (' + selectedBulkCardIds.size + ')';
+    delSelBtn.textContent = '選択削除 (' + formatNumber(selectedBulkCardIds.size) + ')';
   }
 }
 
@@ -4345,7 +5839,7 @@ function populateCardEditorDropdowns(selectedDependsOnIds = []) {
 function getBlockedReasonBadge(card) {
   const st = String((card && (card.rawState || card.state)) || '').toLowerCase();
   if (isStepLimitPausedCard(card)) {
-    return { label: '⏸ ループ上限一時停止（継続可能）', cls: 'step-limit' };
+    return { label: 'ループ上限一時停止（継続可能）', cls: 'step-limit' };
   }
   if (st === 'needs_input') return { label: 'NEEDS INPUT', cls: 'needs-input' };
   if (st === 'conflict' || (card && card.hasConflicts)) return { label: 'CONFLICT', cls: 'conflict' };
@@ -4419,7 +5913,7 @@ function getReviewStatusInfo(card) {
 
   if (activeReviewCardIds.has(cid)) {
     return {
-      label: '🔄 自動レビュー実行中 (@' + (card.reviewerPersonaId || 'reviewer') + ')',
+      label: '自動レビュー実行中 (@' + (card.reviewerPersonaId || 'reviewer') + ')',
       cls: 'accent',
       isRunning: true,
       hasFindings: false,
@@ -4428,7 +5922,7 @@ function getReviewStatusInfo(card) {
   }
   if (!card.reviewerPersonaId) {
     return {
-      label: '👤 人間レビュー待ち',
+      label: '人間レビュー待ち',
       cls: 'subtle',
       isRunning: false,
       hasFindings: false,
@@ -4438,7 +5932,7 @@ function getReviewStatusInfo(card) {
   const latestKind = latestEntry ? String(latestEntry.eventKind || '') : '';
   if (diag === 'AUTO_REVIEW_ERROR' || latestKind === 'review_error') {
     return {
-      label: '⚠ 自動レビュー要確認',
+      label: '自動レビュー要確認',
       cls: 'failed',
       isRunning: false,
       hasFindings: true,
@@ -4447,7 +5941,7 @@ function getReviewStatusInfo(card) {
   }
   if (diag.startsWith('AUTO_REVIEW_') || latestKind === 'review_findings_pending') {
     return {
-      label: '📋 自動レビュー所見あり・人間確認待ち',
+      label: '自動レビュー所見あり・人間確認待ち',
       cls: 'needs-input',
       isRunning: false,
       hasFindings: true,
@@ -4455,8 +5949,8 @@ function getReviewStatusInfo(card) {
     };
   }
   return {
-    label: '⏳ 自動レビュー待機中 (@' + card.reviewerPersonaId + ')',
-    cls: 'purple',
+    label: '自動レビュー待機中 (@' + card.reviewerPersonaId + ')',
+    cls: 'subtle',
     isRunning: false,
     hasFindings: false,
     latestComment
@@ -4496,7 +5990,7 @@ function updateCardEditorEffectiveModelsPreview() {
   revRow.appendChild(document.createTextNode(predicted.reviewer.model + ' '));
   if (predicted.reviewer.reasonLabel) {
     const revBadge = document.createElement('span');
-    revBadge.className = 'badge' + (predicted.reviewer.warning ? ' failed' : ' purple');
+    revBadge.className = 'badge' + (predicted.reviewer.warning ? ' failed' : ' subtle');
     revBadge.textContent = predicted.reviewer.reasonLabel;
     revRow.appendChild(revBadge);
   }
@@ -4584,7 +6078,7 @@ function renderKanbanBoard() {
     const doneCount = grouped.done.length;
     clearDoneBtn.disabled = doneCount === 0;
     clearDoneBtn.title = doneCount > 0
-      ? ('表示中の Done カード (' + doneCount + '件) を一斉削除')
+      ? ('表示中の Done カード (' + formatNumber(doneCount) + '件) を一斉削除')
       : '削除対象の Done カードはありません';
   }
   updateBulkDeleteControls();
@@ -4593,7 +6087,7 @@ function renderKanbanBoard() {
     const bodyEl = document.getElementById('lane-' + laneKey);
     const countEl = document.getElementById('count-' + laneKey);
     const list = grouped[laneKey];
-    if (countEl) countEl.textContent = String(list.length);
+    if (countEl) countEl.textContent = formatNumber(list.length);
     if (!bodyEl) continue;
     bodyEl.replaceChildren();
     bodyEl.ondragover = (ev) => {
@@ -4720,7 +6214,7 @@ function renderKanbanBoard() {
       }
       if (card.reviewerPersonaId) {
         const rb = document.createElement('span');
-        rb.className = 'badge purple';
+        rb.className = 'badge subtle';
         rb.textContent = 'rev:@' + card.reviewerPersonaId;
         badges.appendChild(rb);
       }
@@ -4732,8 +6226,8 @@ function renderKanbanBoard() {
       }
       if (card.queued) {
         const qb = document.createElement('span');
-        qb.className = 'badge accent';
-        qb.textContent = 'queued #' + (card.queuePosition || 1);
+        qb.className = 'badge accent tabular-nums';
+        qb.textContent = 'queued #' + formatNumber(card.queuePosition || 1);
         badges.appendChild(qb);
       }
 
@@ -4743,8 +6237,8 @@ function renderKanbanBoard() {
         : [];
       if (rawCardState === 'backlog' && unmetDeps.length > 0) {
         const db = document.createElement('span');
-        db.className = 'badge dep-wait';
-        db.textContent = '⏳ 依存待機 (' + unmetDeps.length + ')';
+        db.className = 'badge dep-wait tabular-nums';
+        db.textContent = '依存待機 (' + formatNumber(unmetDeps.length) + ')';
         db.title = '待機中の先行カード: ' + unmetDeps.join(', ');
         badges.appendChild(db);
       }
@@ -4760,7 +6254,7 @@ function renderKanbanBoard() {
       if (card.workspaceArchived === true) {
         const wb = document.createElement('span');
         wb.className = 'badge ws-archived';
-        wb.textContent = '🗄 WS回収済';
+        wb.textContent = 'WS回収済';
         badges.appendChild(wb);
       }
       cardEl.appendChild(badges);
@@ -4777,7 +6271,7 @@ function renderKanbanBoard() {
         cardEl.appendChild(sub);
       }
 
-      // Live tool / subprocess indicator on active card ([D-1517])
+      // Live tool / subprocess indicator on active card ([D-1517], [D-3301]) — status-dot + text
       const cardToolsMap = activeToolsByCardId.get(cid);
       if (cardToolsMap && cardToolsMap.size > 0) {
         const toolsArr = Array.from(cardToolsMap.values());
@@ -4786,13 +6280,18 @@ function renderKanbanBoard() {
         if (latestTool) {
           const liveRow = document.createElement('div');
           liveRow.className = 'card-live-tool';
-          const prefix = latestTool.isSubprocess ? '⚙ ' : '🔧 ';
-          liveRow.textContent = prefix + String(latestTool.title || latestTool.syscallName || 'tool').slice(0, 48);
+          const dot = document.createElement('span');
+          dot.className = 'status-dot';
+          liveRow.appendChild(dot);
+          const prefix = latestTool.isSubprocess ? 'サブプロセス: ' : 'ツール: ';
+          liveRow.appendChild(
+            document.createTextNode(prefix + String(latestTool.title || latestTool.syscallName || 'tool').slice(0, 48))
+          );
           cardEl.appendChild(liveRow);
         }
       }
 
-      // Review 3-category badge & latest comment summary ([D-1518] §4.6)
+      // Review 3-category badge & latest comment summary ([D-1518], [D-3301])
       const reviewInfo = getReviewStatusInfo(card);
       if (reviewInfo) {
         const revRow = document.createElement('div');
@@ -4810,7 +6309,7 @@ function renderKanbanBoard() {
         }
       }
 
-      // Predicted effective model badge footer ([D-1518] §4.4)
+      // Predicted effective model badge footer ([D-1518])
       const predModels = resolvePredictedCardModels({
         assignedModel: card.assignedModel,
         assigneePersonaId: card.assigneePersonaId,
@@ -4836,8 +6335,8 @@ function renderKanbanBoard() {
 
       const btnTop = document.createElement('button');
       btnTop.type = 'button';
-      btnTop.className = 'subtle small';
-      btnTop.textContent = 'Top';
+      btnTop.className = 'ghost small';
+      btnTop.textContent = '先頭';
       btnTop.title = '先頭へ移動';
       btnTop.addEventListener('click', (ev) => {
         ev.stopPropagation();
@@ -4847,8 +6346,8 @@ function renderKanbanBoard() {
 
       const btnUp = document.createElement('button');
       btnUp.type = 'button';
-      btnUp.className = 'subtle small';
-      btnUp.textContent = 'Up';
+      btnUp.className = 'ghost small';
+      btnUp.textContent = '上へ';
       btnUp.title = '上へ移動';
       btnUp.addEventListener('click', (ev) => {
         ev.stopPropagation();
@@ -4858,8 +6357,8 @@ function renderKanbanBoard() {
 
       const btnDown = document.createElement('button');
       btnDown.type = 'button';
-      btnDown.className = 'subtle small';
-      btnDown.textContent = 'Dn';
+      btnDown.className = 'ghost small';
+      btnDown.textContent = '下へ';
       btnDown.title = '下へ移動';
       btnDown.addEventListener('click', (ev) => {
         ev.stopPropagation();
@@ -4875,7 +6374,7 @@ function renderKanbanBoard() {
 
         const startBtn = document.createElement('button');
         startBtn.type = 'button';
-        startBtn.className = 'ok small';
+        startBtn.className = 'subtle small';
         startBtn.textContent = '開始';
         startBtn.addEventListener('click', (ev) => {
           ev.stopPropagation();
@@ -4889,8 +6388,8 @@ function renderKanbanBoard() {
 
         const contBtn = document.createElement('button');
         contBtn.type = 'button';
-        contBtn.className = 'primary small btn-continue-paused';
-        contBtn.textContent = '▶ 続けて';
+        contBtn.className = 'subtle small btn-continue-paused';
+        contBtn.textContent = '続けて';
         contBtn.disabled = continuingCardIds.has(cid);
         contBtn.addEventListener('click', (ev) => {
           ev.stopPropagation();
@@ -4905,7 +6404,7 @@ function renderKanbanBoard() {
 
         const runRevBtn = document.createElement('button');
         runRevBtn.type = 'button';
-        runRevBtn.className = 'primary small btn-run-review';
+        runRevBtn.className = 'subtle small btn-run-review';
         runRevBtn.textContent = (reviewInfo && reviewInfo.hasFindings) ? '自動レビューを再実行' : '自動レビューを実行';
         runRevBtn.addEventListener('click', (ev) => {
           ev.stopPropagation();
@@ -4920,7 +6419,7 @@ function renderKanbanBoard() {
 
       const quickDelBtn = document.createElement('button');
       quickDelBtn.type = 'button';
-      quickDelBtn.className = 'danger small card-quick-delete';
+      quickDelBtn.className = 'danger-ghost small card-quick-delete';
       quickDelBtn.textContent = '削除';
       quickDelBtn.title = 'このカードを削除';
       quickDelBtn.addEventListener('click', (ev) => {
@@ -4976,10 +6475,10 @@ function openCardEditorDialog(mode, card) {
 
   if (heading) {
     heading.textContent = cardEditorMode === 'edit'
-      ? ('タスク詳細・常時編集: ' + editingCardId)
+      ? ('タスク詳細: ' + editingCardId)
       : '新規タスク作成';
   }
-  if (submitBtn) submitBtn.textContent = cardEditorMode === 'edit' ? '保存 (Update)' : '作成 (Create)';
+  if (submitBtn) submitBtn.textContent = cardEditorMode === 'edit' ? '保存' : '作成';
   if (decBtn) decBtn.classList.toggle('hidden', cardEditorMode !== 'edit');
   if (govSec) govSec.classList.toggle('hidden', cardEditorMode !== 'edit');
   if (autoWrap) autoWrap.classList.toggle('hidden', cardEditorMode === 'edit');
@@ -5016,6 +6515,9 @@ function openCardEditorDialog(mode, card) {
   if (typeof dlg.showModal === 'function' && !dlg.open) {
     dlg.showModal();
   }
+  if (typeof renderPermissions === 'function') {
+    renderPermissions();
+  }
 }
 
 function renderCardEditorGovernance(card) {
@@ -5032,8 +6534,8 @@ function renderCardEditorGovernance(card) {
       ['State', card.state || '-'],
       ['workingChangeId', card.workingChangeId || '-'],
       ['implementedByPersonaIds', Array.isArray(card.implementedByPersonaIds) && card.implementedByPersonaIds.length > 0 ? card.implementedByPersonaIds.join(', ') : '(none)'],
-      ['reworkCount', String(card.reworkCount || 0) + ' / ' + String(card.maxReworks != null ? card.maxReworks : 3)],
-      ['sortOrder', card.sortOrder != null ? String(card.sortOrder) : '-'],
+      ['reworkCount', formatRatio(card.reworkCount || 0, card.maxReworks != null ? card.maxReworks : 3)],
+      ['sortOrder', card.sortOrder != null ? formatNumber(card.sortOrder) : '-'],
       ['originChatContextId', card.originChatContextId || '-'],
       ['dependsOnCardIds', Array.isArray(card.dependsOnCardIds) && card.dependsOnCardIds.length > 0 ? card.dependsOnCardIds.join(', ') : '(none)'],
       ['unmetDependencyCardIds', Array.isArray(card.unmetDependencyCardIds) && card.unmetDependencyCardIds.length > 0 ? card.unmetDependencyCardIds.join(', ') : '(none)'],
@@ -5056,13 +6558,13 @@ function renderCardEditorGovernance(card) {
     budgetEl.replaceChildren();
     const b = card.budget || {};
     const tUsed = b.consumedTotalTokens || 0;
-    const tMax = b.maxTotalTokens || '-';
+    const tMax = b.maxTotalTokens != null ? b.maxTotalTokens : '-';
     const uUsed = b.consumedUncachedPromptTokens || 0;
-    const uMax = b.maxUncachedPromptTokens || '-';
+    const uMax = b.maxUncachedPromptTokens != null ? b.maxUncachedPromptTokens : '-';
     const line = document.createElement('div');
     line.textContent =
-      'Tokens: ' + tUsed + ' / ' + tMax +
-      ' | consumedUncachedPromptTokens: ' + uUsed + ' / ' + uMax;
+      'Tokens: ' + formatRatio(tUsed, tMax) +
+      ' | consumedUncachedPromptTokens: ' + formatRatio(uUsed, uMax);
     budgetEl.appendChild(line);
   }
 
@@ -5080,14 +6582,15 @@ function renderCardEditorGovernance(card) {
       const ansEl = document.getElementById('ce-needs-input-answer');
       const contBtn = document.getElementById('btn-ce-continue-run');
       if (rEl) {
-        rEl.textContent = isStepLimit ? '⏸ ループ上限一時停止（継続可能）' : 'NEEDS INPUT';
+        rEl.textContent = isStepLimit ? 'ループ上限一時停止（継続可能）' : 'NEEDS INPUT';
         rEl.className = 'badge ' + (isStepLimit ? 'step-limit' : 'needs-input');
       }
       if (contBtn) {
+        contBtn.textContent = '続けて再開';
         contBtn.classList.toggle('hidden', !isStepLimit);
         contBtn.disabled = continuingCardIds.has(cid);
       }
-      if (qEl) qEl.textContent = pi.question || (isStepLimit ? 'ループ上限に到達して一時停止しています。「続けて」を押して再開できます。' : '回答を入力してください');
+      if (qEl) qEl.textContent = pi.question || (isStepLimit ? 'ループ上限に到達して一時停止しています。「続けて再開」を押して続行できます。' : '回答を入力してください');
       if (sEl) sEl.textContent = pi.contextSummary || '';
       if (ansEl) ansEl.value = '';
       if (oEl) {
@@ -5116,7 +6619,7 @@ function renderCardEditorGovernance(card) {
     if (st === 'backlog' || st === 'ready' || st === 'paused' || st === 'todo') {
       const startBtn = document.createElement('button');
       startBtn.type = 'button';
-      startBtn.className = 'ok small';
+      startBtn.className = 'subtle small';
       startBtn.textContent = '実行開始';
       startBtn.addEventListener('click', async () => {
         await startOrResumeCard(card);
@@ -5139,7 +6642,7 @@ function renderCardEditorGovernance(card) {
         const runRevBtn = document.createElement('button');
         runRevBtn.id = 'btn-ce-run-review';
         runRevBtn.type = 'button';
-        runRevBtn.className = 'primary small';
+        runRevBtn.className = 'subtle small';
         runRevBtn.textContent = (revInfo && revInfo.hasFindings) ? '自動レビューを再実行' : '自動レビューを実行';
         runRevBtn.addEventListener('click', async () => {
           await triggerManualBoardReview(cid, card.reviewerPersonaId);
@@ -5151,8 +6654,8 @@ function renderCardEditorGovernance(card) {
 
       const approveBtn = document.createElement('button');
       approveBtn.type = 'button';
-      approveBtn.className = 'ok small';
-      approveBtn.textContent = 'Approve -> Done';
+      approveBtn.className = 'subtle small';
+      approveBtn.textContent = '承認して完了';
       approveBtn.addEventListener('click', async () => {
         try {
           await api('/api/board/transition', 'POST', {
@@ -5160,12 +6663,12 @@ function renderCardEditorGovernance(card) {
             toState: 'done',
             actorType: 'human'
           });
-          showToast('Approve -> Done 完了', 'ok');
+          showToast('承認して完了しました', 'ok');
           const dlg = document.getElementById('card-editor-dialog');
           if (dlg && dlg.open) dlg.close();
           scheduleStateOnlyRefresh();
         } catch (err) {
-          showToast('Approve エラー: ' + err.message, 'error');
+          showToast('承認エラー: ' + err.message, 'error');
         }
       });
       actionBar.appendChild(approveBtn);
@@ -5188,7 +6691,7 @@ function renderCardEditorGovernance(card) {
       const retryBtn = document.createElement('button');
       retryBtn.id = 'btn-ce-retry-integrate';
       retryBtn.type = 'button';
-      retryBtn.className = 'primary small';
+      retryBtn.className = 'subtle small';
       retryBtn.textContent = '本流へ再統合';
       retryBtn.addEventListener('click', async () => {
         try {
@@ -5214,7 +6717,7 @@ function renderCardEditorGovernance(card) {
         try {
           const res = await archiveCardApi(cid, false);
           const count = Array.isArray(res && res.archivedCardIds) ? res.archivedCardIds.length : 1;
-          showToast('WS をアーカイブしました (' + count + '件)', 'ok');
+          showToast('WS をアーカイブしました (' + formatNumber(count) + '件)', 'ok');
           const dlg = document.getElementById('card-editor-dialog');
           if (dlg && dlg.open) dlg.close();
           scheduleStateOnlyRefresh();
@@ -5235,7 +6738,7 @@ function renderCardEditorGovernance(card) {
       const squashBtn = document.createElement('button');
       squashBtn.id = 'btn-ce-plan-squash';
       squashBtn.type = 'button';
-      squashBtn.className = 'warn small';
+      squashBtn.className = 'subtle small';
       squashBtn.textContent = 'プラン一括 Squash';
       squashBtn.addEventListener('click', () => {
         openPlanSquashDialog(acceptanceHeader.planDir, cid);
@@ -5246,7 +6749,7 @@ function renderCardEditorGovernance(card) {
     const deleteBtn = document.createElement('button');
     deleteBtn.id = 'btn-ce-delete-card';
     deleteBtn.type = 'button';
-    deleteBtn.className = 'danger small';
+    deleteBtn.className = 'danger-ghost small';
     deleteBtn.textContent = 'カード削除';
     deleteBtn.addEventListener('click', () => {
       openCardDeleteDialog(card);
@@ -5254,7 +6757,7 @@ function renderCardEditorGovernance(card) {
     actionBar.appendChild(deleteBtn);
   }
 
-  // Review results & discussionLog timeline ([D-1518] §4.6, strictly DOM textContent)
+  // Review results & discussionLog timeline ([D-1518], strictly DOM textContent)
   const discList = document.getElementById('ce-discussion-list');
   if (discList) {
     discList.replaceChildren();
@@ -5262,6 +6765,7 @@ function renderCardEditorGovernance(card) {
     if (entries.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'muted-text';
+      empty.style.padding = '8px 10px';
       empty.textContent = '(ディスカッション・レビュー履歴はまだありません)';
       discList.appendChild(empty);
     } else {
@@ -5292,8 +6796,8 @@ function renderCardEditorGovernance(card) {
 
         if (entry.timestampUtc) {
           const ts = document.createElement('span');
-          ts.className = 'muted-text';
-          ts.textContent = String(entry.timestampUtc).replace('T', ' ').slice(0, 19);
+          ts.className = 'muted-text tabular-nums';
+          ts.textContent = formatDateTime(entry.timestampUtc);
           head.appendChild(ts);
         }
 
@@ -5301,7 +6805,7 @@ function renderCardEditorGovernance(card) {
 
         const body = document.createElement('div');
         body.className = 'discussion-entry-body';
-        body.textContent = entry.message || '';
+        body.textContent = entry.message;
         item.appendChild(body);
 
         discList.appendChild(item);
@@ -5405,12 +6909,12 @@ async function submitCardEditorForm() {
   }
 }
 
-// Task Decomposition Preview Dialog (U-02, [D-1420])
+// Task Decomposition Preview Dialog
 
 async function openDecomposePreview({ sourceCardId, requirementText }) {
   if (!state.botMode) {
-    showToast('要件分析＆タスク分解には Bot フォルダの接続が必要です', 'error');
-    openWorkspaceSwitchDialog('botHome');
+    showToast('タスク分解には Bot フォルダの接続が必要です', 'error');
+    openSettingsDialog('workspace', { target: 'botHome' });
     return;
   }
   const dlg = document.getElementById('decompose-preview-dialog');
@@ -5423,11 +6927,14 @@ async function openDecomposePreview({ sourceCardId, requirementText }) {
     errEl.textContent = '';
     errEl.classList.add('hidden');
   }
-  if (sumEl) sumEl.textContent = 'コードベースを Read-Only 調査し、サブタスク分解案を生成しています...';
+  if (sumEl) sumEl.textContent = 'コードベースを調査し、サブタスク分解案を生成しています...';
   listEl.replaceChildren();
   currentDecomposePreview = null;
   if (typeof dlg.showModal === 'function' && !dlg.open) {
     dlg.showModal();
+  }
+  if (typeof renderPermissions === 'function') {
+    renderPermissions();
   }
 
   try {
@@ -5481,36 +6988,42 @@ function openPlanSquashDialog(planDir, cardId) {
   if (typeof dlg.showModal === 'function' && !dlg.open) {
     dlg.showModal();
   }
+  if (typeof renderPermissions === 'function') {
+    renderPermissions();
+  }
 }
 
 async function submitPlanSquashDialog() {
   if (!pendingSquashTarget) return;
+  const target = {
+    planDir: pendingSquashTarget.planDir,
+    cardId: pendingSquashTarget.cardId
+  };
   const dlg = document.getElementById('plan-squash-dialog');
   const editorDlg = document.getElementById('card-editor-dialog');
   const msgEl = document.getElementById('squash-message-input');
   const errEl = document.getElementById('squash-error');
+  const message = (msgEl && msgEl.value ? msgEl.value : '').trim();
   if (errEl) {
     errEl.textContent = '';
     errEl.classList.add('hidden');
   }
+  pendingSquashTarget = null;
+  // Pre-close modal dialogs BEFORE awaiting planSquashApi so modal Top-Layer inertness
+  // never blocks the floating #permission-banner approval buttons (RV-001 / [D-3306].2).
+  if (dlg && dlg.open) dlg.close();
+  if (editorDlg && editorDlg.open) editorDlg.close();
+  showToast('一括 Squash の承認リクエストを確認してください', 'ok');
   try {
-    const message = (msgEl && msgEl.value ? msgEl.value : '').trim();
     const res = await planSquashApi({
-      planDir: pendingSquashTarget.planDir,
-      cardId: pendingSquashTarget.cardId,
+      planDir: target.planDir,
+      cardId: target.cardId,
       message: message || undefined
     });
     const squashedId = (res && (res.squashedCommitId || res.squashedChangeId)) || 'ok';
     showToast('プラン一括 Squash が完了しました: ' + squashedId, 'ok');
-    pendingSquashTarget = null;
-    if (dlg && dlg.open) dlg.close();
-    if (editorDlg && editorDlg.open) editorDlg.close();
     scheduleStateOnlyRefresh();
   } catch (err) {
-    if (errEl) {
-      errEl.textContent = err.message;
-      errEl.classList.remove('hidden');
-    }
     showToast('プラン一括 Squash エラー: ' + err.message, 'error');
   }
 }
@@ -5536,7 +7049,7 @@ function renderDecomposePreviewItems() {
     top.className = 'chat-controls';
 
     const incLabel = document.createElement('label');
-    incLabel.className = 'checkbox-label';
+    incLabel.className = 'checkbox-label tabular-nums';
     const cb = document.createElement('input');
     cb.type = 'checkbox';
     cb.checked = item.included;
@@ -5544,7 +7057,7 @@ function renderDecomposePreviewItems() {
       item.included = cb.checked;
     });
     incLabel.appendChild(cb);
-    incLabel.appendChild(document.createTextNode('採用 #' + (idx + 1)));
+    incLabel.appendChild(document.createTextNode('採用 #' + formatNumber(idx + 1)));
     top.appendChild(incLabel);
 
     const sp = document.createElement('span');
@@ -5553,8 +7066,8 @@ function renderDecomposePreviewItems() {
 
     const upBtn = document.createElement('button');
     upBtn.type = 'button';
-    upBtn.className = 'subtle small';
-    upBtn.textContent = 'Up';
+    upBtn.className = 'ghost small';
+    upBtn.textContent = '上へ';
     upBtn.disabled = idx === 0;
     upBtn.addEventListener('click', () => {
       const tmp = items[idx - 1];
@@ -5566,8 +7079,8 @@ function renderDecomposePreviewItems() {
 
     const dnBtn = document.createElement('button');
     dnBtn.type = 'button';
-    dnBtn.className = 'subtle small';
-    dnBtn.textContent = 'Dn';
+    dnBtn.className = 'ghost small';
+    dnBtn.textContent = '下へ';
     dnBtn.disabled = idx === items.length - 1;
     dnBtn.addEventListener('click', () => {
       const tmp = items[idx + 1];
@@ -5625,8 +7138,8 @@ function renderDecomposePreviewItems() {
       return wrap;
     };
 
-    metaRow.appendChild(makePersonaSelect('Assignee', item.assigneePersonaId, v => { item.assigneePersonaId = v; }));
-    metaRow.appendChild(makePersonaSelect('Reviewer', item.reviewerPersonaId, v => { item.reviewerPersonaId = v; }));
+    metaRow.appendChild(makePersonaSelect('担当 (Assignee)', item.assigneePersonaId, v => { item.assigneePersonaId = v; }));
+    metaRow.appendChild(makePersonaSelect('レビュアー (Reviewer)', item.reviewerPersonaId, v => { item.reviewerPersonaId = v; }));
     card.appendChild(metaRow);
 
     const depWrap = document.createElement('div');
@@ -5727,7 +7240,7 @@ async function commitDecomposePreview() {
       items: selectedItems
     });
     const createdCount = Array.isArray(res.cards) ? res.cards.length : selectedItems.length;
-    showToast('サブタスクを ' + createdCount + ' 件カンバンへ反映しました', 'ok');
+    showToast('サブタスクを ' + formatNumber(createdCount) + ' 件カンバンへ反映しました', 'ok');
     currentDecomposePreview = null;
     if (dlg && dlg.open) dlg.close();
     selectRightTab('kanban');
@@ -5737,56 +7250,6 @@ async function commitDecomposePreview() {
       errEl.textContent = err.message;
       errEl.classList.remove('hidden');
     }
-  }
-}
-
-function openPlanSquashDialog(planDir, cardId) {
-  const dlg = document.getElementById('plan-squash-dialog');
-  const metaEl = document.getElementById('squash-target-meta');
-  const msgEl = document.getElementById('squash-message-input');
-  const errEl = document.getElementById('squash-error');
-  if (!dlg) return;
-  pendingSquashTarget = { planDir, cardId };
-  if (metaEl) metaEl.textContent = '対象プラン: ' + (planDir || '-') + ' (Acceptance: ' + (cardId || '-') + ')';
-  if (msgEl) msgEl.value = '';
-  if (errEl) {
-    errEl.textContent = '';
-    errEl.classList.add('hidden');
-  }
-  if (typeof dlg.showModal === 'function' && !dlg.open) {
-    dlg.showModal();
-  }
-}
-
-async function submitPlanSquashDialog() {
-  if (!pendingSquashTarget) return;
-  const dlg = document.getElementById('plan-squash-dialog');
-  const editorDlg = document.getElementById('card-editor-dialog');
-  const msgEl = document.getElementById('squash-message-input');
-  const errEl = document.getElementById('squash-error');
-  if (errEl) {
-    errEl.textContent = '';
-    errEl.classList.add('hidden');
-  }
-  try {
-    const message = (msgEl && msgEl.value ? msgEl.value : '').trim();
-    const res = await planSquashApi({
-      planDir: pendingSquashTarget.planDir,
-      cardId: pendingSquashTarget.cardId,
-      message: message || undefined
-    });
-    const squashedId = (res && (res.squashedCommitId || res.squashedChangeId)) || 'ok';
-    showToast('プラン一括 Squash が完了しました: ' + squashedId, 'ok');
-    pendingSquashTarget = null;
-    if (dlg && dlg.open) dlg.close();
-    if (editorDlg && editorDlg.open) editorDlg.close();
-    scheduleStateOnlyRefresh();
-  } catch (err) {
-    if (errEl) {
-      errEl.textContent = err.message;
-      errEl.classList.remove('hidden');
-    }
-    showToast('プラン一括 Squash エラー: ' + err.message, 'error');
   }
 }
 
@@ -5837,6 +7300,9 @@ function openCardDeleteDialog(card) {
   if (typeof dlg.showModal === 'function' && !dlg.open) {
     dlg.showModal();
   }
+  if (typeof renderPermissions === 'function') {
+    renderPermissions();
+  }
 }
 
 function openBatchDeleteDialog(cards, label) {
@@ -5868,7 +7334,7 @@ function openBatchDeleteDialog(cards, label) {
   };
   if (titleEl) titleEl.textContent = (label || 'カード一括削除') + 'の確認';
   if (metaEl) {
-    metaEl.textContent = targets.length + ' 件のカードを一括削除しますか？' +
+    metaEl.textContent = formatNumber(targets.length) + ' 件のカードを一括削除しますか？' +
       (allDone ? '（Done カードの統合済みコミットは保持されます）' : '');
   }
   renderDeleteTargetList(targets);
@@ -5876,13 +7342,16 @@ function openBatchDeleteDialog(cards, label) {
   if (abandonCb) abandonCb.checked = !allDone;
   if (forceWrap) forceWrap.classList.remove('force-highlight');
   if (forceCb) forceCb.checked = false;
-  if (confirmBtn) confirmBtn.textContent = targets.length + ' 件を一括削除';
+  if (confirmBtn) confirmBtn.textContent = formatNumber(targets.length) + ' 件を一括削除';
   if (errEl) {
     errEl.textContent = '';
     errEl.classList.add('hidden');
   }
   if (typeof dlg.showModal === 'function' && !dlg.open) {
     dlg.showModal();
+  }
+  if (typeof renderPermissions === 'function') {
+    renderPermissions();
   }
 }
 
@@ -5944,18 +7413,18 @@ async function confirmCardDeleteDialog() {
         const hint = force ? '' : '（「強制削除 (force)」にチェックを入れて再試行できます）';
         if (errEl) {
           errEl.textContent =
-            deletedIds.length + ' 件削除、' + failedCards.length + ' 件失敗: ' + detailText + ' ' + hint;
+            formatNumber(deletedIds.length) + ' 件削除、' + formatNumber(failedCards.length) + ' 件失敗: ' + detailText + ' ' + hint;
           errEl.classList.remove('hidden');
         }
         if (!force && forceWrap) {
           forceWrap.classList.add('force-highlight');
         }
         const confirmBtn = document.getElementById('btn-delete-confirm');
-        if (confirmBtn) confirmBtn.textContent = '残り ' + failedIds.length + ' 件を削除';
-        showToast(deletedIds.length + ' 件削除しましたが、' + failedCards.length + ' 件が失敗しました', 'warn');
+        if (confirmBtn) confirmBtn.textContent = '残り ' + formatNumber(failedIds.length) + ' 件を削除';
+        showToast(formatNumber(deletedIds.length) + ' 件削除しましたが、' + formatNumber(failedCards.length) + ' 件が失敗しました', 'warn');
         return;
       }
-      showToast(deletedIds.length + ' 件のカードを削除しました', 'ok');
+      showToast(formatNumber(deletedIds.length) + ' 件のカードを削除しました', 'ok');
       pendingDeleteTarget = null;
       if (kanbanBulkMode && selectedBulkCardIds.size === 0) {
         kanbanBulkMode = false;
@@ -6000,7 +7469,7 @@ async function confirmCardDeleteDialog() {
   }
 }
 
-// Right Pane Tab 2 (Shared Text Board) & Tab 3 (Profile Settings CRUD) ([D-1421], [D-1422]).
+// Right Pane Tab 2 (Shared Notes) & Settings Dialog Section 3 (Profile Management CRUD) ([D-1421], [D-1422], [D-3301], [D-3302], [D-3307]).
 
 // --- Tab 2: Shared Text Board ---
 
@@ -6065,9 +7534,7 @@ function renderSharedBoardTab() {
       const by = activeSharedBoard.lastEditedById
         ? ('@' + activeSharedBoard.lastEditedById)
         : (activeSharedBoard.lastEditedByActorType || '-');
-      const at = activeSharedBoard.updatedAtUtc
-        ? String(activeSharedBoard.updatedAtUtc).replace('T', ' ').slice(0, 19)
-        : '-';
+      const at = formatDateTime(activeSharedBoard.updatedAtUtc);
       metaEl.textContent = '最終更新: ' + by + ' (' + at + ')';
     }
   } else if (metaEl) {
@@ -6319,7 +7786,12 @@ function populateProfileFormFromInspected(data) {
   setVal('pf-allowed-tools', Array.isArray(manifest.allowedTools) ? manifest.allowedTools.join('\n') : '');
   setVal('pf-writable-subpaths', Array.isArray(manifest.writableSubpaths) ? manifest.writableSubpaths.join('\n') : '');
 
-  profileEditorIcon = data.icon || manifest.icon || '';
+  const rawIcon = String(data.icon || manifest.icon || '').trim();
+  const isValidIcon =
+    ICON_PRESETS.some(p => p.value === rawIcon) ||
+    /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(rawIcon) ||
+    /^[A-Za-z0-9]{1,4}$/.test(rawIcon);
+  profileEditorIcon = isValidIcon ? rawIcon : '';
   const files = data.files || {};
   profileFileDrafts = {
     'SOUL.md': (files['SOUL.md'] && files['SOUL.md'].content) || '',
@@ -6335,6 +7807,41 @@ function renderProfilesTab() {
   if (notice) notice.classList.toggle('hidden', state.botMode);
   if (wrap) wrap.classList.toggle('hidden', !state.botMode);
   if (!state.botMode) return;
+
+  const targetSel = document.getElementById('pf-target-selector');
+  if (targetSel) {
+    targetSel.replaceChildren();
+    if (profileEditorIsNew) {
+      const newOpt = document.createElement('option');
+      newOpt.value = '__new__';
+      newOpt.textContent = '(新規プロファイル作成中)';
+      newOpt.selected = true;
+      targetSel.appendChild(newOpt);
+    }
+    const personasList = Array.isArray(state.personas) && state.personas.length > 0
+      ? state.personas
+      : [{ personaId: selectedPersonaId || 'default', displayName: selectedPersonaId || 'default' }];
+    const seenPids = new Set();
+    for (const p of personasList) {
+      const pid = String((p && p.personaId) || '').trim();
+      if (!pid || pid === 'mode_a' || seenPids.has(pid)) continue;
+      seenPids.add(pid);
+      const opt = document.createElement('option');
+      opt.value = pid;
+      opt.textContent = p.displayName
+        ? (p.displayName + ' (@' + pid + ')')
+        : ('@' + pid);
+      targetSel.appendChild(opt);
+    }
+    const activePid = selectedPersonaId || 'default';
+    if (!profileEditorIsNew && !seenPids.has(activePid)) {
+      const fallbackOpt = document.createElement('option');
+      fallbackOpt.value = activePid;
+      fallbackOpt.textContent = '@' + activePid;
+      targetSel.appendChild(fallbackOpt);
+    }
+    targetSel.value = profileEditorIsNew ? '__new__' : activePid;
+  }
 
   const modeLabel = document.getElementById('profile-editor-mode-label');
   const idInput = document.getElementById('pf-persona-id');
@@ -6413,10 +7920,10 @@ async function submitProfileForm() {
       await api('/api/personas/create', 'POST', payload);
       selectedPersonaId = pid;
       profileEditorIsNew = false;
-      showToast('プロファイルを作成し即時反映しました: @' + pid, 'ok');
+      showToast('プロファイルを作成しました: @' + pid, 'ok');
     } else {
       await api('/api/personas/update', 'POST', payload);
-      showToast('プロファイルを保存し即時反映しました: @' + pid, 'ok');
+      showToast('プロファイルを保存しました: @' + pid, 'ok');
     }
     personaInspectorStale = true;
     await refreshStateOnly();
@@ -6440,7 +7947,7 @@ async function deleteSelectedPersona() {
   }
 }
 
-// Right Pane Tab 4 (Self-Improvement & Skills) & Tab 5 (Logs & Processes) ([D-1423]).
+// Right Pane Tab 3 (Skills & Learning History) & Tab 4 (Logs & Processes) ([D-1423], [D-3302]..[D-3304]).
 
 async function refreshGrowthStatus({ force = false } = {}) {
   if (!state.botMode) return;
@@ -6487,11 +7994,11 @@ async function triggerReflectNow() {
   const personaId = (sel && sel.value) || selectedPersonaId || 'default';
   try {
     await api('/api/growth/reflect', 'POST', { personaId, wait: false });
-    showToast('内省ジョブを起動しました: @' + personaId, 'ok');
+    showToast('学習ジョブを起動しました: @' + personaId, 'ok');
     growthStatusStale = true;
     await refreshGrowthStatus({ force: true });
   } catch (err) {
-    showToast('内省実行エラー: ' + err.message, 'error');
+    showToast('学習実行エラー: ' + err.message, 'error');
   }
 }
 
@@ -6516,7 +8023,7 @@ async function revertGrowthItem({ changeId, jobId }) {
       changeId: changeId || undefined,
       jobId: jobId || undefined
     });
-    showToast('成長変更を Revert しました', 'ok');
+    showToast('変更を取り消しました', 'ok');
     personaInspectorStale = true;
     growthTimelineStale = true;
     growthStatusStale = true;
@@ -6526,7 +8033,7 @@ async function revertGrowthItem({ changeId, jobId }) {
       refreshGrowthStatus({ force: true })
     ]);
   } catch (err) {
-    showToast('Revert エラー: ' + err.message, 'error');
+    showToast('取り消しエラー: ' + err.message, 'error');
   }
 }
 
@@ -6564,18 +8071,22 @@ function renderGrowthTab() {
     if (pList.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'muted-text';
-      empty.textContent = '内省ステータスデータがありません。「状態更新」を押して取得してください。';
+      empty.textContent = '学習ジョブの状態データがありません。「状態更新」を押して取得してください。';
       tableWrap.appendChild(empty);
     } else {
       const table = document.createElement('table');
       table.className = 'growth-table';
       const thead = document.createElement('thead');
       const hr = document.createElement('tr');
-      for (const col of ['Persona', '状態', '未蒸留ターン', '摩擦', 'タイマー残', '直近結果']) {
+      const cols = ['Persona', '状態', '未蒸留ターン', '摩擦', '残り時間', '直近結果'];
+      cols.forEach((col, idx) => {
         const th = document.createElement('th');
+        if (idx === 2 || idx === 3 || idx === 4) {
+          th.className = 'col-num';
+        }
         th.textContent = col;
         hr.appendChild(th);
-      }
+      });
       thead.appendChild(hr);
       table.appendChild(thead);
 
@@ -6587,25 +8098,31 @@ function renderGrowthTab() {
         const last = p.lastCompletedOrTerminalJob || null;
 
         const statusLabel = p.isReflecting
-          ? 'REFLECTING'
-          : (timer.active ? 'TIMER WAITING' : 'IDLE');
-        const remSec = timer.active ? (Math.ceil((timer.remainingMs || 0) / 1000) + 's') : '-';
+          ? '学習中'
+          : (timer.active ? '待機タイマー' : '待機中');
+        const remSec = timer.active
+          ? (formatNumber(Math.ceil((timer.remainingMs || 0) / 1000)) + 's')
+          : '-';
         const lastSummary = last
           ? (last.status + (last.noopReason ? (' (' + last.noopReason + ')') : (last.errorMessage ? (' (' + last.errorMessage + ')') : '')))
           : '-';
 
-        for (const val of [
+        const rowVals = [
           '@' + p.personaId,
           statusLabel,
-          String(buf.bufferedTurnCount || 0),
-          String(buf.bufferedFrictionCount || 0),
+          formatNumber(buf.bufferedTurnCount || 0),
+          formatNumber(buf.bufferedFrictionCount || 0),
           remSec,
           lastSummary
-        ]) {
+        ];
+        rowVals.forEach((val, idx) => {
           const td = document.createElement('td');
+          if (idx === 2 || idx === 3 || idx === 4) {
+            td.className = 'col-num';
+          }
           td.textContent = val;
           tr.appendChild(td);
-        }
+        });
         tbody.appendChild(tr);
       }
       table.appendChild(tbody);
@@ -6621,7 +8138,7 @@ function renderGrowthTab() {
     if (jobs.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'muted-text';
-      empty.textContent = '内省ジョブ履歴はまだありません。';
+      empty.textContent = 'ジョブ履歴はまだありません。';
       jobsEl.appendChild(empty);
     } else {
       for (const job of jobs) {
@@ -6680,8 +8197,8 @@ function renderGrowthTab() {
           actions.className = 'card-actions';
           const discardBtn = document.createElement('button');
           discardBtn.type = 'button';
-          discardBtn.className = 'danger small';
-          discardBtn.textContent = '競合ジョブを破棄 (Revert Growth)';
+          discardBtn.className = 'danger-ghost small';
+          discardBtn.textContent = '競合ジョブを破棄';
           discardBtn.addEventListener('click', () => revertGrowthItem({ jobId: job.jobId }));
           actions.appendChild(discardBtn);
           item.appendChild(actions);
@@ -6725,11 +8242,11 @@ function renderGrowthTab() {
 
         const stats = sk.stats || {};
         const statSpan = document.createElement('span');
-        statSpan.className = 'muted-text';
+        statSpan.className = 'muted-text tabular-nums';
         statSpan.textContent =
-          'act:' + (stats.activated_count || 0) +
-          ' ok:' + (stats.success_count || 0) +
-          ' rw:' + (stats.rework_count || 0);
+          'act:' + formatNumber(stats.activated_count || 0) +
+          ' ok:' + formatNumber(stats.success_count || 0) +
+          ' rw:' + formatNumber(stats.rework_count || 0);
         head.appendChild(statSpan);
         card.appendChild(head);
 
@@ -6758,8 +8275,8 @@ function renderGrowthTab() {
           actions.className = 'card-actions';
           const promBtn = document.createElement('button');
           promBtn.type = 'button';
-          promBtn.className = 'ok small';
-          promBtn.textContent = 'Promote to Shared';
+          promBtn.className = 'subtle small';
+          promBtn.textContent = '共有スキルへ昇格';
           promBtn.addEventListener('click', () => {
             promoteSkill(selectedPersonaId || 'default', sk.name);
           });
@@ -6797,8 +8314,9 @@ function renderGrowthTab() {
         pid.textContent = '@' + (c.personaId || 'default');
         head.appendChild(pid);
         const ts = document.createElement('span');
-        ts.className = 'muted-text';
-        ts.textContent = c.timestamp || '';
+        ts.className = 'muted-text tabular-nums';
+        const formattedTs = formatDateTime(c.timestamp);
+        ts.textContent = formattedTs !== '-' ? formattedTs : (c.timestamp || '-');
         head.appendChild(ts);
         item.appendChild(head);
 
@@ -6819,8 +8337,8 @@ function renderGrowthTab() {
           actions.className = 'card-actions';
           const revBtn = document.createElement('button');
           revBtn.type = 'button';
-          revBtn.className = 'danger small';
-          revBtn.textContent = 'Revert Growth';
+          revBtn.className = 'danger-ghost small';
+          revBtn.textContent = '変更を取り消す';
           revBtn.addEventListener('click', () => revertGrowthItem({ changeId: c.changeId }));
           actions.appendChild(revBtn);
           item.appendChild(actions);
@@ -6852,23 +8370,23 @@ function renderLogsTab() {
         const head = document.createElement('div');
         head.className = 'badge-row';
         const pidBadge = document.createElement('span');
-        pidBadge.className = 'badge accent';
-        pidBadge.textContent = 'PID ' + (pr.pid != null ? pr.pid : '-');
+        pidBadge.className = 'badge accent tabular-nums';
+        pidBadge.textContent = 'PID ' + (pr.pid != null ? formatNumber(pr.pid) : '-');
         head.appendChild(pidBadge);
         const nameEl = document.createElement('strong');
         nameEl.textContent = (pr.profile || pr.name || 'process') + ' [' + (pr.state || 'unknown') + ']';
         head.appendChild(nameEl);
         if (pr.step != null) {
           const stepSpan = document.createElement('span');
-          stepSpan.className = 'muted-text';
-          stepSpan.textContent = 'step ' + pr.step;
+          stepSpan.className = 'muted-text tabular-nums';
+          stepSpan.textContent = 'step ' + formatNumber(pr.step);
           head.appendChild(stepSpan);
         }
         item.appendChild(head);
 
         const actions = document.createElement('div');
         actions.className = 'card-actions';
-        for (const [sig, cls] of [['SIGSTOP', 'warn'], ['SIGCONT', 'ok'], ['SIGKILL', 'danger']]) {
+        for (const [sig, cls] of [['SIGSTOP', 'subtle'], ['SIGCONT', 'subtle'], ['SIGKILL', 'danger-ghost']]) {
           const btn = document.createElement('button');
           btn.type = 'button';
           btn.className = cls + ' small';
@@ -6876,7 +8394,7 @@ function renderLogsTab() {
           btn.addEventListener('click', async () => {
             try {
               await api('/api/signal', 'POST', { signal: sig, pid: pr.pid });
-              showToast('シグナル送信: ' + sig + ' (PID ' + pr.pid + ')', 'ok');
+              showToast('シグナル送信: ' + sig + ' (PID ' + formatNumber(pr.pid) + ')', 'ok');
               scheduleStateOnlyRefresh();
             } catch (err) {
               showToast('シグナルエラー: ' + err.message, 'error');
@@ -7245,14 +8763,112 @@ function bindWorkbenchEvents() {
     }
   });
 
-  // Workspace switcher triggers
-  document.getElementById('btn-open-workspace-dialog')?.addEventListener('click', () => openWorkspaceSwitchDialog('cwd'));
-  document.getElementById('btn-connect-bothome')?.addEventListener('click', () => openWorkspaceSwitchDialog('botHome'));
-  document.getElementById('btn-chat-connect-bothome')?.addEventListener('click', () => openWorkspaceSwitchDialog('botHome'));
-  document.getElementById('btn-sb-connect-bothome')?.addEventListener('click', () => openWorkspaceSwitchDialog('botHome'));
-  document.getElementById('btn-pf-connect-bothome')?.addEventListener('click', () => openWorkspaceSwitchDialog('botHome'));
-  document.getElementById('btn-growth-connect-bothome')?.addEventListener('click', () => openWorkspaceSwitchDialog('botHome'));
+  // Unified Settings Dialog (#settings-dialog) controls ([D-3307], RV-001, RV-005)
+  document.querySelectorAll('.settings-nav-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const stab = btn.getAttribute('data-stab') || 'workspace';
+      openSettingsDialog(stab);
+    });
+  });
+  document.getElementById('btn-settings-close')?.addEventListener('click', () => {
+    const dlg = document.getElementById('settings-dialog');
+    if (dlg && dlg.open) dlg.close();
+  });
+  document.getElementById('btn-settings-jump-perm')?.addEventListener('click', () => {
+    document.querySelectorAll('dialog[open]').forEach(d => d.close());
+    permDrawerCollapsed = false;
+    if (typeof renderPermissions === 'function') renderPermissions();
+    const banner = document.getElementById('permission-banner');
+    const firstBtn = banner ? banner.querySelector('.perm-floating-body button') : null;
+    if (firstBtn && typeof firstBtn.focus === 'function') {
+      firstBtn.focus();
+    } else {
+      banner?.focus?.();
+    }
+  });
+  document.getElementById('pf-target-selector')?.addEventListener('change', async (ev) => {
+    const val = ev.target.value;
+    if (val && val !== '__new__') {
+      profileEditorIsNew = false;
+      await selectPersona(val);
+    }
+  });
 
+  // 5 entry points for openSettingsDialog ([D-3307].3)
+  document.getElementById('btn-open-settings')?.addEventListener('click', () => {
+    openSettingsDialog(activeSettingsTab || 'workspace');
+  });
+  document.getElementById('btn-open-workspace-dialog')?.addEventListener('click', () => {
+    openSettingsDialog('workspace', { target: 'cwd' });
+  });
+  document.getElementById('cwd-display-pill')?.addEventListener('click', () => {
+    openSettingsDialog('workspace', { target: 'cwd' });
+  });
+  document.getElementById('bothome-pill')?.addEventListener('click', () => {
+    openSettingsDialog('workspace', { target: 'botHome' });
+  });
+  document.getElementById('btn-connect-bothome')?.addEventListener('click', () => {
+    openSettingsDialog('workspace', { target: 'botHome' });
+  });
+  document.getElementById('btn-chat-model-shortcut')?.addEventListener('click', () => {
+    openSettingsDialog('runtime');
+  });
+  const singleTargetMetaEl = document.getElementById('single-chat-target-meta');
+  if (singleTargetMetaEl) {
+    singleTargetMetaEl.addEventListener('click', () => {
+      openSettingsDialog('runtime');
+    });
+    singleTargetMetaEl.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' || ev.key === ' ') {
+        ev.preventDefault();
+        openSettingsDialog('runtime');
+      }
+    });
+  }
+  document.getElementById('btn-runtime-limits')?.addEventListener('click', () => {
+    openSettingsDialog('runtime');
+  });
+  document.getElementById('btn-left-new-persona')?.addEventListener('click', () => {
+    openSettingsDialog('profiles', { newProfile: true });
+  });
+  document.getElementById('btn-chat-connect-bothome')?.addEventListener('click', () => {
+    openSettingsDialog('workspace', { target: 'botHome' });
+  });
+  document.getElementById('btn-sb-connect-bothome')?.addEventListener('click', () => {
+    openSettingsDialog('workspace', { target: 'botHome' });
+  });
+  document.getElementById('btn-pf-connect-bothome')?.addEventListener('click', () => {
+    openSettingsDialog('workspace', { target: 'botHome' });
+  });
+  document.getElementById('btn-growth-connect-bothome')?.addEventListener('click', () => {
+    openSettingsDialog('workspace', { target: 'botHome' });
+  });
+
+  // Floating permission drawer & overlay notification banners ([D-3306], RV-003, RV-004)
+  document.getElementById('btn-perm-collapse')?.addEventListener('click', () => {
+    permDrawerCollapsed = !permDrawerCollapsed;
+    if (typeof renderPermissions === 'function') renderPermissions();
+  });
+  document.getElementById('btn-topbar-permissions')?.addEventListener('click', () => {
+    permDrawerCollapsed = false;
+    if (typeof renderPermissions === 'function') renderPermissions();
+    const banner = document.getElementById('permission-banner');
+    const firstBtn = banner ? banner.querySelector('.perm-floating-body button') : null;
+    if (firstBtn && typeof firstBtn.focus === 'function') {
+      firstBtn.focus();
+    } else {
+      banner?.focus?.();
+    }
+  });
+  document.getElementById('btn-kanban-error-close')?.addEventListener('click', () => {
+    clearKanbanErrorBanner();
+  });
+  document.getElementById('btn-sb-external-dismiss')?.addEventListener('click', () => {
+    pendingExternalBoardUpdate = null;
+    renderSharedBoardTab();
+  });
+
+  // Workspace browser & switch controls
   document.getElementById('btn-ws-browse-cwd')?.addEventListener('click', () => setWsBrowserTarget('cwd'));
   document.getElementById('btn-ws-browse-bothome')?.addEventListener('click', () => setWsBrowserTarget('botHome'));
   document.getElementById('btn-ws-browse-up')?.addEventListener('click', () => {
@@ -7260,19 +8876,10 @@ function bindWorkbenchEvents() {
   });
   document.getElementById('btn-ws-browse-roots')?.addEventListener('click', () => browseWorkspacePath('__roots__'));
   document.getElementById('btn-ws-switch-submit')?.addEventListener('click', submitWorkspaceSwitch);
-  document.getElementById('btn-ws-switch-cancel')?.addEventListener('click', () => {
-    const dlg = document.getElementById('workspace-switch-dialog');
-    if (dlg && dlg.open) dlg.close();
-  });
 
-  // Auto-Approve Toggle & Runtime Limits Dialog ([D-1516])
+  // Auto-Approve Toggle & Runtime Limits Save ([D-1516], [D-3307])
   document.getElementById('auto-approve-toggle')?.addEventListener('click', toggleAutoApprovePolicy);
-  document.getElementById('btn-runtime-limits')?.addEventListener('click', openRuntimeLimitsDialog);
   document.getElementById('btn-save-runtime-limits')?.addEventListener('click', saveRuntimeLimitsDialog);
-  document.getElementById('btn-cancel-runtime-limits')?.addEventListener('click', () => {
-    const dlg = document.getElementById('runtime-limits-dialog');
-    if (dlg && dlg.open) dlg.close();
-  });
 
   // Model & Reasoning Effort
   document.getElementById('session-model')?.addEventListener('change', async (ev) => {
@@ -7333,18 +8940,15 @@ function bindWorkbenchEvents() {
     }
   });
   document.getElementById('btn-shutdown')?.addEventListener('click', async () => {
+    if (typeof window.confirm === 'function' && !window.confirm('ワークベンチを終了しますか？')) {
+      return;
+    }
     try {
       await api('/api/shutdown', 'POST', {});
       showToast('ワークベンチを終了しています...', 'ok');
     } catch (err) {
       showToast('終了エラー: ' + err.message, 'error');
     }
-  });
-
-  // Left pane new persona button
-  document.getElementById('btn-left-new-persona')?.addEventListener('click', () => {
-    selectRightTab('profiles');
-    enterProfileNewMode();
   });
 
   // Center pane chat mode & controls
@@ -7420,7 +9024,7 @@ function bindWorkbenchEvents() {
     openDecomposePreview({ requirementText: reqText || '現在の会話・要件をサブタスクへ分解してください' });
   });
 
-  // Right pane 5 tabs
+  // Right pane 4 tabs
   document.querySelectorAll('.rtab').forEach(btn => {
     btn.addEventListener('click', () => {
       const tabKey = btn.getAttribute('data-rtab') || 'kanban';
@@ -7512,7 +9116,7 @@ function bindWorkbenchEvents() {
         comment,
         actorType: 'human'
       });
-      showToast('カードを Rework 差し戻ししました', 'ok');
+      showToast('カードを差し戻しました', 'ok');
       const dlg = document.getElementById('card-editor-dialog');
       if (dlg && dlg.open) dlg.close();
       scheduleStateOnlyRefresh();
@@ -7606,7 +9210,7 @@ function bindWorkbenchEvents() {
     }
   });
 
-  // Profile Settings tab controls
+  // Profile Management controls (#spanel-profiles)
   document.getElementById('btn-profile-new-mode')?.addEventListener('click', enterProfileNewMode);
   document.getElementById('btn-persona-reload')?.addEventListener('click', async () => {
     try {
@@ -7615,7 +9219,7 @@ function bindWorkbenchEvents() {
       await inspectSelectedPersona({ force: true });
       showToast('コンテキストを再読み込みしました', 'ok');
     } catch (err) {
-      showToast('Reload Context エラー: ' + err.message, 'error');
+      showToast('再読み込みエラー: ' + err.message, 'error');
     }
   });
   document.getElementById('btn-profile-delete')?.addEventListener('click', deleteSelectedPersona);
@@ -7631,7 +9235,7 @@ function bindWorkbenchEvents() {
     const file = ev.target.files && ev.target.files[0];
     if (!file) return;
     if (file.size > 65536) {
-      showToast('アイコン画像は 64 KiB 以下にしてください', 'error');
+      showToast('アイコン画像は 64 KB 以下にしてください', 'error');
       ev.target.value = '';
       return;
     }
@@ -7683,7 +9287,7 @@ function bindWorkbenchEvents() {
   });
 }
 
-// Expose deterministic helpers for automated UI & purity tests ([D-1424], [D-1516]..[D-1518]).
+// Expose deterministic helpers for automated UI & purity tests ([D-1424], [D-1516]..[D-1518], [D-3302], [D-3307]).
 window.__fmWorkbenchHelpers = {
   escapeHtml,
   renderSafeMarkdown,
@@ -7709,7 +9313,13 @@ window.__fmWorkbenchHelpers = {
   planSquashApi,
   openDoneClearDialog,
   openBatchDeleteDialog,
-  toggleKanbanBulkMode
+  toggleKanbanBulkMode,
+  formatDateTime,
+  formatTime,
+  formatNumber,
+  formatBytes,
+  formatRatio,
+  openSettingsDialog
 };
 
 bindWorkbenchEvents();
@@ -7727,32 +9337,37 @@ const String kanbanIndexHtml = r'''
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="csrf-token" content="__CSRF_TOKEN__" />
-  <title>束石 (Tsuka-Ishi) / FM Agent OS — Integrated 3-Pane Workbench</title>
+  <title>束石 (Tsuka-Ishi) — ワークベンチ</title>
   <style>
 :root {
-  --bg: #0b1120;
-  --surface: #131c31;
-  --surface-2: #1c2841;
-  --surface-3: #243352;
-  --border: #304163;
-  --text: #f1f5f9;
-  --muted: #94a3b8;
-  --accent: #38bdf8;
-  --accent-soft: rgba(56, 189, 248, 0.14);
-  --teal: #14b8a6;
-  --teal-soft: rgba(20, 184, 166, 0.14);
-  --ok: #22c55e;
-  --ok-soft: rgba(34, 197, 94, 0.15);
-  --warn: #f59e0b;
-  --warn-soft: rgba(245, 158, 11, 0.16);
-  --danger: #ef4444;
-  --danger-soft: rgba(239, 68, 68, 0.16);
-  --purple: #a78bfa;
-  --purple-soft: rgba(167, 139, 250, 0.16);
-  --chat-accent: #38bdf8;
-  --chat-room-tint: transparent;
+  --bg: #09090b;
+  --surface: #111114;
+  --surface-2: #18181c;
+  --surface-3: #222228;
+  --surface-hover: rgba(255, 255, 255, 0.045);
+  --border: #27272a;
+  --border-strong: #3f3f46;
+  --text: #fafafa;
+  --text-sub: #d4d4d8;
+  --muted: #a1a1aa;
+  --accent: #2563eb;
+  --accent-text: #60a5fa;
+  --accent-soft: rgba(37, 99, 235, 0.16);
+  --ok: #16a34a;
+  --ok-text: #4ade80;
+  --ok-soft: rgba(22, 163, 74, 0.16);
+  --warn: #d97706;
+  --warn-text: #fbbf24;
+  --warn-soft: rgba(217, 119, 6, 0.16);
+  --danger: #dc2626;
+  --danger-text: #f87171;
+  --danger-soft: rgba(220, 38, 38, 0.16);
 }
-* { box-sizing: border-box; }
+
+* {
+  box-sizing: border-box;
+}
+
 body {
   margin: 0;
   font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -7762,265 +9377,687 @@ body {
   display: flex;
   flex-direction: column;
   font-size: 13px;
+  line-height: 1.45;
   overflow: hidden;
 }
-.hidden { display: none !important; }
-.spacer { flex: 1; }
-.flex-1 { flex: 1; }
-.full-width { width: 100%; }
-.muted-text { color: var(--muted); font-size: 11.5px; }
 
-header.topbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 10px;
-  padding: 8px 12px;
-  background: var(--surface);
-  border-bottom: 1px solid var(--border);
-  flex-shrink: 0;
-}
-.brand {
-  font-weight: 700;
-  font-size: 14px;
-  color: var(--accent);
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  white-space: nowrap;
-}
-.mode-badge {
-  font-size: 11px;
-  font-weight: 700;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--accent-soft);
-  border: 1px solid var(--accent);
-  color: var(--accent);
-  white-space: nowrap;
-}
-.mode-badge.bot {
-  background: var(--purple-soft);
-  border-color: var(--purple);
-  color: var(--purple);
-}
-.mode-badge.bootstrap {
-  background: var(--warn-soft);
-  border-color: var(--warn);
-  color: var(--warn);
-}
-.cwd-bar, .topbar-controls, .topbar-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-.ctrl-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 11.5px;
-  color: var(--muted);
-}
-.meta-pill {
-  font-size: 11px;
-  padding: 3px 8px;
-  border-radius: 999px;
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  color: var(--muted);
-  max-width: 240px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.cwd-pill {
-  color: var(--text);
-  border-color: #3b527e;
-  max-width: 280px;
-}
-.bothome-pill {
-  color: var(--purple);
-  border-color: rgba(167, 139, 250, 0.4);
-  max-width: 200px;
-}
-.pane-tabs {
-  display: flex;
-  gap: 3px;
-  background: var(--bg);
-  padding: 2px;
-  border-radius: 7px;
-  border: 1px solid var(--border);
-}
-.pane-tabs button {
-  background: transparent;
-  border: none;
-  padding: 3px 8px;
-  font-size: 11.5px;
-  color: var(--muted);
-  border-radius: 5px;
-}
-.pane-tabs button.active {
-  background: var(--surface-3);
-  color: var(--text);
+.hidden {
+  display: none !important;
 }
 
-select, input, textarea, button {
+.spacer {
+  flex: 1 1 auto;
+}
+
+.flex-1 {
+  flex: 1 1 0%;
+}
+
+.full-width {
+  width: 100%;
+}
+
+.muted-text {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* Tabular Numbers & Right-Aligned Numeric Columns ([D-3302]) */
+.tabular-nums,
+.lane-count,
+.badge,
+.meta-pill,
+.perm-count-badge,
+#group-turn-counter,
+#chat-activity-bar,
+.growth-table td,
+.growth-table th.col-num,
+.md-table td,
+.detail-grid,
+.budget-meter,
+.msg-head span,
+input[type="number"],
+.col-num {
+  font-variant-numeric: tabular-nums;
+}
+
+.col-num,
+.growth-table th.col-num,
+.growth-table td.col-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Controls & Strict Button Hierarchy ([D-3303], [D-3304], [D-3305]) */
+select,
+input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+textarea,
+button {
   font-family: inherit;
   font-size: 12px;
   border-radius: 6px;
   border: 1px solid var(--border);
   background: var(--surface-2);
   color: var(--text);
-  padding: 5px 8px;
 }
-textarea { resize: vertical; }
-button { cursor: pointer; font-weight: 600; transition: opacity 0.15s, border-color 0.15s; }
-button:hover:not(:disabled) { opacity: 0.92; }
-button.primary { background: #0284c7; border-color: #0369a1; color: #fff; }
-button.warn { background: #b45309; border-color: #92400e; color: #fff; }
-button.danger { background: #b91c1c; border-color: #991b1b; color: #fff; }
-button.ok { background: #15803d; border-color: #166534; color: #fff; }
-button.subtle { background: var(--surface-2); color: var(--muted); }
-button.small { padding: 3px 7px; font-size: 11px; }
-button:disabled { opacity: 0.45; cursor: not-allowed; }
-.num-narrow { width: 62px; text-align: center; }
 
+select,
+input:not([type="checkbox"]):not([type="radio"]):not([type="file"]) {
+  height: 32px;
+  padding: 0 8px;
+}
+
+textarea {
+  padding: 8px;
+  resize: vertical;
+}
+
+input[type="checkbox"],
+input[type="radio"] {
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+button {
+  height: 32px;
+  padding: 0 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  font-weight: 500;
+  color: var(--text-sub);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  white-space: nowrap;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+button:hover:not(:disabled) {
+  background: var(--surface-3);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+button.small {
+  height: 28px;
+  min-height: 28px;
+  padding: 0 8px;
+  font-size: 11.5px;
+  gap: 4px;
+}
+
+/* Secondary neutral aliases (solid green/amber abolished per [D-3304]) */
+button.subtle,
+button.ok,
+button.warn {
+  background: var(--surface-2);
+  border-color: var(--border);
+  color: var(--text-sub);
+}
+
+button.subtle:hover:not(:disabled),
+button.ok:hover:not(:disabled),
+button.warn:hover:not(:disabled) {
+  background: var(--surface-3);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+/* Primary action (max 1 per active view/dialog, 0 in topbar) */
+button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+button.primary:hover:not(:disabled) {
+  background: #1d4ed8;
+  border-color: #1d4ed8;
+  color: #ffffff;
+}
+
+/* Ghost & Danger-Ghost (neutral at rest, subtle red only on hover) */
+button.ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--muted);
+}
+
+button.ghost:hover:not(:disabled) {
+  background: var(--surface-hover);
+  border-color: transparent;
+  color: var(--text);
+}
+
+button.danger-ghost,
+.card-quick-delete,
+.lane-clear-btn {
+  background: transparent;
+  border-color: transparent;
+  color: var(--muted);
+}
+
+button.danger-ghost:hover:not(:disabled),
+.card-quick-delete:hover:not(:disabled),
+.lane-clear-btn:hover:not(:disabled) {
+  background: var(--danger-soft);
+  border-color: rgba(220, 38, 38, 0.35);
+  color: var(--danger-text);
+}
+
+/* Solid red reserved strictly for final delete confirmation modal (#btn-delete-confirm) */
+button.danger {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+button.danger:hover:not(:disabled) {
+  background: #b91c1c;
+  border-color: #b91c1c;
+  color: #ffffff;
+}
+
+button.warn-pill {
+  background: var(--warn-soft);
+  border-color: rgba(217, 119, 6, 0.4);
+  color: var(--warn-text);
+}
+
+button.warn-pill:hover:not(:disabled) {
+  background: rgba(217, 119, 6, 0.24);
+  border-color: var(--warn);
+  color: var(--warn-text);
+}
+
+.num-narrow {
+  width: 64px;
+  text-align: right;
+}
+
+/* Slim 44px Topbar ([D-3305], [D-3306], [D-3307]) */
+header.topbar {
+  height: 44px;
+  min-height: 44px;
+  max-height: 44px;
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 8px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+.brand {
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--text);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.mode-badge {
+  font-size: 11px;
+  font-weight: 600;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  color: var(--text-sub);
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.mode-badge.bot {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.mode-badge.bootstrap {
+  background: var(--warn-soft);
+  color: var(--warn-text);
+}
+
+.cwd-bar,
+.topbar-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+
+.cwd-bar {
+  flex: 0 1 auto;
+  overflow: hidden;
+}
+
+.topbar-controls {
+  flex-shrink: 0;
+}
+
+.ctrl-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.meta-pill {
+  font-size: 11px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 4px;
+  border: none;
+  background: var(--surface-2);
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  max-width: 200px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cwd-pill {
+  color: var(--text-sub);
+  max-width: 220px;
+  cursor: pointer;
+}
+
+.cwd-pill:hover,
+.bothome-pill:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+.bothome-pill {
+  color: var(--text-sub);
+  max-width: 180px;
+  cursor: pointer;
+}
+
+#change-pill {
+  max-width: 130px;
+}
+
+.perm-indicator-btn {
+  color: var(--warn-text);
+  background: var(--warn-soft);
+}
+
+.perm-indicator-btn:hover:not(:disabled) {
+  background: rgba(217, 119, 6, 0.24);
+  color: var(--warn-text);
+}
+
+.perm-count-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--warn);
+  color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.pane-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  background: var(--bg);
+  padding: 2px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.pane-tabs button {
+  height: 24px;
+  min-height: 24px;
+  background: transparent;
+  border: none;
+  padding: 0 8px;
+  font-size: 11.5px;
+  color: var(--muted);
+  border-radius: 4px;
+}
+
+.pane-tabs button:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.pane-tabs button.active {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+.settings-open-btn {
+  flex-shrink: 0;
+}
+
+/* Fixed Bottom-Right Toast with Top-Layer Popover Reset ([D-3306].1) */
 .toast-bar {
   display: none;
-  margin: 6px 12px 0 12px;
-  padding: 7px 12px;
-  border-radius: 8px;
+  position: fixed;
+  inset: auto 16px 16px auto;
+  right: 16px;
+  bottom: 16px;
+  z-index: 900;
+  margin: 0;
+  padding: 8px 12px;
+  max-width: min(420px, calc(100vw - 32px));
+  border-radius: 6px;
   font-size: 12px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   background: var(--surface-2);
-  flex-shrink: 0;
+  color: var(--text);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
 }
-.toast-bar.visible { display: block; }
-.toast-bar.error { border-color: var(--danger); background: var(--danger-soft); color: #fecaca; }
-.toast-bar.ok { border-color: var(--ok); background: var(--ok-soft); color: #bbf7d0; }
 
+.toast-bar.visible,
+.toast-bar:popover-open {
+  display: block;
+  position: fixed;
+  inset: auto 16px 16px auto;
+  right: 16px;
+  bottom: 16px;
+  margin: 0;
+}
+
+.toast-bar.error {
+  border-color: var(--danger);
+  background: var(--surface-2);
+  color: var(--danger-text);
+}
+
+.toast-bar.ok {
+  border-color: var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+/* Fixed Bottom-Right Floating Permission Drawer ([D-3306].2) */
 .perm-banner {
   display: none;
+  position: fixed;
+  right: 16px;
+  bottom: 60px;
+  z-index: 850;
+  width: min(400px, calc(100vw - 32px));
+  max-height: min(55vh, 440px);
+  padding: 0;
+  margin: 0;
   flex-direction: column;
-  gap: 6px;
-  padding: 8px 12px 0 12px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  overflow: hidden;
+}
+
+.perm-banner.visible {
+  display: flex;
+}
+
+.perm-floating-head {
+  height: 36px;
+  min-height: 36px;
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--warn-text);
   flex-shrink: 0;
 }
-.perm-banner.visible { display: flex; }
+
+.perm-floating-body {
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+  max-height: calc(min(55vh, 440px) - 36px);
+}
+
+.perm-banner.is-collapsed .perm-floating-body {
+  display: none;
+}
+
+.perm-banner.is-collapsed .perm-floating-head {
+  border-bottom: none;
+}
+
 .perm-box {
-  background: var(--surface);
-  border: 1px solid var(--warn);
-  border-radius: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--warn);
+  border-radius: 6px;
   padding: 8px 10px;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
 }
-.perm-title { font-weight: 700; font-size: 12.5px; color: var(--warn); }
-.perm-reason { font-size: 12px; color: var(--text); word-break: break-word; }
 
-/* Main 3-Pane Integrated Grid [D-1418] */
+.perm-title {
+  font-weight: 600;
+  font-size: 12px;
+  color: var(--warn-text);
+}
+
+.perm-reason {
+  font-size: 11.5px;
+  color: var(--text-sub);
+  word-break: break-word;
+}
+
+.dialog-perm-jump {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  margin-bottom: 8px;
+  border-radius: 6px;
+  background: var(--warn-soft);
+  color: var(--warn-text);
+  font-size: 12px;
+}
+
+/* Full-Bleed 1px Split 3-Pane Workbench ([D-3305].1 & .4) */
 main#workbench-layout.workbench {
   flex: 1;
   display: grid;
-  grid-template-columns: 236px minmax(360px, 1.1fr) minmax(460px, 1.45fr);
-  gap: 10px;
-  padding: 10px 12px 12px 12px;
+  grid-template-columns: 240px minmax(360px, 1.05fr) minmax(480px, 1.45fr);
+  gap: 0;
+  padding: 0;
   min-height: 0;
   overflow: hidden;
 }
+
 main#workbench-layout.workbench.single-pane {
   grid-template-columns: 1fr;
 }
 
 .pane {
   background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 10px;
+  border: none;
+  border-radius: 0;
+  border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
 }
+
+#pane-right-workspace,
+main#workbench-layout.workbench.single-pane .pane {
+  border-right: none;
+}
+
+/* Strictly Aligned 40px Pane Headers across Left / Center / Right ([D-3305].4) */
 .pane-header {
-  padding: 8px 10px;
+  height: 40px;
+  min-height: 40px;
+  max-height: 40px;
+  padding: 0 12px;
   border-bottom: 1px solid var(--border);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  background: var(--surface-2);
+  gap: 8px;
+  flex-wrap: nowrap;
+  background: var(--surface);
   flex-shrink: 0;
+  overflow: hidden;
 }
-.pane-title { font-weight: 700; font-size: 12.5px; }
-.pane-body {
-  padding: 8px;
+
+.pane-header button,
+#single-chat-header button,
+.kanban-toolbar button,
+header.topbar button {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.pane-title {
+  font-weight: 600;
+  font-size: 12.5px;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.pane-body,
+.left-body,
+.chat-body,
+.right-body {
+  padding: 0;
+  gap: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
   flex: 1;
   min-height: 0;
   overflow: hidden;
 }
 
-/* Left Pane: Bot List & Dual Indicators (Selected / Activity) */
-.left-body { padding: 6px; }
+/* Left Pane: Flat Bot List & Monogram Avatars ([D-3301], [D-3304], [D-3305]) */
 .bot-list {
   flex: 1;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 0;
   min-height: 0;
 }
+
 .left-footer {
-  padding-top: 6px;
+  padding: 8px 12px;
   border-top: 1px solid var(--border);
   flex-shrink: 0;
 }
+
 .bot-list-item {
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  padding: 8px 8px 8px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--border);
-  border-left: 4px solid transparent;
-  background: var(--surface-2);
+  gap: 4px;
+  padding: 8px 12px;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
   cursor: pointer;
-  transition: border-color 0.15s, background 0.15s;
+  transition: background 0.12s ease;
 }
-.bot-list-item:hover { border-color: #476293; }
-/* System 1: Selected Indicator */
+
+.bot-list-item:hover {
+  background: var(--surface-hover);
+}
+
 .bot-list-item.is-selected {
-  border-left-color: #38bdf8;
-  border-color: rgba(56, 189, 248, 0.55);
-  background: rgba(56, 189, 248, 0.1);
+  background: var(--surface-2);
+  box-shadow: inset 2px 0 0 var(--accent);
 }
+
 .bot-item-top {
   display: flex;
   align-items: center;
   gap: 8px;
 }
+
+.bot-item-edit-btn {
+  height: 24px;
+  min-height: 24px;
+  padding: 0 6px;
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
 .avatar-chip {
   width: 28px;
   height: 28px;
-  border-radius: 50%;
+  border-radius: 6px;
   background: var(--surface-3);
   border: 1px solid var(--border);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 13px;
-  font-weight: 700;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--text-sub);
   flex-shrink: 0;
   overflow: hidden;
 }
-.avatar-chip.small { width: 22px; height: 22px; font-size: 11px; }
-.avatar-chip.large { width: 42px; height: 42px; font-size: 18px; }
-.avatar-chip img { width: 100%; height: 100%; object-fit: cover; }
+
+.avatar-chip.small {
+  width: 22px;
+  height: 22px;
+  font-size: 10px;
+}
+
+.avatar-chip.large {
+  width: 40px;
+  height: 40px;
+  font-size: 14px;
+}
+
+.avatar-chip img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
 .bot-item-meta {
   flex: 1;
   min-width: 0;
@@ -8028,13 +10065,16 @@ main#workbench-layout.workbench.single-pane {
   flex-direction: column;
   gap: 1px;
 }
+
 .bot-item-name {
-  font-weight: 700;
+  font-weight: 600;
   font-size: 12.5px;
+  color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
 .bot-item-handle {
   font-size: 11px;
   color: var(--muted);
@@ -8042,173 +10082,285 @@ main#workbench-layout.workbench.single-pane {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
 .bot-item-model {
   font-size: 10.5px;
-  color: #7dd3fc;
+  color: var(--muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
 .bot-indicators-row {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
   align-items: center;
 }
+
 .selected-badge {
   font-size: 10px;
-  font-weight: 700;
+  font-weight: 600;
   padding: 1px 6px;
-  border-radius: 999px;
+  border-radius: 4px;
+  border: none;
   background: var(--accent-soft);
-  border: 1px solid var(--accent);
-  color: var(--accent);
+  color: var(--accent-text);
 }
-/* System 2: Independent Activity Indicators */
-.activity-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 10px;
-  font-weight: 700;
-  padding: 1px 6px;
-  border-radius: 999px;
-}
+
+/* Status Dots & Activity Pills ([D-3301], [D-3303], [D-3305]) */
+.status-dot,
 .pulse-dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
   display: inline-block;
-  animation: pulseDot 1.2s ease-in-out infinite;
-}
-@keyframes pulseDot {
-  0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.35; transform: scale(0.75); }
-}
-.activity-speaking {
-  background: rgba(16, 185, 129, 0.18);
-  border: 1px solid #10b981;
-  color: #6ee7b7;
-}
-.activity-speaking .pulse-dot { background: #10b981; }
-.activity-checking {
-  background: var(--warn-soft);
-  border: 1px solid var(--warn);
-  color: #fcd34d;
-}
-.activity-checking .pulse-dot { background: var(--warn); }
-.activity-working {
-  background: rgba(59, 130, 246, 0.18);
-  border: 1px solid #3b82f6;
-  color: #93c5fd;
-}
-.activity-reflecting {
-  background: var(--purple-soft);
-  border: 1px solid var(--purple);
-  color: #ddd6fe;
+  flex-shrink: 0;
+  background: currentColor;
 }
 
-/* Center Pane: Single vs Group Theme [D-1419] */
-#pane-center-chat[data-chat-mode="single"] {
-  --chat-accent: #38bdf8;
-  --chat-room-tint: transparent;
-  border-color: var(--border);
+.pulse-dot {
+  animation: pulseDot 1.2s ease-in-out infinite;
 }
+
+@keyframes pulseDot {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.35;
+    transform: scale(0.75);
+  }
+}
+
+.activity-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: none;
+}
+
+.activity-speaking {
+  background: var(--ok-soft);
+  color: var(--ok-text);
+}
+
+.activity-speaking .pulse-dot {
+  background: var(--ok-text);
+}
+
+.activity-checking {
+  background: var(--warn-soft);
+  color: var(--warn-text);
+}
+
+.activity-checking .pulse-dot {
+  background: var(--warn-text);
+}
+
+.activity-working {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.activity-reflecting {
+  background: var(--surface-3);
+  color: var(--text-sub);
+}
+
+.activity-tool {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.activity-tool .pulse-dot {
+  background: var(--accent-text);
+}
+
+.activity-subprocess {
+  background: var(--warn-soft);
+  color: var(--warn-text);
+}
+
+.activity-subprocess .pulse-dot {
+  background: var(--warn-text);
+}
+
+/* Center Pane: Achromatic Single / Group Chat ([D-3303], [D-3305], [D-3306]) */
+#pane-center-chat[data-chat-mode="single"],
 #pane-center-chat[data-chat-mode="group"] {
-  --chat-accent: #14b8a6;
-  --chat-room-tint: rgba(20, 184, 166, 0.09);
-  border-color: rgba(20, 184, 166, 0.65);
-  box-shadow: inset 0 0 0 1px rgba(20, 184, 166, 0.2);
+  background: var(--surface);
+  box-shadow: none;
 }
-#pane-center-chat[data-chat-mode="group"] .chat-mode-header,
-#pane-center-chat[data-chat-mode="group"] .chat-subbar,
-#pane-center-chat[data-chat-mode="group"] .chat-form {
-  background: linear-gradient(180deg, rgba(20, 184, 166, 0.14), rgba(245, 158, 11, 0.05));
-}
+
 .chat-mode-tabs {
   display: flex;
+  align-items: center;
   gap: 4px;
+  flex-wrap: nowrap;
 }
+
 .mode-tab {
+  height: 28px;
+  min-height: 28px;
   background: transparent;
   border: 1px solid transparent;
   color: var(--muted);
-  padding: 4px 10px;
+  padding: 0 10px;
   font-size: 12px;
   border-radius: 6px;
 }
-.mode-tab.active {
-  background: var(--surface-3);
-  border-color: var(--chat-accent);
+
+.mode-tab:hover:not(:disabled) {
+  background: var(--surface-hover);
+  border-color: transparent;
   color: var(--text);
 }
-.chat-subbar {
+
+.mode-tab.active {
+  background: var(--surface-3);
+  border-color: var(--border-strong);
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* 40px 1-Row Fixed Single Chat Subbar (top: 84px, bottom: 124px) ([D-3305].4, [D-3306].3) */
+#single-chat-header.chat-subbar {
+  height: 40px;
+  min-height: 40px;
+  max-height: 40px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 10px;
-  border-bottom: 1px solid var(--border);
-  background: rgba(15, 23, 42, 0.55);
+  flex-wrap: nowrap;
   flex-shrink: 0;
-  flex-wrap: wrap;
+  overflow: hidden;
 }
+
 .single-target-info {
   display: flex;
-  flex-direction: column;
-  gap: 1px;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
   min-width: 0;
+  overflow: hidden;
 }
-.chat-body {
-  background: var(--chat-room-tint);
+
+#single-chat-target-name {
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-size: 12.5px;
+  color: var(--text);
 }
+
+#single-chat-target-meta {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+#single-chat-target-meta:hover {
+  color: var(--text);
+  text-decoration: underline;
+}
+
 .bootstrap-banner {
   display: none;
-  padding: 8px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--warn);
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
   background: var(--warn-soft);
-  color: #fde68a;
+  color: var(--warn-text);
   font-size: 12px;
   line-height: 1.45;
   flex-shrink: 0;
 }
-.bootstrap-banner.visible { display: block; }
+
+.bootstrap-banner.visible {
+  display: block;
+}
+
 .mode-a-notice {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 9px 11px;
-  border-radius: 8px;
-  border: 1px solid var(--accent);
-  background: var(--accent-soft);
-  color: #e0f2fe;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-sub);
   font-size: 12px;
   flex-shrink: 0;
 }
+
 .stream-list {
   flex: 1;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  min-height: 100px;
-  padding-right: 3px;
+  gap: 0;
+  min-height: 80px;
 }
-.compact-list { max-height: 220px; min-height: 60px; }
+
+#chat-stream {
+  padding: 0;
+}
+
+#chat-stream > .muted-text {
+  padding: 12px;
+}
+
+.compact-list {
+  max-height: 240px;
+  min-height: 48px;
+}
+
 .msg-item {
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 8px 10px;
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  padding: 8px 12px;
   display: flex;
   flex-direction: column;
   gap: 4px;
+  transition: background 0.12s ease;
 }
-.msg-item.user { border-left: 3px solid var(--chat-accent); }
-.msg-item.bot { border-left: 3px solid var(--purple); }
-.msg-item.system { border-left: 3px solid var(--muted); font-size: 12px; }
-.msg-item.event { border-left: 3px solid var(--ok); font-size: 11.5px; }
+
+.msg-item:hover {
+  background: var(--surface-hover);
+}
+
+.msg-item.user {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.msg-item.bot {
+  box-shadow: none;
+}
+
+.msg-item.system {
+  font-size: 12px;
+  color: var(--text-sub);
+}
+
+.msg-item.event {
+  font-size: 11.5px;
+}
+
 .msg-head {
   display: flex;
   flex-wrap: wrap;
@@ -8217,28 +10369,48 @@ main#workbench-layout.workbench.single-pane {
   font-size: 11px;
   color: var(--muted);
 }
+
+.msg-head strong {
+  color: var(--text);
+}
+
 .msg-body {
   white-space: pre-wrap;
   word-break: break-word;
   font-size: 12.5px;
-  line-height: 1.48;
+  line-height: 1.5;
+  color: var(--text);
 }
 
-/* Inline Task Notification Card in Chat [D-1419] */
+/* Inline Task Notification Card in Chat */
 .chat-task-notify-card {
-  background: linear-gradient(135deg, rgba(30, 41, 59, 0.95), rgba(19, 28, 49, 0.95));
-  border: 1px solid var(--accent);
-  border-left: 4px solid var(--accent);
-  border-radius: 8px;
-  padding: 9px 11px;
+  background: var(--surface-2);
+  border: none;
+  border-bottom: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 0;
+  padding: 10px 12px;
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
-.chat-task-notify-card.state-done { border-color: var(--ok); border-left-color: var(--ok); }
-.chat-task-notify-card.state-review { border-color: var(--accent); border-left-color: var(--accent); }
-.chat-task-notify-card.state-blocked { border-color: var(--warn); border-left-color: var(--warn); }
-.chat-task-notify-card.state-failed { border-color: var(--danger); border-left-color: var(--danger); }
+
+.chat-task-notify-card.state-done {
+  border-left-color: var(--ok);
+}
+
+.chat-task-notify-card.state-review {
+  border-left-color: var(--accent);
+}
+
+.chat-task-notify-card.state-blocked {
+  border-left-color: var(--warn);
+}
+
+.chat-task-notify-card.state-failed {
+  border-left-color: var(--danger);
+}
+
 .notify-header {
   display: flex;
   align-items: center;
@@ -8246,185 +10418,386 @@ main#workbench-layout.workbench.single-pane {
   gap: 6px;
   flex-wrap: wrap;
 }
+
 .notify-inline-form {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding-top: 4px;
-  border-top: 1px solid rgba(148, 163, 184, 0.2);
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
+.notify-review-quote {
+  margin: 4px 0;
+  padding: 6px 10px;
+  border-left: 2px solid var(--border-strong);
+  background: var(--surface-3);
+  color: var(--text-sub);
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .group-controls-bar {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
-  padding: 6px 8px;
-  border-radius: 7px;
-  border: 1px solid rgba(20, 184, 166, 0.45);
-  background: rgba(20, 184, 166, 0.1);
+  flex-wrap: nowrap;
+  height: 36px;
+  min-height: 36px;
+  padding: 0 12px;
+  border-top: 1px solid var(--border);
+  background: var(--surface-2);
+  flex-shrink: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.group-controls-bar select,
+.group-controls-bar input {
+  height: 28px;
+}
+
+/* Permanent 28px Chat Status Footer ([D-3306].4) */
+#chat-activity-bar.chat-activity-bar {
+  height: 28px;
+  min-height: 28px;
+  max-height: 28px;
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 11.5px;
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+#chat-activity-status {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-model-shortcut {
+  height: 22px;
+  min-height: 22px;
+  padding: 0 6px;
+  font-size: 11px;
   flex-shrink: 0;
 }
+
 .chat-form {
   border-top: 1px solid var(--border);
-  padding: 8px 6px 2px 6px;
-  border-radius: 6px;
+  padding: 8px 12px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
+  background: var(--surface);
   flex-shrink: 0;
 }
+
 .chat-controls {
   display: flex;
   gap: 6px;
   align-items: center;
   flex-wrap: wrap;
 }
-.chat-attachment-bar { display: flex; flex-direction: column; gap: 4px; }
-.chat-attachment-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.chat-attachment-preview { display: flex; gap: 6px; flex-wrap: wrap; }
-.chat-attachment-item { display: flex; align-items: center; gap: 4px; border: 1px solid var(--border); border-radius: 6px; padding: 2px 4px; }
-.chat-attachment-thumb { width: 56px; height: 56px; object-fit: cover; border-radius: 4px; }
-.chat-attachment-remove { background: transparent; border: 1px solid var(--border); border-radius: 4px; cursor: pointer; }
-.chat-form.is-dragover { outline: 1px dashed var(--accent); }
-.chat-attachment-chips { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 2px; }
-.chat-attachment-chip { font-size: 11px; color: var(--muted); border: 1px solid var(--border); border-radius: 10px; padding: 0 6px; }
 
-/* Right Pane: 5 Tabs */
-.right-tab-header { padding: 6px 8px; }
-.right-tabs {
+.chat-attachment-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.chat-attachment-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.chat-attachment-preview {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.chat-attachment-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 2px 6px;
+  background: var(--surface-2);
+}
+
+.chat-attachment-thumb {
+  width: 48px;
+  height: 48px;
+  object-fit: cover;
+  border-radius: 4px;
+}
+
+.chat-attachment-remove {
+  height: 22px;
+  min-height: 22px;
+  padding: 0 6px;
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.chat-form.is-dragover {
+  outline: 1px dashed var(--accent);
+}
+
+.chat-attachment-chips {
   display: flex;
   gap: 4px;
   flex-wrap: wrap;
-  width: 100%;
+  margin-top: 2px;
 }
+
+.chat-attachment-chip {
+  font-size: 11px;
+  color: var(--muted);
+  background: var(--surface-2);
+  border-radius: 4px;
+  padding: 1px 6px;
+}
+
+/* Right Pane: 4 Practical Tabs ([D-3305].4, [D-3307].1) */
+.right-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: nowrap;
+  width: 100%;
+  overflow: hidden;
+}
+
 .rtab {
   position: relative;
+  height: 28px;
+  min-height: 28px;
   background: transparent;
   border: 1px solid transparent;
   color: var(--muted);
-  padding: 5px 10px;
+  padding: 0 10px;
   font-size: 12px;
   border-radius: 6px;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
+  flex-shrink: 0;
 }
-.rtab.active {
-  background: var(--surface-3);
-  border-color: var(--accent);
+
+.rtab:hover:not(:disabled) {
+  background: var(--surface-hover);
+  border-color: transparent;
   color: var(--text);
 }
+
+.rtab.active {
+  background: var(--surface-3);
+  border-color: var(--border-strong);
+  color: var(--text);
+  font-weight: 600;
+}
+
 .tab-unread-dot {
   display: none;
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
-  background: var(--warn);
+  background: var(--accent-text);
 }
-.tab-unread-dot.visible { display: inline-block; }
-.right-body { padding: 8px; overflow: hidden; }
+
+.tab-unread-dot.visible {
+  display: inline-block;
+}
+
 .rtab-panel {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 0;
   flex: 1;
   min-height: 0;
   overflow: hidden;
 }
 
-/* Kanban: Horizontal 1-Row 6-Column Non-Wrapping Lanes [D-1420] */
+#rtab-panel-growth,
+#rtab-panel-logs {
+  overflow-y: auto;
+}
+
+/* Kanban: 40px Fixed 1-Row Toolbar & 6-Column Borderless Lanes ([D-3305], [D-3306]) */
 .kanban-toolbar {
+  height: 40px;
+  min-height: 40px;
+  max-height: 40px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
   display: flex;
   align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
+  gap: 6px;
+  flex-wrap: nowrap;
   flex-shrink: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
 }
+
+.kanban-toolbar::-webkit-scrollbar {
+  display: none;
+}
+
+.kanban-toolbar select {
+  height: 28px;
+  max-width: 120px;
+  text-overflow: ellipsis;
+}
+
+#board-exception-filter {
+  max-width: 100px;
+}
+
+/* Non-Shifting Kanban Error Overlay ([D-3306].5) */
+#kanban-error-banner.kanban-error-banner {
+  position: absolute;
+  top: 48px;
+  left: 12px;
+  right: 12px;
+  z-index: 30;
+  margin: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--danger);
+  color: var(--danger-text);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
 #kanban-lanes.kanban-lanes {
   display: flex;
   flex-direction: row;
   flex-wrap: nowrap;
   overflow-x: auto;
-  gap: 10px;
+  gap: 8px;
+  padding: 12px;
   flex: 1;
   min-height: 0;
   align-items: stretch;
-  padding-bottom: 4px;
 }
+
 .lane {
-  flex: 0 0 230px;
+  flex: 0 0 228px;
   display: flex;
   flex-direction: column;
-  background: rgba(11, 17, 32, 0.72);
-  border: 1px solid var(--border);
+  background: var(--surface-2);
+  border: none;
+  box-shadow: none;
   border-radius: 8px;
   min-height: 0;
   overflow: hidden;
 }
+
 .lane.lane-blocked {
-  border-color: var(--warn);
-  box-shadow: inset 0 0 0 1px rgba(245, 158, 11, 0.25);
+  border: none;
+  box-shadow: none;
 }
-.lane.lane-blocked .lane-header {
-  background: rgba(245, 158, 11, 0.16);
-  color: #fde68a;
-  border-bottom-color: rgba(245, 158, 11, 0.45);
-}
+
 .lane-header {
-  padding: 7px 9px;
-  background: var(--surface-2);
+  height: 36px;
+  min-height: 36px;
+  padding: 0 10px;
   border-bottom: 1px solid var(--border);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-weight: 700;
+  font-weight: 600;
   font-size: 12px;
+  color: var(--text-sub);
   flex-shrink: 0;
 }
+
+.lane.lane-blocked .lane-header {
+  background: var(--warn-soft);
+  color: var(--warn-text);
+  border-bottom-color: rgba(217, 119, 6, 0.25);
+}
+
 .lane-header-actions {
   display: inline-flex;
   align-items: center;
   gap: 6px;
 }
+
 .lane-clear-btn {
-  padding: 1px 6px;
+  height: 22px;
+  min-height: 22px;
+  padding: 0 6px;
   font-size: 10.5px;
-  line-height: 1.3;
 }
+
 .lane-count {
   font-size: 11px;
   padding: 1px 6px;
   border-radius: 999px;
+  border: none;
   background: var(--surface-3);
   color: var(--muted);
 }
+
 .lane-body {
   flex: 1;
   overflow-y: auto;
-  padding: 7px;
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  min-height: 0;
-}
-.kanban-card {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 7px;
   padding: 8px;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 8px;
+  min-height: 0;
+}
+
+.kanban-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
   cursor: pointer;
-  transition: border-color 0.15s;
+  transition: background 0.12s ease, border-color 0.12s ease;
 }
-.kanban-card:hover { border-color: var(--accent); }
-.kanban-card.drag-over { border-color: var(--teal); border-style: dashed; }
+
+.kanban-card:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+}
+
+.kanban-card.drag-over {
+  border-color: var(--accent);
+  border-style: dashed;
+}
+
 .kanban-card.bulk-selected {
-  border-color: var(--danger);
-  background: rgba(239, 68, 68, 0.08);
+  border-color: var(--accent);
+  background: var(--accent-soft);
 }
+
 .card-bulk-row {
   display: flex;
   align-items: center;
@@ -8432,14 +10805,18 @@ main#workbench-layout.workbench.single-pane {
   font-size: 11px;
   color: var(--muted);
 }
+
 .card-quick-delete {
-  padding: 1px 6px;
-  font-size: 10.5px;
-  line-height: 1.3;
+  height: 24px;
+  min-height: 24px;
+  padding: 0 6px;
+  font-size: 11px;
 }
+
 .delete-target-list {
   margin: 8px 0;
-  padding: 6px 10px 6px 24px;
+  padding: 4px 0;
+  list-style: none;
   max-height: 160px;
   overflow-y: auto;
   background: var(--surface-2);
@@ -8448,92 +10825,257 @@ main#workbench-layout.workbench.single-pane {
   font-size: 11.5px;
   color: var(--text);
 }
+
 .delete-target-list li {
-  margin: 2px 0;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--border);
   word-break: break-word;
 }
+
+.delete-target-list li:last-child {
+  border-bottom: none;
+}
+
+.delete-target-list li:hover {
+  background: var(--surface-hover);
+}
+
 .force-highlight {
   padding: 6px 8px;
   border-radius: 6px;
-  border: 1px solid var(--warn);
+  border: 1px solid rgba(217, 119, 6, 0.4);
   background: var(--warn-soft);
 }
-.card-title { font-weight: 700; font-size: 12.5px; word-break: break-word; }
-.card-sub { font-size: 11px; color: var(--muted); word-break: break-word; }
-.badge-row { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
-.badge {
-  font-size: 10px;
-  font-weight: 700;
-  padding: 1px 6px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--surface-2);
-  color: var(--muted);
-}
-.badge.needs-input { border-color: var(--warn); background: var(--warn-soft); color: #fde68a; }
-.badge.blocked { border-color: var(--warn); background: var(--warn-soft); color: #fcd34d; }
-.badge.conflict { border-color: var(--danger); background: var(--danger-soft); color: #fecaca; }
-.badge.failed { border-color: var(--danger); background: var(--danger-soft); color: #fca5a5; }
-.badge.ok { border-color: var(--ok); background: var(--ok-soft); color: #bbf7d0; }
-.badge.accent { border-color: var(--accent); background: var(--accent-soft); color: #bae6fd; }
-.badge.purple { border-color: var(--purple); background: var(--purple-soft); color: #ddd6fe; }
-.card-actions { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
-.card-reorder-row {
-  display: flex;
-  gap: 3px;
-  align-items: center;
-  padding-top: 3px;
-  border-top: 1px solid rgba(48, 65, 99, 0.5);
+
+.card-title {
+  font-weight: 600;
+  font-size: 12.5px;
+  color: var(--text);
+  word-break: break-word;
 }
 
-/* Shared Text Board & Safe Markdown [D-1421] */
-.shared-board-wrap, .profiles-wrap, .growth-wrap {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
+.card-sub {
+  font-size: 11.5px;
+  color: var(--muted);
+  word-break: break-word;
 }
-.shared-board-wrap { overflow: hidden; }
-.sb-toolbar {
+
+.badge-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+}
+
+/* Borderless Semantic & Neutral Badges ([D-3303], [D-3305].2) */
+.badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: none;
+  background: var(--surface-3);
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.badge.subtle,
+.badge.purple,
+.badge.integ-empty,
+.badge.ws-archived {
+  background: var(--surface-3);
+  color: var(--text-sub);
+}
+
+.badge.needs-input,
+.badge.blocked,
+.badge.step-limit,
+.badge.dep-wait {
+  background: var(--warn-soft);
+  color: var(--warn-text);
+}
+
+.badge.conflict,
+.badge.failed,
+.badge.integ-conflict,
+.badge.integ-failed {
+  background: var(--danger-soft);
+  color: var(--danger-text);
+}
+
+.badge.ok,
+.badge.integ-ok,
+.badge.integ-squashed {
+  background: var(--ok-soft);
+  color: var(--ok-text);
+}
+
+.badge.accent,
+.badge.integ-running {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.card-reorder-row {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
+.card-reorder-row button {
+  height: 24px;
+  min-height: 24px;
+  padding: 0 6px;
+  font-size: 11px;
+}
+
+.card-live-tool {
   display: flex;
   align-items: center;
   gap: 6px;
+  font-size: 11px;
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  border-radius: 4px;
+  padding: 3px 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card-review-summary {
+  color: var(--text-sub);
+}
+
+.card-model-footer {
+  font-size: 10.5px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Shared Notes, Growth, Logs & Constrained Max-Width ([D-3305].3) */
+.shared-board-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.growth-wrap,
+.logs-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding: 8px 16px 16px 16px;
+  max-width: 960px;
+  width: 100%;
+}
+
+.logs-wrap {
+  flex: 1;
+  min-height: 0;
+}
+
+.profiles-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sb-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   flex-wrap: wrap;
   flex-shrink: 0;
 }
-.sb-title-input { flex: 1; min-width: 140px; }
-.subtab-row { display: flex; gap: 4px; flex-wrap: wrap; }
+
+.sb-toolbar select {
+  height: 28px;
+}
+
+.sb-title-input {
+  flex: 1;
+  min-width: 140px;
+  height: 28px !important;
+}
+
+.subtab-row {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
 .subtab-row button.active {
   background: var(--accent-soft);
   border-color: var(--accent);
-  color: var(--accent);
+  color: var(--accent-text);
 }
-.external-update-banner {
+
+/* Bottom-Right Non-Obstructing Shared Board External Update Overlay ([D-3306].5) */
+#shared-board-external-banner.external-update-banner {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  top: auto;
+  z-index: 30;
+  max-width: min(460px, calc(100% - 32px));
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 7px 10px;
-  border-radius: 7px;
-  border: 1px solid var(--warn);
-  background: var(--warn-soft);
-  color: #fde68a;
+  padding: 8px 12px;
+  border-radius: 6px;
+  border: 1px solid rgba(217, 119, 6, 0.45);
+  background: var(--surface-2);
+  color: var(--warn-text);
   font-size: 12px;
-  flex-shrink: 0;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
 }
+
 .sb-workspace {
   flex: 1;
   min-height: 0;
   display: grid;
   gap: 8px;
 }
-.sb-workspace.mode-split { grid-template-columns: 1fr 1fr; }
-.sb-workspace.mode-edit { grid-template-columns: 1fr; }
-.sb-workspace.mode-edit .sb-preview { display: none; }
-.sb-workspace.mode-preview { grid-template-columns: 1fr; }
-.sb-workspace.mode-preview .sb-editor { display: none; }
+
+.sb-workspace.mode-split {
+  grid-template-columns: 1fr 1fr;
+}
+
+.sb-workspace.mode-edit {
+  grid-template-columns: 1fr;
+}
+
+.sb-workspace.mode-edit .sb-preview {
+  display: none;
+}
+
+.sb-workspace.mode-preview {
+  grid-template-columns: 1fr;
+}
+
+.sb-workspace.mode-preview .sb-editor {
+  display: none;
+}
+
 .sb-editor {
   width: 100%;
   height: 100%;
@@ -8543,12 +11085,13 @@ main#workbench-layout.workbench.single-pane {
   line-height: 1.5;
   resize: none;
 }
+
 .sb-preview {
   overflow-y: auto;
-  padding: 10px 12px;
+  padding: 12px;
   border: 1px solid var(--border);
   border-radius: 6px;
-  background: rgba(11, 17, 32, 0.65);
+  background: var(--bg);
   min-height: 220px;
 }
 
@@ -8559,19 +11102,52 @@ main#workbench-layout.workbench.single-pane {
   color: var(--text);
   word-break: break-word;
 }
-.md-body h1, .md-body h2, .md-body h3, .md-body h4, .md-body h5, .md-body h6 {
-  margin: 10px 0 6px 0;
-  color: #e2e8f0;
-  border-bottom: 1px solid rgba(48, 65, 99, 0.55);
-  padding-bottom: 3px;
+
+.md-body h1,
+.md-body h2,
+.md-body h3,
+.md-body h4,
+.md-body h5,
+.md-body h6 {
+  margin: 12px 0 6px 0;
+  color: var(--text);
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 4px;
 }
-.md-body h1 { font-size: 17px; }
-.md-body h2 { font-size: 15px; }
-.md-body h3 { font-size: 13.5px; border-bottom: none; }
-.md-body p { margin: 0 0 8px 0; }
-.md-body ul, .md-body ol { margin: 0 0 8px 0; padding-left: 20px; }
-.md-body li { margin: 2px 0; }
-.md-body hr { border: none; border-top: 1px solid var(--border); margin: 10px 0; }
+
+.md-body h1 {
+  font-size: 16px;
+}
+
+.md-body h2 {
+  font-size: 14.5px;
+}
+
+.md-body h3 {
+  font-size: 13.5px;
+  border-bottom: none;
+}
+
+.md-body p {
+  margin: 0 0 8px 0;
+}
+
+.md-body ul,
+.md-body ol {
+  margin: 0 0 8px 0;
+  padding-left: 20px;
+}
+
+.md-body li {
+  margin: 2px 0;
+}
+
+.md-body hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 12px 0;
+}
+
 .md-body code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 11.5px;
@@ -8579,163 +11155,394 @@ main#workbench-layout.workbench.single-pane {
   padding: 1px 4px;
   border-radius: 4px;
 }
+
 .md-code {
-  background: #070c17;
+  background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 6px;
-  padding: 8px 10px;
+  padding: 8px 12px;
   overflow-x: auto;
-  margin: 6px 0;
+  margin: 8px 0;
 }
-.md-code code { background: transparent; padding: 0; font-size: 11.5px; }
+
+.md-code code {
+  background: transparent;
+  padding: 0;
+  font-size: 11.5px;
+}
+
 .md-code-lang {
   display: inline-block;
   font-size: 10px;
-  color: var(--accent);
+  color: var(--muted);
   margin-bottom: 4px;
 }
+
 .md-quote {
-  margin: 6px 0;
-  padding: 5px 10px;
-  border-left: 3px solid var(--accent);
-  background: rgba(56, 189, 248, 0.08);
-  color: #cbd5e1;
+  margin: 8px 0;
+  padding: 6px 12px;
+  border-left: 2px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text-sub);
 }
+
 .md-table {
   width: 100%;
   border-collapse: collapse;
-  margin: 6px 0;
+  margin: 8px 0;
   font-size: 12px;
 }
-.md-table th, .md-table td {
-  border: 1px solid var(--border);
-  padding: 5px 8px;
+
+.md-table th,
+.md-table td {
+  border-bottom: 1px solid var(--border);
+  padding: 6px 8px;
   text-align: left;
 }
-.md-table th { background: var(--surface-2); font-weight: 700; }
-.md-body a { color: var(--accent); text-decoration: underline; }
-.md-check { margin-right: 6px; }
 
-/* Profile Settings [D-1422] */
-.profile-form { display: flex; flex-direction: column; gap: 10px; }
-.icon-picker-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.icon-preset-grid { display: flex; gap: 4px; flex-wrap: wrap; }
-.icon-preset-btn {
-  padding: 3px 7px;
-  font-size: 11px;
+.md-table th {
   background: var(--surface-2);
-  border: 1px solid var(--border);
-}
-.icon-preset-btn.active { border-color: var(--accent); background: var(--accent-soft); }
-.file-upload-btn {
-  display: inline-flex;
-  align-items: center;
-  padding: 4px 8px;
-  border-radius: 6px;
-  border: 1px solid var(--border);
-  background: var(--surface-2);
-  color: var(--text);
-  cursor: pointer;
-  font-size: 11px;
+  color: var(--text-sub);
   font-weight: 600;
 }
-.pf-md-section { display: flex; flex-direction: column; gap: 6px; }
-.pf-md-preview {
-  min-height: 150px;
-  max-height: 300px;
-  overflow-y: auto;
-  padding: 8px 10px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: rgba(11, 17, 32, 0.65);
+
+.md-table tbody tr:hover {
+  background: var(--surface-hover);
 }
 
-/* Growth & Logs [D-1423] */
+.md-body a {
+  color: var(--accent-text);
+  text-decoration: underline;
+}
+
+.md-check {
+  margin-right: 6px;
+}
+
+/* Flat Sections & Tables ([D-3304].2, [D-3305].2) */
 .section-box {
-  background: rgba(11, 17, 32, 0.55);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 8px 10px;
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  padding: 12px 0;
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 8px;
 }
-.flex-grow-box { flex: 1; min-height: 0; overflow: hidden; }
+
+.section-box:last-child {
+  border-bottom: none;
+}
+
+.flex-grow-box {
+  flex: 1;
+  min-height: 200px;
+}
+
 .section-title {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   flex-wrap: wrap;
-  font-weight: 700;
-  font-size: 12.5px;
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--text);
 }
+
 .section-subtitle {
   font-size: 11.5px;
-  font-weight: 700;
+  font-weight: 600;
   color: var(--muted);
-  margin-top: 2px;
+  margin-top: 4px;
 }
-.growth-table-wrap { overflow-x: auto; }
+
+.growth-table-wrap {
+  overflow-x: auto;
+}
+
 .growth-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 11.5px;
+  font-size: 12px;
 }
-.growth-table th, .growth-table td {
-  border: 1px solid var(--border);
-  padding: 5px 7px;
+
+.growth-table th,
+.growth-table td {
+  border-bottom: 1px solid var(--border);
+  padding: 6px 8px;
   text-align: left;
 }
-.growth-table th { background: var(--surface-2); color: var(--muted); }
 
-/* Forms & Dialogs */
+.growth-table th {
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 11px;
+  background: var(--surface-2);
+}
+
+.growth-table tbody tr:hover {
+  background: var(--surface-hover);
+}
+
+/* Profile Form Elements */
+.profile-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.icon-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.icon-preset-grid {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.icon-preset-btn {
+  height: 28px;
+  min-height: 28px;
+  padding: 0 8px;
+  font-size: 11px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
+.icon-preset-btn.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.file-upload-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-sub);
+  cursor: pointer;
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.file-upload-btn:hover {
+  background: var(--surface-3);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.pf-md-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pf-md-preview {
+  min-height: 160px;
+  max-height: 300px;
+  overflow-y: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+}
+
+/* Forms & 2-Tier Width Dialogs ([D-3305].3, [D-3307].2) */
 .form-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  gap: 12px;
 }
-.form-row { display: flex; flex-direction: column; gap: 3px; }
-.form-row.full { grid-column: 1 / -1; }
-.form-row label { font-size: 11.5px; color: var(--muted); }
+
+.form-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.form-row.full {
+  grid-column: 1 / -1;
+}
+
+.form-row label {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
 .checkbox-label {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   font-size: 12px;
-  color: var(--text);
+  color: var(--text) !important;
   cursor: pointer;
 }
-.input-with-btn { display: flex; gap: 6px; align-items: center; }
-.input-with-btn input { flex: 1; }
-.pill-row { display: flex; flex-wrap: wrap; gap: 5px; }
+
+.input-with-btn {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.input-with-btn input,
+.input-with-btn select {
+  flex: 1;
+  min-width: 0;
+}
+
+.pill-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
 
 dialog.wb-dialog {
   background: var(--surface);
   color: var(--text);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 14px 16px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  padding: 16px;
+  width: min(520px, 92vw);
   max-width: 92vw;
   max-height: 90vh;
   overflow-y: auto;
-  width: 560px;
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.6);
 }
-dialog.wb-dialog.wide-dialog { width: 760px; }
-dialog.wb-dialog::backdrop { background: rgba(2, 6, 23, 0.72); }
-dialog.wb-dialog h3 { margin: 0 0 10px 0; font-size: 15px; }
+
+dialog.wb-dialog.wide-dialog {
+  width: min(840px, 94vw);
+  max-width: 94vw;
+}
+
+dialog.wb-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.65);
+}
+
+dialog.wb-dialog h3 {
+  margin: 0 0 12px 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+/* Integrated Settings Dialog (Left Sidebar Nav + 4 Panels) ([D-3307].2) */
+dialog.wb-dialog.settings-dialog {
+  padding: 0;
+  overflow: hidden;
+}
+
+dialog.wb-dialog.settings-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  height: min(680px, 88vh);
+}
+
+.settings-header {
+  height: 44px;
+  min-height: 44px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.settings-header h3 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.settings-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 180px minmax(0, 1fr);
+  overflow: hidden;
+}
+
+.settings-nav {
+  border-right: 1px solid var(--border);
+  background: var(--bg);
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow-y: auto;
+}
+
+.settings-nav-btn {
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  justify-content: flex-start;
+  text-align: left;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.settings-nav-btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+  border-color: transparent;
+  color: var(--text);
+}
+
+.settings-nav-btn.active {
+  background: var(--surface-3);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.settings-panels {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 20px;
+}
+
+.settings-panel-inner {
+  max-width: 960px;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.settings-section-heading {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
 .dialog-footer {
   margin-top: 12px;
-  padding-top: 10px;
+  padding-top: 12px;
   border-top: 1px solid var(--border);
 }
+
 .dialog-error {
   margin-top: 8px;
-  padding: 7px 10px;
+  padding: 8px 10px;
   border-radius: 6px;
   border: 1px solid var(--danger);
   background: var(--danger-soft);
-  color: #fecaca;
+  color: var(--danger-text);
   font-size: 12px;
 }
 
@@ -8744,57 +11551,71 @@ dialog.wb-dialog h3 { margin: 0 0 10px 0; font-size: 15px; }
   overflow-y: auto;
   border: 1px solid var(--border);
   border-radius: 6px;
-  background: rgba(11, 17, 32, 0.65);
-  padding: 4px;
+  background: var(--bg);
   display: flex;
   flex-direction: column;
-  gap: 3px;
 }
+
 .dir-entry {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  padding: 5px 8px;
-  border-radius: 5px;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
   cursor: pointer;
   font-size: 12px;
 }
-.dir-entry:hover { background: var(--surface-2); }
+
+.dir-entry:last-child {
+  border-bottom: none;
+}
+
+.dir-entry:hover {
+  background: var(--surface-hover);
+}
 
 .governance-section {
-  margin-top: 10px;
-  padding-top: 10px;
+  margin-top: 12px;
+  padding-top: 12px;
   border-top: 1px solid var(--border);
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
+
 .detail-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 4px 10px;
+  gap: 4px 12px;
   font-size: 11.5px;
-  background: rgba(11, 17, 32, 0.55);
-  padding: 8px;
+  background: var(--surface-2);
+  padding: 8px 10px;
   border-radius: 6px;
-  border: 1px solid var(--border);
 }
-.budget-meter { display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; }
-.needs-input-box {
-  padding: 9px;
-  border-radius: 7px;
-  border: 1px solid var(--warn);
-  background: var(--warn-soft);
+
+.budget-meter {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
+  font-size: 11.5px;
 }
+
+.needs-input-box {
+  padding: 10px 12px;
+  border-radius: 6px;
+  border-left: 3px solid var(--warn);
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 .code-viewer {
-  background: #070c17;
+  background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 6px;
-  padding: 8px 10px;
+  padding: 10px 12px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 11.5px;
   white-space: pre-wrap;
@@ -8802,18 +11623,22 @@ dialog.wb-dialog h3 { margin: 0 0 10px 0; font-size: 15px; }
   overflow-y: auto;
   margin: 0;
 }
-.diff-viewer-pre { min-height: 200px; max-height: 60vh; }
+
+.diff-viewer-pre {
+  min-height: 200px;
+  max-height: 60vh;
+}
 
 /* Decomposition Preview Dialog */
 .dec-summary {
   padding: 8px 10px;
   border-radius: 6px;
   background: var(--surface-2);
-  border: 1px solid var(--border);
   font-size: 12px;
   margin-bottom: 10px;
   white-space: pre-wrap;
 }
+
 .dec-items-list {
   display: flex;
   flex-direction: column;
@@ -8822,145 +11647,107 @@ dialog.wb-dialog h3 { margin: 0 0 10px 0; font-size: 15px; }
   overflow-y: auto;
   margin-bottom: 10px;
 }
+
 .dec-item-card {
-  background: rgba(11, 17, 32, 0.6);
+  background: var(--surface-2);
   border: 1px solid var(--border);
-  border-radius: 7px;
-  padding: 8px;
+  border-radius: 6px;
+  padding: 8px 10px;
   display: flex;
   flex-direction: column;
   gap: 6px;
+  transition: background 0.12s ease, border-color 0.12s ease;
 }
 
-/* WP-4 Practical Improvements ([D-1516]..[D-1518]) */
+.dec-item-card:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+}
+
+/* Auto-Approve Switch & Model Resolution Badges */
 .auto-approve-btn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 3px 9px;
-  font-size: 11px;
-  border-radius: 999px;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  font-size: 12px;
+  border-radius: 6px;
   border: 1px solid var(--border);
   background: var(--surface-2);
-  color: var(--muted);
+  color: var(--text-sub);
 }
+
 .auto-approve-btn.is-on {
   background: var(--warn-soft);
-  border-color: var(--warn);
-  color: #fcd34d;
+  border-color: rgba(217, 119, 6, 0.45);
+  color: var(--warn-text);
 }
+
 .model-reason-badge {
-  font-size: 10.5px;
-  max-width: 150px;
-}
-.model-reason-badge.is-warn {
-  border-color: var(--danger);
-  background: var(--danger-soft);
-  color: #fecaca;
-}
-.activity-tool {
-  background: rgba(56, 189, 248, 0.18);
-  border: 1px solid var(--accent);
-  color: #7dd3fc;
-}
-.activity-tool .pulse-dot { background: var(--accent); }
-.activity-subprocess {
-  background: rgba(245, 158, 11, 0.2);
-  border: 1px solid var(--warn);
-  color: #fcd34d;
-}
-.activity-subprocess .pulse-dot { background: var(--warn); }
-.chat-activity-bar {
-  padding: 5px 10px;
-  border-radius: 6px;
-  border: 1px solid rgba(56, 189, 248, 0.4);
-  background: rgba(56, 189, 248, 0.1);
-  color: #bae6fd;
-  font-size: 11.5px;
+  font-size: 11px;
+  max-width: 180px;
   flex-shrink: 0;
 }
-.notify-review-quote {
-  margin: 6px 0;
-  padding: 6px 10px;
-  border-left: 3px solid var(--purple);
-  background: rgba(167, 139, 250, 0.1);
-  color: var(--text);
-  font-size: 12px;
-  white-space: pre-wrap;
-  word-break: break-word;
+
+.model-reason-badge.is-warn {
+  background: var(--danger-soft);
+  color: var(--danger-text);
 }
-.badge.step-limit {
-  background: var(--warn-soft);
-  border-color: var(--warn);
-  color: #fcd34d;
-}
-.card-live-tool {
-  font-size: 11px;
-  color: #7dd3fc;
-  background: rgba(56, 189, 248, 0.12);
-  border: 1px solid rgba(56, 189, 248, 0.35);
-  border-radius: 5px;
-  padding: 2px 6px;
-  margin-top: 4px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.card-review-summary {
-  margin-top: 3px;
-  color: #cbd5e1;
-  font-style: italic;
-}
-.card-model-footer {
-  margin-top: 4px;
-  font-size: 10.5px;
-  color: var(--muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+
 .effective-models-preview {
-  background: rgba(11, 17, 32, 0.6);
-  border: 1px solid var(--border);
+  background: var(--surface-2);
   border-radius: 6px;
-  padding: 7px 10px;
+  padding: 8px 10px;
   display: flex;
   flex-direction: column;
   gap: 4px;
   font-size: 11.5px;
 }
+
 .preview-model-row {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
 }
+
 .discussion-section {
   display: flex;
   flex-direction: column;
   gap: 6px;
   margin-top: 4px;
 }
+
 .discussion-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
   max-height: 220px;
   overflow-y: auto;
-  padding: 6px;
   border: 1px solid var(--border);
   border-radius: 6px;
-  background: rgba(11, 17, 32, 0.55);
+  background: var(--bg);
 }
+
 .discussion-entry {
-  padding: 6px 8px;
-  border-radius: 5px;
-  background: var(--surface-2);
-  border: 1px solid var(--border);
+  padding: 8px 10px;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
   display: flex;
   flex-direction: column;
   gap: 4px;
 }
+
+.discussion-entry:last-child {
+  border-bottom: none;
+}
+
+.discussion-entry:hover {
+  background: var(--surface-hover);
+}
+
 .discussion-entry-head {
   display: flex;
   align-items: center;
@@ -8968,6 +11755,7 @@ dialog.wb-dialog h3 { margin: 0 0 10px 0; font-size: 15px; }
   gap: 6px;
   font-size: 11px;
 }
+
 .discussion-entry-body {
   font-size: 12px;
   white-space: pre-wrap;
@@ -8975,168 +11763,136 @@ dialog.wb-dialog h3 { margin: 0 0 10px 0; font-size: 15px; }
   color: var(--text);
 }
 
-/* Mainline Integration, Dependencies & Archive Badges ([D-1820]) */
 .dep-checkbox-list {
   display: flex;
-  flex-wrap: wrap;
-  gap: 6px 10px;
+  flex-direction: column;
+  gap: 2px;
   max-height: 120px;
   overflow-y: auto;
-  padding: 6px 8px;
+  padding: 4px;
   border: 1px solid var(--border);
   border-radius: 6px;
-  background: rgba(11, 17, 32, 0.55);
+  background: var(--bg);
 }
+
 .dep-checkbox-item {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 4px;
   font-size: 11.5px;
   color: var(--text);
   cursor: pointer;
 }
-.badge.dep-wait {
-  border-color: var(--warn);
-  background: var(--warn-soft);
-  color: #fde68a;
-}
-.badge.integ-running {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  color: #bae6fd;
-}
-.badge.integ-ok {
-  border-color: var(--ok);
-  background: var(--ok-soft);
-  color: #bbf7d0;
-}
-.badge.integ-squashed {
-  border-color: var(--teal);
-  background: var(--teal-soft);
-  color: #99f6e4;
-}
-.badge.integ-empty {
-  border-color: var(--border);
-  background: var(--surface-2);
-  color: var(--muted);
-}
-.badge.integ-conflict {
-  border-color: var(--danger);
-  background: var(--danger-soft);
-  color: #fecaca;
-}
-.badge.integ-failed {
-  border-color: var(--danger);
-  background: var(--danger-soft);
-  color: #fca5a5;
-}
-.badge.ws-archived {
-  border-color: var(--purple);
-  background: var(--purple-soft);
-  color: #ddd6fe;
+
+.dep-checkbox-item:hover {
+  background: var(--surface-hover);
 }
   </style>
 </head>
 <body>
   <header class="topbar">
     <span class="brand">
-      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
         <rect x="3" y="4" width="5" height="16" rx="1"></rect>
         <rect x="10" y="4" width="5" height="16" rx="1"></rect>
         <rect x="17" y="4" width="4" height="7" rx="1"></rect>
         <rect x="17" y="13" width="4" height="7" rx="1"></rect>
       </svg>
-      束石 (Tsuka-Ishi) · FM Agent OS
+      <span>束石 (Tsuka-Ishi)</span>
     </span>
     <span id="mode-badge" class="mode-badge">Mode A</span>
 
     <div class="cwd-bar">
+      <button id="btn-open-workspace-dialog" type="button" class="subtle small" title="ワークスペース切替 / Bot フォルダ接続">ワークスペース</button>
       <span id="cwd-display-pill" class="meta-pill cwd-pill" title="-">cwd: -</span>
-      <button id="btn-copy-cwd" type="button" class="subtle small" title="カレントディレクトリパスをコピー">Copy</button>
-      <span id="change-pill" class="meta-pill" title="jj Change ID">change: -</span>
+      <button id="btn-copy-cwd" type="button" class="ghost small" title="カレントディレクトリパスをコピー">コピー</button>
+      <span id="change-pill" class="meta-pill tabular-nums" title="jj Change ID">change: -</span>
       <span id="bothome-pill" class="meta-pill bothome-pill" title="Bot Home">Bot Home: 未接続</span>
-      <button id="btn-open-workspace-dialog" type="button" class="primary small">プロジェクト切替 / Bot 接続</button>
-    </div>
-
-    <div class="topbar-controls">
-      <label class="ctrl-label">Model:
-        <select id="session-model"></select>
-      </label>
-      <span id="session-model-reason-badge" class="meta-pill model-reason-badge" title="モデル解決階層">-</span>
-      <label class="ctrl-label">Effort:
-        <select id="session-reasoning-effort"></select>
-      </label>
-      <button id="auto-approve-toggle" type="button" class="auto-approve-btn" role="switch" aria-checked="false" title="ツール実行の自動承認を ON/OFF 切替">
-        <span id="auto-approve-badge">手動承認</span>
-      </button>
-      <button id="btn-runtime-limits" type="button" class="subtle small" title="チャット / カンバンのループ上限を設定">上限 Chat:64 / Kanban:200</button>
-      <div id="pane-tabs" class="pane-tabs" role="tablist" aria-label="Layout View">
-        <button type="button" data-pane="all" class="active">3-Pane</button>
-        <button type="button" data-pane="left">Bots</button>
-        <button type="button" data-pane="center">Chat</button>
-        <button type="button" data-pane="right">Workspace</button>
-      </div>
     </div>
 
     <div class="spacer"></div>
-    <div class="topbar-actions">
-      <button id="btn-global-stop" type="button" class="warn small">Pause All</button>
-      <button id="btn-global-cont" type="button" class="ok small">Resume All</button>
-      <button id="btn-shutdown" type="button" class="danger small">Shutdown</button>
+
+    <div class="topbar-controls">
+      <button id="btn-topbar-permissions" type="button" class="ghost small perm-indicator-btn hidden" title="保留中の承認リクエスト">
+        <span>承認待ち</span>
+        <span id="topbar-perm-count" class="perm-count-badge tabular-nums">0</span>
+      </button>
+      <button id="btn-runtime-limits" type="button" class="subtle small tabular-nums" title="実行・承認・ループ上限設定を開く">手動承認 · 上限 64 / 200</button>
+      <div id="pane-tabs" class="pane-tabs" role="tablist" aria-label="表示レイアウト切替">
+        <button type="button" data-pane="all" class="active">3ペイン</button>
+        <button type="button" data-pane="left">Bot</button>
+        <button type="button" data-pane="center">チャット</button>
+        <button type="button" data-pane="right">ボード</button>
+      </div>
+      <button id="btn-open-settings" type="button" class="subtle small settings-open-btn" title="設定を開く">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="3"></circle>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+        </svg>
+        <span>設定</span>
+      </button>
     </div>
   </header>
 
-  <div id="toast-bar" class="toast-bar" role="status" aria-live="polite"></div>
-  <section id="permission-banner" class="perm-banner" aria-label="Tool Permission Requests"></section>
-  <section id="global-permissions" class="perm-banner"></section>
+  <div id="toast-bar" class="toast-bar" popover="manual" role="status" aria-live="polite"></div>
+
+  <section id="permission-banner" class="perm-banner" aria-label="ツール実行承認リクエスト">
+    <div class="perm-floating-head">
+      <strong id="perm-floating-title">承認リクエスト</strong>
+      <button id="btn-perm-collapse" type="button" class="ghost small">最小化</button>
+    </div>
+    <div id="global-permissions" class="perm-floating-body"></div>
+  </section>
 
   <main id="workbench-layout" class="workbench">
-    <!-- Left Pane: Bot / Profile List with Dual Indicators (Selected / Activity) -->
-    <aside id="pane-left-bots" class="pane pane-left" aria-label="Bot Profiles">
+    <!-- Left Pane: Bot / Profile List -->
+    <aside id="pane-left-bots" class="pane pane-left" aria-label="プロファイル一覧">
       <div class="pane-header">
-        <span class="pane-title">Bots / Profiles</span>
+        <span class="pane-title">プロファイル</span>
         <button id="btn-left-new-persona" type="button" class="subtle small" title="新規プロファイルを追加">+ 追加</button>
       </div>
       <div class="pane-body left-body">
-        <div id="bot-list" class="bot-list" role="listbox" aria-label="Bot Profile List"></div>
+        <div id="bot-list" class="bot-list" role="listbox" aria-label="プロファイル一覧"></div>
         <div class="left-footer">
           <button id="btn-connect-bothome" type="button" class="subtle small full-width">Bot フォルダを選択／初期化</button>
         </div>
       </div>
     </aside>
 
-    <!-- Center Pane: Single / Group Chat with Distinct Theme & Inline Task Notifications -->
-    <section id="pane-center-chat" class="pane pane-center" data-chat-mode="single" aria-label="Chat Area">
+    <!-- Center Pane: 1-on-1 / Group Chat -->
+    <section id="pane-center-chat" class="pane pane-center" data-chat-mode="single" aria-label="チャット">
       <div class="pane-header chat-mode-header">
-        <div class="chat-mode-tabs" role="tablist" aria-label="Chat Mode">
-          <button id="tab-chat-single" type="button" class="mode-tab active" role="tab" aria-selected="true">シングルチャット</button>
-          <button id="tab-chat-group" type="button" class="mode-tab" role="tab" aria-selected="false">グループチャット (全員参加)</button>
+        <div class="chat-mode-tabs" role="tablist" aria-label="チャットモード">
+          <button id="tab-chat-single" type="button" class="mode-tab active" role="tab" aria-selected="true">1対1</button>
+          <button id="tab-chat-group" type="button" class="mode-tab" role="tab" aria-selected="false">グループ</button>
         </div>
-        <span id="chat-stream-badge" class="meta-pill">1対1</span>
+        <span id="chat-stream-badge" class="meta-pill hidden">1対1</span>
+        <div class="spacer"></div>
         <button id="btn-chat-new-session" type="button" class="subtle small" title="現在の会話履歴とセッション文脈をリセットして新しいセッションを開始">
           新しいセッション
         </button>
       </div>
 
       <div id="single-chat-header" class="chat-subbar single-subbar">
-        <span id="single-chat-target-avatar" class="avatar-chip"></span>
+        <span id="single-chat-target-avatar" class="avatar-chip small"></span>
         <div class="single-target-info">
           <strong id="single-chat-target-name">Default Agent</strong>
-          <span id="single-chat-target-meta" class="muted-text">@mode_a</span>
+          <span id="single-chat-target-meta" class="muted-text single-target-meta" role="button" tabindex="0" title="実行・モデル設定を開く">@mode_a</span>
         </div>
       </div>
 
       <div class="pane-body chat-body">
         <div id="bootstrap-banner" class="bootstrap-banner" role="alert">
-          <strong>Bootstrap Mode:</strong> SOUL.md が未作成です。この Bot の名前・性格・口調・役割をチャットで伝えると初期設定が完了します。
+          <strong>初期設定モード:</strong> SOUL.md が未作成です。この Bot の名前・性格・口調・役割をチャットで伝えると初期設定が完了します。
         </div>
         <div id="chat-mode-a-notice" class="mode-a-notice hidden">
           <span>Bot フォルダ（<code>--bot-home</code>）を接続するとマルチプロファイルのグループ議論機能が有効になります。</span>
-          <button id="btn-chat-connect-bothome" type="button" class="primary small">Bot フォルダを接続</button>
+          <button id="btn-chat-connect-bothome" type="button" class="subtle small">Bot フォルダを接続</button>
         </div>
 
         <div id="chat-stream" class="stream-list" aria-live="polite"></div>
-        <div id="chat-activity-bar" class="chat-activity-bar hidden" aria-live="polite"></div>
 
         <div id="group-controls-bar" class="group-controls-bar hidden">
           <label class="ctrl-label" for="group-protocol">議論方式:
@@ -9146,12 +11902,17 @@ dialog.wb-dialog h3 { margin: 0 0 10px 0; font-size: 15px; }
               <option value="debate">Debate (賛否議論→裁定)</option>
             </select>
           </label>
-          <label class="ctrl-label" for="group-max-turns">Bot 最大発言回数:
+          <label class="ctrl-label" for="group-max-turns">最大発言数:
             <input id="group-max-turns" type="number" min="1" max="30" value="6" class="num-narrow" />
           </label>
-          <span id="group-turn-counter" class="meta-pill">発言 0 / 6</span>
+          <span id="group-turn-counter" class="meta-pill tabular-nums">発言 0 / 6</span>
           <div class="spacer"></div>
-          <button id="btn-group-stop" type="button" class="warn small">議論を一時停止／打ち切り</button>
+          <button id="btn-group-stop" type="button" class="subtle small">議論を停止</button>
+        </div>
+
+        <div id="chat-activity-bar" class="chat-activity-bar" aria-live="polite">
+          <span id="chat-activity-status" class="chat-activity-status">待機中</span>
+          <button id="btn-chat-model-shortcut" type="button" class="ghost small chat-model-shortcut tabular-nums" title="実行・モデル設定を開く">モデル設定</button>
         </div>
 
         <form id="chat-form" class="chat-form">
@@ -9159,7 +11920,7 @@ dialog.wb-dialog h3 { margin: 0 0 10px 0; font-size: 15px; }
             <input id="chat-attach-input" type="file" accept="image/png,image/jpeg,image/webp" multiple class="hidden" />
             <div class="chat-attachment-row">
               <button id="btn-chat-attach" type="button" class="subtle small">画像を添付</button>
-              <span id="chat-attachment-hint" class="muted-text">最大 4 枚 / 1 枚 5 MiB / 合計 12 MiB（ファイル選択またはドラッグ＆ドロップ）</span>
+              <span id="chat-attachment-hint" class="muted-text">最大 4 枚 / 1 枚 5 MB / 合計 12 MB（ファイル選択またはドラッグ＆ドロップ）</span>
             </div>
             <div id="chat-attachment-preview" class="chat-attachment-preview hidden"></div>
             <div id="chat-attachment-note" class="muted-text" aria-live="polite"></div>
@@ -9167,44 +11928,41 @@ dialog.wb-dialog h3 { margin: 0 0 10px 0; font-size: 15px; }
           <textarea id="chat-input" rows="3" placeholder="メッセージを入力... (Ctrl+Enter で送信)"></textarea>
           <div class="chat-controls">
             <button id="chat-send-btn" type="submit" class="primary">送信</button>
-            <button id="chat-cancel-btn" type="button" class="warn small">キャンセル</button>
+            <button id="chat-cancel-btn" type="button" class="subtle small">キャンセル</button>
             <div class="spacer"></div>
-            <button id="btn-chat-decompose" type="button" class="subtle small" title="要件を分析してサブタスク分解プレビューを開く">要件を分析してタスク分解</button>
+            <button id="btn-chat-decompose" type="button" class="subtle small" title="要件をサブタスクへ分解してプレビューを開く">タスクに分解</button>
           </div>
         </form>
       </div>
     </section>
 
-    <!-- Right Pane: 5-Tab Dynamic Workspace -->
-    <section id="pane-right-workspace" class="pane pane-right" aria-label="Right Workspace">
+    <!-- Right Pane: 4-Tab Practical Workspace -->
+    <section id="pane-right-workspace" class="pane pane-right" aria-label="作業ボード">
       <div class="pane-header right-tab-header">
-        <div class="right-tabs" role="tablist" aria-label="Workspace Tabs">
+        <div class="right-tabs" role="tablist" aria-label="作業タブ">
           <button id="rtab-kanban" type="button" class="rtab active" data-rtab="kanban" role="tab" aria-selected="true">
             カンバン<span class="tab-unread-dot" data-dot="kanban"></span>
           </button>
           <button id="rtab-shared-board" type="button" class="rtab" data-rtab="shared-board" role="tab" aria-selected="false">
-            共有テキスト<span class="tab-unread-dot" data-dot="shared-board"></span>
-          </button>
-          <button id="rtab-profiles" type="button" class="rtab" data-rtab="profiles" role="tab" aria-selected="false">
-            プロファイル設定<span class="tab-unread-dot" data-dot="profiles"></span>
+            共有メモ<span class="tab-unread-dot" data-dot="shared-board"></span>
           </button>
           <button id="rtab-growth" type="button" class="rtab" data-rtab="growth" role="tab" aria-selected="false">
-            自己改善・スキル<span class="tab-unread-dot" data-dot="growth"></span>
+            スキル・履歴<span class="tab-unread-dot" data-dot="growth"></span>
           </button>
           <button id="rtab-logs" type="button" class="rtab" data-rtab="logs" role="tab" aria-selected="false">
-            ログ / プロセス<span class="tab-unread-dot" data-dot="logs"></span>
+            ログ・プロセス<span class="tab-unread-dot" data-dot="logs"></span>
           </button>
         </div>
       </div>
 
       <div class="pane-body right-body">
-        <!-- Tab 1: Kanban (Horizontal 6-Column Non-Wrapping Lanes with Dedicated Blocked) -->
+        <!-- Tab 1: Kanban (Horizontal 6-Column Non-Wrapping Lanes) -->
         <div id="rtab-panel-kanban" class="rtab-panel active" role="tabpanel">
           <div class="kanban-toolbar">
             <button id="btn-new-card" type="button" class="primary small">+ タスク追加</button>
-            <button id="btn-board-decompose" type="button" class="subtle small">要件分析＆タスク分解</button>
+            <button id="btn-board-decompose" type="button" class="subtle small">タスクに分解</button>
             <button id="btn-kanban-bulk-mode" type="button" class="subtle small" aria-pressed="false">一括整理</button>
-            <button id="btn-kanban-delete-selected" type="button" class="danger small hidden" disabled>選択削除 (0)</button>
+            <button id="btn-kanban-delete-selected" type="button" class="danger-ghost small hidden" disabled>選択削除 (0)</button>
             <label class="ctrl-label" for="board-workspace-filter">範囲:
               <select id="board-workspace-filter">
                 <option value="current">現在のプロジェクト (cwd) のみ</option>
@@ -9223,34 +11981,37 @@ dialog.wb-dialog h3 { margin: 0 0 10px 0; font-size: 15px; }
               </select>
             </label>
           </div>
-          <div id="kanban-error-banner" class="dialog-error hidden" role="alert"></div>
+          <div id="kanban-error-banner" class="dialog-error kanban-error-banner hidden" role="alert">
+            <span id="kanban-error-msg"></span>
+            <button id="btn-kanban-error-close" type="button" class="ghost small" aria-label="閉じる">×</button>
+          </div>
           <div id="kanban-lanes" class="kanban-lanes">
             <section class="lane" data-lane="backlog">
-              <div class="lane-header"><span>Backlog</span><span id="count-backlog" class="lane-count">0</span></div>
+              <div class="lane-header"><span>Backlog</span><span id="count-backlog" class="lane-count tabular-nums">0</span></div>
               <div class="lane-body" id="lane-backlog"></div>
             </section>
             <section class="lane" data-lane="ready">
-              <div class="lane-header"><span>Ready</span><span id="count-ready" class="lane-count">0</span></div>
+              <div class="lane-header"><span>Ready</span><span id="count-ready" class="lane-count tabular-nums">0</span></div>
               <div class="lane-body" id="lane-ready"></div>
             </section>
             <section class="lane" data-lane="in_progress">
-              <div class="lane-header"><span>In Progress</span><span id="count-in_progress" class="lane-count">0</span></div>
+              <div class="lane-header"><span>In Progress</span><span id="count-in_progress" class="lane-count tabular-nums">0</span></div>
               <div class="lane-body" id="lane-in_progress"></div>
             </section>
             <section class="lane lane-blocked" data-lane="blocked">
-              <div class="lane-header"><span>Blocked</span><span id="count-blocked" class="lane-count">0</span></div>
+              <div class="lane-header"><span>Blocked</span><span id="count-blocked" class="lane-count tabular-nums">0</span></div>
               <div class="lane-body" id="lane-blocked"></div>
             </section>
             <section class="lane" data-lane="review">
-              <div class="lane-header"><span>Review</span><span id="count-review" class="lane-count">0</span></div>
+              <div class="lane-header"><span>Review</span><span id="count-review" class="lane-count tabular-nums">0</span></div>
               <div class="lane-body" id="lane-review"></div>
             </section>
             <section class="lane" data-lane="done">
               <div class="lane-header">
                 <span>Done</span>
                 <div class="lane-header-actions">
-                  <button id="btn-lane-clear-done" type="button" class="danger small lane-clear-btn" title="表示中の Done カードを一斉削除" disabled>一斉削除</button>
-                  <span id="count-done" class="lane-count">0</span>
+                  <button id="btn-lane-clear-done" type="button" class="danger-ghost small lane-clear-btn" title="表示中の Done カードを一斉削除" disabled>一斉削除</button>
+                  <span id="count-done" class="lane-count tabular-nums">0</span>
                 </div>
               </div>
               <div class="lane-body" id="lane-done"></div>
@@ -9258,11 +12019,11 @@ dialog.wb-dialog h3 { margin: 0 0 10px 0; font-size: 15px; }
           </div>
         </div>
 
-        <!-- Tab 2: Shared Text Board & Safe Markdown Preview -->
+        <!-- Tab 2: Shared Notes & Safe Markdown Preview -->
         <div id="rtab-panel-shared-board" class="rtab-panel hidden" role="tabpanel">
           <div id="shared-board-mode-a-notice" class="mode-a-notice hidden">
-            <span>Bot フォルダ（<code>--bot-home</code>）を接続すると共有テキストボードの保存・共同編集機能が有効になります。</span>
-            <button id="btn-sb-connect-bothome" type="button" class="primary small">Bot フォルダを接続</button>
+            <span>Bot フォルダ（<code>--bot-home</code>）を接続すると共有メモの保存・共同編集機能が有効になります。</span>
+            <button id="btn-sb-connect-bothome" type="button" class="subtle small">Bot フォルダを接続</button>
           </div>
           <div id="shared-board-content-wrap" class="shared-board-wrap">
             <div class="sb-toolbar">
@@ -9271,234 +12032,319 @@ dialog.wb-dialog h3 { margin: 0 0 10px 0; font-size: 15px; }
               </label>
               <button id="btn-shared-board-new" type="button" class="subtle small">+ 新規ボード</button>
               <input id="shared-board-title" type="text" placeholder="ボードタイトル..." class="sb-title-input" />
-              <span id="shared-board-meta" class="meta-pill">最終更新: -</span>
+              <span id="shared-board-meta" class="meta-pill tabular-nums">最終更新: -</span>
             </div>
             <div class="sb-toolbar">
-              <div class="subtab-row" role="group" aria-label="View Mode">
+              <div class="subtab-row" role="group" aria-label="表示モード">
                 <button id="btn-sb-mode-edit" type="button" class="small">編集</button>
                 <button id="btn-sb-mode-preview" type="button" class="small">Markdown プレビュー</button>
                 <button id="btn-sb-mode-split" type="button" class="small active">左右分割</button>
               </div>
               <div class="spacer"></div>
               <button id="btn-sb-save" type="button" class="primary small">保存</button>
-              <button id="btn-sb-clear" type="button" class="warn small">本文をクリア</button>
-              <button id="btn-sb-delete" type="button" class="danger small">ボード削除</button>
+              <button id="btn-sb-clear" type="button" class="subtle small">本文をクリア</button>
+              <button id="btn-sb-delete" type="button" class="danger-ghost small">ボード削除</button>
             </div>
             <div id="shared-board-external-banner" class="external-update-banner hidden">
               <span id="shared-board-external-msg">Bot がボードを更新しました。</span>
-              <button id="btn-sb-reload-latest" type="button" class="primary small">最新を読み込む</button>
+              <div class="card-actions">
+                <button id="btn-sb-reload-latest" type="button" class="subtle small">最新を読み込む</button>
+                <button id="btn-sb-external-dismiss" type="button" class="ghost small" aria-label="閉じる">×</button>
+              </div>
             </div>
             <div id="shared-board-workspace" class="sb-workspace mode-split">
               <textarea id="shared-board-editor" class="sb-editor" placeholder="# 共有メモ / 仕様ドラフト&#10;人間と Bot が共同編集する Markdown テキスト..."></textarea>
-              <div id="shared-board-preview" class="sb-preview md-body" aria-label="Markdown Preview"></div>
+              <div id="shared-board-preview" class="sb-preview md-body" aria-label="Markdown プレビュー"></div>
             </div>
           </div>
         </div>
 
-        <!-- Tab 3: Profile Settings CRUD UI -->
-        <div id="rtab-panel-profiles" class="rtab-panel hidden" role="tabpanel">
-          <div id="profiles-mode-a-notice" class="mode-a-notice hidden">
-            <span>Bot フォルダ（<code>--bot-home</code>）を接続するとマルチプロファイルの追加・編集機能が有効になります。</span>
-            <button id="btn-pf-connect-bothome" type="button" class="primary small">Bot フォルダを接続</button>
-          </div>
-          <div id="profiles-content-wrap" class="profiles-wrap">
-            <div class="sb-toolbar">
-              <strong id="profile-editor-mode-label">プロファイル編集: default</strong>
-              <div class="spacer"></div>
-              <button id="btn-profile-new-mode" type="button" class="subtle small">+ 新規作成モード</button>
-              <button id="btn-persona-reload" type="button" class="subtle small">Reload Context</button>
-              <button id="btn-profile-delete" type="button" class="danger small hidden">アーカイブ削除</button>
-            </div>
-
-            <form id="profile-editor-form" class="profile-form">
-              <div class="form-grid">
-                <div class="form-row">
-                  <label for="pf-persona-id">Persona ID (<code>[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}</code>)</label>
-                  <input id="pf-persona-id" type="text" required placeholder="e.g. architect" />
-                </div>
-                <div class="form-row">
-                  <label for="pf-display-name">表示名 (displayName)</label>
-                  <input id="pf-display-name" type="text" placeholder="e.g. Architect" />
-                </div>
-
-                <div class="form-row full">
-                  <label>アイコン設定（プリセット または 64 KiB 以下 PNG/JPEG/WEBP/GIF）</label>
-                  <div class="icon-picker-row">
-                    <span id="pf-icon-preview" class="avatar-chip large"></span>
-                    <div id="pf-icon-presets" class="icon-preset-grid"></div>
-                    <label class="file-upload-btn small">
-                      画像選択
-                      <input id="pf-icon-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif" class="hidden" />
-                    </label>
-                    <button id="btn-pf-icon-clear" type="button" class="subtle small">クリア</button>
-                  </div>
-                </div>
-
-                <div class="form-row">
-                  <label for="pf-preferred-model">Preferred Model</label>
-                  <input id="pf-preferred-model" type="text" list="pf-model-datalist" placeholder="(デフォルト)" />
-                  <datalist id="pf-model-datalist"></datalist>
-                </div>
-                <div class="form-row">
-                  <label for="pf-fallback-model">Fallback Model</label>
-                  <input id="pf-fallback-model" type="text" list="pf-model-datalist" placeholder="(なし)" />
-                </div>
-                <div class="form-row">
-                  <label for="pf-reasoning-effort">Preferred Reasoning Effort</label>
-                  <select id="pf-reasoning-effort">
-                    <option value="">(デフォルト)</option>
-                    <option value="default">default</option>
-                    <option value="off">off</option>
-                    <option value="low">low</option>
-                    <option value="medium">medium</option>
-                    <option value="high">high</option>
-                    <option value="max">max</option>
-                  </select>
-                </div>
-                <div class="form-row">
-                  <label for="pf-temperature">Temperature (0.0 〜 2.0)</label>
-                  <input id="pf-temperature" type="number" min="0" max="2" step="0.05" placeholder="e.g. 0.3" />
-                </div>
-                <div class="form-row">
-                  <label for="pf-allowed-tools">Allowed Tools (カンマ/改行区切り、空欄=無制限)</label>
-                  <textarea id="pf-allowed-tools" rows="2" placeholder="空欄は制限なし"></textarea>
-                </div>
-                <div class="form-row">
-                  <label for="pf-writable-subpaths">Writable Subpaths (改行区切り、空欄=無制限)</label>
-                  <textarea id="pf-writable-subpaths" rows="2" placeholder="空欄は制限なし"></textarea>
-                </div>
-              </div>
-
-              <div class="pf-md-section">
-                <div class="sb-toolbar">
-                  <div id="pf-md-tabs" class="subtab-row">
-                    <button type="button" class="small active" data-file="SOUL.md">SOUL.md</button>
-                    <button type="button" class="small" data-file="AGENTS.md">AGENTS.md</button>
-                    <button type="button" class="small" data-file="MEMORY.md">MEMORY.md</button>
-                    <button type="button" class="small" data-file="WORKSPACE.md">共通 WORKSPACE.md</button>
-                  </div>
-                  <div class="spacer"></div>
-                  <div class="subtab-row">
-                    <button id="btn-pf-md-edit" type="button" class="small active">編集</button>
-                    <button id="btn-pf-md-preview" type="button" class="small">Markdown プレビュー</button>
-                  </div>
-                </div>
-                <textarea id="pf-md-editor" rows="8" placeholder="Markdown 定義..."></textarea>
-                <div id="pf-md-preview" class="md-body pf-md-preview hidden"></div>
-              </div>
-
-              <div class="card-actions">
-                <button id="btn-profile-save" type="submit" class="primary">保存して即時反映</button>
-              </div>
-            </form>
-          </div>
-        </div>
-
-        <!-- Tab 4: Self-Improvement & Skills (Real-time Reflection Monitor + Skills + Timeline) -->
+        <!-- Tab 3: Skills & Learning History -->
         <div id="rtab-panel-growth" class="rtab-panel hidden" role="tabpanel">
           <div id="growth-mode-a-notice" class="mode-a-notice hidden">
-            <span>Bot フォルダ（<code>--bot-home</code>）を接続すると自己改善・スキル進行モニターが有効になります。</span>
-            <button id="btn-growth-connect-bothome" type="button" class="primary small">Bot フォルダを接続</button>
+            <span>Bot フォルダ（<code>--bot-home</code>）を接続するとスキル・学習履歴機能が有効になります。</span>
+            <button id="btn-growth-connect-bothome" type="button" class="subtle small">Bot フォルダを接続</button>
           </div>
           <div id="growth-content-wrap" class="growth-wrap">
             <div class="section-box">
               <div class="section-title">
-                <span>A. 内省パイプライン進行モニター (デバッグ)</span>
+                <span>学習ジョブ</span>
                 <div class="chat-controls">
                   <select id="growth-reflect-persona"></select>
-                  <button id="btn-reflect-now" type="button" class="primary small">今すぐ内省を実行 (Reflect Now)</button>
+                  <button id="btn-reflect-now" type="button" class="primary small">今すぐ学習を実行</button>
                   <button id="btn-growth-refresh" type="button" class="subtle small">状態更新</button>
                 </div>
               </div>
               <div id="growth-buffers-table" class="growth-table-wrap"></div>
-              <div class="section-subtitle">内省ジョブキュー＆結果履歴 (noopReason / エラー / 競合)</div>
+              <div class="section-subtitle">ジョブ履歴</div>
               <div id="growth-jobs-list" class="stream-list compact-list"></div>
             </div>
 
             <div class="section-box">
-              <div class="section-title"><span>B. スキル成熟度・統計・共有昇格</span></div>
+              <div class="section-title"><span>スキル一覧</span></div>
               <div id="persona-skills-list" class="stream-list compact-list"></div>
             </div>
 
             <div class="section-box">
-              <div class="section-title"><span>C. 成長タイムライン＆ 2 段階安全 Revert</span></div>
+              <div class="section-title"><span>変更履歴</span></div>
               <div id="growth-timeline-list" class="stream-list compact-list"></div>
             </div>
           </div>
         </div>
 
-        <!-- Tab 5: Logs & Processes (Isolated Monitoring Tab) -->
+        <!-- Tab 4: Logs & Processes -->
         <div id="rtab-panel-logs" class="rtab-panel hidden" role="tabpanel">
-          <div class="section-box">
-            <div class="section-title"><span>稼働プロセス監視＆シグナル制御</span></div>
-            <div id="processes-list" class="stream-list compact-list"></div>
-          </div>
-          <div class="section-box flex-grow-box">
-            <div class="section-title">
-              <span>統合イベントログ</span>
-              <div class="chat-controls">
-                <select id="log-type-filter">
-                  <option value="all">すべて</option>
-                  <option value="tool">ツール・Syscall</option>
-                  <option value="team">チーム連携</option>
-                  <option value="board">カンバン</option>
-                  <option value="growth">自己改善</option>
-                  <option value="shared_board">共有テキスト</option>
-                  <option value="workspace">ワークスペース</option>
-                </select>
-                <button id="btn-log-clear" type="button" class="subtle small">クリア</button>
-              </div>
+          <div class="logs-wrap">
+            <div class="section-box">
+              <div class="section-title"><span>実行中プロセス</span></div>
+              <div id="processes-list" class="stream-list compact-list"></div>
             </div>
-            <div id="event-log-list" class="stream-list"></div>
+            <div class="section-box flex-grow-box">
+              <div class="section-title">
+                <span>イベントログ</span>
+                <div class="chat-controls">
+                  <select id="log-type-filter">
+                    <option value="all">すべて</option>
+                    <option value="tool">ツール・Syscall</option>
+                    <option value="team">チーム連携</option>
+                    <option value="board">カンバン</option>
+                    <option value="growth">スキル・履歴</option>
+                    <option value="shared_board">共有メモ</option>
+                    <option value="workspace">ワークスペース</option>
+                  </select>
+                  <button id="btn-log-clear" type="button" class="subtle small">クリア</button>
+                </div>
+              </div>
+              <div id="event-log-list" class="stream-list"></div>
+            </div>
           </div>
         </div>
       </div>
     </section>
   </main>
 
-  <!-- Dialog 1: Workspace & Bot Home Switcher -->
-  <dialog id="workspace-switch-dialog" class="wb-dialog wide-dialog">
-    <h3>プロジェクト切替 / Bot フォルダ接続</h3>
-    <div class="form-grid">
-      <div class="form-row full">
-        <label for="ws-cwd-input">作業対象プロジェクト (cwd)</label>
-        <div class="input-with-btn">
-          <input id="ws-cwd-input" type="text" placeholder="プロジェクトの絶対パス..." />
-          <button id="btn-ws-browse-cwd" type="button" class="subtle small">参照先にする</button>
-        </div>
-      </div>
-      <div class="form-row full">
-        <label for="ws-bothome-input">Bot ホームフォルダ (botHome、空欄は変更なし)</label>
-        <div class="input-with-btn">
-          <input id="ws-bothome-input" type="text" placeholder="Bot ホームの絶対パス (任意)" />
-          <button id="btn-ws-browse-bothome" type="button" class="subtle small">参照先にする</button>
-        </div>
-      </div>
-      <div class="form-row full">
-        <label>最近使ったプロジェクト</label>
-        <div id="ws-recent-list" class="pill-row"></div>
-      </div>
-      <div class="form-row full">
-        <div class="sb-toolbar">
-          <strong id="ws-browser-target-label">フォルダブラウザ (cwd 選択中)</strong>
-          <span id="ws-browser-path" class="meta-pill">-</span>
-          <div class="spacer"></div>
-          <button id="btn-ws-browse-up" type="button" class="subtle small">親フォルダへ</button>
-          <button id="btn-ws-browse-roots" type="button" class="subtle small">ドライブ一覧</button>
-        </div>
-        <div id="ws-dir-browser" class="dir-browser"></div>
-      </div>
-      <div class="form-row full">
-        <label class="checkbox-label">
-          <input id="ws-init-jj" type="checkbox" />
-          .jj が未作成のフォルダを <code>jj git init --colocate</code> で初期化して接続する
-        </label>
-      </div>
+  <!-- Dialog 1: Unified Settings Dialog (4 Sections with Left Sidebar Nav) -->
+  <dialog id="settings-dialog" class="wb-dialog wide-dialog settings-dialog">
+    <div class="settings-header">
+      <h3>設定</h3>
+      <div class="spacer"></div>
+      <button id="btn-settings-jump-perm" type="button" class="warn-pill small hidden">承認待ちを確認</button>
+      <button id="btn-settings-close" type="button" class="ghost small" aria-label="設定を閉じる">閉じる</button>
     </div>
-    <div id="ws-dialog-error" class="dialog-error hidden"></div>
-    <div class="card-actions">
-      <button id="btn-ws-switch-submit" type="button" class="primary">切り替えて接続</button>
-      <button id="btn-ws-switch-cancel" type="button">キャンセル</button>
+    <div class="settings-body">
+      <nav class="settings-nav" role="tablist" aria-label="設定セクション">
+        <button id="snav-workspace" type="button" class="settings-nav-btn active" data-stab="workspace" role="tab" aria-selected="true">ワークスペース</button>
+        <button id="snav-runtime" type="button" class="settings-nav-btn" data-stab="runtime" role="tab" aria-selected="false">実行・承認</button>
+        <button id="snav-profiles" type="button" class="settings-nav-btn" data-stab="profiles" role="tab" aria-selected="false">プロファイル管理</button>
+        <button id="snav-system" type="button" class="settings-nav-btn" data-stab="system" role="tab" aria-selected="false">システム制御</button>
+      </nav>
+      <div class="settings-panels">
+        <!-- Section 1: Workspace & Bot Home -->
+        <section id="spanel-workspace" class="settings-panel active" role="tabpanel">
+          <div class="settings-panel-inner">
+            <h4 class="settings-section-heading">ワークスペース接続</h4>
+            <div class="form-grid">
+              <div class="form-row full">
+                <label for="ws-cwd-input">作業対象プロジェクト (cwd)</label>
+                <div class="input-with-btn">
+                  <input id="ws-cwd-input" type="text" placeholder="プロジェクトの絶対パス..." />
+                  <button id="btn-ws-browse-cwd" type="button" class="subtle small">参照先にする</button>
+                </div>
+              </div>
+              <div class="form-row full">
+                <label for="ws-bothome-input">Bot ホームフォルダ (botHome、空欄は変更なし)</label>
+                <div class="input-with-btn">
+                  <input id="ws-bothome-input" type="text" placeholder="Bot ホームの絶対パス (任意)" />
+                  <button id="btn-ws-browse-bothome" type="button" class="subtle small">参照先にする</button>
+                </div>
+              </div>
+              <div class="form-row full">
+                <label>最近使ったプロジェクト</label>
+                <div id="ws-recent-list" class="pill-row"></div>
+              </div>
+              <div class="form-row full">
+                <div class="sb-toolbar">
+                  <strong id="ws-browser-target-label">フォルダブラウザ (cwd 選択中)</strong>
+                  <span id="ws-browser-path" class="meta-pill">-</span>
+                  <div class="spacer"></div>
+                  <button id="btn-ws-browse-up" type="button" class="subtle small">親フォルダへ</button>
+                  <button id="btn-ws-browse-roots" type="button" class="subtle small">ドライブ一覧</button>
+                </div>
+                <div id="ws-dir-browser" class="dir-browser"></div>
+              </div>
+              <div class="form-row full">
+                <label class="checkbox-label">
+                  <input id="ws-init-jj" type="checkbox" />
+                  .jj が未作成のフォルダを <code>jj git init --colocate</code> で初期化して接続する
+                </label>
+              </div>
+            </div>
+            <div id="ws-dialog-error" class="dialog-error hidden"></div>
+            <div class="card-actions dialog-footer">
+              <button id="btn-ws-switch-submit" type="button" class="primary">切り替えて接続</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Section 2: Runtime Models, Approval Policy & Loop Limits -->
+        <section id="spanel-runtime" class="settings-panel hidden" role="tabpanel">
+          <div class="settings-panel-inner">
+            <h4 class="settings-section-heading">モデル・承認・ループ上限</h4>
+            <div class="form-grid">
+              <div class="form-row full">
+                <label for="session-model">1対1 チャット使用モデル</label>
+                <div class="input-with-btn">
+                  <select id="session-model"></select>
+                  <span id="session-model-reason-badge" class="meta-pill model-reason-badge" title="モデル解決階層">-</span>
+                </div>
+              </div>
+              <div class="form-row">
+                <label for="session-reasoning-effort">推論強度 (Reasoning Effort)</label>
+                <select id="session-reasoning-effort"></select>
+              </div>
+              <div class="form-row">
+                <label>ツール実行の承認方式</label>
+                <div>
+                  <button id="auto-approve-toggle" type="button" class="auto-approve-btn" role="switch" aria-checked="false" title="ツール実行の自動承認を ON/OFF 切替">
+                    <span id="auto-approve-badge">手動承認</span>
+                  </button>
+                </div>
+              </div>
+              <div class="form-row">
+                <label for="input-chat-max-steps">チャット用ループ上限 (1〜1000 / 既定 64)</label>
+                <input id="input-chat-max-steps" type="number" min="1" max="1000" value="64" />
+              </div>
+              <div class="form-row">
+                <label for="input-kanban-max-steps">カンバン用ループ上限 (1〜1000 / 既定 200)</label>
+                <input id="input-kanban-max-steps" type="number" min="1" max="1000" value="200" />
+              </div>
+            </div>
+            <div id="runtime-limits-error" class="dialog-error hidden"></div>
+            <div class="card-actions dialog-footer">
+              <button id="btn-save-runtime-limits" type="button" class="primary">保存</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Section 3: Profile Management CRUD -->
+        <section id="spanel-profiles" class="settings-panel hidden" role="tabpanel">
+          <div class="settings-panel-inner">
+            <div id="profiles-mode-a-notice" class="mode-a-notice hidden">
+              <span>Bot フォルダ（<code>--bot-home</code>）を接続するとマルチプロファイルの追加・編集機能が有効になります。</span>
+              <button id="btn-pf-connect-bothome" type="button" class="subtle small">Bot フォルダを接続</button>
+            </div>
+            <div id="profiles-content-wrap" class="profiles-wrap">
+              <div class="sb-toolbar">
+                <strong id="profile-editor-mode-label">プロファイル編集: default</strong>
+                <label class="ctrl-label" for="pf-target-selector">対象:
+                  <select id="pf-target-selector"></select>
+                </label>
+                <div class="spacer"></div>
+                <button id="btn-profile-new-mode" type="button" class="subtle small">+ 新規作成</button>
+                <button id="btn-persona-reload" type="button" class="subtle small">再読み込み</button>
+                <button id="btn-profile-delete" type="button" class="danger-ghost small hidden">アーカイブ削除</button>
+              </div>
+
+              <form id="profile-editor-form" class="profile-form">
+                <div class="form-grid">
+                  <div class="form-row">
+                    <label for="pf-persona-id">Persona ID (<code>[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}</code>)</label>
+                    <input id="pf-persona-id" type="text" required placeholder="例: architect" />
+                  </div>
+                  <div class="form-row">
+                    <label for="pf-display-name">表示名 (displayName)</label>
+                    <input id="pf-display-name" type="text" placeholder="例: Architect" />
+                  </div>
+
+                  <div class="form-row full">
+                    <label>アイコン設定（プリセット または 64 KB 以下 PNG/JPEG/WEBP/GIF）</label>
+                    <div class="icon-picker-row">
+                      <span id="pf-icon-preview" class="avatar-chip large"></span>
+                      <div id="pf-icon-presets" class="icon-preset-grid"></div>
+                      <label class="file-upload-btn small">
+                        画像選択
+                        <input id="pf-icon-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif" class="hidden" />
+                      </label>
+                      <button id="btn-pf-icon-clear" type="button" class="subtle small">クリア</button>
+                    </div>
+                  </div>
+
+                  <div class="form-row">
+                    <label for="pf-preferred-model">優先モデル (Preferred Model)</label>
+                    <input id="pf-preferred-model" type="text" list="pf-model-datalist" placeholder="(デフォルト)" />
+                    <datalist id="pf-model-datalist"></datalist>
+                  </div>
+                  <div class="form-row">
+                    <label for="pf-fallback-model">代替モデル (Fallback Model)</label>
+                    <input id="pf-fallback-model" type="text" list="pf-model-datalist" placeholder="(なし)" />
+                  </div>
+                  <div class="form-row">
+                    <label for="pf-reasoning-effort">推論強度 (Reasoning Effort)</label>
+                    <select id="pf-reasoning-effort">
+                      <option value="">(デフォルト)</option>
+                      <option value="default">default</option>
+                      <option value="off">off</option>
+                      <option value="low">low</option>
+                      <option value="medium">medium</option>
+                      <option value="high">high</option>
+                      <option value="max">max</option>
+                    </select>
+                  </div>
+                  <div class="form-row">
+                    <label for="pf-temperature">Temperature (0.0 〜 2.0)</label>
+                    <input id="pf-temperature" type="number" min="0" max="2" step="0.05" placeholder="例: 0.3" />
+                  </div>
+                  <div class="form-row">
+                    <label for="pf-allowed-tools">許可ツール (カンマ/改行区切り、空欄=無制限)</label>
+                    <textarea id="pf-allowed-tools" rows="2" placeholder="空欄は制限なし"></textarea>
+                  </div>
+                  <div class="form-row">
+                    <label for="pf-writable-subpaths">書込許可パス (改行区切り、空欄=無制限)</label>
+                    <textarea id="pf-writable-subpaths" rows="2" placeholder="空欄は制限なし"></textarea>
+                  </div>
+                </div>
+
+                <div class="pf-md-section">
+                  <div class="sb-toolbar">
+                    <div id="pf-md-tabs" class="subtab-row">
+                      <button type="button" class="small active" data-file="SOUL.md">SOUL.md</button>
+                      <button type="button" class="small" data-file="AGENTS.md">AGENTS.md</button>
+                      <button type="button" class="small" data-file="MEMORY.md">MEMORY.md</button>
+                      <button type="button" class="small" data-file="WORKSPACE.md">共通 WORKSPACE.md</button>
+                    </div>
+                    <div class="spacer"></div>
+                    <div class="subtab-row">
+                      <button id="btn-pf-md-edit" type="button" class="small active">編集</button>
+                      <button id="btn-pf-md-preview" type="button" class="small">Markdown プレビュー</button>
+                    </div>
+                  </div>
+                  <textarea id="pf-md-editor" rows="8" placeholder="Markdown 定義..."></textarea>
+                  <div id="pf-md-preview" class="md-body pf-md-preview hidden"></div>
+                </div>
+
+                <div class="card-actions dialog-footer">
+                  <button id="btn-profile-save" type="submit" class="primary">保存</button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </section>
+
+        <!-- Section 4: System Control -->
+        <section id="spanel-system" class="settings-panel hidden" role="tabpanel">
+          <div class="settings-panel-inner">
+            <h4 class="settings-section-heading">システム制御</h4>
+            <p class="muted-text">実行中の全エージェント子プロセスに対する一括シグナル制御およびワークベンチの終了を行います。</p>
+            <div class="card-actions">
+              <button id="btn-global-stop" type="button" class="subtle">全プロセス一時停止</button>
+              <button id="btn-global-cont" type="button" class="subtle">全プロセス再開</button>
+            </div>
+            <div class="dialog-footer">
+              <button id="btn-shutdown" type="button" class="danger-ghost">ワークベンチを終了</button>
+            </div>
+          </div>
+        </section>
+      </div>
     </div>
   </dialog>
 
@@ -9516,7 +12362,7 @@ dialog.wb-dialog h3 { margin: 0 0 10px 0; font-size: 15px; }
           <textarea id="ce-description" rows="3" placeholder="詳細なタスク背景・実装指示"></textarea>
         </div>
         <div class="form-row full">
-          <label for="ce-acceptance">受入条件 (Acceptance Criteria)</label>
+          <label for="ce-acceptance">受入条件</label>
           <textarea id="ce-acceptance" rows="2" placeholder="検証可能な完了条件"></textarea>
         </div>
         <div class="form-row">
@@ -9532,7 +12378,7 @@ dialog.wb-dialog h3 { margin: 0 0 10px 0; font-size: 15px; }
           <input id="ce-target-workspace" type="text" placeholder="省略時はアクティブ cwd" />
         </div>
         <div class="form-row">
-          <label for="ce-parent">親カード (Stacked Parent)</label>
+          <label for="ce-parent">親カード</label>
           <select id="ce-parent"><option value="">(なし — ルートカード)</option></select>
         </div>
         <div class="form-row full" id="ce-depends-on-wrap">
@@ -9540,41 +12386,41 @@ dialog.wb-dialog h3 { margin: 0 0 10px 0; font-size: 15px; }
           <div id="ce-depends-on-list" class="dep-checkbox-list"></div>
         </div>
         <div class="form-row">
-          <label for="ce-model">Assigned Model</label>
+          <label for="ce-model">個別モデル指定</label>
           <select id="ce-model"><option value="">未指定（担当プロファイルの設定モデルを使用）</option></select>
         </div>
         <div class="form-row">
-          <label for="ce-reasoning-effort">Reasoning Effort</label>
+          <label for="ce-reasoning-effort">推論強度</label>
           <select id="ce-reasoning-effort"><option value="">(プロファイル / セッション既定)</option></select>
         </div>
         <div class="form-row full">
           <div id="ce-effective-models-preview" class="effective-models-preview"></div>
         </div>
         <div class="form-row">
-          <label for="ce-max-reworks">maxReworks</label>
+          <label for="ce-max-reworks">差し戻し上限 (maxReworks)</label>
           <input id="ce-max-reworks" type="number" min="0" max="20" placeholder="3" />
         </div>
         <div class="form-row">
-          <label for="ce-max-replans">maxReplans</label>
+          <label for="ce-max-replans">再計画上限 (maxReplans)</label>
           <input id="ce-max-replans" type="number" min="0" max="20" placeholder="2" />
         </div>
         <div class="form-row">
-          <label for="ce-budget-total">CardBudget maxTotalTokens</label>
-          <input id="ce-budget-total" type="number" min="1" placeholder="e.g. 64000" />
+          <label for="ce-budget-total">総トークン上限 (maxTotalTokens)</label>
+          <input id="ce-budget-total" type="number" min="1" placeholder="例: 64000" />
         </div>
         <div class="form-row">
-          <label for="ce-budget-uncached">CardBudget maxUncachedPromptTokens</label>
-          <input id="ce-budget-uncached" type="number" min="1" placeholder="e.g. 16000" />
+          <label for="ce-budget-uncached">未キャッシュ入力上限 (maxUncachedPromptTokens)</label>
+          <input id="ce-budget-uncached" type="number" min="1" placeholder="例: 16000" />
         </div>
         <div class="form-row">
-          <label for="ce-budget-cost">CardBudget maxCostMicroUsd</label>
-          <input id="ce-budget-cost" type="number" min="1" placeholder="e.g. 500000" />
+          <label for="ce-budget-cost">コスト上限 (maxCostMicroUsd)</label>
+          <input id="ce-budget-cost" type="number" min="1" placeholder="例: 500000" />
         </div>
         <div class="form-row" id="ce-mode-wrap">
-          <label for="ce-mode">Mode A 実行モード</label>
+          <label for="ce-mode">Mode A 実行方式</label>
           <select id="ce-mode">
-            <option value="single">Single Agent</option>
-            <option value="parallel_team">Parallel WorkspaceWorker Team</option>
+            <option value="single">単一エージェント</option>
+            <option value="parallel_team">並列ワーカーチーム</option>
           </select>
         </div>
         <div class="form-row" id="ce-autostart-wrap">
@@ -9584,9 +12430,9 @@ dialog.wb-dialog h3 { margin: 0 0 10px 0; font-size: 15px; }
 
       <div id="ce-validation-warn" class="dialog-error hidden"></div>
 
-      <!-- Read-Only Governance & Actions (Edit Mode Only) -->
+      <!-- Execution Status & Actions (Edit Mode Only) -->
       <div id="ce-governance-section" class="governance-section hidden">
-        <div class="section-subtitle">ガバナンス記録 (Read-Only)</div>
+        <div class="section-subtitle">実行状況</div>
         <div id="ce-governance-meta" class="detail-grid"></div>
         <div id="ce-budget-meters" class="budget-meter"></div>
 
@@ -9604,36 +12450,36 @@ dialog.wb-dialog h3 { margin: 0 0 10px 0; font-size: 15px; }
             <input id="ce-needs-input-budget-uncached" type="number" min="1" placeholder="任意: 新 maxUncachedPromptTokens" />
           </div>
           <div class="card-actions">
-            <button id="btn-ce-continue-run" type="button" class="primary small hidden">▶ 続けて（そのまま再開）</button>
-            <button id="btn-ce-answer-resume" type="button" class="ok small">回答して再開 (Answer &amp; Resume)</button>
+            <button id="btn-ce-continue-run" type="button" class="subtle small hidden">続けて再開</button>
+            <button id="btn-ce-answer-resume" type="button" class="subtle small">回答して再開</button>
           </div>
         </div>
 
         <div id="ce-rework-wrap" class="chat-controls hidden">
           <input id="ce-rework-comment" type="text" placeholder="差し戻し理由 (必須)..." class="flex-1" />
-          <button id="btn-ce-request-rework" type="button" class="warn small">差し戻し (Rework)</button>
+          <button id="btn-ce-request-rework" type="button" class="subtle small">差し戻し</button>
         </div>
 
         <div id="ce-action-bar" class="card-actions"></div>
 
         <div id="ce-discussion-section" class="discussion-section">
-          <div class="section-subtitle">レビュー結果・ディスカッション履歴</div>
+          <div class="section-subtitle">レビュー・履歴</div>
           <div id="ce-discussion-list" class="discussion-list"></div>
         </div>
       </div>
 
       <div class="card-actions dialog-footer">
         <button id="btn-ce-submit" type="submit" class="primary">作成</button>
-        <button id="btn-ce-decompose" type="button" class="subtle hidden">要件分析＆タスク分解</button>
+        <button id="btn-ce-decompose" type="button" class="subtle hidden">タスクに分解</button>
         <div class="spacer"></div>
-        <button id="btn-ce-cancel" type="button">閉じる</button>
+        <button id="btn-ce-cancel" type="button" class="subtle">閉じる</button>
       </div>
     </form>
   </dialog>
 
-  <!-- Dialog 3: Task Decomposition Preview Dialog (U-02) -->
+  <!-- Dialog 3: Task Decomposition Preview Dialog -->
   <dialog id="decompose-preview-dialog" class="wb-dialog wide-dialog">
-    <h3>要件分析＆タスク分解プレビュー</h3>
+    <h3>タスク分解プレビュー</h3>
     <div id="dec-summary" class="dec-summary"></div>
     <div id="dec-items-list" class="dec-items-list"></div>
     <div class="chat-controls">
@@ -9644,7 +12490,7 @@ dialog.wb-dialog h3 { margin: 0 0 10px 0; font-size: 15px; }
     <div class="card-actions dialog-footer">
       <button id="btn-dec-commit" type="button" class="primary">カンバンへ一括反映</button>
       <div class="spacer"></div>
-      <button id="btn-dec-cancel" type="button">キャンセル (作成せず閉じる)</button>
+      <button id="btn-dec-cancel" type="button" class="subtle">キャンセル</button>
     </div>
   </dialog>
 
@@ -9654,7 +12500,7 @@ dialog.wb-dialog h3 { margin: 0 0 10px 0; font-size: 15px; }
     <div id="diff-viewer-conflicts" class="dialog-error hidden"></div>
     <pre id="diff-viewer-content" class="code-viewer diff-viewer-pre"></pre>
     <div class="card-actions dialog-footer">
-      <button id="btn-diff-close" type="button" class="primary">閉じる</button>
+      <button id="btn-diff-close" type="button" class="subtle">閉じる</button>
     </div>
   </dialog>
 
@@ -9662,7 +12508,7 @@ dialog.wb-dialog h3 { margin: 0 0 10px 0; font-size: 15px; }
   <dialog id="edit-dialog" class="wb-dialog">
     <h3>ワークスペースファイル編集 (<span id="edit-task-id"></span>)</h3>
     <div class="form-row">
-      <label for="edit-path">相対パス (Relative Path)</label>
+      <label for="edit-path">相対パス</label>
       <input id="edit-path" type="text" placeholder="lib/foo.dart" />
     </div>
     <div class="form-row">
@@ -9670,33 +12516,13 @@ dialog.wb-dialog h3 { margin: 0 0 10px 0; font-size: 15px; }
       <textarea id="edit-content" rows="8"></textarea>
     </div>
     <div class="card-actions dialog-footer">
-      <button id="edit-save" type="button" class="primary">保存＆自動リベース</button>
-      <button id="edit-cancel" type="button">キャンセル</button>
-    </div>
-  </dialog>
-
-  <!-- Dialog 6: Runtime Step Limits Dialog ([D-1516]) -->
-  <dialog id="runtime-limits-dialog" class="wb-dialog">
-    <h3>エージェントループ上限設定 (再起動不要・即時反映)</h3>
-    <div class="form-grid">
-      <div class="form-row">
-        <label for="input-chat-max-steps">チャット用ループ上限 (1〜1000 / 既定 64)</label>
-        <input id="input-chat-max-steps" type="number" min="1" max="1000" value="64" />
-      </div>
-      <div class="form-row">
-        <label for="input-kanban-max-steps">カンバン用ループ上限 (1〜1000 / 既定 200)</label>
-        <input id="input-kanban-max-steps" type="number" min="1" max="1000" value="200" />
-      </div>
-    </div>
-    <div id="runtime-limits-error" class="dialog-error hidden"></div>
-    <div class="card-actions dialog-footer">
-      <button id="btn-save-runtime-limits" type="button" class="primary">保存して即時反映</button>
+      <button id="edit-save" type="button" class="primary">保存してリベース</button>
       <div class="spacer"></div>
-      <button id="btn-cancel-runtime-limits" type="button">キャンセル</button>
+      <button id="edit-cancel" type="button" class="subtle">キャンセル</button>
     </div>
   </dialog>
 
-  <!-- Dialog 7: Plan Squash Confirmation Dialog ([D-1820]) -->
+  <!-- Dialog 6: Plan Squash Confirmation Dialog -->
   <dialog id="plan-squash-dialog" class="wb-dialog">
     <h3>プラン一括 Squash の実行確認</h3>
     <div id="squash-target-meta" class="muted-text"></div>
@@ -9708,11 +12534,11 @@ dialog.wb-dialog h3 { margin: 0 0 10px 0; font-size: 15px; }
     <div class="card-actions dialog-footer">
       <button id="btn-squash-submit" type="button" class="primary">一括 Squash 確認へ進む</button>
       <div class="spacer"></div>
-      <button id="btn-squash-cancel" type="button">キャンセル</button>
+      <button id="btn-squash-cancel" type="button" class="subtle">キャンセル</button>
     </div>
   </dialog>
 
-  <!-- Dialog 8: Card Delete Confirmation Dialog ([D-1820]) -->
+  <!-- Dialog 7: Card Delete Confirmation Dialog -->
   <dialog id="card-delete-dialog" class="wb-dialog">
     <h3 id="delete-dialog-title">カード削除の確認</h3>
     <div id="delete-card-meta" class="muted-text"></div>
@@ -9733,7 +12559,7 @@ dialog.wb-dialog h3 { margin: 0 0 10px 0; font-size: 15px; }
     <div class="card-actions dialog-footer">
       <button id="btn-delete-confirm" type="button" class="danger">カードを削除</button>
       <div class="spacer"></div>
-      <button id="btn-delete-cancel" type="button">キャンセル</button>
+      <button id="btn-delete-cancel" type="button" class="subtle">キャンセル</button>
     </div>
   </dialog>
 
@@ -9772,10 +12598,14 @@ let state = {
 
 let selectedPersonaId = 'default';
 let activeChatMode = 'single'; // 'single' | 'group'
-let activeRightTab = 'kanban'; // 'kanban' | 'shared-board' | 'profiles' | 'growth' | 'logs'
+let activeRightTab = 'kanban'; // 'kanban' | 'shared-board' | 'growth' | 'logs'
+let activeSettingsTab = 'workspace'; // 'workspace' | 'runtime' | 'profiles' | 'system'
 let activePaneMode = 'all'; // 'all' | 'left' | 'center' | 'right'
 let activeWorkspaceFilter = 'all'; // 'current' | 'all'
 let activeExceptionFilter = 'all';
+
+let permDrawerCollapsed = false;
+let lastPendingPermCount = 0;
 
 let inspectedPersona = null;
 let loadedPersonaInspectorId = null;
@@ -9828,6 +12658,7 @@ const activeReviewCardIds = new Set();
 const continuingCardIds = new Set();
 const unifiedEventLogs = [];
 const unreadRightTabs = new Set();
+const VALID_RIGHT_TABS = new Set(['kanban', 'shared-board', 'growth', 'logs']);
 
 const ICON_PRESETS = [
   { value: 'preset:lead', label: 'Lead', glyph: 'LD' },
@@ -9836,8 +12667,7 @@ const ICON_PRESETS = [
   { value: 'preset:reviewer', label: 'Reviewer', glyph: 'RV' },
   { value: 'preset:tester', label: 'Tester', glyph: 'TS' },
   { value: 'preset:security', label: 'Security', glyph: 'SC' },
-  { value: 'preset:docs', label: 'Docs', glyph: 'DC' },
-  { value: 'preset:spark', label: 'Spark', glyph: 'SP' }
+  { value: 'preset:docs', label: 'Docs', glyph: 'DC' }
 ];
 
 // Image attachment limits mirror the daemon contract
@@ -9877,14 +12707,107 @@ function escapeHtml(raw) {
     .replace(/'/g, '&#39;');
 }
 
+function _parseValidDate(isoOrDate) {
+  if (isoOrDate == null || isoOrDate === '' || typeof isoOrDate === 'boolean') {
+    return null;
+  }
+  if (isoOrDate instanceof Date) {
+    return Number.isNaN(isoOrDate.getTime()) ? null : isoOrDate;
+  }
+  if (typeof isoOrDate === 'string' && !isoOrDate.trim()) {
+    return null;
+  }
+  const d = new Date(isoOrDate);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function _pad2(n) {
+  return String(n).padStart(2, '0');
+}
+
+function formatDateTime(isoOrDate) {
+  const d = _parseValidDate(isoOrDate);
+  if (!d) return '-';
+  return (
+    d.getFullYear() + '-' +
+    _pad2(d.getMonth() + 1) + '-' +
+    _pad2(d.getDate()) + ' ' +
+    _pad2(d.getHours()) + ':' +
+    _pad2(d.getMinutes())
+  );
+}
+
+function formatTime(isoOrDate) {
+  const d = _parseValidDate(isoOrDate);
+  if (!d) return '-';
+  return (
+    _pad2(d.getHours()) + ':' +
+    _pad2(d.getMinutes()) + ':' +
+    _pad2(d.getSeconds())
+  );
+}
+
+function formatNumber(value) {
+  if (value == null || value === '' || typeof value === 'boolean') {
+    return '-';
+  }
+  if (typeof value === 'string' && !value.trim()) {
+    return '-';
+  }
+  const num = typeof value === 'number' ? value : Number(String(value).trim());
+  if (!Number.isFinite(num)) {
+    return '-';
+  }
+  const intVal = Math.trunc(num);
+  if (intVal === 0) return '0';
+  const sign = intVal < 0 ? '-' : '';
+  const digits = String(Math.abs(intVal)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return sign + digits;
+}
+
+function formatBytes(bytes) {
+  if (bytes == null || bytes === '' || typeof bytes === 'boolean') {
+    return '-';
+  }
+  if (typeof bytes === 'string' && !bytes.trim()) {
+    return '-';
+  }
+  const b = typeof bytes === 'number' ? bytes : Number(String(bytes).trim());
+  if (!Number.isFinite(b) || b < 0) {
+    return '-';
+  }
+  if (b < 1024) {
+    return formatNumber(Math.trunc(b)) + ' B';
+  }
+  if (b < 1048576) {
+    return (b / 1024).toFixed(1).replace(/\.0$/, '') + ' KB';
+  }
+  return (b / 1048576).toFixed(1).replace(/\.0$/, '') + ' MB';
+}
+
+function formatRatio(current, max) {
+  const curStr = formatNumber(current == null ? 0 : current);
+  const maxStr = (max == null || max === '-' || max === '') ? '-' : formatNumber(max);
+  return curStr + ' / ' + maxStr;
+}
+
 function showToast(message, kind = 'ok') {
   const el = document.getElementById('toast-bar');
   if (!el) return;
   el.textContent = String(message || '');
   el.className = 'toast-bar visible ' + kind;
+  if (typeof el.hidePopover === 'function') {
+    try { el.hidePopover(); } catch (_) {}
+  }
+  if (typeof el.showPopover === 'function') {
+    try { el.showPopover(); } catch (_) {}
+  }
   clearTimeout(showToast._timer);
   showToast._timer = setTimeout(() => {
     el.className = 'toast-bar';
+    if (typeof el.hidePopover === 'function') {
+      try { el.hidePopover(); } catch (_) {}
+    }
   }, 4500);
 }
 
@@ -9926,14 +12849,24 @@ async function api(path, method = 'GET', body = null) {
 function showKanbanErrorBanner(message) {
   const el = document.getElementById('kanban-error-banner');
   if (!el) return;
-  el.textContent = String(message || '');
+  const msgEl = document.getElementById('kanban-error-msg');
+  if (msgEl) {
+    msgEl.textContent = String(message || '');
+  } else {
+    el.textContent = String(message || '');
+  }
   el.classList.remove('hidden');
 }
 
 function clearKanbanErrorBanner() {
   const el = document.getElementById('kanban-error-banner');
   if (!el) return;
-  el.textContent = '';
+  const msgEl = document.getElementById('kanban-error-msg');
+  if (msgEl) {
+    msgEl.textContent = '';
+  } else {
+    el.textContent = '';
+  }
   el.classList.add('hidden');
 }
 
@@ -10135,30 +13068,30 @@ function formatIntegrationBadgeInfo(card) {
   if (!card || typeof card !== 'object') return null;
   const integ = String(card.integrationStatus || 'not_integrated').toLowerCase();
   if (integ === 'integrating') {
-    return { label: '🔄 本流統合中', cls: 'integ-running' };
+    return { label: '本流統合中', cls: 'integ-running' };
   }
   if (integ === 'integrated') {
     if (card.squashedCommitId) {
       return {
-        label: '📦 Squash済 (' + shortCommitId(card.squashedCommitId) + ')',
+        label: 'Squash済 (' + shortCommitId(card.squashedCommitId) + ')',
         cls: 'integ-squashed'
       };
     }
     const shortId = shortCommitId(card.integratedCommitId);
     return {
-      label: shortId ? ('✅ 本流統合済 (' + shortId + ')') : '✅ 本流統合済',
+      label: shortId ? ('本流統合済 (' + shortId + ')') : '本流統合済',
       cls: 'integ-ok'
     };
   }
   if (integ === 'skipped_empty') {
-    return { label: '⚪ 変更なし統合完', cls: 'integ-empty' };
+    return { label: '変更なし統合完', cls: 'integ-empty' };
   }
   if (integ === 'conflict') {
     const cnt = Array.isArray(card.conflictedFiles) ? card.conflictedFiles.length : 0;
-    return { label: '⚠️ 本流競合 (' + cnt + '件)', cls: 'integ-conflict' };
+    return { label: '本流競合 (' + formatNumber(cnt) + '件)', cls: 'integ-conflict' };
   }
   if (integ === 'failed') {
-    return { label: '❌ 統合失敗', cls: 'integ-failed' };
+    return { label: '統合失敗', cls: 'integ-failed' };
   }
   return null;
 }
@@ -10218,7 +13151,7 @@ function formatLayerLabel(layer) {
     case 'default_model':
       return '既定';
     case 'policy_blocked':
-      return '⚠ ポリシー制限';
+      return 'ポリシー制限';
     default:
       return String(layer || '').trim() || '既定';
   }
@@ -10453,15 +13386,19 @@ function renderAvatarInto(containerEl, persona) {
     containerEl.textContent = preset.glyph;
     return;
   }
-  if (icon && icon.length <= 4 && !icon.includes(':')) {
-    containerEl.textContent = icon;
+  if (icon && /^[A-Za-z0-9]{1,4}$/.test(icon)) {
+    containerEl.textContent = icon.toUpperCase();
     return;
   }
-  const label = (persona && (persona.displayName || persona.personaId)) || 'A';
-  containerEl.textContent = label.slice(0, 2).toUpperCase();
+  const rawLabel = String((persona && (persona.displayName || persona.personaId)) || 'AG')
+    .replace(/^@+/, '')
+    .trim();
+  const fallback = rawLabel ? rawLabel.slice(0, 2).toUpperCase() : 'AG';
+  containerEl.textContent = fallback || 'AG';
 }
 
 function markTabUnread(tabKey) {
+  if (!VALID_RIGHT_TABS.has(tabKey)) return;
   if (activeRightTab === tabKey) return;
   unreadRightTabs.add(tabKey);
   const dot = document.querySelector('.tab-unread-dot[data-dot="' + tabKey + '"]');
@@ -10475,24 +13412,29 @@ function clearTabUnread(tabKey) {
 }
 
 function selectRightTab(tabKey) {
-  activeRightTab = tabKey;
-  clearTabUnread(tabKey);
+  if (tabKey === 'profiles') {
+    if (typeof openSettingsDialog === 'function') {
+      openSettingsDialog('profiles');
+    }
+    return;
+  }
+  const nextTab = VALID_RIGHT_TABS.has(tabKey) ? tabKey : 'kanban';
+  activeRightTab = nextTab;
+  clearTabUnread(nextTab);
   document.querySelectorAll('.rtab').forEach(btn => {
-    const isAct = btn.getAttribute('data-rtab') === tabKey;
+    const isAct = btn.getAttribute('data-rtab') === nextTab;
     btn.classList.toggle('active', isAct);
     btn.setAttribute('aria-selected', isAct ? 'true' : 'false');
   });
   document.querySelectorAll('.rtab-panel').forEach(panel => {
-    const isAct = panel.id === 'rtab-panel-' + tabKey;
+    const isAct = panel.id === 'rtab-panel-' + nextTab;
     panel.classList.toggle('hidden', !isAct);
     panel.classList.toggle('active', isAct);
   });
 
-  if (tabKey === 'shared-board' && state.botMode && sharedBoardsStale) {
+  if (nextTab === 'shared-board' && state.botMode && sharedBoardsStale) {
     refreshSharedBoards({ force: false });
-  } else if (tabKey === 'profiles' && state.botMode && personaInspectorStale) {
-    inspectSelectedPersona({ force: false });
-  } else if (tabKey === 'growth' && state.botMode) {
+  } else if (nextTab === 'growth' && state.botMode) {
     if (growthStatusStale) refreshGrowthStatus({ force: false });
     if (growthTimelineStale) refreshGrowthTimeline({ force: false });
     if (personaInspectorStale) inspectSelectedPersona({ force: false });
@@ -10526,7 +13468,9 @@ function getCacheState() {
     growthStatusStale,
     sharedBoardsStale,
     activeChatMode,
-    activeRightTab
+    activeRightTab,
+    activeSettingsTab,
+    permDrawerCollapsed
   };
 }
 
@@ -10535,7 +13479,7 @@ function pushUnifiedLog(category, title, detail) {
     category,
     title: String(title || ''),
     detail: String(detail || ''),
-    timestamp: new Date().toLocaleTimeString()
+    timestamp: formatTime(new Date())
   });
   if (unifiedEventLogs.length > 400) {
     unifiedEventLogs.shift();
@@ -10556,19 +13500,19 @@ async function openDiffViewerDialog(cardId, title) {
     conflictsEl.textContent = '';
     conflictsEl.classList.add('hidden');
   }
-  contentEl.textContent = 'Loading diff...';
+  contentEl.textContent = '差分を読み込み中...';
   if (typeof dlg.showModal === 'function' && !dlg.open) {
     dlg.showModal();
   }
   try {
     const res = await api('/api/diff', 'POST', cardId ? { taskId: cardId } : {});
-    contentEl.textContent = (res && res.diff) ? res.diff : '(No diff changes)';
+    contentEl.textContent = (res && res.diff) ? res.diff : '(変更差分なし)';
     if (conflictsEl && res && Array.isArray(res.conflictedFiles) && res.conflictedFiles.length > 0) {
-      conflictsEl.textContent = 'Conflicted files: ' + res.conflictedFiles.join(', ');
+      conflictsEl.textContent = '競合ファイル: ' + res.conflictedFiles.join(', ');
       conflictsEl.classList.remove('hidden');
     }
   } catch (err) {
-    contentEl.textContent = 'Error loading diff: ' + err.message;
+    contentEl.textContent = '差分読込エラー: ' + err.message;
   }
 }
 
@@ -10921,7 +13865,10 @@ function renderSafeMarkdown(containerEl, markdownSource) {
   }
 }
 
-// Topbar, Workspace Switcher Dialog, Permissions Banner, and Left Pane Bot List ([D-1418]).
+// Topbar, Unified Settings Dialog (4 Sections), Floating Permissions Drawer,
+// and Left Pane Bot Profile List ([D-3301]..[D-3307]).
+
+const VALID_SETTINGS_TABS = ['workspace', 'runtime', 'profiles', 'system'];
 
 function formatShortCwd(fullPath) {
   const raw = String(fullPath || '').trim();
@@ -10936,7 +13883,7 @@ function renderHeader() {
   const modeBadge = document.getElementById('mode-badge');
   if (modeBadge) {
     if (state.botMode) {
-      modeBadge.textContent = state.needsBootstrap ? 'Bootstrap' : 'Bot Workbench';
+      modeBadge.textContent = state.needsBootstrap ? '初期設定' : 'Bot 接続中';
       modeBadge.className = 'mode-badge ' + (state.needsBootstrap ? 'bootstrap' : 'bot');
     } else {
       modeBadge.textContent = 'Mode A';
@@ -10948,7 +13895,7 @@ function renderHeader() {
   if (cwdPill) {
     const cwdVal = s.cwd || '-';
     cwdPill.textContent = 'cwd: ' + formatShortCwd(cwdVal);
-    cwdPill.setAttribute('title', cwdVal);
+    cwdPill.setAttribute('title', cwdVal + ' (クリックして設定を開く)');
   }
 
   const changePill = document.getElementById('change-pill');
@@ -10960,14 +13907,14 @@ function renderHeader() {
   if (botHomePill) {
     if (state.botMode && state.botHome) {
       botHomePill.textContent = 'Bot Home: ' + formatShortCwd(state.botHome);
-      botHomePill.setAttribute('title', state.botHome);
+      botHomePill.setAttribute('title', state.botHome + ' (クリックして設定を開く)');
     } else {
       botHomePill.textContent = 'Bot Home: 未接続';
-      botHomePill.setAttribute('title', 'Bot Home 未接続 (Mode A)');
+      botHomePill.setAttribute('title', 'Bot Home 未接続 (クリックして設定を開く)');
     }
   }
 
-  // Model selector ([D-1516]: 1on1 'default' auto reset + group mode disable + reason badge)
+  // Model selector inside #spanel-runtime ([D-1516], [D-3307])
   const modelSel = document.getElementById('session-model');
   const reasonBadge = document.getElementById('session-model-reason-badge');
   if (modelSel) {
@@ -11031,7 +13978,7 @@ function renderHeader() {
       modelSel.value = sessionSelected || 'default';
 
       if (reasonBadge) {
-        reasonBadge.textContent = policyWarn ? '⚠ ポリシー制限' : formatLayerLabel(directLayer);
+        reasonBadge.textContent = policyWarn ? 'ポリシー制限' : formatLayerLabel(directLayer);
         reasonBadge.className = 'meta-pill model-reason-badge' + (policyWarn ? ' is-warn' : '');
         reasonBadge.setAttribute('title', policyWarn || ('解決階層: ' + directLayer));
       }
@@ -11049,11 +13996,11 @@ function renderHeader() {
     }
   }
 
-  // Auto-approve toggle ([D-1516])
+  // Auto-approve toggle ([D-1516], [D-3307])
   const autoToggle = document.getElementById('auto-approve-toggle');
   const autoBadge = document.getElementById('auto-approve-badge');
+  const autoOn = Boolean(state.autoApprove);
   if (autoToggle) {
-    const autoOn = Boolean(state.autoApprove);
     autoToggle.setAttribute('aria-checked', autoOn ? 'true' : 'false');
     autoToggle.classList.toggle('is-on', autoOn);
     if (autoBadge) {
@@ -11061,13 +14008,14 @@ function renderHeader() {
     }
   }
 
-  // Runtime step limits pill ([D-1516])
+  // Topbar runtime summary pill button ([D-3307].3)
   const limitsBtn = document.getElementById('btn-runtime-limits');
   if (limitsBtn) {
     const rs = state.runtimeSettings || {};
     const chatMax = rs.chatMaxStepsPerTurn || 64;
     const kanbanMax = rs.kanbanMaxStepsPerTurn || 200;
-    limitsBtn.textContent = '上限 Chat:' + chatMax + ' / Kanban:' + kanbanMax;
+    const autoLabel = autoOn ? '自動承認 ON' : '手動承認';
+    limitsBtn.textContent = autoLabel + ' · 上限 ' + formatNumber(chatMax) + ' / ' + formatNumber(kanbanMax);
   }
 
   // Reasoning effort selector ([D-1012])
@@ -11093,6 +14041,10 @@ function renderHeader() {
     }
     effortSel.value = currentEffort;
   }
+
+  if (typeof renderChatStreamIndicator === 'function') {
+    renderChatStreamIndicator();
+  }
 }
 
 async function toggleAutoApprovePolicy() {
@@ -11106,8 +14058,8 @@ async function toggleAutoApprovePolicy() {
       const resolved = typeof res.resolvedCount === 'number' ? res.resolvedCount : 0;
       showToast(
         resolved > 0
-          ? ('自動承認 ON に切替（保留中 ' + resolved + ' 件を即時承認しました）')
-          : '自動承認 ON に切り替えました (allow_once)',
+          ? ('自動承認 ON に切替（保留中 ' + formatNumber(resolved) + ' 件を即時承認しました）')
+          : '自動承認 ON に切り替えました',
         'ok'
       );
     } else {
@@ -11119,9 +14071,7 @@ async function toggleAutoApprovePolicy() {
   }
 }
 
-function openRuntimeLimitsDialog() {
-  const dlg = document.getElementById('runtime-limits-dialog');
-  if (!dlg) return;
+function _syncRuntimeLimitsInputsFromState() {
   const rs = state.runtimeSettings || {};
   const chatInput = document.getElementById('input-chat-max-steps');
   const kanbanInput = document.getElementById('input-kanban-max-steps');
@@ -11132,13 +14082,125 @@ function openRuntimeLimitsDialog() {
     errEl.textContent = '';
     errEl.classList.add('hidden');
   }
-  if (typeof dlg.showModal === 'function' && !dlg.open) {
-    dlg.showModal();
+}
+
+function _syncWorkspaceInputsFromState() {
+  const cwdInput = document.getElementById('ws-cwd-input');
+  const homeInput = document.getElementById('ws-bothome-input');
+  const initJj = document.getElementById('ws-init-jj');
+  const errEl = document.getElementById('ws-dialog-error');
+  const recentEl = document.getElementById('ws-recent-list');
+
+  if (cwdInput) cwdInput.value = (state.session && state.session.cwd) || '';
+  if (homeInput) homeInput.value = state.botHome || '';
+  if (initJj) initJj.checked = false;
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+  }
+
+  if (recentEl) {
+    recentEl.replaceChildren();
+    const recents = Array.isArray(state.recentWorkspaces) ? state.recentWorkspaces : [];
+    if (recents.length === 0) {
+      const empty = document.createElement('span');
+      empty.className = 'muted-text';
+      empty.textContent = '(履歴なし)';
+      recentEl.appendChild(empty);
+    } else {
+      for (const r of recents) {
+        const pill = document.createElement('button');
+        pill.type = 'button';
+        pill.className = 'subtle small';
+        pill.textContent = formatShortCwd(r);
+        pill.setAttribute('title', r);
+        pill.addEventListener('click', () => {
+          if (cwdInput) cwdInput.value = r;
+          browseWorkspacePath(r);
+        });
+        recentEl.appendChild(pill);
+      }
+    }
   }
 }
 
+async function openSettingsDialog(tabKey = 'workspace', options = {}) {
+  const opts = (options && typeof options === 'object') ? options : {};
+  const normalized = VALID_SETTINGS_TABS.includes(tabKey) ? tabKey : 'workspace';
+  activeSettingsTab = normalized;
+
+  for (const key of VALID_SETTINGS_TABS) {
+    const navBtn = document.getElementById('snav-' + key);
+    if (navBtn) {
+      const isAct = key === normalized;
+      navBtn.classList.toggle('active', isAct);
+      navBtn.setAttribute('aria-selected', isAct ? 'true' : 'false');
+    }
+    const panel = document.getElementById('spanel-' + key);
+    if (panel) {
+      const isAct = key === normalized;
+      panel.classList.toggle('hidden', !isAct);
+      panel.classList.toggle('active', isAct);
+    }
+  }
+
+  const wsErr = document.getElementById('ws-dialog-error');
+  if (wsErr) {
+    wsErr.textContent = '';
+    wsErr.classList.add('hidden');
+  }
+  const rtErr = document.getElementById('runtime-limits-error');
+  if (rtErr) {
+    rtErr.textContent = '';
+    rtErr.classList.add('hidden');
+  }
+
+  const dlg = document.getElementById('settings-dialog');
+  if (dlg && typeof dlg.showModal === 'function' && !dlg.open) {
+    dlg.showModal();
+  }
+
+  renderPermissions();
+
+  if (normalized === 'workspace') {
+    _syncWorkspaceInputsFromState();
+    const target = opts.target === 'botHome' ? 'botHome' : 'cwd';
+    setWsBrowserTarget(target);
+    const startPath = (target === 'botHome' && state.botHome)
+      ? state.botHome
+      : ((state.session && state.session.cwd) || '');
+    await browseWorkspacePath(startPath);
+  } else if (normalized === 'runtime') {
+    renderHeader();
+    _syncRuntimeLimitsInputsFromState();
+  } else if (normalized === 'profiles') {
+    if (opts.personaId) {
+      await selectPersona(opts.personaId);
+    }
+    if (opts.newProfile === true) {
+      if (typeof enterProfileNewMode === 'function') {
+        enterProfileNewMode();
+      }
+    } else {
+      if (state.botMode && typeof inspectSelectedPersona === 'function') {
+        await inspectSelectedPersona({ force: false });
+      }
+      if (typeof renderProfilesTab === 'function') {
+        renderProfilesTab();
+      }
+    }
+  }
+}
+
+function openWorkspaceSwitchDialog(initialTarget) {
+  return openSettingsDialog('workspace', { target: initialTarget || 'cwd' });
+}
+
+function openRuntimeLimitsDialog() {
+  return openSettingsDialog('runtime');
+}
+
 async function saveRuntimeLimitsDialog() {
-  const dlg = document.getElementById('runtime-limits-dialog');
   const chatRaw = (document.getElementById('input-chat-max-steps')?.value || '').trim();
   const kanbanRaw = (document.getElementById('input-kanban-max-steps')?.value || '').trim();
   const errEl = document.getElementById('runtime-limits-error');
@@ -11148,10 +14210,15 @@ async function saveRuntimeLimitsDialog() {
   if (!Number.isInteger(chatVal) || chatVal < 1 || chatVal > 1000 ||
       !Number.isInteger(kanbanVal) || kanbanVal < 1 || kanbanVal > 1000) {
     if (errEl) {
-      errEl.textContent = '1〜1000 の整数を入力してください。';
+      errEl.textContent = '1〜1,000 の整数を入力してください。';
       errEl.classList.remove('hidden');
     }
     return;
+  }
+
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
   }
 
   try {
@@ -11161,8 +14228,11 @@ async function saveRuntimeLimitsDialog() {
     });
     state.runtimeSettings = res;
     renderHeader();
-    if (dlg && dlg.open) dlg.close();
-    showToast('ループ上限を更新しました (Chat:' + chatVal + ' / Kanban:' + kanbanVal + ')', 'ok');
+    // Keep #settings-dialog open for continuous configuration; notify via top-layer popover toast ([D-3307].2).
+    showToast(
+      'ループ上限を保存しました (チャット: ' + formatNumber(chatVal) + ' / カンバン: ' + formatNumber(kanbanVal) + ')',
+      'ok'
+    );
   } catch (err) {
     if (errEl) {
       errEl.textContent = err.message;
@@ -11189,7 +14259,7 @@ function buildPermissionBox(perm) {
   if (perm.personaId) metaBits.push('@' + perm.personaId);
   if (perm.taskId) metaBits.push('card:' + perm.taskId);
   if (perm.contextId) metaBits.push(perm.contextId);
-  reason.textContent = metaBits.join(' / ') || 'Approval required';
+  reason.textContent = metaBits.join(' / ') || '承認が必要です';
   box.appendChild(reason);
 
   const actions = document.createElement('div');
@@ -11197,14 +14267,14 @@ function buildPermissionBox(perm) {
   const options = Array.isArray(perm.options) && perm.options.length > 0
     ? perm.options
     : [
-        { optionId: 'allow_once', name: 'Allow Once' },
-        { optionId: 'allow_always', name: 'Allow Always' },
-        { optionId: 'reject_once', name: 'Reject' }
+        { optionId: 'allow_once', name: '1回許可' },
+        { optionId: 'allow_always', name: '常に許可' },
+        { optionId: 'reject_once', name: '拒否' }
       ];
   for (const opt of options) {
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = opt.optionId === 'reject_once' ? 'danger small' : 'ok small';
+    btn.className = opt.optionId === 'reject_once' ? 'danger-ghost small' : 'subtle small';
     btn.textContent = opt.name || opt.optionId;
     btn.addEventListener('click', async () => {
       try {
@@ -11224,16 +14294,88 @@ function buildPermissionBox(perm) {
   return box;
 }
 
-function renderPermissions() {
-  const banner = document.getElementById('permission-banner');
-  if (!banner) return;
-  const perms = Array.isArray(state.pendingPermissions) ? state.pendingPermissions : [];
-  banner.replaceChildren();
-  banner.classList.toggle('visible', perms.length > 0);
-
-  for (const p of perms) {
-    banner.appendChild(buildPermissionBox(p));
+function closeOpenDialogsAndExpandPermissions() {
+  document.querySelectorAll('dialog.wb-dialog[open]').forEach(dlg => {
+    if (typeof dlg.close === 'function') dlg.close();
+  });
+  permDrawerCollapsed = false;
+  renderPermissions();
+  const firstBtn = document.querySelector('#global-permissions button');
+  if (firstBtn && typeof firstBtn.focus === 'function') {
+    firstBtn.focus();
   }
+}
+
+function renderPermissions() {
+  const perms = Array.isArray(state.pendingPermissions) ? state.pendingPermissions : [];
+  if (perms.length > lastPendingPermCount) {
+    permDrawerCollapsed = false;
+  }
+  if (perms.length === 0) {
+    permDrawerCollapsed = false;
+  }
+  lastPendingPermCount = perms.length;
+
+  const countStr = formatNumber(perms.length);
+
+  const topbarBtn = document.getElementById('btn-topbar-permissions');
+  const topbarCount = document.getElementById('topbar-perm-count');
+  if (topbarCount) topbarCount.textContent = countStr;
+  if (topbarBtn) topbarBtn.classList.toggle('hidden', perms.length === 0);
+
+  const banner = document.getElementById('permission-banner');
+  const titleEl = document.getElementById('perm-floating-title');
+  const collapseBtn = document.getElementById('btn-perm-collapse');
+  const bodyEl = document.getElementById('global-permissions') || banner;
+
+  if (titleEl) {
+    titleEl.textContent = '承認リクエスト (' + countStr + ')';
+  }
+  if (collapseBtn) {
+    collapseBtn.textContent = permDrawerCollapsed ? '展開' : '最小化';
+  }
+  if (bodyEl) {
+    bodyEl.replaceChildren();
+    for (const p of perms) {
+      bodyEl.appendChild(buildPermissionBox(p));
+    }
+  }
+  if (banner) {
+    banner.classList.toggle('visible', perms.length > 0);
+    banner.classList.toggle('is-collapsed', perms.length > 0 && permDrawerCollapsed);
+  }
+
+  // Sync modal jump button in #settings-dialog and any other open dialog.wb-dialog ([D-3306].2)
+  const settingsJumpBtn = document.getElementById('btn-settings-jump-perm');
+  if (settingsJumpBtn) {
+    settingsJumpBtn.textContent = '承認待ち ' + countStr + ' 件 — 閉じて確認';
+    settingsJumpBtn.classList.toggle('hidden', perms.length === 0);
+  }
+
+  document.querySelectorAll('dialog.wb-dialog').forEach(dlg => {
+    if (dlg.id === 'settings-dialog') return;
+    let jumpBar = dlg.querySelector('.dialog-perm-jump');
+    if (perms.length > 0 && dlg.open) {
+      if (!jumpBar) {
+        jumpBar = document.createElement('div');
+        jumpBar.className = 'dialog-perm-jump';
+        const msgSpan = document.createElement('span');
+        msgSpan.className = 'dialog-perm-jump-label';
+        const jumpBtn = document.createElement('button');
+        jumpBtn.type = 'button';
+        jumpBtn.className = 'warn-pill small';
+        jumpBtn.textContent = '閉じて承認確認';
+        jumpBtn.addEventListener('click', closeOpenDialogsAndExpandPermissions);
+        jumpBar.appendChild(msgSpan);
+        jumpBar.appendChild(jumpBtn);
+        dlg.insertBefore(jumpBar, dlg.firstChild);
+      }
+      const lbl = jumpBar.querySelector('.dialog-perm-jump-label');
+      if (lbl) lbl.textContent = '承認待ち ' + countStr + ' 件';
+    } else if (jumpBar) {
+      jumpBar.remove();
+    }
+  });
 }
 
 function getEffectivePersonasList() {
@@ -11258,8 +14400,8 @@ function renderLeftBotList() {
   const personas = getEffectivePersonasList();
   const newBtn = document.getElementById('btn-left-new-persona');
   if (newBtn) {
-    newBtn.disabled = !state.botMode;
-    newBtn.title = state.botMode ? '新規プロファイルを追加' : 'Bot フォルダ接続後に利用可能';
+    newBtn.disabled = false;
+    newBtn.title = '新規プロファイルを追加';
   }
 
   for (const p of personas) {
@@ -11304,16 +14446,28 @@ function renderLeftBotList() {
       modelEl.className = 'bot-item-model';
       const shortModel = baseModelText.includes('/') ? baseModelText.split('/').slice(1).join('/') : baseModelText;
       const layer = p.baseModelResolutionLayer || p.modelResolutionLayer || p.effectiveModelLayer || '';
-      const layerTxt = p.modelPolicyWarning ? '⚠ ポリシー制限' : (layer ? formatLayerLabel(layer) : '');
+      const layerTxt = p.modelPolicyWarning ? 'ポリシー制限' : (layer ? formatLayerLabel(layer) : '');
       modelEl.textContent = layerTxt ? (shortModel + ' · ' + layerTxt) : shortModel;
       modelEl.setAttribute('title', p.modelPolicyWarning ? (baseModelText + ' (' + p.modelPolicyWarning + ')') : baseModelText);
       metaWrap.appendChild(modelEl);
     }
 
     topRow.appendChild(metaWrap);
+
+    const editBtn = document.createElement('button');
+    editBtn.type = 'button';
+    editBtn.className = 'ghost small bot-item-edit-btn';
+    editBtn.textContent = '編集';
+    editBtn.title = 'プロファイルを編集';
+    editBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      openSettingsDialog('profiles', { personaId: pid });
+    });
+    topRow.appendChild(editBtn);
+
     item.appendChild(topRow);
 
-    // Dual independent indicator row: System 1 (Selected) + System 2 (Activity)
+    // Dual independent indicator row: System 1 (Selected) + System 2 (Activity) — zero emojis ([D-3301])
     const indRow = document.createElement('div');
     indRow.className = 'bot-indicators-row';
 
@@ -11334,8 +14488,10 @@ function renderLeftBotList() {
       const dot = document.createElement('span');
       dot.className = 'pulse-dot';
       subBadge.appendChild(dot);
-      const subTitle = activeSubproc ? (activeSubproc.title || activeSubproc.syscallName || 'subprocess') : ('子プロセス (' + act.spawnedChildCount + ')');
-      subBadge.appendChild(document.createTextNode('⚙ サブプロセス実行中: ' + String(subTitle).slice(0, 28)));
+      const subTitle = activeSubproc
+        ? (activeSubproc.title || activeSubproc.syscallName || 'subprocess')
+        : ('子プロセス (' + formatNumber(act.spawnedChildCount) + ')');
+      subBadge.appendChild(document.createTextNode('サブプロセス: ' + String(subTitle).slice(0, 28)));
       indRow.appendChild(subBadge);
     } else if (activeTool) {
       const toolBadge = document.createElement('span');
@@ -11343,7 +14499,7 @@ function renderLeftBotList() {
       const dot = document.createElement('span');
       dot.className = 'pulse-dot';
       toolBadge.appendChild(dot);
-      toolBadge.appendChild(document.createTextNode('🔧 ツール実行中: ' + String(activeTool.title || activeTool.syscallName || 'tool').slice(0, 28)));
+      toolBadge.appendChild(document.createTextNode('ツール: ' + String(activeTool.title || activeTool.syscallName || 'tool').slice(0, 28)));
       indRow.appendChild(toolBadge);
     }
 
@@ -11353,7 +14509,7 @@ function renderLeftBotList() {
       const dot = document.createElement('span');
       dot.className = 'pulse-dot';
       sp.appendChild(dot);
-      sp.appendChild(document.createTextNode('💬 発言・思考中'));
+      sp.appendChild(document.createTextNode('応答中'));
       indRow.appendChild(sp);
     }
 
@@ -11363,21 +14519,21 @@ function renderLeftBotList() {
       const dot = document.createElement('span');
       dot.className = 'pulse-dot';
       ch.appendChild(dot);
-      ch.appendChild(document.createTextNode('… 発言確認中'));
+      ch.appendChild(document.createTextNode('発言確認中'));
       indRow.appendChild(ch);
     }
 
     if (workingCount > 0) {
       const wk = document.createElement('span');
-      wk.className = 'activity-pill activity-working';
-      wk.textContent = '作業中 (' + workingCount + ')';
+      wk.className = 'activity-pill activity-working tabular-nums';
+      wk.textContent = '作業中 (' + formatNumber(workingCount) + ')';
       indRow.appendChild(wk);
     }
 
     if (act.reflecting) {
       const rf = document.createElement('span');
       rf.className = 'activity-pill activity-reflecting';
-      rf.textContent = '内省中';
+      rf.textContent = '学習中';
       indRow.appendChild(rf);
     }
 
@@ -11406,14 +14562,20 @@ async function selectPersona(personaId) {
   if (activeChatMode === 'single' && typeof refreshActiveChatHistory === 'function') {
     await refreshActiveChatHistory();
   }
-  if (state.botMode && (activeRightTab === 'profiles' || activeRightTab === 'growth')) {
+
+  const settingsDlg = document.getElementById('settings-dialog');
+  const isProfilesSettingOpen = Boolean(settingsDlg && settingsDlg.open && activeSettingsTab === 'profiles');
+  if (state.botMode && (isProfilesSettingOpen || activeRightTab === 'growth')) {
     if (typeof inspectSelectedPersona === 'function') {
       await inspectSelectedPersona({ force: false });
+    }
+    if (isProfilesSettingOpen && typeof renderProfilesTab === 'function') {
+      renderProfilesTab();
     }
   }
 }
 
-// Workspace & Bot Home Switcher Dialog ([D-1418])
+// Workspace & Bot Home Switcher inside #spanel-workspace ([D-3307].2)
 
 function setWsBrowserTarget(target) {
   wsBrowserTarget = target === 'botHome' ? 'botHome' : 'cwd';
@@ -11441,7 +14603,7 @@ async function browseWorkspacePath(targetPath) {
     wsBrowserCurrentPath = res.currentPath || '';
     wsBrowserParentPath = res.parentPath || null;
     if (pathEl) {
-      pathEl.textContent = wsBrowserCurrentPath || '(roots)';
+      pathEl.textContent = wsBrowserCurrentPath || '(ドライブ一覧)';
       pathEl.setAttribute('title', wsBrowserCurrentPath || '');
     }
     browserEl.replaceChildren();
@@ -11449,6 +14611,7 @@ async function browseWorkspacePath(targetPath) {
     if (entries.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'muted-text';
+      empty.style.padding = '8px 10px';
       empty.textContent = '(サブフォルダがありません)';
       browserEl.appendChild(empty);
       return;
@@ -11466,19 +14629,19 @@ async function browseWorkspacePath(targetPath) {
       if (entry.isJjRepo) {
         const b = document.createElement('span');
         b.className = 'badge ok';
-        b.textContent = '[.jj]';
+        b.textContent = '.jj';
         badges.appendChild(b);
       }
       if (entry.hasBotSoul) {
         const b = document.createElement('span');
-        b.className = 'badge purple';
-        b.textContent = '[SOUL.md]';
+        b.className = 'badge accent';
+        b.textContent = 'SOUL.md';
         badges.appendChild(b);
       }
       if (entry.isGitRepo && !entry.isJjRepo) {
         const b = document.createElement('span');
         b.className = 'badge';
-        b.textContent = '[.git]';
+        b.textContent = '.git';
         badges.appendChild(b);
       }
       const pickBtn = document.createElement('button');
@@ -11511,52 +14674,8 @@ async function browseWorkspacePath(targetPath) {
   }
 }
 
-async function openWorkspaceSwitchDialog(initialTarget) {
-  const dlg = document.getElementById('workspace-switch-dialog');
-  if (!dlg) return;
-  const cwdInput = document.getElementById('ws-cwd-input');
-  const homeInput = document.getElementById('ws-bothome-input');
-  const initJj = document.getElementById('ws-init-jj');
-  const errEl = document.getElementById('ws-dialog-error');
-  const recentEl = document.getElementById('ws-recent-list');
-
-  if (cwdInput) cwdInput.value = (state.session && state.session.cwd) || '';
-  if (homeInput) homeInput.value = state.botHome || '';
-  if (initJj) initJj.checked = false;
-  if (errEl) {
-    errEl.textContent = '';
-    errEl.classList.add('hidden');
-  }
-
-  if (recentEl) {
-    recentEl.replaceChildren();
-    const recents = Array.isArray(state.recentWorkspaces) ? state.recentWorkspaces : [];
-    for (const r of recents) {
-      const pill = document.createElement('button');
-      pill.type = 'button';
-      pill.className = 'subtle small';
-      pill.textContent = formatShortCwd(r);
-      pill.setAttribute('title', r);
-      pill.addEventListener('click', () => {
-        if (cwdInput) cwdInput.value = r;
-        browseWorkspacePath(r);
-      });
-      recentEl.appendChild(pill);
-    }
-  }
-
-  setWsBrowserTarget(initialTarget || 'cwd');
-  if (typeof dlg.showModal === 'function' && !dlg.open) {
-    dlg.showModal();
-  }
-  const startPath = (initialTarget === 'botHome' && state.botHome)
-    ? state.botHome
-    : ((state.session && state.session.cwd) || '');
-  await browseWorkspacePath(startPath);
-}
-
 async function submitWorkspaceSwitch() {
-  const dlg = document.getElementById('workspace-switch-dialog');
+  const dlg = document.getElementById('settings-dialog');
   const cwdVal = (document.getElementById('ws-cwd-input')?.value || '').trim();
   const homeVal = (document.getElementById('ws-bothome-input')?.value || '').trim();
   const initJj = Boolean(document.getElementById('ws-init-jj')?.checked);
@@ -11586,8 +14705,8 @@ async function submitWorkspaceSwitch() {
   }
 }
 
-// Center Pane: Single / Group Chat with Distinct Theme, maxBotTurns, Stream Isolation,
-// and Inline Task Notification Cards ([D-1419]).
+// Center Pane: 1-on-1 / Group Chat, Permanent 28px Activity Status Footer,
+// Stream Isolation, and Inline Task Notification Cards ([D-3301]..[D-3307]).
 
 function setChatMode(mode) {
   activeChatMode = mode === 'group' ? 'group' : 'single';
@@ -11871,7 +14990,6 @@ function handleChatEvent(msg) {
     const bubbleKey = streamKey + '::' + pid;
     const list = getOrCreateTimeline(streamKey);
 
-    // Replace active streaming bubble if matching bot_message arrives
     if (entry.kind === 'bot_message' && streamingBubbleByKey.has(bubbleKey)) {
       const streamingEntry = streamingBubbleByKey.get(bubbleKey);
       const idx = list.indexOf(streamingEntry);
@@ -11966,7 +15084,7 @@ function buildTaskNotificationCardEl(entry) {
     cardEl.appendChild(infoEl);
   }
 
-  // Inline needs_input form inside notification card (including one-click Continue for STEP_LIMIT_REACHED [D-1518])
+  // Inline needs_input form inside notification card (secondary subtle buttons only, zero emojis [D-3301], [D-3304])
   if (toState === 'needs_input') {
     const liveCard = (state.cards || []).find(c => cardIdOf(c) === cardId);
     const pendingInput = meta.pendingInput || (liveCard && liveCard.pendingInput) || {};
@@ -11983,8 +15101,8 @@ function buildTaskNotificationCardEl(entry) {
       contRow.className = 'card-actions';
       const contBtn = document.createElement('button');
       contBtn.type = 'button';
-      contBtn.className = 'primary small btn-continue-paused';
-      contBtn.textContent = stillNeedsInput ? '▶ 続けて' : '再開済み';
+      contBtn.className = 'subtle small btn-continue-paused';
+      contBtn.textContent = stillNeedsInput ? '続けて' : '再開済み';
       contBtn.disabled = !stillNeedsInput || continuingCardIds.has(cardId);
       contBtn.addEventListener('click', async () => {
         contBtn.disabled = true;
@@ -12024,7 +15142,7 @@ function buildTaskNotificationCardEl(entry) {
 
     const ansBtn = document.createElement('button');
     ansBtn.type = 'button';
-    ansBtn.className = 'ok small';
+    ansBtn.className = 'subtle small';
     ansBtn.textContent = '回答して再開';
     ansBtn.addEventListener('click', async () => {
       const val = ansInput.value.trim();
@@ -12044,7 +15162,7 @@ function buildTaskNotificationCardEl(entry) {
     cardEl.appendChild(formWrap);
   }
 
-  // Action buttons row
+  // Action buttons row (secondary subtle buttons only so #chat-send-btn remains the sole .primary)
   const actions = document.createElement('div');
   actions.className = 'card-actions';
 
@@ -12052,7 +15170,7 @@ function buildTaskNotificationCardEl(entry) {
     const diffBtn = document.createElement('button');
     diffBtn.type = 'button';
     diffBtn.className = 'subtle small';
-    diffBtn.textContent = '差分 (jj diff) を確認';
+    diffBtn.textContent = '差分 (jj diff)';
     diffBtn.addEventListener('click', () => openDiffViewerDialog(cardId, title));
     actions.appendChild(diffBtn);
   }
@@ -12060,8 +15178,8 @@ function buildTaskNotificationCardEl(entry) {
   if (toState === 'review' && cardId) {
     const approveBtn = document.createElement('button');
     approveBtn.type = 'button';
-    approveBtn.className = 'ok small';
-    approveBtn.textContent = '承認して Done へ';
+    approveBtn.className = 'subtle small';
+    approveBtn.textContent = '承認して完了';
     approveBtn.addEventListener('click', async () => {
       try {
         await api('/api/board/transition', 'POST', {
@@ -12069,7 +15187,7 @@ function buildTaskNotificationCardEl(entry) {
           toState: 'done',
           actorType: 'human'
         });
-        showToast('カードを Done へ承認しました', 'ok');
+        showToast('カードを承認して完了しました', 'ok');
         scheduleStateOnlyRefresh();
       } catch (err) {
         showToast('承認エラー: ' + err.message, 'error');
@@ -12084,7 +15202,7 @@ function buildTaskNotificationCardEl(entry) {
     rwInput.placeholder = '差し戻し理由 (必須)...';
     const rwSubmit = document.createElement('button');
     rwSubmit.type = 'button';
-    rwSubmit.className = 'warn small';
+    rwSubmit.className = 'subtle small';
     rwSubmit.textContent = '差し戻し確定';
     rwSubmit.addEventListener('click', async () => {
       const comment = rwInput.value.trim();
@@ -12099,7 +15217,7 @@ function buildTaskNotificationCardEl(entry) {
           comment,
           actorType: 'human'
         });
-        showToast('カードを Rework 差し戻ししました', 'ok');
+        showToast('カードを差し戻しました', 'ok');
         reworkWrap.classList.add('hidden');
         scheduleStateOnlyRefresh();
       } catch (err) {
@@ -12111,8 +15229,8 @@ function buildTaskNotificationCardEl(entry) {
 
     const rwToggle = document.createElement('button');
     rwToggle.type = 'button';
-    rwToggle.className = 'warn small';
-    rwToggle.textContent = '差し戻し (Rework)';
+    rwToggle.className = 'subtle small';
+    rwToggle.textContent = '差し戻し';
     rwToggle.addEventListener('click', () => {
       reworkWrap.classList.toggle('hidden');
     });
@@ -12127,7 +15245,7 @@ function buildTaskNotificationCardEl(entry) {
     if (nextReady) {
       const nextBtn = document.createElement('button');
       nextBtn.type = 'button';
-      nextBtn.className = 'primary small';
+      nextBtn.className = 'subtle small';
       nextBtn.textContent = '次の Ready タスクを開始 (' + nextReady.title + ')';
       nextBtn.addEventListener('click', async () => {
         if (state.botMode) {
@@ -12164,10 +15282,10 @@ function renderCenterChat() {
 
   const badge = document.getElementById('chat-stream-badge');
   if (badge) {
-    badge.textContent = activeChatMode === 'group' ? '全員参加ルーム' : '1対1 対話';
+    badge.textContent = activeChatMode === 'group' ? 'グループ' : '1対1';
+    badge.classList.add('hidden');
   }
 
-  // Single chat header & group controls
   const singleBar = document.getElementById('single-chat-header');
   const groupControls = document.getElementById('group-controls-bar');
   const modeANotice = document.getElementById('chat-mode-a-notice');
@@ -12195,14 +15313,18 @@ function renderCenterChat() {
   if (activeChatMode === 'single' && selectedPersona) {
     renderAvatarInto(document.getElementById('single-chat-target-avatar'), selectedPersona);
     const nameEl = document.getElementById('single-chat-target-name');
-    if (nameEl) nameEl.textContent = '1対1 対話相手: ' + (selectedPersona.displayName || selectedPersona.personaId);
+    if (nameEl) nameEl.textContent = selectedPersona.displayName || selectedPersona.personaId;
     const metaEl = document.getElementById('single-chat-target-meta');
     if (metaEl) {
-      const modelTxt = selectedPersona.directChatEffectiveModel || selectedPersona.effectiveModel || (state.session && state.session.currentModel) || '-';
+      const s = state.session || {};
+      const modelTxt = selectedPersona.directChatEffectiveModel || selectedPersona.effectiveModel || s.currentModel || '-';
       const layer = selectedPersona.directChatModelResolutionLayer || selectedPersona.modelResolutionLayer || selectedPersona.effectiveModelLayer || '';
-      const layerSuffix = layer ? (' [' + formatLayerLabel(layer) + ']') : '';
-      const effortTxt = (state.session && state.session.currentReasoningEffort) || 'default';
-      metaEl.textContent = '@' + selectedPersona.personaId + ' | Model: ' + modelTxt + layerSuffix + ' | Effort: ' + effortTxt;
+      const layerLabel = selectedPersona.modelPolicyWarning ? 'ポリシー制限' : (layer ? formatLayerLabel(layer) : '');
+      const layerSuffix = layerLabel ? (' [' + layerLabel + ']') : '';
+      const effortTxt = s.currentReasoningEffort || 'default';
+      const summary = '@' + selectedPersona.personaId + ' · ' + modelTxt + layerSuffix + ' · Effort: ' + effortTxt;
+      metaEl.textContent = summary;
+      metaEl.setAttribute('title', summary + ' (クリックして設定を開く)');
     }
   }
 
@@ -12212,7 +15334,7 @@ function renderCenterChat() {
   if (counterEl) {
     const maxInput = document.getElementById('group-max-turns');
     const maxVal = maxInput ? (parseInt(maxInput.value, 10) || groupTurnMax) : groupTurnMax;
-    counterEl.textContent = '発言 ' + groupTurnCurrent + ' / ' + maxVal + (groupChatRunning ? ' (議論中)' : '');
+    counterEl.textContent = '発言 ' + formatRatio(groupTurnCurrent, maxVal) + (groupChatRunning ? ' (議論中)' : '');
   }
 
   const streamEl = document.getElementById('chat-stream');
@@ -12244,13 +15366,15 @@ function renderCenterChat() {
     head.className = 'msg-head';
     const who = document.createElement('strong');
     who.textContent = isUser
-      ? 'You'
-      : (isSys ? 'System' : ((entry.displayName || entry.personaId || 'Bot') + (entry.personaId ? ' (@' + entry.personaId + ')' : '')));
+      ? 'あなた'
+      : (isSys ? 'システム' : ((entry.displayName || entry.personaId || 'Bot') + (entry.personaId ? ' (@' + entry.personaId + ')' : '')));
     head.appendChild(who);
 
     if (entry.timestampUtc) {
       const ts = document.createElement('span');
-      ts.textContent = String(entry.timestampUtc).slice(11, 19);
+      ts.className = 'tabular-nums';
+      ts.textContent = formatTime(entry.timestampUtc);
+      ts.setAttribute('title', formatDateTime(entry.timestampUtc));
       head.appendChild(ts);
     }
     item.appendChild(head);
@@ -12270,6 +15394,24 @@ function renderCenterChat() {
 function renderChatStreamIndicator() {
   const bar = document.getElementById('chat-activity-bar');
   if (!bar) return;
+  // Permanent 28px status footer: NEVER hide #chat-activity-bar ([D-3306].4).
+  bar.classList.remove('hidden');
+
+  let statusEl = document.getElementById('chat-activity-status');
+  let modelBtn = document.getElementById('btn-chat-model-shortcut');
+  if (!statusEl) {
+    statusEl = document.createElement('span');
+    statusEl.id = 'chat-activity-status';
+    statusEl.className = 'chat-activity-status';
+    bar.appendChild(statusEl);
+  }
+  if (!modelBtn) {
+    modelBtn = document.createElement('button');
+    modelBtn.id = 'btn-chat-model-shortcut';
+    modelBtn.type = 'button';
+    modelBtn.className = 'ghost small chat-model-shortcut tabular-nums';
+    bar.appendChild(modelBtn);
+  }
 
   const activeItems = [];
   const personas = getEffectivePersonasList();
@@ -12287,46 +15429,80 @@ function renderChatStreamIndicator() {
 
     if (subproc || (act.spawnedChildCount && act.spawnedChildCount > 0)) {
       const label = subproc ? (subproc.title || subproc.syscallName || 'subprocess') : 'subprocess';
-      activeItems.push('@' + pid + ' がサブプロセスを実行中: ' + label);
+      activeItems.push('@' + pid + ' サブプロセス実行中: ' + label);
     } else if (tool) {
-      activeItems.push('@' + pid + ' がツールを実行中: ' + (tool.title || tool.syscallName || 'tool'));
+      activeItems.push('@' + pid + ' ツール実行中: ' + (tool.title || tool.syscallName || 'tool'));
     } else if (act.speaking) {
-      activeItems.push('@' + pid + ' が思考・応答中...');
+      activeItems.push('@' + pid + ' 応答中');
     } else if (act.checkingIntent) {
-      activeItems.push('@' + pid + ' の発言意思を確認中...');
+      activeItems.push('@' + pid + ' 発言確認中');
     }
   }
 
-  if (activeItems.length === 0) {
-    bar.textContent = '';
-    bar.classList.add('hidden');
-    return;
+  const maxInput = document.getElementById('group-max-turns');
+  const maxVal = maxInput ? (parseInt(maxInput.value, 10) || groupTurnMax) : groupTurnMax;
+  if (activeItems.length > 0) {
+    const turnSuffix = activeChatMode === 'group'
+      ? (' (発言 ' + formatRatio(groupTurnCurrent, maxVal) + ')')
+      : '';
+    statusEl.textContent = activeItems.join(' · ') + turnSuffix;
+  } else if (activeChatMode === 'group' && groupChatRunning) {
+    statusEl.textContent = '議論進行中 (発言 ' + formatRatio(groupTurnCurrent, maxVal) + ')';
+  } else {
+    statusEl.textContent = '待機中';
   }
 
-  const turnSuffix = activeChatMode === 'group'
-    ? (' (発言 ' + groupTurnCurrent + '/' + groupTurnMax + ')')
-    : '';
-  bar.textContent = activeItems.join(' | ') + turnSuffix;
-  bar.classList.remove('hidden');
+  // Sync current effective model display on #btn-chat-model-shortcut
+  if (activeChatMode === 'group' && state.botMode) {
+    modelBtn.textContent = '各プロファイル設定';
+    modelBtn.setAttribute('title', 'グループチャット（各プロファイル設定モデルを使用） — クリックして設定を開く');
+  } else {
+    const s = state.session || {};
+    const targetPid = state.botMode ? selectedPersonaId : 'mode_a';
+    const activePersona = personas.find(p => p.personaId === targetPid) || personas[0] || null;
+    const fallbackInfo = typeof resolveDefaultFallbackModelInfo === 'function'
+      ? resolveDefaultFallbackModelInfo()
+      : { model: s.currentModel || '-', reasonLabel: '既定' };
+    const rawModel = (activePersona && (
+      activePersona.directChatEffectiveModel ||
+      activePersona.sessionSelectedModel ||
+      activePersona.baseEffectiveModel ||
+      activePersona.effectiveModel
+    )) || s.sessionSelectedModel || s.currentModel || fallbackInfo.model || '-';
+    const shortModel = rawModel.includes('/') ? rawModel.split('/').slice(1).join('/') : rawModel;
+    const rawLayer = (activePersona && (
+      activePersona.directChatModelResolutionLayer ||
+      (activePersona.sessionSelectedModel ? 'session_selected' : (
+        activePersona.baseModelResolutionLayer ||
+        activePersona.modelResolutionLayer ||
+        activePersona.effectiveModelLayer
+      ))
+    )) || s.modelResolutionLayer || 'default_model';
+    const layerLabel = (activePersona && activePersona.modelPolicyWarning)
+      ? 'ポリシー制限'
+      : formatLayerLabel(rawLayer);
+    modelBtn.textContent = shortModel + ' · ' + layerLabel;
+    modelBtn.setAttribute('title', rawModel + ' (' + layerLabel + ') — クリックして設定を開く');
+  }
 }
 
 function buildChatImageMetaChips(images) {
   const row = document.createElement('div');
   row.className = 'chat-attachment-chips';
   const countChip = document.createElement('span');
-  countChip.className = 'chat-attachment-chip';
-  countChip.textContent = '🖼 ' + images.length + ' 枚';
+  countChip.className = 'chat-attachment-chip tabular-nums';
+  countChip.textContent = '画像 ' + formatNumber(images.length) + ' 枚';
   row.appendChild(countChip);
   for (const img of images) {
     const chip = document.createElement('span');
-    chip.className = 'chat-attachment-chip';
+    chip.className = 'chat-attachment-chip tabular-nums';
     const parts = [];
     if (img && img.mimeType) parts.push(String(img.mimeType));
     if (img && typeof img.width === 'number' && typeof img.height === 'number') {
       parts.push(img.width + 'x' + img.height);
     }
     if (img && typeof img.byteLength === 'number') {
-      parts.push('(' + img.byteLength + ' bytes)');
+      parts.push('(' + formatBytes(img.byteLength) + ')');
     }
     chip.textContent = parts.join(' ');
     row.appendChild(chip);
@@ -12338,7 +15514,7 @@ function updateChatAttachmentNote() {
   const note = document.getElementById('chat-attachment-note');
   if (!note) return;
   const count = pendingChatAttachments.length;
-  note.textContent = count > 0 ? (count + ' 枚添付中') : '';
+  note.textContent = count > 0 ? (formatNumber(count) + ' 枚添付中') : '';
 }
 
 function renderChatAttachmentPreview() {
@@ -12363,8 +15539,8 @@ function renderChatAttachmentPreview() {
       item.appendChild(thumb);
     }
     const label = document.createElement('span');
-    label.className = 'muted-text';
-    label.textContent = attachment.name + ' (' + attachment.size + ' bytes)';
+    label.className = 'muted-text tabular-nums';
+    label.textContent = attachment.name + ' (' + formatBytes(attachment.size) + ')';
     item.appendChild(label);
     const removeBtn = document.createElement('button');
     removeBtn.type = 'button';
@@ -12394,7 +15570,7 @@ function addChatAttachmentFiles(fileList) {
   for (const file of Array.from(fileList)) {
     const name = String((file && file.name) || 'image');
     if (pendingChatAttachments.length + pendingChatAttachmentReadCount >= CHAT_ATTACHMENT_MAX_COUNT) {
-      showToast('画像は最大 4 枚まで添付できます', 'error');
+      showToast('画像は最大 ' + formatNumber(CHAT_ATTACHMENT_MAX_COUNT) + ' 枚まで添付できます', 'error');
       break;
     }
     const mimeType = resolveChatAttachmentMimeType(file);
@@ -12404,7 +15580,7 @@ function addChatAttachmentFiles(fileList) {
     }
     const size = typeof file.size === 'number' ? file.size : 0;
     if (size > CHAT_ATTACHMENT_MAX_BYTES) {
-      showToast('画像は 1 枚 5 MiB 以下にしてください: ' + name, 'error');
+      showToast('画像は 1 枚 ' + formatBytes(CHAT_ATTACHMENT_MAX_BYTES) + ' 以下にしてください: ' + name, 'error');
       continue;
     }
     if (size === 0) {
@@ -12413,7 +15589,7 @@ function addChatAttachmentFiles(fileList) {
     }
     const confirmedBytes = pendingChatAttachments.reduce((sum, a) => sum + a.size, 0);
     if (confirmedBytes + pendingChatAttachmentReadBytes + size > CHAT_ATTACHMENT_MAX_TOTAL_BYTES) {
-      showToast('添付画像の合計は 12 MiB 以下にしてください: ' + name, 'error');
+      showToast('添付画像の合計は ' + formatBytes(CHAT_ATTACHMENT_MAX_TOTAL_BYTES) + ' 以下にしてください: ' + name, 'error');
       continue;
     }
     pendingChatAttachmentReadCount += 1;
@@ -12432,12 +15608,12 @@ function addChatAttachmentFiles(fileList) {
         return;
       }
       if (pendingChatAttachments.length >= CHAT_ATTACHMENT_MAX_COUNT) {
-        showToast('画像は最大 4 枚まで添付できます', 'error');
+        showToast('画像は最大 ' + formatNumber(CHAT_ATTACHMENT_MAX_COUNT) + ' 枚まで添付できます', 'error');
         return;
       }
       const confirmedAfter = pendingChatAttachments.reduce((sum, a) => sum + a.size, 0);
       if (confirmedAfter + size > CHAT_ATTACHMENT_MAX_TOTAL_BYTES) {
-        showToast('添付画像の合計は 12 MiB 以下にしてください: ' + name, 'error');
+        showToast('添付画像の合計は ' + formatBytes(CHAT_ATTACHMENT_MAX_TOTAL_BYTES) + ' 以下にしてください: ' + name, 'error');
         return;
       }
       pendingChatAttachments.push({
@@ -12519,7 +15695,7 @@ async function submitChatMessage() {
   if (activeChatMode === 'group') {
     if (!state.botMode) {
       showToast('グループチャットには Bot フォルダの接続が必要です', 'error');
-      openWorkspaceSwitchDialog('botHome');
+      openSettingsDialog('workspace', { target: 'botHome' });
       return;
     }
     const maxInput = document.getElementById('group-max-turns');
@@ -12566,7 +15742,7 @@ async function submitChatMessage() {
     entryId: localEntryId,
     streamContextId: streamKey,
     kind: 'user_message',
-    text: message || ('[Attached ' + attachments.length + ' image(s)]'),
+    text: message || ('[画像 ' + formatNumber(attachments.length) + ' 枚]'),
     timestampUtc: new Date().toISOString()
   });
   const act = getPersonaActivity(targetPid);
@@ -12603,7 +15779,7 @@ async function submitChatMessage() {
 }
 
 // Right Pane Tab 1: Horizontal 6-Column Kanban Board, Card Editor Dialog,
-// and Task Decomposition Preview Dialog ([D-1420]).
+// Plan Squash Pre-Close Deadlock Guard, and Task Decomposition Preview ([D-3301]..[D-3307]).
 
 let draggedCardId = '';
 let pendingSquashTarget = null;
@@ -12629,12 +15805,12 @@ function updateBulkDeleteControls() {
   if (bulkBtn) {
     bulkBtn.setAttribute('aria-pressed', kanbanBulkMode ? 'true' : 'false');
     bulkBtn.textContent = kanbanBulkMode ? '一括整理を終了' : '一括整理';
-    bulkBtn.className = kanbanBulkMode ? 'warn small' : 'subtle small';
+    bulkBtn.className = 'subtle small';
   }
   if (delSelBtn) {
-    delSelBtn.classList.toggle('hidden', !kanbanBulkMode);
+    delSelBtn.className = 'danger-ghost small tabular-nums' + (!kanbanBulkMode ? ' hidden' : '');
     delSelBtn.disabled = selectedBulkCardIds.size === 0;
-    delSelBtn.textContent = '選択削除 (' + selectedBulkCardIds.size + ')';
+    delSelBtn.textContent = '選択削除 (' + formatNumber(selectedBulkCardIds.size) + ')';
   }
 }
 
@@ -12768,7 +15944,7 @@ function populateCardEditorDropdowns(selectedDependsOnIds = []) {
 function getBlockedReasonBadge(card) {
   const st = String((card && (card.rawState || card.state)) || '').toLowerCase();
   if (isStepLimitPausedCard(card)) {
-    return { label: '⏸ ループ上限一時停止（継続可能）', cls: 'step-limit' };
+    return { label: 'ループ上限一時停止（継続可能）', cls: 'step-limit' };
   }
   if (st === 'needs_input') return { label: 'NEEDS INPUT', cls: 'needs-input' };
   if (st === 'conflict' || (card && card.hasConflicts)) return { label: 'CONFLICT', cls: 'conflict' };
@@ -12842,7 +16018,7 @@ function getReviewStatusInfo(card) {
 
   if (activeReviewCardIds.has(cid)) {
     return {
-      label: '🔄 自動レビュー実行中 (@' + (card.reviewerPersonaId || 'reviewer') + ')',
+      label: '自動レビュー実行中 (@' + (card.reviewerPersonaId || 'reviewer') + ')',
       cls: 'accent',
       isRunning: true,
       hasFindings: false,
@@ -12851,7 +16027,7 @@ function getReviewStatusInfo(card) {
   }
   if (!card.reviewerPersonaId) {
     return {
-      label: '👤 人間レビュー待ち',
+      label: '人間レビュー待ち',
       cls: 'subtle',
       isRunning: false,
       hasFindings: false,
@@ -12861,7 +16037,7 @@ function getReviewStatusInfo(card) {
   const latestKind = latestEntry ? String(latestEntry.eventKind || '') : '';
   if (diag === 'AUTO_REVIEW_ERROR' || latestKind === 'review_error') {
     return {
-      label: '⚠ 自動レビュー要確認',
+      label: '自動レビュー要確認',
       cls: 'failed',
       isRunning: false,
       hasFindings: true,
@@ -12870,7 +16046,7 @@ function getReviewStatusInfo(card) {
   }
   if (diag.startsWith('AUTO_REVIEW_') || latestKind === 'review_findings_pending') {
     return {
-      label: '📋 自動レビュー所見あり・人間確認待ち',
+      label: '自動レビュー所見あり・人間確認待ち',
       cls: 'needs-input',
       isRunning: false,
       hasFindings: true,
@@ -12878,8 +16054,8 @@ function getReviewStatusInfo(card) {
     };
   }
   return {
-    label: '⏳ 自動レビュー待機中 (@' + card.reviewerPersonaId + ')',
-    cls: 'purple',
+    label: '自動レビュー待機中 (@' + card.reviewerPersonaId + ')',
+    cls: 'subtle',
     isRunning: false,
     hasFindings: false,
     latestComment
@@ -12919,7 +16095,7 @@ function updateCardEditorEffectiveModelsPreview() {
   revRow.appendChild(document.createTextNode(predicted.reviewer.model + ' '));
   if (predicted.reviewer.reasonLabel) {
     const revBadge = document.createElement('span');
-    revBadge.className = 'badge' + (predicted.reviewer.warning ? ' failed' : ' purple');
+    revBadge.className = 'badge' + (predicted.reviewer.warning ? ' failed' : ' subtle');
     revBadge.textContent = predicted.reviewer.reasonLabel;
     revRow.appendChild(revBadge);
   }
@@ -13007,7 +16183,7 @@ function renderKanbanBoard() {
     const doneCount = grouped.done.length;
     clearDoneBtn.disabled = doneCount === 0;
     clearDoneBtn.title = doneCount > 0
-      ? ('表示中の Done カード (' + doneCount + '件) を一斉削除')
+      ? ('表示中の Done カード (' + formatNumber(doneCount) + '件) を一斉削除')
       : '削除対象の Done カードはありません';
   }
   updateBulkDeleteControls();
@@ -13016,7 +16192,7 @@ function renderKanbanBoard() {
     const bodyEl = document.getElementById('lane-' + laneKey);
     const countEl = document.getElementById('count-' + laneKey);
     const list = grouped[laneKey];
-    if (countEl) countEl.textContent = String(list.length);
+    if (countEl) countEl.textContent = formatNumber(list.length);
     if (!bodyEl) continue;
     bodyEl.replaceChildren();
     bodyEl.ondragover = (ev) => {
@@ -13143,7 +16319,7 @@ function renderKanbanBoard() {
       }
       if (card.reviewerPersonaId) {
         const rb = document.createElement('span');
-        rb.className = 'badge purple';
+        rb.className = 'badge subtle';
         rb.textContent = 'rev:@' + card.reviewerPersonaId;
         badges.appendChild(rb);
       }
@@ -13155,8 +16331,8 @@ function renderKanbanBoard() {
       }
       if (card.queued) {
         const qb = document.createElement('span');
-        qb.className = 'badge accent';
-        qb.textContent = 'queued #' + (card.queuePosition || 1);
+        qb.className = 'badge accent tabular-nums';
+        qb.textContent = 'queued #' + formatNumber(card.queuePosition || 1);
         badges.appendChild(qb);
       }
 
@@ -13166,8 +16342,8 @@ function renderKanbanBoard() {
         : [];
       if (rawCardState === 'backlog' && unmetDeps.length > 0) {
         const db = document.createElement('span');
-        db.className = 'badge dep-wait';
-        db.textContent = '⏳ 依存待機 (' + unmetDeps.length + ')';
+        db.className = 'badge dep-wait tabular-nums';
+        db.textContent = '依存待機 (' + formatNumber(unmetDeps.length) + ')';
         db.title = '待機中の先行カード: ' + unmetDeps.join(', ');
         badges.appendChild(db);
       }
@@ -13183,7 +16359,7 @@ function renderKanbanBoard() {
       if (card.workspaceArchived === true) {
         const wb = document.createElement('span');
         wb.className = 'badge ws-archived';
-        wb.textContent = '🗄 WS回収済';
+        wb.textContent = 'WS回収済';
         badges.appendChild(wb);
       }
       cardEl.appendChild(badges);
@@ -13200,7 +16376,7 @@ function renderKanbanBoard() {
         cardEl.appendChild(sub);
       }
 
-      // Live tool / subprocess indicator on active card ([D-1517])
+      // Live tool / subprocess indicator on active card ([D-1517], [D-3301]) — status-dot + text
       const cardToolsMap = activeToolsByCardId.get(cid);
       if (cardToolsMap && cardToolsMap.size > 0) {
         const toolsArr = Array.from(cardToolsMap.values());
@@ -13209,13 +16385,18 @@ function renderKanbanBoard() {
         if (latestTool) {
           const liveRow = document.createElement('div');
           liveRow.className = 'card-live-tool';
-          const prefix = latestTool.isSubprocess ? '⚙ ' : '🔧 ';
-          liveRow.textContent = prefix + String(latestTool.title || latestTool.syscallName || 'tool').slice(0, 48);
+          const dot = document.createElement('span');
+          dot.className = 'status-dot';
+          liveRow.appendChild(dot);
+          const prefix = latestTool.isSubprocess ? 'サブプロセス: ' : 'ツール: ';
+          liveRow.appendChild(
+            document.createTextNode(prefix + String(latestTool.title || latestTool.syscallName || 'tool').slice(0, 48))
+          );
           cardEl.appendChild(liveRow);
         }
       }
 
-      // Review 3-category badge & latest comment summary ([D-1518] §4.6)
+      // Review 3-category badge & latest comment summary ([D-1518], [D-3301])
       const reviewInfo = getReviewStatusInfo(card);
       if (reviewInfo) {
         const revRow = document.createElement('div');
@@ -13233,7 +16414,7 @@ function renderKanbanBoard() {
         }
       }
 
-      // Predicted effective model badge footer ([D-1518] §4.4)
+      // Predicted effective model badge footer ([D-1518])
       const predModels = resolvePredictedCardModels({
         assignedModel: card.assignedModel,
         assigneePersonaId: card.assigneePersonaId,
@@ -13259,8 +16440,8 @@ function renderKanbanBoard() {
 
       const btnTop = document.createElement('button');
       btnTop.type = 'button';
-      btnTop.className = 'subtle small';
-      btnTop.textContent = 'Top';
+      btnTop.className = 'ghost small';
+      btnTop.textContent = '先頭';
       btnTop.title = '先頭へ移動';
       btnTop.addEventListener('click', (ev) => {
         ev.stopPropagation();
@@ -13270,8 +16451,8 @@ function renderKanbanBoard() {
 
       const btnUp = document.createElement('button');
       btnUp.type = 'button';
-      btnUp.className = 'subtle small';
-      btnUp.textContent = 'Up';
+      btnUp.className = 'ghost small';
+      btnUp.textContent = '上へ';
       btnUp.title = '上へ移動';
       btnUp.addEventListener('click', (ev) => {
         ev.stopPropagation();
@@ -13281,8 +16462,8 @@ function renderKanbanBoard() {
 
       const btnDown = document.createElement('button');
       btnDown.type = 'button';
-      btnDown.className = 'subtle small';
-      btnDown.textContent = 'Dn';
+      btnDown.className = 'ghost small';
+      btnDown.textContent = '下へ';
       btnDown.title = '下へ移動';
       btnDown.addEventListener('click', (ev) => {
         ev.stopPropagation();
@@ -13298,7 +16479,7 @@ function renderKanbanBoard() {
 
         const startBtn = document.createElement('button');
         startBtn.type = 'button';
-        startBtn.className = 'ok small';
+        startBtn.className = 'subtle small';
         startBtn.textContent = '開始';
         startBtn.addEventListener('click', (ev) => {
           ev.stopPropagation();
@@ -13312,8 +16493,8 @@ function renderKanbanBoard() {
 
         const contBtn = document.createElement('button');
         contBtn.type = 'button';
-        contBtn.className = 'primary small btn-continue-paused';
-        contBtn.textContent = '▶ 続けて';
+        contBtn.className = 'subtle small btn-continue-paused';
+        contBtn.textContent = '続けて';
         contBtn.disabled = continuingCardIds.has(cid);
         contBtn.addEventListener('click', (ev) => {
           ev.stopPropagation();
@@ -13328,7 +16509,7 @@ function renderKanbanBoard() {
 
         const runRevBtn = document.createElement('button');
         runRevBtn.type = 'button';
-        runRevBtn.className = 'primary small btn-run-review';
+        runRevBtn.className = 'subtle small btn-run-review';
         runRevBtn.textContent = (reviewInfo && reviewInfo.hasFindings) ? '自動レビューを再実行' : '自動レビューを実行';
         runRevBtn.addEventListener('click', (ev) => {
           ev.stopPropagation();
@@ -13343,7 +16524,7 @@ function renderKanbanBoard() {
 
       const quickDelBtn = document.createElement('button');
       quickDelBtn.type = 'button';
-      quickDelBtn.className = 'danger small card-quick-delete';
+      quickDelBtn.className = 'danger-ghost small card-quick-delete';
       quickDelBtn.textContent = '削除';
       quickDelBtn.title = 'このカードを削除';
       quickDelBtn.addEventListener('click', (ev) => {
@@ -13399,10 +16580,10 @@ function openCardEditorDialog(mode, card) {
 
   if (heading) {
     heading.textContent = cardEditorMode === 'edit'
-      ? ('タスク詳細・常時編集: ' + editingCardId)
+      ? ('タスク詳細: ' + editingCardId)
       : '新規タスク作成';
   }
-  if (submitBtn) submitBtn.textContent = cardEditorMode === 'edit' ? '保存 (Update)' : '作成 (Create)';
+  if (submitBtn) submitBtn.textContent = cardEditorMode === 'edit' ? '保存' : '作成';
   if (decBtn) decBtn.classList.toggle('hidden', cardEditorMode !== 'edit');
   if (govSec) govSec.classList.toggle('hidden', cardEditorMode !== 'edit');
   if (autoWrap) autoWrap.classList.toggle('hidden', cardEditorMode === 'edit');
@@ -13439,6 +16620,9 @@ function openCardEditorDialog(mode, card) {
   if (typeof dlg.showModal === 'function' && !dlg.open) {
     dlg.showModal();
   }
+  if (typeof renderPermissions === 'function') {
+    renderPermissions();
+  }
 }
 
 function renderCardEditorGovernance(card) {
@@ -13455,8 +16639,8 @@ function renderCardEditorGovernance(card) {
       ['State', card.state || '-'],
       ['workingChangeId', card.workingChangeId || '-'],
       ['implementedByPersonaIds', Array.isArray(card.implementedByPersonaIds) && card.implementedByPersonaIds.length > 0 ? card.implementedByPersonaIds.join(', ') : '(none)'],
-      ['reworkCount', String(card.reworkCount || 0) + ' / ' + String(card.maxReworks != null ? card.maxReworks : 3)],
-      ['sortOrder', card.sortOrder != null ? String(card.sortOrder) : '-'],
+      ['reworkCount', formatRatio(card.reworkCount || 0, card.maxReworks != null ? card.maxReworks : 3)],
+      ['sortOrder', card.sortOrder != null ? formatNumber(card.sortOrder) : '-'],
       ['originChatContextId', card.originChatContextId || '-'],
       ['dependsOnCardIds', Array.isArray(card.dependsOnCardIds) && card.dependsOnCardIds.length > 0 ? card.dependsOnCardIds.join(', ') : '(none)'],
       ['unmetDependencyCardIds', Array.isArray(card.unmetDependencyCardIds) && card.unmetDependencyCardIds.length > 0 ? card.unmetDependencyCardIds.join(', ') : '(none)'],
@@ -13479,13 +16663,13 @@ function renderCardEditorGovernance(card) {
     budgetEl.replaceChildren();
     const b = card.budget || {};
     const tUsed = b.consumedTotalTokens || 0;
-    const tMax = b.maxTotalTokens || '-';
+    const tMax = b.maxTotalTokens != null ? b.maxTotalTokens : '-';
     const uUsed = b.consumedUncachedPromptTokens || 0;
-    const uMax = b.maxUncachedPromptTokens || '-';
+    const uMax = b.maxUncachedPromptTokens != null ? b.maxUncachedPromptTokens : '-';
     const line = document.createElement('div');
     line.textContent =
-      'Tokens: ' + tUsed + ' / ' + tMax +
-      ' | consumedUncachedPromptTokens: ' + uUsed + ' / ' + uMax;
+      'Tokens: ' + formatRatio(tUsed, tMax) +
+      ' | consumedUncachedPromptTokens: ' + formatRatio(uUsed, uMax);
     budgetEl.appendChild(line);
   }
 
@@ -13503,14 +16687,15 @@ function renderCardEditorGovernance(card) {
       const ansEl = document.getElementById('ce-needs-input-answer');
       const contBtn = document.getElementById('btn-ce-continue-run');
       if (rEl) {
-        rEl.textContent = isStepLimit ? '⏸ ループ上限一時停止（継続可能）' : 'NEEDS INPUT';
+        rEl.textContent = isStepLimit ? 'ループ上限一時停止（継続可能）' : 'NEEDS INPUT';
         rEl.className = 'badge ' + (isStepLimit ? 'step-limit' : 'needs-input');
       }
       if (contBtn) {
+        contBtn.textContent = '続けて再開';
         contBtn.classList.toggle('hidden', !isStepLimit);
         contBtn.disabled = continuingCardIds.has(cid);
       }
-      if (qEl) qEl.textContent = pi.question || (isStepLimit ? 'ループ上限に到達して一時停止しています。「続けて」を押して再開できます。' : '回答を入力してください');
+      if (qEl) qEl.textContent = pi.question || (isStepLimit ? 'ループ上限に到達して一時停止しています。「続けて再開」を押して続行できます。' : '回答を入力してください');
       if (sEl) sEl.textContent = pi.contextSummary || '';
       if (ansEl) ansEl.value = '';
       if (oEl) {
@@ -13539,7 +16724,7 @@ function renderCardEditorGovernance(card) {
     if (st === 'backlog' || st === 'ready' || st === 'paused' || st === 'todo') {
       const startBtn = document.createElement('button');
       startBtn.type = 'button';
-      startBtn.className = 'ok small';
+      startBtn.className = 'subtle small';
       startBtn.textContent = '実行開始';
       startBtn.addEventListener('click', async () => {
         await startOrResumeCard(card);
@@ -13562,7 +16747,7 @@ function renderCardEditorGovernance(card) {
         const runRevBtn = document.createElement('button');
         runRevBtn.id = 'btn-ce-run-review';
         runRevBtn.type = 'button';
-        runRevBtn.className = 'primary small';
+        runRevBtn.className = 'subtle small';
         runRevBtn.textContent = (revInfo && revInfo.hasFindings) ? '自動レビューを再実行' : '自動レビューを実行';
         runRevBtn.addEventListener('click', async () => {
           await triggerManualBoardReview(cid, card.reviewerPersonaId);
@@ -13574,8 +16759,8 @@ function renderCardEditorGovernance(card) {
 
       const approveBtn = document.createElement('button');
       approveBtn.type = 'button';
-      approveBtn.className = 'ok small';
-      approveBtn.textContent = 'Approve -> Done';
+      approveBtn.className = 'subtle small';
+      approveBtn.textContent = '承認して完了';
       approveBtn.addEventListener('click', async () => {
         try {
           await api('/api/board/transition', 'POST', {
@@ -13583,12 +16768,12 @@ function renderCardEditorGovernance(card) {
             toState: 'done',
             actorType: 'human'
           });
-          showToast('Approve -> Done 完了', 'ok');
+          showToast('承認して完了しました', 'ok');
           const dlg = document.getElementById('card-editor-dialog');
           if (dlg && dlg.open) dlg.close();
           scheduleStateOnlyRefresh();
         } catch (err) {
-          showToast('Approve エラー: ' + err.message, 'error');
+          showToast('承認エラー: ' + err.message, 'error');
         }
       });
       actionBar.appendChild(approveBtn);
@@ -13611,7 +16796,7 @@ function renderCardEditorGovernance(card) {
       const retryBtn = document.createElement('button');
       retryBtn.id = 'btn-ce-retry-integrate';
       retryBtn.type = 'button';
-      retryBtn.className = 'primary small';
+      retryBtn.className = 'subtle small';
       retryBtn.textContent = '本流へ再統合';
       retryBtn.addEventListener('click', async () => {
         try {
@@ -13637,7 +16822,7 @@ function renderCardEditorGovernance(card) {
         try {
           const res = await archiveCardApi(cid, false);
           const count = Array.isArray(res && res.archivedCardIds) ? res.archivedCardIds.length : 1;
-          showToast('WS をアーカイブしました (' + count + '件)', 'ok');
+          showToast('WS をアーカイブしました (' + formatNumber(count) + '件)', 'ok');
           const dlg = document.getElementById('card-editor-dialog');
           if (dlg && dlg.open) dlg.close();
           scheduleStateOnlyRefresh();
@@ -13658,7 +16843,7 @@ function renderCardEditorGovernance(card) {
       const squashBtn = document.createElement('button');
       squashBtn.id = 'btn-ce-plan-squash';
       squashBtn.type = 'button';
-      squashBtn.className = 'warn small';
+      squashBtn.className = 'subtle small';
       squashBtn.textContent = 'プラン一括 Squash';
       squashBtn.addEventListener('click', () => {
         openPlanSquashDialog(acceptanceHeader.planDir, cid);
@@ -13669,7 +16854,7 @@ function renderCardEditorGovernance(card) {
     const deleteBtn = document.createElement('button');
     deleteBtn.id = 'btn-ce-delete-card';
     deleteBtn.type = 'button';
-    deleteBtn.className = 'danger small';
+    deleteBtn.className = 'danger-ghost small';
     deleteBtn.textContent = 'カード削除';
     deleteBtn.addEventListener('click', () => {
       openCardDeleteDialog(card);
@@ -13677,7 +16862,7 @@ function renderCardEditorGovernance(card) {
     actionBar.appendChild(deleteBtn);
   }
 
-  // Review results & discussionLog timeline ([D-1518] §4.6, strictly DOM textContent)
+  // Review results & discussionLog timeline ([D-1518], strictly DOM textContent)
   const discList = document.getElementById('ce-discussion-list');
   if (discList) {
     discList.replaceChildren();
@@ -13685,6 +16870,7 @@ function renderCardEditorGovernance(card) {
     if (entries.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'muted-text';
+      empty.style.padding = '8px 10px';
       empty.textContent = '(ディスカッション・レビュー履歴はまだありません)';
       discList.appendChild(empty);
     } else {
@@ -13715,8 +16901,8 @@ function renderCardEditorGovernance(card) {
 
         if (entry.timestampUtc) {
           const ts = document.createElement('span');
-          ts.className = 'muted-text';
-          ts.textContent = String(entry.timestampUtc).replace('T', ' ').slice(0, 19);
+          ts.className = 'muted-text tabular-nums';
+          ts.textContent = formatDateTime(entry.timestampUtc);
           head.appendChild(ts);
         }
 
@@ -13724,7 +16910,7 @@ function renderCardEditorGovernance(card) {
 
         const body = document.createElement('div');
         body.className = 'discussion-entry-body';
-        body.textContent = entry.message || '';
+        body.textContent = entry.message;
         item.appendChild(body);
 
         discList.appendChild(item);
@@ -13828,12 +17014,12 @@ async function submitCardEditorForm() {
   }
 }
 
-// Task Decomposition Preview Dialog (U-02, [D-1420])
+// Task Decomposition Preview Dialog
 
 async function openDecomposePreview({ sourceCardId, requirementText }) {
   if (!state.botMode) {
-    showToast('要件分析＆タスク分解には Bot フォルダの接続が必要です', 'error');
-    openWorkspaceSwitchDialog('botHome');
+    showToast('タスク分解には Bot フォルダの接続が必要です', 'error');
+    openSettingsDialog('workspace', { target: 'botHome' });
     return;
   }
   const dlg = document.getElementById('decompose-preview-dialog');
@@ -13846,11 +17032,14 @@ async function openDecomposePreview({ sourceCardId, requirementText }) {
     errEl.textContent = '';
     errEl.classList.add('hidden');
   }
-  if (sumEl) sumEl.textContent = 'コードベースを Read-Only 調査し、サブタスク分解案を生成しています...';
+  if (sumEl) sumEl.textContent = 'コードベースを調査し、サブタスク分解案を生成しています...';
   listEl.replaceChildren();
   currentDecomposePreview = null;
   if (typeof dlg.showModal === 'function' && !dlg.open) {
     dlg.showModal();
+  }
+  if (typeof renderPermissions === 'function') {
+    renderPermissions();
   }
 
   try {
@@ -13904,36 +17093,42 @@ function openPlanSquashDialog(planDir, cardId) {
   if (typeof dlg.showModal === 'function' && !dlg.open) {
     dlg.showModal();
   }
+  if (typeof renderPermissions === 'function') {
+    renderPermissions();
+  }
 }
 
 async function submitPlanSquashDialog() {
   if (!pendingSquashTarget) return;
+  const target = {
+    planDir: pendingSquashTarget.planDir,
+    cardId: pendingSquashTarget.cardId
+  };
   const dlg = document.getElementById('plan-squash-dialog');
   const editorDlg = document.getElementById('card-editor-dialog');
   const msgEl = document.getElementById('squash-message-input');
   const errEl = document.getElementById('squash-error');
+  const message = (msgEl && msgEl.value ? msgEl.value : '').trim();
   if (errEl) {
     errEl.textContent = '';
     errEl.classList.add('hidden');
   }
+  pendingSquashTarget = null;
+  // Pre-close modal dialogs BEFORE awaiting planSquashApi so modal Top-Layer inertness
+  // never blocks the floating #permission-banner approval buttons (RV-001 / [D-3306].2).
+  if (dlg && dlg.open) dlg.close();
+  if (editorDlg && editorDlg.open) editorDlg.close();
+  showToast('一括 Squash の承認リクエストを確認してください', 'ok');
   try {
-    const message = (msgEl && msgEl.value ? msgEl.value : '').trim();
     const res = await planSquashApi({
-      planDir: pendingSquashTarget.planDir,
-      cardId: pendingSquashTarget.cardId,
+      planDir: target.planDir,
+      cardId: target.cardId,
       message: message || undefined
     });
     const squashedId = (res && (res.squashedCommitId || res.squashedChangeId)) || 'ok';
     showToast('プラン一括 Squash が完了しました: ' + squashedId, 'ok');
-    pendingSquashTarget = null;
-    if (dlg && dlg.open) dlg.close();
-    if (editorDlg && editorDlg.open) editorDlg.close();
     scheduleStateOnlyRefresh();
   } catch (err) {
-    if (errEl) {
-      errEl.textContent = err.message;
-      errEl.classList.remove('hidden');
-    }
     showToast('プラン一括 Squash エラー: ' + err.message, 'error');
   }
 }
@@ -13959,7 +17154,7 @@ function renderDecomposePreviewItems() {
     top.className = 'chat-controls';
 
     const incLabel = document.createElement('label');
-    incLabel.className = 'checkbox-label';
+    incLabel.className = 'checkbox-label tabular-nums';
     const cb = document.createElement('input');
     cb.type = 'checkbox';
     cb.checked = item.included;
@@ -13967,7 +17162,7 @@ function renderDecomposePreviewItems() {
       item.included = cb.checked;
     });
     incLabel.appendChild(cb);
-    incLabel.appendChild(document.createTextNode('採用 #' + (idx + 1)));
+    incLabel.appendChild(document.createTextNode('採用 #' + formatNumber(idx + 1)));
     top.appendChild(incLabel);
 
     const sp = document.createElement('span');
@@ -13976,8 +17171,8 @@ function renderDecomposePreviewItems() {
 
     const upBtn = document.createElement('button');
     upBtn.type = 'button';
-    upBtn.className = 'subtle small';
-    upBtn.textContent = 'Up';
+    upBtn.className = 'ghost small';
+    upBtn.textContent = '上へ';
     upBtn.disabled = idx === 0;
     upBtn.addEventListener('click', () => {
       const tmp = items[idx - 1];
@@ -13989,8 +17184,8 @@ function renderDecomposePreviewItems() {
 
     const dnBtn = document.createElement('button');
     dnBtn.type = 'button';
-    dnBtn.className = 'subtle small';
-    dnBtn.textContent = 'Dn';
+    dnBtn.className = 'ghost small';
+    dnBtn.textContent = '下へ';
     dnBtn.disabled = idx === items.length - 1;
     dnBtn.addEventListener('click', () => {
       const tmp = items[idx + 1];
@@ -14048,8 +17243,8 @@ function renderDecomposePreviewItems() {
       return wrap;
     };
 
-    metaRow.appendChild(makePersonaSelect('Assignee', item.assigneePersonaId, v => { item.assigneePersonaId = v; }));
-    metaRow.appendChild(makePersonaSelect('Reviewer', item.reviewerPersonaId, v => { item.reviewerPersonaId = v; }));
+    metaRow.appendChild(makePersonaSelect('担当 (Assignee)', item.assigneePersonaId, v => { item.assigneePersonaId = v; }));
+    metaRow.appendChild(makePersonaSelect('レビュアー (Reviewer)', item.reviewerPersonaId, v => { item.reviewerPersonaId = v; }));
     card.appendChild(metaRow);
 
     const depWrap = document.createElement('div');
@@ -14150,7 +17345,7 @@ async function commitDecomposePreview() {
       items: selectedItems
     });
     const createdCount = Array.isArray(res.cards) ? res.cards.length : selectedItems.length;
-    showToast('サブタスクを ' + createdCount + ' 件カンバンへ反映しました', 'ok');
+    showToast('サブタスクを ' + formatNumber(createdCount) + ' 件カンバンへ反映しました', 'ok');
     currentDecomposePreview = null;
     if (dlg && dlg.open) dlg.close();
     selectRightTab('kanban');
@@ -14160,56 +17355,6 @@ async function commitDecomposePreview() {
       errEl.textContent = err.message;
       errEl.classList.remove('hidden');
     }
-  }
-}
-
-function openPlanSquashDialog(planDir, cardId) {
-  const dlg = document.getElementById('plan-squash-dialog');
-  const metaEl = document.getElementById('squash-target-meta');
-  const msgEl = document.getElementById('squash-message-input');
-  const errEl = document.getElementById('squash-error');
-  if (!dlg) return;
-  pendingSquashTarget = { planDir, cardId };
-  if (metaEl) metaEl.textContent = '対象プラン: ' + (planDir || '-') + ' (Acceptance: ' + (cardId || '-') + ')';
-  if (msgEl) msgEl.value = '';
-  if (errEl) {
-    errEl.textContent = '';
-    errEl.classList.add('hidden');
-  }
-  if (typeof dlg.showModal === 'function' && !dlg.open) {
-    dlg.showModal();
-  }
-}
-
-async function submitPlanSquashDialog() {
-  if (!pendingSquashTarget) return;
-  const dlg = document.getElementById('plan-squash-dialog');
-  const editorDlg = document.getElementById('card-editor-dialog');
-  const msgEl = document.getElementById('squash-message-input');
-  const errEl = document.getElementById('squash-error');
-  if (errEl) {
-    errEl.textContent = '';
-    errEl.classList.add('hidden');
-  }
-  try {
-    const message = (msgEl && msgEl.value ? msgEl.value : '').trim();
-    const res = await planSquashApi({
-      planDir: pendingSquashTarget.planDir,
-      cardId: pendingSquashTarget.cardId,
-      message: message || undefined
-    });
-    const squashedId = (res && (res.squashedCommitId || res.squashedChangeId)) || 'ok';
-    showToast('プラン一括 Squash が完了しました: ' + squashedId, 'ok');
-    pendingSquashTarget = null;
-    if (dlg && dlg.open) dlg.close();
-    if (editorDlg && editorDlg.open) editorDlg.close();
-    scheduleStateOnlyRefresh();
-  } catch (err) {
-    if (errEl) {
-      errEl.textContent = err.message;
-      errEl.classList.remove('hidden');
-    }
-    showToast('プラン一括 Squash エラー: ' + err.message, 'error');
   }
 }
 
@@ -14260,6 +17405,9 @@ function openCardDeleteDialog(card) {
   if (typeof dlg.showModal === 'function' && !dlg.open) {
     dlg.showModal();
   }
+  if (typeof renderPermissions === 'function') {
+    renderPermissions();
+  }
 }
 
 function openBatchDeleteDialog(cards, label) {
@@ -14291,7 +17439,7 @@ function openBatchDeleteDialog(cards, label) {
   };
   if (titleEl) titleEl.textContent = (label || 'カード一括削除') + 'の確認';
   if (metaEl) {
-    metaEl.textContent = targets.length + ' 件のカードを一括削除しますか？' +
+    metaEl.textContent = formatNumber(targets.length) + ' 件のカードを一括削除しますか？' +
       (allDone ? '（Done カードの統合済みコミットは保持されます）' : '');
   }
   renderDeleteTargetList(targets);
@@ -14299,13 +17447,16 @@ function openBatchDeleteDialog(cards, label) {
   if (abandonCb) abandonCb.checked = !allDone;
   if (forceWrap) forceWrap.classList.remove('force-highlight');
   if (forceCb) forceCb.checked = false;
-  if (confirmBtn) confirmBtn.textContent = targets.length + ' 件を一括削除';
+  if (confirmBtn) confirmBtn.textContent = formatNumber(targets.length) + ' 件を一括削除';
   if (errEl) {
     errEl.textContent = '';
     errEl.classList.add('hidden');
   }
   if (typeof dlg.showModal === 'function' && !dlg.open) {
     dlg.showModal();
+  }
+  if (typeof renderPermissions === 'function') {
+    renderPermissions();
   }
 }
 
@@ -14367,18 +17518,18 @@ async function confirmCardDeleteDialog() {
         const hint = force ? '' : '（「強制削除 (force)」にチェックを入れて再試行できます）';
         if (errEl) {
           errEl.textContent =
-            deletedIds.length + ' 件削除、' + failedCards.length + ' 件失敗: ' + detailText + ' ' + hint;
+            formatNumber(deletedIds.length) + ' 件削除、' + formatNumber(failedCards.length) + ' 件失敗: ' + detailText + ' ' + hint;
           errEl.classList.remove('hidden');
         }
         if (!force && forceWrap) {
           forceWrap.classList.add('force-highlight');
         }
         const confirmBtn = document.getElementById('btn-delete-confirm');
-        if (confirmBtn) confirmBtn.textContent = '残り ' + failedIds.length + ' 件を削除';
-        showToast(deletedIds.length + ' 件削除しましたが、' + failedCards.length + ' 件が失敗しました', 'warn');
+        if (confirmBtn) confirmBtn.textContent = '残り ' + formatNumber(failedIds.length) + ' 件を削除';
+        showToast(formatNumber(deletedIds.length) + ' 件削除しましたが、' + formatNumber(failedCards.length) + ' 件が失敗しました', 'warn');
         return;
       }
-      showToast(deletedIds.length + ' 件のカードを削除しました', 'ok');
+      showToast(formatNumber(deletedIds.length) + ' 件のカードを削除しました', 'ok');
       pendingDeleteTarget = null;
       if (kanbanBulkMode && selectedBulkCardIds.size === 0) {
         kanbanBulkMode = false;
@@ -14423,7 +17574,7 @@ async function confirmCardDeleteDialog() {
   }
 }
 
-// Right Pane Tab 2 (Shared Text Board) & Tab 3 (Profile Settings CRUD) ([D-1421], [D-1422]).
+// Right Pane Tab 2 (Shared Notes) & Settings Dialog Section 3 (Profile Management CRUD) ([D-1421], [D-1422], [D-3301], [D-3302], [D-3307]).
 
 // --- Tab 2: Shared Text Board ---
 
@@ -14488,9 +17639,7 @@ function renderSharedBoardTab() {
       const by = activeSharedBoard.lastEditedById
         ? ('@' + activeSharedBoard.lastEditedById)
         : (activeSharedBoard.lastEditedByActorType || '-');
-      const at = activeSharedBoard.updatedAtUtc
-        ? String(activeSharedBoard.updatedAtUtc).replace('T', ' ').slice(0, 19)
-        : '-';
+      const at = formatDateTime(activeSharedBoard.updatedAtUtc);
       metaEl.textContent = '最終更新: ' + by + ' (' + at + ')';
     }
   } else if (metaEl) {
@@ -14742,7 +17891,12 @@ function populateProfileFormFromInspected(data) {
   setVal('pf-allowed-tools', Array.isArray(manifest.allowedTools) ? manifest.allowedTools.join('\n') : '');
   setVal('pf-writable-subpaths', Array.isArray(manifest.writableSubpaths) ? manifest.writableSubpaths.join('\n') : '');
 
-  profileEditorIcon = data.icon || manifest.icon || '';
+  const rawIcon = String(data.icon || manifest.icon || '').trim();
+  const isValidIcon =
+    ICON_PRESETS.some(p => p.value === rawIcon) ||
+    /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(rawIcon) ||
+    /^[A-Za-z0-9]{1,4}$/.test(rawIcon);
+  profileEditorIcon = isValidIcon ? rawIcon : '';
   const files = data.files || {};
   profileFileDrafts = {
     'SOUL.md': (files['SOUL.md'] && files['SOUL.md'].content) || '',
@@ -14758,6 +17912,41 @@ function renderProfilesTab() {
   if (notice) notice.classList.toggle('hidden', state.botMode);
   if (wrap) wrap.classList.toggle('hidden', !state.botMode);
   if (!state.botMode) return;
+
+  const targetSel = document.getElementById('pf-target-selector');
+  if (targetSel) {
+    targetSel.replaceChildren();
+    if (profileEditorIsNew) {
+      const newOpt = document.createElement('option');
+      newOpt.value = '__new__';
+      newOpt.textContent = '(新規プロファイル作成中)';
+      newOpt.selected = true;
+      targetSel.appendChild(newOpt);
+    }
+    const personasList = Array.isArray(state.personas) && state.personas.length > 0
+      ? state.personas
+      : [{ personaId: selectedPersonaId || 'default', displayName: selectedPersonaId || 'default' }];
+    const seenPids = new Set();
+    for (const p of personasList) {
+      const pid = String((p && p.personaId) || '').trim();
+      if (!pid || pid === 'mode_a' || seenPids.has(pid)) continue;
+      seenPids.add(pid);
+      const opt = document.createElement('option');
+      opt.value = pid;
+      opt.textContent = p.displayName
+        ? (p.displayName + ' (@' + pid + ')')
+        : ('@' + pid);
+      targetSel.appendChild(opt);
+    }
+    const activePid = selectedPersonaId || 'default';
+    if (!profileEditorIsNew && !seenPids.has(activePid)) {
+      const fallbackOpt = document.createElement('option');
+      fallbackOpt.value = activePid;
+      fallbackOpt.textContent = '@' + activePid;
+      targetSel.appendChild(fallbackOpt);
+    }
+    targetSel.value = profileEditorIsNew ? '__new__' : activePid;
+  }
 
   const modeLabel = document.getElementById('profile-editor-mode-label');
   const idInput = document.getElementById('pf-persona-id');
@@ -14836,10 +18025,10 @@ async function submitProfileForm() {
       await api('/api/personas/create', 'POST', payload);
       selectedPersonaId = pid;
       profileEditorIsNew = false;
-      showToast('プロファイルを作成し即時反映しました: @' + pid, 'ok');
+      showToast('プロファイルを作成しました: @' + pid, 'ok');
     } else {
       await api('/api/personas/update', 'POST', payload);
-      showToast('プロファイルを保存し即時反映しました: @' + pid, 'ok');
+      showToast('プロファイルを保存しました: @' + pid, 'ok');
     }
     personaInspectorStale = true;
     await refreshStateOnly();
@@ -14863,7 +18052,7 @@ async function deleteSelectedPersona() {
   }
 }
 
-// Right Pane Tab 4 (Self-Improvement & Skills) & Tab 5 (Logs & Processes) ([D-1423]).
+// Right Pane Tab 3 (Skills & Learning History) & Tab 4 (Logs & Processes) ([D-1423], [D-3302]..[D-3304]).
 
 async function refreshGrowthStatus({ force = false } = {}) {
   if (!state.botMode) return;
@@ -14910,11 +18099,11 @@ async function triggerReflectNow() {
   const personaId = (sel && sel.value) || selectedPersonaId || 'default';
   try {
     await api('/api/growth/reflect', 'POST', { personaId, wait: false });
-    showToast('内省ジョブを起動しました: @' + personaId, 'ok');
+    showToast('学習ジョブを起動しました: @' + personaId, 'ok');
     growthStatusStale = true;
     await refreshGrowthStatus({ force: true });
   } catch (err) {
-    showToast('内省実行エラー: ' + err.message, 'error');
+    showToast('学習実行エラー: ' + err.message, 'error');
   }
 }
 
@@ -14939,7 +18128,7 @@ async function revertGrowthItem({ changeId, jobId }) {
       changeId: changeId || undefined,
       jobId: jobId || undefined
     });
-    showToast('成長変更を Revert しました', 'ok');
+    showToast('変更を取り消しました', 'ok');
     personaInspectorStale = true;
     growthTimelineStale = true;
     growthStatusStale = true;
@@ -14949,7 +18138,7 @@ async function revertGrowthItem({ changeId, jobId }) {
       refreshGrowthStatus({ force: true })
     ]);
   } catch (err) {
-    showToast('Revert エラー: ' + err.message, 'error');
+    showToast('取り消しエラー: ' + err.message, 'error');
   }
 }
 
@@ -14987,18 +18176,22 @@ function renderGrowthTab() {
     if (pList.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'muted-text';
-      empty.textContent = '内省ステータスデータがありません。「状態更新」を押して取得してください。';
+      empty.textContent = '学習ジョブの状態データがありません。「状態更新」を押して取得してください。';
       tableWrap.appendChild(empty);
     } else {
       const table = document.createElement('table');
       table.className = 'growth-table';
       const thead = document.createElement('thead');
       const hr = document.createElement('tr');
-      for (const col of ['Persona', '状態', '未蒸留ターン', '摩擦', 'タイマー残', '直近結果']) {
+      const cols = ['Persona', '状態', '未蒸留ターン', '摩擦', '残り時間', '直近結果'];
+      cols.forEach((col, idx) => {
         const th = document.createElement('th');
+        if (idx === 2 || idx === 3 || idx === 4) {
+          th.className = 'col-num';
+        }
         th.textContent = col;
         hr.appendChild(th);
-      }
+      });
       thead.appendChild(hr);
       table.appendChild(thead);
 
@@ -15010,25 +18203,31 @@ function renderGrowthTab() {
         const last = p.lastCompletedOrTerminalJob || null;
 
         const statusLabel = p.isReflecting
-          ? 'REFLECTING'
-          : (timer.active ? 'TIMER WAITING' : 'IDLE');
-        const remSec = timer.active ? (Math.ceil((timer.remainingMs || 0) / 1000) + 's') : '-';
+          ? '学習中'
+          : (timer.active ? '待機タイマー' : '待機中');
+        const remSec = timer.active
+          ? (formatNumber(Math.ceil((timer.remainingMs || 0) / 1000)) + 's')
+          : '-';
         const lastSummary = last
           ? (last.status + (last.noopReason ? (' (' + last.noopReason + ')') : (last.errorMessage ? (' (' + last.errorMessage + ')') : '')))
           : '-';
 
-        for (const val of [
+        const rowVals = [
           '@' + p.personaId,
           statusLabel,
-          String(buf.bufferedTurnCount || 0),
-          String(buf.bufferedFrictionCount || 0),
+          formatNumber(buf.bufferedTurnCount || 0),
+          formatNumber(buf.bufferedFrictionCount || 0),
           remSec,
           lastSummary
-        ]) {
+        ];
+        rowVals.forEach((val, idx) => {
           const td = document.createElement('td');
+          if (idx === 2 || idx === 3 || idx === 4) {
+            td.className = 'col-num';
+          }
           td.textContent = val;
           tr.appendChild(td);
-        }
+        });
         tbody.appendChild(tr);
       }
       table.appendChild(tbody);
@@ -15044,7 +18243,7 @@ function renderGrowthTab() {
     if (jobs.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'muted-text';
-      empty.textContent = '内省ジョブ履歴はまだありません。';
+      empty.textContent = 'ジョブ履歴はまだありません。';
       jobsEl.appendChild(empty);
     } else {
       for (const job of jobs) {
@@ -15103,8 +18302,8 @@ function renderGrowthTab() {
           actions.className = 'card-actions';
           const discardBtn = document.createElement('button');
           discardBtn.type = 'button';
-          discardBtn.className = 'danger small';
-          discardBtn.textContent = '競合ジョブを破棄 (Revert Growth)';
+          discardBtn.className = 'danger-ghost small';
+          discardBtn.textContent = '競合ジョブを破棄';
           discardBtn.addEventListener('click', () => revertGrowthItem({ jobId: job.jobId }));
           actions.appendChild(discardBtn);
           item.appendChild(actions);
@@ -15148,11 +18347,11 @@ function renderGrowthTab() {
 
         const stats = sk.stats || {};
         const statSpan = document.createElement('span');
-        statSpan.className = 'muted-text';
+        statSpan.className = 'muted-text tabular-nums';
         statSpan.textContent =
-          'act:' + (stats.activated_count || 0) +
-          ' ok:' + (stats.success_count || 0) +
-          ' rw:' + (stats.rework_count || 0);
+          'act:' + formatNumber(stats.activated_count || 0) +
+          ' ok:' + formatNumber(stats.success_count || 0) +
+          ' rw:' + formatNumber(stats.rework_count || 0);
         head.appendChild(statSpan);
         card.appendChild(head);
 
@@ -15181,8 +18380,8 @@ function renderGrowthTab() {
           actions.className = 'card-actions';
           const promBtn = document.createElement('button');
           promBtn.type = 'button';
-          promBtn.className = 'ok small';
-          promBtn.textContent = 'Promote to Shared';
+          promBtn.className = 'subtle small';
+          promBtn.textContent = '共有スキルへ昇格';
           promBtn.addEventListener('click', () => {
             promoteSkill(selectedPersonaId || 'default', sk.name);
           });
@@ -15220,8 +18419,9 @@ function renderGrowthTab() {
         pid.textContent = '@' + (c.personaId || 'default');
         head.appendChild(pid);
         const ts = document.createElement('span');
-        ts.className = 'muted-text';
-        ts.textContent = c.timestamp || '';
+        ts.className = 'muted-text tabular-nums';
+        const formattedTs = formatDateTime(c.timestamp);
+        ts.textContent = formattedTs !== '-' ? formattedTs : (c.timestamp || '-');
         head.appendChild(ts);
         item.appendChild(head);
 
@@ -15242,8 +18442,8 @@ function renderGrowthTab() {
           actions.className = 'card-actions';
           const revBtn = document.createElement('button');
           revBtn.type = 'button';
-          revBtn.className = 'danger small';
-          revBtn.textContent = 'Revert Growth';
+          revBtn.className = 'danger-ghost small';
+          revBtn.textContent = '変更を取り消す';
           revBtn.addEventListener('click', () => revertGrowthItem({ changeId: c.changeId }));
           actions.appendChild(revBtn);
           item.appendChild(actions);
@@ -15275,23 +18475,23 @@ function renderLogsTab() {
         const head = document.createElement('div');
         head.className = 'badge-row';
         const pidBadge = document.createElement('span');
-        pidBadge.className = 'badge accent';
-        pidBadge.textContent = 'PID ' + (pr.pid != null ? pr.pid : '-');
+        pidBadge.className = 'badge accent tabular-nums';
+        pidBadge.textContent = 'PID ' + (pr.pid != null ? formatNumber(pr.pid) : '-');
         head.appendChild(pidBadge);
         const nameEl = document.createElement('strong');
         nameEl.textContent = (pr.profile || pr.name || 'process') + ' [' + (pr.state || 'unknown') + ']';
         head.appendChild(nameEl);
         if (pr.step != null) {
           const stepSpan = document.createElement('span');
-          stepSpan.className = 'muted-text';
-          stepSpan.textContent = 'step ' + pr.step;
+          stepSpan.className = 'muted-text tabular-nums';
+          stepSpan.textContent = 'step ' + formatNumber(pr.step);
           head.appendChild(stepSpan);
         }
         item.appendChild(head);
 
         const actions = document.createElement('div');
         actions.className = 'card-actions';
-        for (const [sig, cls] of [['SIGSTOP', 'warn'], ['SIGCONT', 'ok'], ['SIGKILL', 'danger']]) {
+        for (const [sig, cls] of [['SIGSTOP', 'subtle'], ['SIGCONT', 'subtle'], ['SIGKILL', 'danger-ghost']]) {
           const btn = document.createElement('button');
           btn.type = 'button';
           btn.className = cls + ' small';
@@ -15299,7 +18499,7 @@ function renderLogsTab() {
           btn.addEventListener('click', async () => {
             try {
               await api('/api/signal', 'POST', { signal: sig, pid: pr.pid });
-              showToast('シグナル送信: ' + sig + ' (PID ' + pr.pid + ')', 'ok');
+              showToast('シグナル送信: ' + sig + ' (PID ' + formatNumber(pr.pid) + ')', 'ok');
               scheduleStateOnlyRefresh();
             } catch (err) {
               showToast('シグナルエラー: ' + err.message, 'error');
@@ -15668,14 +18868,112 @@ function bindWorkbenchEvents() {
     }
   });
 
-  // Workspace switcher triggers
-  document.getElementById('btn-open-workspace-dialog')?.addEventListener('click', () => openWorkspaceSwitchDialog('cwd'));
-  document.getElementById('btn-connect-bothome')?.addEventListener('click', () => openWorkspaceSwitchDialog('botHome'));
-  document.getElementById('btn-chat-connect-bothome')?.addEventListener('click', () => openWorkspaceSwitchDialog('botHome'));
-  document.getElementById('btn-sb-connect-bothome')?.addEventListener('click', () => openWorkspaceSwitchDialog('botHome'));
-  document.getElementById('btn-pf-connect-bothome')?.addEventListener('click', () => openWorkspaceSwitchDialog('botHome'));
-  document.getElementById('btn-growth-connect-bothome')?.addEventListener('click', () => openWorkspaceSwitchDialog('botHome'));
+  // Unified Settings Dialog (#settings-dialog) controls ([D-3307], RV-001, RV-005)
+  document.querySelectorAll('.settings-nav-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const stab = btn.getAttribute('data-stab') || 'workspace';
+      openSettingsDialog(stab);
+    });
+  });
+  document.getElementById('btn-settings-close')?.addEventListener('click', () => {
+    const dlg = document.getElementById('settings-dialog');
+    if (dlg && dlg.open) dlg.close();
+  });
+  document.getElementById('btn-settings-jump-perm')?.addEventListener('click', () => {
+    document.querySelectorAll('dialog[open]').forEach(d => d.close());
+    permDrawerCollapsed = false;
+    if (typeof renderPermissions === 'function') renderPermissions();
+    const banner = document.getElementById('permission-banner');
+    const firstBtn = banner ? banner.querySelector('.perm-floating-body button') : null;
+    if (firstBtn && typeof firstBtn.focus === 'function') {
+      firstBtn.focus();
+    } else {
+      banner?.focus?.();
+    }
+  });
+  document.getElementById('pf-target-selector')?.addEventListener('change', async (ev) => {
+    const val = ev.target.value;
+    if (val && val !== '__new__') {
+      profileEditorIsNew = false;
+      await selectPersona(val);
+    }
+  });
 
+  // 5 entry points for openSettingsDialog ([D-3307].3)
+  document.getElementById('btn-open-settings')?.addEventListener('click', () => {
+    openSettingsDialog(activeSettingsTab || 'workspace');
+  });
+  document.getElementById('btn-open-workspace-dialog')?.addEventListener('click', () => {
+    openSettingsDialog('workspace', { target: 'cwd' });
+  });
+  document.getElementById('cwd-display-pill')?.addEventListener('click', () => {
+    openSettingsDialog('workspace', { target: 'cwd' });
+  });
+  document.getElementById('bothome-pill')?.addEventListener('click', () => {
+    openSettingsDialog('workspace', { target: 'botHome' });
+  });
+  document.getElementById('btn-connect-bothome')?.addEventListener('click', () => {
+    openSettingsDialog('workspace', { target: 'botHome' });
+  });
+  document.getElementById('btn-chat-model-shortcut')?.addEventListener('click', () => {
+    openSettingsDialog('runtime');
+  });
+  const singleTargetMetaEl = document.getElementById('single-chat-target-meta');
+  if (singleTargetMetaEl) {
+    singleTargetMetaEl.addEventListener('click', () => {
+      openSettingsDialog('runtime');
+    });
+    singleTargetMetaEl.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' || ev.key === ' ') {
+        ev.preventDefault();
+        openSettingsDialog('runtime');
+      }
+    });
+  }
+  document.getElementById('btn-runtime-limits')?.addEventListener('click', () => {
+    openSettingsDialog('runtime');
+  });
+  document.getElementById('btn-left-new-persona')?.addEventListener('click', () => {
+    openSettingsDialog('profiles', { newProfile: true });
+  });
+  document.getElementById('btn-chat-connect-bothome')?.addEventListener('click', () => {
+    openSettingsDialog('workspace', { target: 'botHome' });
+  });
+  document.getElementById('btn-sb-connect-bothome')?.addEventListener('click', () => {
+    openSettingsDialog('workspace', { target: 'botHome' });
+  });
+  document.getElementById('btn-pf-connect-bothome')?.addEventListener('click', () => {
+    openSettingsDialog('workspace', { target: 'botHome' });
+  });
+  document.getElementById('btn-growth-connect-bothome')?.addEventListener('click', () => {
+    openSettingsDialog('workspace', { target: 'botHome' });
+  });
+
+  // Floating permission drawer & overlay notification banners ([D-3306], RV-003, RV-004)
+  document.getElementById('btn-perm-collapse')?.addEventListener('click', () => {
+    permDrawerCollapsed = !permDrawerCollapsed;
+    if (typeof renderPermissions === 'function') renderPermissions();
+  });
+  document.getElementById('btn-topbar-permissions')?.addEventListener('click', () => {
+    permDrawerCollapsed = false;
+    if (typeof renderPermissions === 'function') renderPermissions();
+    const banner = document.getElementById('permission-banner');
+    const firstBtn = banner ? banner.querySelector('.perm-floating-body button') : null;
+    if (firstBtn && typeof firstBtn.focus === 'function') {
+      firstBtn.focus();
+    } else {
+      banner?.focus?.();
+    }
+  });
+  document.getElementById('btn-kanban-error-close')?.addEventListener('click', () => {
+    clearKanbanErrorBanner();
+  });
+  document.getElementById('btn-sb-external-dismiss')?.addEventListener('click', () => {
+    pendingExternalBoardUpdate = null;
+    renderSharedBoardTab();
+  });
+
+  // Workspace browser & switch controls
   document.getElementById('btn-ws-browse-cwd')?.addEventListener('click', () => setWsBrowserTarget('cwd'));
   document.getElementById('btn-ws-browse-bothome')?.addEventListener('click', () => setWsBrowserTarget('botHome'));
   document.getElementById('btn-ws-browse-up')?.addEventListener('click', () => {
@@ -15683,19 +18981,10 @@ function bindWorkbenchEvents() {
   });
   document.getElementById('btn-ws-browse-roots')?.addEventListener('click', () => browseWorkspacePath('__roots__'));
   document.getElementById('btn-ws-switch-submit')?.addEventListener('click', submitWorkspaceSwitch);
-  document.getElementById('btn-ws-switch-cancel')?.addEventListener('click', () => {
-    const dlg = document.getElementById('workspace-switch-dialog');
-    if (dlg && dlg.open) dlg.close();
-  });
 
-  // Auto-Approve Toggle & Runtime Limits Dialog ([D-1516])
+  // Auto-Approve Toggle & Runtime Limits Save ([D-1516], [D-3307])
   document.getElementById('auto-approve-toggle')?.addEventListener('click', toggleAutoApprovePolicy);
-  document.getElementById('btn-runtime-limits')?.addEventListener('click', openRuntimeLimitsDialog);
   document.getElementById('btn-save-runtime-limits')?.addEventListener('click', saveRuntimeLimitsDialog);
-  document.getElementById('btn-cancel-runtime-limits')?.addEventListener('click', () => {
-    const dlg = document.getElementById('runtime-limits-dialog');
-    if (dlg && dlg.open) dlg.close();
-  });
 
   // Model & Reasoning Effort
   document.getElementById('session-model')?.addEventListener('change', async (ev) => {
@@ -15756,18 +19045,15 @@ function bindWorkbenchEvents() {
     }
   });
   document.getElementById('btn-shutdown')?.addEventListener('click', async () => {
+    if (typeof window.confirm === 'function' && !window.confirm('ワークベンチを終了しますか？')) {
+      return;
+    }
     try {
       await api('/api/shutdown', 'POST', {});
       showToast('ワークベンチを終了しています...', 'ok');
     } catch (err) {
       showToast('終了エラー: ' + err.message, 'error');
     }
-  });
-
-  // Left pane new persona button
-  document.getElementById('btn-left-new-persona')?.addEventListener('click', () => {
-    selectRightTab('profiles');
-    enterProfileNewMode();
   });
 
   // Center pane chat mode & controls
@@ -15843,7 +19129,7 @@ function bindWorkbenchEvents() {
     openDecomposePreview({ requirementText: reqText || '現在の会話・要件をサブタスクへ分解してください' });
   });
 
-  // Right pane 5 tabs
+  // Right pane 4 tabs
   document.querySelectorAll('.rtab').forEach(btn => {
     btn.addEventListener('click', () => {
       const tabKey = btn.getAttribute('data-rtab') || 'kanban';
@@ -15935,7 +19221,7 @@ function bindWorkbenchEvents() {
         comment,
         actorType: 'human'
       });
-      showToast('カードを Rework 差し戻ししました', 'ok');
+      showToast('カードを差し戻しました', 'ok');
       const dlg = document.getElementById('card-editor-dialog');
       if (dlg && dlg.open) dlg.close();
       scheduleStateOnlyRefresh();
@@ -16029,7 +19315,7 @@ function bindWorkbenchEvents() {
     }
   });
 
-  // Profile Settings tab controls
+  // Profile Management controls (#spanel-profiles)
   document.getElementById('btn-profile-new-mode')?.addEventListener('click', enterProfileNewMode);
   document.getElementById('btn-persona-reload')?.addEventListener('click', async () => {
     try {
@@ -16038,7 +19324,7 @@ function bindWorkbenchEvents() {
       await inspectSelectedPersona({ force: true });
       showToast('コンテキストを再読み込みしました', 'ok');
     } catch (err) {
-      showToast('Reload Context エラー: ' + err.message, 'error');
+      showToast('再読み込みエラー: ' + err.message, 'error');
     }
   });
   document.getElementById('btn-profile-delete')?.addEventListener('click', deleteSelectedPersona);
@@ -16054,7 +19340,7 @@ function bindWorkbenchEvents() {
     const file = ev.target.files && ev.target.files[0];
     if (!file) return;
     if (file.size > 65536) {
-      showToast('アイコン画像は 64 KiB 以下にしてください', 'error');
+      showToast('アイコン画像は 64 KB 以下にしてください', 'error');
       ev.target.value = '';
       return;
     }
@@ -16106,7 +19392,7 @@ function bindWorkbenchEvents() {
   });
 }
 
-// Expose deterministic helpers for automated UI & purity tests ([D-1424], [D-1516]..[D-1518]).
+// Expose deterministic helpers for automated UI & purity tests ([D-1424], [D-1516]..[D-1518], [D-3302], [D-3307]).
 window.__fmWorkbenchHelpers = {
   escapeHtml,
   renderSafeMarkdown,
@@ -16132,7 +19418,13 @@ window.__fmWorkbenchHelpers = {
   planSquashApi,
   openDoneClearDialog,
   openBatchDeleteDialog,
-  toggleKanbanBulkMode
+  toggleKanbanBulkMode,
+  formatDateTime,
+  formatTime,
+  formatNumber,
+  formatBytes,
+  formatRatio,
+  openSettingsDialog
 };
 
 bindWorkbenchEvents();

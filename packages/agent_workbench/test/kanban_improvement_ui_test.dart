@@ -75,14 +75,16 @@ void main() {
         'id="auto-approve-badge"',
         'id="session-model-reason-badge"',
         'id="btn-runtime-limits"',
-        'id="runtime-limits-dialog"',
+        'id="settings-dialog"',
+        'id="spanel-runtime"',
         'id="input-chat-max-steps"',
         'id="input-kanban-max-steps"',
         'id="btn-save-runtime-limits"',
-        'id="btn-cancel-runtime-limits"',
+        'id="btn-settings-close"',
       ]) {
         expect(html, contains(id), reason: 'index.html missing $id');
       }
+      expect(html, isNot(contains('id="runtime-limits-dialog"')));
 
       // formatLayerLabel maps all real ModelResolutionLayer.wireValue strings (with *_model suffix)
       for (final layer in const <String>[
@@ -161,7 +163,7 @@ void main() {
       expect(stateJs, contains('continueRun: true'));
       // Location 1: Card body
       expect(kanbanJs, contains('btn-continue-paused'));
-      expect(kanbanJs, contains('▶ 続けて'));
+      expect(kanbanJs, contains('続けて'));
       // Location 2: Card detail dialog with #ce-needs-input-answer
       expect(html, contains('id="btn-ce-continue-run"'));
       expect(html, contains('id="ce-needs-input-answer"'));
@@ -171,10 +173,10 @@ void main() {
       expect(chatJs, contains("escalationReason === 'STEP_LIMIT_REACHED'"));
       expect(chatJs, contains('再開済み'));
 
-      // Review 3-category badges & manual review button
-      expect(kanbanJs, contains('🔄 自動レビュー実行中'));
-      expect(kanbanJs, contains('👤 人間レビュー待ち'));
-      expect(kanbanJs, contains('📋 自動レビュー所見あり・人間確認待ち'));
+      // Review 3-category badges & manual review button (emoji-free [D-3301])
+      expect(kanbanJs, contains('自動レビュー実行中 (@'));
+      expect(kanbanJs, contains('人間レビュー待ち'));
+      expect(kanbanJs, contains('自動レビュー所見あり・人間確認待ち'));
       expect(kanbanJs, contains('自動レビューを実行'));
       expect(kanbanJs, contains('自動レビューを再実行'));
       expect(stateJs, contains("api('/api/board/review', 'POST'"));

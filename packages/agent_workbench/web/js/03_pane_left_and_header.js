@@ -1,4 +1,7 @@
-// Topbar, Workspace Switcher Dialog, Permissions Banner, and Left Pane Bot List ([D-1418]).
+// Topbar, Unified Settings Dialog (4 Sections), Floating Permissions Drawer,
+// and Left Pane Bot Profile List ([D-3301]..[D-3307]).
+
+const VALID_SETTINGS_TABS = ['workspace', 'runtime', 'profiles', 'system'];
 
 function formatShortCwd(fullPath) {
   const raw = String(fullPath || '').trim();
@@ -13,7 +16,7 @@ function renderHeader() {
   const modeBadge = document.getElementById('mode-badge');
   if (modeBadge) {
     if (state.botMode) {
-      modeBadge.textContent = state.needsBootstrap ? 'Bootstrap' : 'Bot Workbench';
+      modeBadge.textContent = state.needsBootstrap ? '初期設定' : 'Bot 接続中';
       modeBadge.className = 'mode-badge ' + (state.needsBootstrap ? 'bootstrap' : 'bot');
     } else {
       modeBadge.textContent = 'Mode A';
@@ -25,7 +28,7 @@ function renderHeader() {
   if (cwdPill) {
     const cwdVal = s.cwd || '-';
     cwdPill.textContent = 'cwd: ' + formatShortCwd(cwdVal);
-    cwdPill.setAttribute('title', cwdVal);
+    cwdPill.setAttribute('title', cwdVal + ' (クリックして設定を開く)');
   }
 
   const changePill = document.getElementById('change-pill');
@@ -37,14 +40,14 @@ function renderHeader() {
   if (botHomePill) {
     if (state.botMode && state.botHome) {
       botHomePill.textContent = 'Bot Home: ' + formatShortCwd(state.botHome);
-      botHomePill.setAttribute('title', state.botHome);
+      botHomePill.setAttribute('title', state.botHome + ' (クリックして設定を開く)');
     } else {
       botHomePill.textContent = 'Bot Home: 未接続';
-      botHomePill.setAttribute('title', 'Bot Home 未接続 (Mode A)');
+      botHomePill.setAttribute('title', 'Bot Home 未接続 (クリックして設定を開く)');
     }
   }
 
-  // Model selector ([D-1516]: 1on1 'default' auto reset + group mode disable + reason badge)
+  // Model selector inside #spanel-runtime ([D-1516], [D-3307])
   const modelSel = document.getElementById('session-model');
   const reasonBadge = document.getElementById('session-model-reason-badge');
   if (modelSel) {
@@ -108,7 +111,7 @@ function renderHeader() {
       modelSel.value = sessionSelected || 'default';
 
       if (reasonBadge) {
-        reasonBadge.textContent = policyWarn ? '⚠ ポリシー制限' : formatLayerLabel(directLayer);
+        reasonBadge.textContent = policyWarn ? 'ポリシー制限' : formatLayerLabel(directLayer);
         reasonBadge.className = 'meta-pill model-reason-badge' + (policyWarn ? ' is-warn' : '');
         reasonBadge.setAttribute('title', policyWarn || ('解決階層: ' + directLayer));
       }
@@ -126,11 +129,11 @@ function renderHeader() {
     }
   }
 
-  // Auto-approve toggle ([D-1516])
+  // Auto-approve toggle ([D-1516], [D-3307])
   const autoToggle = document.getElementById('auto-approve-toggle');
   const autoBadge = document.getElementById('auto-approve-badge');
+  const autoOn = Boolean(state.autoApprove);
   if (autoToggle) {
-    const autoOn = Boolean(state.autoApprove);
     autoToggle.setAttribute('aria-checked', autoOn ? 'true' : 'false');
     autoToggle.classList.toggle('is-on', autoOn);
     if (autoBadge) {
@@ -138,13 +141,14 @@ function renderHeader() {
     }
   }
 
-  // Runtime step limits pill ([D-1516])
+  // Topbar runtime summary pill button ([D-3307].3)
   const limitsBtn = document.getElementById('btn-runtime-limits');
   if (limitsBtn) {
     const rs = state.runtimeSettings || {};
     const chatMax = rs.chatMaxStepsPerTurn || 64;
     const kanbanMax = rs.kanbanMaxStepsPerTurn || 200;
-    limitsBtn.textContent = '上限 Chat:' + chatMax + ' / Kanban:' + kanbanMax;
+    const autoLabel = autoOn ? '自動承認 ON' : '手動承認';
+    limitsBtn.textContent = autoLabel + ' · 上限 ' + formatNumber(chatMax) + ' / ' + formatNumber(kanbanMax);
   }
 
   // Reasoning effort selector ([D-1012])
@@ -170,6 +174,10 @@ function renderHeader() {
     }
     effortSel.value = currentEffort;
   }
+
+  if (typeof renderChatStreamIndicator === 'function') {
+    renderChatStreamIndicator();
+  }
 }
 
 async function toggleAutoApprovePolicy() {
@@ -183,8 +191,8 @@ async function toggleAutoApprovePolicy() {
       const resolved = typeof res.resolvedCount === 'number' ? res.resolvedCount : 0;
       showToast(
         resolved > 0
-          ? ('自動承認 ON に切替（保留中 ' + resolved + ' 件を即時承認しました）')
-          : '自動承認 ON に切り替えました (allow_once)',
+          ? ('自動承認 ON に切替（保留中 ' + formatNumber(resolved) + ' 件を即時承認しました）')
+          : '自動承認 ON に切り替えました',
         'ok'
       );
     } else {
@@ -196,9 +204,7 @@ async function toggleAutoApprovePolicy() {
   }
 }
 
-function openRuntimeLimitsDialog() {
-  const dlg = document.getElementById('runtime-limits-dialog');
-  if (!dlg) return;
+function _syncRuntimeLimitsInputsFromState() {
   const rs = state.runtimeSettings || {};
   const chatInput = document.getElementById('input-chat-max-steps');
   const kanbanInput = document.getElementById('input-kanban-max-steps');
@@ -209,13 +215,125 @@ function openRuntimeLimitsDialog() {
     errEl.textContent = '';
     errEl.classList.add('hidden');
   }
-  if (typeof dlg.showModal === 'function' && !dlg.open) {
-    dlg.showModal();
+}
+
+function _syncWorkspaceInputsFromState() {
+  const cwdInput = document.getElementById('ws-cwd-input');
+  const homeInput = document.getElementById('ws-bothome-input');
+  const initJj = document.getElementById('ws-init-jj');
+  const errEl = document.getElementById('ws-dialog-error');
+  const recentEl = document.getElementById('ws-recent-list');
+
+  if (cwdInput) cwdInput.value = (state.session && state.session.cwd) || '';
+  if (homeInput) homeInput.value = state.botHome || '';
+  if (initJj) initJj.checked = false;
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+  }
+
+  if (recentEl) {
+    recentEl.replaceChildren();
+    const recents = Array.isArray(state.recentWorkspaces) ? state.recentWorkspaces : [];
+    if (recents.length === 0) {
+      const empty = document.createElement('span');
+      empty.className = 'muted-text';
+      empty.textContent = '(履歴なし)';
+      recentEl.appendChild(empty);
+    } else {
+      for (const r of recents) {
+        const pill = document.createElement('button');
+        pill.type = 'button';
+        pill.className = 'subtle small';
+        pill.textContent = formatShortCwd(r);
+        pill.setAttribute('title', r);
+        pill.addEventListener('click', () => {
+          if (cwdInput) cwdInput.value = r;
+          browseWorkspacePath(r);
+        });
+        recentEl.appendChild(pill);
+      }
+    }
   }
 }
 
+async function openSettingsDialog(tabKey = 'workspace', options = {}) {
+  const opts = (options && typeof options === 'object') ? options : {};
+  const normalized = VALID_SETTINGS_TABS.includes(tabKey) ? tabKey : 'workspace';
+  activeSettingsTab = normalized;
+
+  for (const key of VALID_SETTINGS_TABS) {
+    const navBtn = document.getElementById('snav-' + key);
+    if (navBtn) {
+      const isAct = key === normalized;
+      navBtn.classList.toggle('active', isAct);
+      navBtn.setAttribute('aria-selected', isAct ? 'true' : 'false');
+    }
+    const panel = document.getElementById('spanel-' + key);
+    if (panel) {
+      const isAct = key === normalized;
+      panel.classList.toggle('hidden', !isAct);
+      panel.classList.toggle('active', isAct);
+    }
+  }
+
+  const wsErr = document.getElementById('ws-dialog-error');
+  if (wsErr) {
+    wsErr.textContent = '';
+    wsErr.classList.add('hidden');
+  }
+  const rtErr = document.getElementById('runtime-limits-error');
+  if (rtErr) {
+    rtErr.textContent = '';
+    rtErr.classList.add('hidden');
+  }
+
+  const dlg = document.getElementById('settings-dialog');
+  if (dlg && typeof dlg.showModal === 'function' && !dlg.open) {
+    dlg.showModal();
+  }
+
+  renderPermissions();
+
+  if (normalized === 'workspace') {
+    _syncWorkspaceInputsFromState();
+    const target = opts.target === 'botHome' ? 'botHome' : 'cwd';
+    setWsBrowserTarget(target);
+    const startPath = (target === 'botHome' && state.botHome)
+      ? state.botHome
+      : ((state.session && state.session.cwd) || '');
+    await browseWorkspacePath(startPath);
+  } else if (normalized === 'runtime') {
+    renderHeader();
+    _syncRuntimeLimitsInputsFromState();
+  } else if (normalized === 'profiles') {
+    if (opts.personaId) {
+      await selectPersona(opts.personaId);
+    }
+    if (opts.newProfile === true) {
+      if (typeof enterProfileNewMode === 'function') {
+        enterProfileNewMode();
+      }
+    } else {
+      if (state.botMode && typeof inspectSelectedPersona === 'function') {
+        await inspectSelectedPersona({ force: false });
+      }
+      if (typeof renderProfilesTab === 'function') {
+        renderProfilesTab();
+      }
+    }
+  }
+}
+
+function openWorkspaceSwitchDialog(initialTarget) {
+  return openSettingsDialog('workspace', { target: initialTarget || 'cwd' });
+}
+
+function openRuntimeLimitsDialog() {
+  return openSettingsDialog('runtime');
+}
+
 async function saveRuntimeLimitsDialog() {
-  const dlg = document.getElementById('runtime-limits-dialog');
   const chatRaw = (document.getElementById('input-chat-max-steps')?.value || '').trim();
   const kanbanRaw = (document.getElementById('input-kanban-max-steps')?.value || '').trim();
   const errEl = document.getElementById('runtime-limits-error');
@@ -225,10 +343,15 @@ async function saveRuntimeLimitsDialog() {
   if (!Number.isInteger(chatVal) || chatVal < 1 || chatVal > 1000 ||
       !Number.isInteger(kanbanVal) || kanbanVal < 1 || kanbanVal > 1000) {
     if (errEl) {
-      errEl.textContent = '1〜1000 の整数を入力してください。';
+      errEl.textContent = '1〜1,000 の整数を入力してください。';
       errEl.classList.remove('hidden');
     }
     return;
+  }
+
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
   }
 
   try {
@@ -238,8 +361,11 @@ async function saveRuntimeLimitsDialog() {
     });
     state.runtimeSettings = res;
     renderHeader();
-    if (dlg && dlg.open) dlg.close();
-    showToast('ループ上限を更新しました (Chat:' + chatVal + ' / Kanban:' + kanbanVal + ')', 'ok');
+    // Keep #settings-dialog open for continuous configuration; notify via top-layer popover toast ([D-3307].2).
+    showToast(
+      'ループ上限を保存しました (チャット: ' + formatNumber(chatVal) + ' / カンバン: ' + formatNumber(kanbanVal) + ')',
+      'ok'
+    );
   } catch (err) {
     if (errEl) {
       errEl.textContent = err.message;
@@ -266,7 +392,7 @@ function buildPermissionBox(perm) {
   if (perm.personaId) metaBits.push('@' + perm.personaId);
   if (perm.taskId) metaBits.push('card:' + perm.taskId);
   if (perm.contextId) metaBits.push(perm.contextId);
-  reason.textContent = metaBits.join(' / ') || 'Approval required';
+  reason.textContent = metaBits.join(' / ') || '承認が必要です';
   box.appendChild(reason);
 
   const actions = document.createElement('div');
@@ -274,14 +400,14 @@ function buildPermissionBox(perm) {
   const options = Array.isArray(perm.options) && perm.options.length > 0
     ? perm.options
     : [
-        { optionId: 'allow_once', name: 'Allow Once' },
-        { optionId: 'allow_always', name: 'Allow Always' },
-        { optionId: 'reject_once', name: 'Reject' }
+        { optionId: 'allow_once', name: '1回許可' },
+        { optionId: 'allow_always', name: '常に許可' },
+        { optionId: 'reject_once', name: '拒否' }
       ];
   for (const opt of options) {
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = opt.optionId === 'reject_once' ? 'danger small' : 'ok small';
+    btn.className = opt.optionId === 'reject_once' ? 'danger-ghost small' : 'subtle small';
     btn.textContent = opt.name || opt.optionId;
     btn.addEventListener('click', async () => {
       try {
@@ -301,16 +427,88 @@ function buildPermissionBox(perm) {
   return box;
 }
 
-function renderPermissions() {
-  const banner = document.getElementById('permission-banner');
-  if (!banner) return;
-  const perms = Array.isArray(state.pendingPermissions) ? state.pendingPermissions : [];
-  banner.replaceChildren();
-  banner.classList.toggle('visible', perms.length > 0);
-
-  for (const p of perms) {
-    banner.appendChild(buildPermissionBox(p));
+function closeOpenDialogsAndExpandPermissions() {
+  document.querySelectorAll('dialog.wb-dialog[open]').forEach(dlg => {
+    if (typeof dlg.close === 'function') dlg.close();
+  });
+  permDrawerCollapsed = false;
+  renderPermissions();
+  const firstBtn = document.querySelector('#global-permissions button');
+  if (firstBtn && typeof firstBtn.focus === 'function') {
+    firstBtn.focus();
   }
+}
+
+function renderPermissions() {
+  const perms = Array.isArray(state.pendingPermissions) ? state.pendingPermissions : [];
+  if (perms.length > lastPendingPermCount) {
+    permDrawerCollapsed = false;
+  }
+  if (perms.length === 0) {
+    permDrawerCollapsed = false;
+  }
+  lastPendingPermCount = perms.length;
+
+  const countStr = formatNumber(perms.length);
+
+  const topbarBtn = document.getElementById('btn-topbar-permissions');
+  const topbarCount = document.getElementById('topbar-perm-count');
+  if (topbarCount) topbarCount.textContent = countStr;
+  if (topbarBtn) topbarBtn.classList.toggle('hidden', perms.length === 0);
+
+  const banner = document.getElementById('permission-banner');
+  const titleEl = document.getElementById('perm-floating-title');
+  const collapseBtn = document.getElementById('btn-perm-collapse');
+  const bodyEl = document.getElementById('global-permissions') || banner;
+
+  if (titleEl) {
+    titleEl.textContent = '承認リクエスト (' + countStr + ')';
+  }
+  if (collapseBtn) {
+    collapseBtn.textContent = permDrawerCollapsed ? '展開' : '最小化';
+  }
+  if (bodyEl) {
+    bodyEl.replaceChildren();
+    for (const p of perms) {
+      bodyEl.appendChild(buildPermissionBox(p));
+    }
+  }
+  if (banner) {
+    banner.classList.toggle('visible', perms.length > 0);
+    banner.classList.toggle('is-collapsed', perms.length > 0 && permDrawerCollapsed);
+  }
+
+  // Sync modal jump button in #settings-dialog and any other open dialog.wb-dialog ([D-3306].2)
+  const settingsJumpBtn = document.getElementById('btn-settings-jump-perm');
+  if (settingsJumpBtn) {
+    settingsJumpBtn.textContent = '承認待ち ' + countStr + ' 件 — 閉じて確認';
+    settingsJumpBtn.classList.toggle('hidden', perms.length === 0);
+  }
+
+  document.querySelectorAll('dialog.wb-dialog').forEach(dlg => {
+    if (dlg.id === 'settings-dialog') return;
+    let jumpBar = dlg.querySelector('.dialog-perm-jump');
+    if (perms.length > 0 && dlg.open) {
+      if (!jumpBar) {
+        jumpBar = document.createElement('div');
+        jumpBar.className = 'dialog-perm-jump';
+        const msgSpan = document.createElement('span');
+        msgSpan.className = 'dialog-perm-jump-label';
+        const jumpBtn = document.createElement('button');
+        jumpBtn.type = 'button';
+        jumpBtn.className = 'warn-pill small';
+        jumpBtn.textContent = '閉じて承認確認';
+        jumpBtn.addEventListener('click', closeOpenDialogsAndExpandPermissions);
+        jumpBar.appendChild(msgSpan);
+        jumpBar.appendChild(jumpBtn);
+        dlg.insertBefore(jumpBar, dlg.firstChild);
+      }
+      const lbl = jumpBar.querySelector('.dialog-perm-jump-label');
+      if (lbl) lbl.textContent = '承認待ち ' + countStr + ' 件';
+    } else if (jumpBar) {
+      jumpBar.remove();
+    }
+  });
 }
 
 function getEffectivePersonasList() {
@@ -335,8 +533,8 @@ function renderLeftBotList() {
   const personas = getEffectivePersonasList();
   const newBtn = document.getElementById('btn-left-new-persona');
   if (newBtn) {
-    newBtn.disabled = !state.botMode;
-    newBtn.title = state.botMode ? '新規プロファイルを追加' : 'Bot フォルダ接続後に利用可能';
+    newBtn.disabled = false;
+    newBtn.title = '新規プロファイルを追加';
   }
 
   for (const p of personas) {
@@ -381,16 +579,28 @@ function renderLeftBotList() {
       modelEl.className = 'bot-item-model';
       const shortModel = baseModelText.includes('/') ? baseModelText.split('/').slice(1).join('/') : baseModelText;
       const layer = p.baseModelResolutionLayer || p.modelResolutionLayer || p.effectiveModelLayer || '';
-      const layerTxt = p.modelPolicyWarning ? '⚠ ポリシー制限' : (layer ? formatLayerLabel(layer) : '');
+      const layerTxt = p.modelPolicyWarning ? 'ポリシー制限' : (layer ? formatLayerLabel(layer) : '');
       modelEl.textContent = layerTxt ? (shortModel + ' · ' + layerTxt) : shortModel;
       modelEl.setAttribute('title', p.modelPolicyWarning ? (baseModelText + ' (' + p.modelPolicyWarning + ')') : baseModelText);
       metaWrap.appendChild(modelEl);
     }
 
     topRow.appendChild(metaWrap);
+
+    const editBtn = document.createElement('button');
+    editBtn.type = 'button';
+    editBtn.className = 'ghost small bot-item-edit-btn';
+    editBtn.textContent = '編集';
+    editBtn.title = 'プロファイルを編集';
+    editBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      openSettingsDialog('profiles', { personaId: pid });
+    });
+    topRow.appendChild(editBtn);
+
     item.appendChild(topRow);
 
-    // Dual independent indicator row: System 1 (Selected) + System 2 (Activity)
+    // Dual independent indicator row: System 1 (Selected) + System 2 (Activity) — zero emojis ([D-3301])
     const indRow = document.createElement('div');
     indRow.className = 'bot-indicators-row';
 
@@ -411,8 +621,10 @@ function renderLeftBotList() {
       const dot = document.createElement('span');
       dot.className = 'pulse-dot';
       subBadge.appendChild(dot);
-      const subTitle = activeSubproc ? (activeSubproc.title || activeSubproc.syscallName || 'subprocess') : ('子プロセス (' + act.spawnedChildCount + ')');
-      subBadge.appendChild(document.createTextNode('⚙ サブプロセス実行中: ' + String(subTitle).slice(0, 28)));
+      const subTitle = activeSubproc
+        ? (activeSubproc.title || activeSubproc.syscallName || 'subprocess')
+        : ('子プロセス (' + formatNumber(act.spawnedChildCount) + ')');
+      subBadge.appendChild(document.createTextNode('サブプロセス: ' + String(subTitle).slice(0, 28)));
       indRow.appendChild(subBadge);
     } else if (activeTool) {
       const toolBadge = document.createElement('span');
@@ -420,7 +632,7 @@ function renderLeftBotList() {
       const dot = document.createElement('span');
       dot.className = 'pulse-dot';
       toolBadge.appendChild(dot);
-      toolBadge.appendChild(document.createTextNode('🔧 ツール実行中: ' + String(activeTool.title || activeTool.syscallName || 'tool').slice(0, 28)));
+      toolBadge.appendChild(document.createTextNode('ツール: ' + String(activeTool.title || activeTool.syscallName || 'tool').slice(0, 28)));
       indRow.appendChild(toolBadge);
     }
 
@@ -430,7 +642,7 @@ function renderLeftBotList() {
       const dot = document.createElement('span');
       dot.className = 'pulse-dot';
       sp.appendChild(dot);
-      sp.appendChild(document.createTextNode('💬 発言・思考中'));
+      sp.appendChild(document.createTextNode('応答中'));
       indRow.appendChild(sp);
     }
 
@@ -440,21 +652,21 @@ function renderLeftBotList() {
       const dot = document.createElement('span');
       dot.className = 'pulse-dot';
       ch.appendChild(dot);
-      ch.appendChild(document.createTextNode('… 発言確認中'));
+      ch.appendChild(document.createTextNode('発言確認中'));
       indRow.appendChild(ch);
     }
 
     if (workingCount > 0) {
       const wk = document.createElement('span');
-      wk.className = 'activity-pill activity-working';
-      wk.textContent = '作業中 (' + workingCount + ')';
+      wk.className = 'activity-pill activity-working tabular-nums';
+      wk.textContent = '作業中 (' + formatNumber(workingCount) + ')';
       indRow.appendChild(wk);
     }
 
     if (act.reflecting) {
       const rf = document.createElement('span');
       rf.className = 'activity-pill activity-reflecting';
-      rf.textContent = '内省中';
+      rf.textContent = '学習中';
       indRow.appendChild(rf);
     }
 
@@ -483,14 +695,20 @@ async function selectPersona(personaId) {
   if (activeChatMode === 'single' && typeof refreshActiveChatHistory === 'function') {
     await refreshActiveChatHistory();
   }
-  if (state.botMode && (activeRightTab === 'profiles' || activeRightTab === 'growth')) {
+
+  const settingsDlg = document.getElementById('settings-dialog');
+  const isProfilesSettingOpen = Boolean(settingsDlg && settingsDlg.open && activeSettingsTab === 'profiles');
+  if (state.botMode && (isProfilesSettingOpen || activeRightTab === 'growth')) {
     if (typeof inspectSelectedPersona === 'function') {
       await inspectSelectedPersona({ force: false });
+    }
+    if (isProfilesSettingOpen && typeof renderProfilesTab === 'function') {
+      renderProfilesTab();
     }
   }
 }
 
-// Workspace & Bot Home Switcher Dialog ([D-1418])
+// Workspace & Bot Home Switcher inside #spanel-workspace ([D-3307].2)
 
 function setWsBrowserTarget(target) {
   wsBrowserTarget = target === 'botHome' ? 'botHome' : 'cwd';
@@ -518,7 +736,7 @@ async function browseWorkspacePath(targetPath) {
     wsBrowserCurrentPath = res.currentPath || '';
     wsBrowserParentPath = res.parentPath || null;
     if (pathEl) {
-      pathEl.textContent = wsBrowserCurrentPath || '(roots)';
+      pathEl.textContent = wsBrowserCurrentPath || '(ドライブ一覧)';
       pathEl.setAttribute('title', wsBrowserCurrentPath || '');
     }
     browserEl.replaceChildren();
@@ -526,6 +744,7 @@ async function browseWorkspacePath(targetPath) {
     if (entries.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'muted-text';
+      empty.style.padding = '8px 10px';
       empty.textContent = '(サブフォルダがありません)';
       browserEl.appendChild(empty);
       return;
@@ -543,19 +762,19 @@ async function browseWorkspacePath(targetPath) {
       if (entry.isJjRepo) {
         const b = document.createElement('span');
         b.className = 'badge ok';
-        b.textContent = '[.jj]';
+        b.textContent = '.jj';
         badges.appendChild(b);
       }
       if (entry.hasBotSoul) {
         const b = document.createElement('span');
-        b.className = 'badge purple';
-        b.textContent = '[SOUL.md]';
+        b.className = 'badge accent';
+        b.textContent = 'SOUL.md';
         badges.appendChild(b);
       }
       if (entry.isGitRepo && !entry.isJjRepo) {
         const b = document.createElement('span');
         b.className = 'badge';
-        b.textContent = '[.git]';
+        b.textContent = '.git';
         badges.appendChild(b);
       }
       const pickBtn = document.createElement('button');
@@ -588,52 +807,8 @@ async function browseWorkspacePath(targetPath) {
   }
 }
 
-async function openWorkspaceSwitchDialog(initialTarget) {
-  const dlg = document.getElementById('workspace-switch-dialog');
-  if (!dlg) return;
-  const cwdInput = document.getElementById('ws-cwd-input');
-  const homeInput = document.getElementById('ws-bothome-input');
-  const initJj = document.getElementById('ws-init-jj');
-  const errEl = document.getElementById('ws-dialog-error');
-  const recentEl = document.getElementById('ws-recent-list');
-
-  if (cwdInput) cwdInput.value = (state.session && state.session.cwd) || '';
-  if (homeInput) homeInput.value = state.botHome || '';
-  if (initJj) initJj.checked = false;
-  if (errEl) {
-    errEl.textContent = '';
-    errEl.classList.add('hidden');
-  }
-
-  if (recentEl) {
-    recentEl.replaceChildren();
-    const recents = Array.isArray(state.recentWorkspaces) ? state.recentWorkspaces : [];
-    for (const r of recents) {
-      const pill = document.createElement('button');
-      pill.type = 'button';
-      pill.className = 'subtle small';
-      pill.textContent = formatShortCwd(r);
-      pill.setAttribute('title', r);
-      pill.addEventListener('click', () => {
-        if (cwdInput) cwdInput.value = r;
-        browseWorkspacePath(r);
-      });
-      recentEl.appendChild(pill);
-    }
-  }
-
-  setWsBrowserTarget(initialTarget || 'cwd');
-  if (typeof dlg.showModal === 'function' && !dlg.open) {
-    dlg.showModal();
-  }
-  const startPath = (initialTarget === 'botHome' && state.botHome)
-    ? state.botHome
-    : ((state.session && state.session.cwd) || '');
-  await browseWorkspacePath(startPath);
-}
-
 async function submitWorkspaceSwitch() {
-  const dlg = document.getElementById('workspace-switch-dialog');
+  const dlg = document.getElementById('settings-dialog');
   const cwdVal = (document.getElementById('ws-cwd-input')?.value || '').trim();
   const homeVal = (document.getElementById('ws-bothome-input')?.value || '').trim();
   const initJj = Boolean(document.getElementById('ws-init-jj')?.checked);

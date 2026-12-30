@@ -665,12 +665,11 @@ void main() {
         reason: 'Group participants bar must be removed ([D-2604])',
       );
 
-      // Right Pane: 5 Tabs + 6-Column Horizontal Kanban + Dialogs ([D-1420]..[D-1423])
+      // Right Pane: 4 Practical Tabs + 6-Column Horizontal Kanban + Unified Settings Dialog ([D-3304]..[D-3307])
       for (final anchor in const <String>[
         'id="pane-right-workspace"',
         'id="rtab-kanban"',
         'id="rtab-shared-board"',
-        'id="rtab-profiles"',
         'id="rtab-growth"',
         'id="rtab-logs"',
         'id="kanban-lanes"',
@@ -686,26 +685,46 @@ void main() {
         'id="btn-shared-board-new"',
         'id="shared-board-title"',
         'id="shared-board-meta"',
-        'id="rtab-panel-profiles"',
-        'id="btn-persona-reload"',
         'id="rtab-panel-growth"',
         'id="btn-reflect-now"',
         'id="persona-skills-list"',
         'id="growth-timeline-list"',
         'id="rtab-panel-logs"',
-        'id="workspace-switch-dialog"',
+        'id="settings-dialog"',
+        'id="snav-workspace"',
+        'id="snav-runtime"',
+        'id="snav-profiles"',
+        'id="snav-system"',
+        'id="spanel-workspace"',
+        'id="spanel-runtime"',
+        'id="spanel-profiles"',
+        'id="spanel-system"',
+        'id="pf-target-selector"',
+        'id="btn-persona-reload"',
         'id="card-editor-dialog"',
         'id="decompose-preview-dialog"',
         'id="diff-viewer-dialog"',
         'id="edit-dialog"',
-        'Approve -> Done',
-        'Promote to Shared',
-        'Revert Growth',
+        '承認して完了',
+        '共有スキルへ昇格',
+        '変更を取り消す',
         'implementedByPersonaIds',
         'reworkCount',
         'consumedUncachedPromptTokens',
       ]) {
         expect(html, contains(anchor), reason: 'Right Pane/Dialog missing $anchor');
+      }
+      for (final legacyId in const <String>[
+        'id="rtab-profiles"',
+        'id="rtab-panel-profiles"',
+        'id="workspace-switch-dialog"',
+        'id="runtime-limits-dialog"',
+      ]) {
+        expect(
+          html,
+          isNot(contains(legacyId)),
+          reason: 'Legacy settings tab/dialog must be consolidated into #settings-dialog: $legacyId',
+        );
       }
 
       // Dynamic XSS payloads from daemon data must NEVER be injected into GET / HTML

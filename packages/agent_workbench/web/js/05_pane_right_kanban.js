@@ -1,5 +1,5 @@
 // Right Pane Tab 1: Horizontal 6-Column Kanban Board, Card Editor Dialog,
-// and Task Decomposition Preview Dialog ([D-1420]).
+// Plan Squash Pre-Close Deadlock Guard, and Task Decomposition Preview ([D-3301]..[D-3307]).
 
 let draggedCardId = '';
 let pendingSquashTarget = null;
@@ -25,12 +25,12 @@ function updateBulkDeleteControls() {
   if (bulkBtn) {
     bulkBtn.setAttribute('aria-pressed', kanbanBulkMode ? 'true' : 'false');
     bulkBtn.textContent = kanbanBulkMode ? '一括整理を終了' : '一括整理';
-    bulkBtn.className = kanbanBulkMode ? 'warn small' : 'subtle small';
+    bulkBtn.className = 'subtle small';
   }
   if (delSelBtn) {
-    delSelBtn.classList.toggle('hidden', !kanbanBulkMode);
+    delSelBtn.className = 'danger-ghost small tabular-nums' + (!kanbanBulkMode ? ' hidden' : '');
     delSelBtn.disabled = selectedBulkCardIds.size === 0;
-    delSelBtn.textContent = '選択削除 (' + selectedBulkCardIds.size + ')';
+    delSelBtn.textContent = '選択削除 (' + formatNumber(selectedBulkCardIds.size) + ')';
   }
 }
 
@@ -164,7 +164,7 @@ function populateCardEditorDropdowns(selectedDependsOnIds = []) {
 function getBlockedReasonBadge(card) {
   const st = String((card && (card.rawState || card.state)) || '').toLowerCase();
   if (isStepLimitPausedCard(card)) {
-    return { label: '⏸ ループ上限一時停止（継続可能）', cls: 'step-limit' };
+    return { label: 'ループ上限一時停止（継続可能）', cls: 'step-limit' };
   }
   if (st === 'needs_input') return { label: 'NEEDS INPUT', cls: 'needs-input' };
   if (st === 'conflict' || (card && card.hasConflicts)) return { label: 'CONFLICT', cls: 'conflict' };
@@ -238,7 +238,7 @@ function getReviewStatusInfo(card) {
 
   if (activeReviewCardIds.has(cid)) {
     return {
-      label: '🔄 自動レビュー実行中 (@' + (card.reviewerPersonaId || 'reviewer') + ')',
+      label: '自動レビュー実行中 (@' + (card.reviewerPersonaId || 'reviewer') + ')',
       cls: 'accent',
       isRunning: true,
       hasFindings: false,
@@ -247,7 +247,7 @@ function getReviewStatusInfo(card) {
   }
   if (!card.reviewerPersonaId) {
     return {
-      label: '👤 人間レビュー待ち',
+      label: '人間レビュー待ち',
       cls: 'subtle',
       isRunning: false,
       hasFindings: false,
@@ -257,7 +257,7 @@ function getReviewStatusInfo(card) {
   const latestKind = latestEntry ? String(latestEntry.eventKind || '') : '';
   if (diag === 'AUTO_REVIEW_ERROR' || latestKind === 'review_error') {
     return {
-      label: '⚠ 自動レビュー要確認',
+      label: '自動レビュー要確認',
       cls: 'failed',
       isRunning: false,
       hasFindings: true,
@@ -266,7 +266,7 @@ function getReviewStatusInfo(card) {
   }
   if (diag.startsWith('AUTO_REVIEW_') || latestKind === 'review_findings_pending') {
     return {
-      label: '📋 自動レビュー所見あり・人間確認待ち',
+      label: '自動レビュー所見あり・人間確認待ち',
       cls: 'needs-input',
       isRunning: false,
       hasFindings: true,
@@ -274,8 +274,8 @@ function getReviewStatusInfo(card) {
     };
   }
   return {
-    label: '⏳ 自動レビュー待機中 (@' + card.reviewerPersonaId + ')',
-    cls: 'purple',
+    label: '自動レビュー待機中 (@' + card.reviewerPersonaId + ')',
+    cls: 'subtle',
     isRunning: false,
     hasFindings: false,
     latestComment
@@ -315,7 +315,7 @@ function updateCardEditorEffectiveModelsPreview() {
   revRow.appendChild(document.createTextNode(predicted.reviewer.model + ' '));
   if (predicted.reviewer.reasonLabel) {
     const revBadge = document.createElement('span');
-    revBadge.className = 'badge' + (predicted.reviewer.warning ? ' failed' : ' purple');
+    revBadge.className = 'badge' + (predicted.reviewer.warning ? ' failed' : ' subtle');
     revBadge.textContent = predicted.reviewer.reasonLabel;
     revRow.appendChild(revBadge);
   }
@@ -403,7 +403,7 @@ function renderKanbanBoard() {
     const doneCount = grouped.done.length;
     clearDoneBtn.disabled = doneCount === 0;
     clearDoneBtn.title = doneCount > 0
-      ? ('表示中の Done カード (' + doneCount + '件) を一斉削除')
+      ? ('表示中の Done カード (' + formatNumber(doneCount) + '件) を一斉削除')
       : '削除対象の Done カードはありません';
   }
   updateBulkDeleteControls();
@@ -412,7 +412,7 @@ function renderKanbanBoard() {
     const bodyEl = document.getElementById('lane-' + laneKey);
     const countEl = document.getElementById('count-' + laneKey);
     const list = grouped[laneKey];
-    if (countEl) countEl.textContent = String(list.length);
+    if (countEl) countEl.textContent = formatNumber(list.length);
     if (!bodyEl) continue;
     bodyEl.replaceChildren();
     bodyEl.ondragover = (ev) => {
@@ -539,7 +539,7 @@ function renderKanbanBoard() {
       }
       if (card.reviewerPersonaId) {
         const rb = document.createElement('span');
-        rb.className = 'badge purple';
+        rb.className = 'badge subtle';
         rb.textContent = 'rev:@' + card.reviewerPersonaId;
         badges.appendChild(rb);
       }
@@ -551,8 +551,8 @@ function renderKanbanBoard() {
       }
       if (card.queued) {
         const qb = document.createElement('span');
-        qb.className = 'badge accent';
-        qb.textContent = 'queued #' + (card.queuePosition || 1);
+        qb.className = 'badge accent tabular-nums';
+        qb.textContent = 'queued #' + formatNumber(card.queuePosition || 1);
         badges.appendChild(qb);
       }
 
@@ -562,8 +562,8 @@ function renderKanbanBoard() {
         : [];
       if (rawCardState === 'backlog' && unmetDeps.length > 0) {
         const db = document.createElement('span');
-        db.className = 'badge dep-wait';
-        db.textContent = '⏳ 依存待機 (' + unmetDeps.length + ')';
+        db.className = 'badge dep-wait tabular-nums';
+        db.textContent = '依存待機 (' + formatNumber(unmetDeps.length) + ')';
         db.title = '待機中の先行カード: ' + unmetDeps.join(', ');
         badges.appendChild(db);
       }
@@ -579,7 +579,7 @@ function renderKanbanBoard() {
       if (card.workspaceArchived === true) {
         const wb = document.createElement('span');
         wb.className = 'badge ws-archived';
-        wb.textContent = '🗄 WS回収済';
+        wb.textContent = 'WS回収済';
         badges.appendChild(wb);
       }
       cardEl.appendChild(badges);
@@ -596,7 +596,7 @@ function renderKanbanBoard() {
         cardEl.appendChild(sub);
       }
 
-      // Live tool / subprocess indicator on active card ([D-1517])
+      // Live tool / subprocess indicator on active card ([D-1517], [D-3301]) — status-dot + text
       const cardToolsMap = activeToolsByCardId.get(cid);
       if (cardToolsMap && cardToolsMap.size > 0) {
         const toolsArr = Array.from(cardToolsMap.values());
@@ -605,13 +605,18 @@ function renderKanbanBoard() {
         if (latestTool) {
           const liveRow = document.createElement('div');
           liveRow.className = 'card-live-tool';
-          const prefix = latestTool.isSubprocess ? '⚙ ' : '🔧 ';
-          liveRow.textContent = prefix + String(latestTool.title || latestTool.syscallName || 'tool').slice(0, 48);
+          const dot = document.createElement('span');
+          dot.className = 'status-dot';
+          liveRow.appendChild(dot);
+          const prefix = latestTool.isSubprocess ? 'サブプロセス: ' : 'ツール: ';
+          liveRow.appendChild(
+            document.createTextNode(prefix + String(latestTool.title || latestTool.syscallName || 'tool').slice(0, 48))
+          );
           cardEl.appendChild(liveRow);
         }
       }
 
-      // Review 3-category badge & latest comment summary ([D-1518] §4.6)
+      // Review 3-category badge & latest comment summary ([D-1518], [D-3301])
       const reviewInfo = getReviewStatusInfo(card);
       if (reviewInfo) {
         const revRow = document.createElement('div');
@@ -629,7 +634,7 @@ function renderKanbanBoard() {
         }
       }
 
-      // Predicted effective model badge footer ([D-1518] §4.4)
+      // Predicted effective model badge footer ([D-1518])
       const predModels = resolvePredictedCardModels({
         assignedModel: card.assignedModel,
         assigneePersonaId: card.assigneePersonaId,
@@ -655,8 +660,8 @@ function renderKanbanBoard() {
 
       const btnTop = document.createElement('button');
       btnTop.type = 'button';
-      btnTop.className = 'subtle small';
-      btnTop.textContent = 'Top';
+      btnTop.className = 'ghost small';
+      btnTop.textContent = '先頭';
       btnTop.title = '先頭へ移動';
       btnTop.addEventListener('click', (ev) => {
         ev.stopPropagation();
@@ -666,8 +671,8 @@ function renderKanbanBoard() {
 
       const btnUp = document.createElement('button');
       btnUp.type = 'button';
-      btnUp.className = 'subtle small';
-      btnUp.textContent = 'Up';
+      btnUp.className = 'ghost small';
+      btnUp.textContent = '上へ';
       btnUp.title = '上へ移動';
       btnUp.addEventListener('click', (ev) => {
         ev.stopPropagation();
@@ -677,8 +682,8 @@ function renderKanbanBoard() {
 
       const btnDown = document.createElement('button');
       btnDown.type = 'button';
-      btnDown.className = 'subtle small';
-      btnDown.textContent = 'Dn';
+      btnDown.className = 'ghost small';
+      btnDown.textContent = '下へ';
       btnDown.title = '下へ移動';
       btnDown.addEventListener('click', (ev) => {
         ev.stopPropagation();
@@ -694,7 +699,7 @@ function renderKanbanBoard() {
 
         const startBtn = document.createElement('button');
         startBtn.type = 'button';
-        startBtn.className = 'ok small';
+        startBtn.className = 'subtle small';
         startBtn.textContent = '開始';
         startBtn.addEventListener('click', (ev) => {
           ev.stopPropagation();
@@ -708,8 +713,8 @@ function renderKanbanBoard() {
 
         const contBtn = document.createElement('button');
         contBtn.type = 'button';
-        contBtn.className = 'primary small btn-continue-paused';
-        contBtn.textContent = '▶ 続けて';
+        contBtn.className = 'subtle small btn-continue-paused';
+        contBtn.textContent = '続けて';
         contBtn.disabled = continuingCardIds.has(cid);
         contBtn.addEventListener('click', (ev) => {
           ev.stopPropagation();
@@ -724,7 +729,7 @@ function renderKanbanBoard() {
 
         const runRevBtn = document.createElement('button');
         runRevBtn.type = 'button';
-        runRevBtn.className = 'primary small btn-run-review';
+        runRevBtn.className = 'subtle small btn-run-review';
         runRevBtn.textContent = (reviewInfo && reviewInfo.hasFindings) ? '自動レビューを再実行' : '自動レビューを実行';
         runRevBtn.addEventListener('click', (ev) => {
           ev.stopPropagation();
@@ -739,7 +744,7 @@ function renderKanbanBoard() {
 
       const quickDelBtn = document.createElement('button');
       quickDelBtn.type = 'button';
-      quickDelBtn.className = 'danger small card-quick-delete';
+      quickDelBtn.className = 'danger-ghost small card-quick-delete';
       quickDelBtn.textContent = '削除';
       quickDelBtn.title = 'このカードを削除';
       quickDelBtn.addEventListener('click', (ev) => {
@@ -795,10 +800,10 @@ function openCardEditorDialog(mode, card) {
 
   if (heading) {
     heading.textContent = cardEditorMode === 'edit'
-      ? ('タスク詳細・常時編集: ' + editingCardId)
+      ? ('タスク詳細: ' + editingCardId)
       : '新規タスク作成';
   }
-  if (submitBtn) submitBtn.textContent = cardEditorMode === 'edit' ? '保存 (Update)' : '作成 (Create)';
+  if (submitBtn) submitBtn.textContent = cardEditorMode === 'edit' ? '保存' : '作成';
   if (decBtn) decBtn.classList.toggle('hidden', cardEditorMode !== 'edit');
   if (govSec) govSec.classList.toggle('hidden', cardEditorMode !== 'edit');
   if (autoWrap) autoWrap.classList.toggle('hidden', cardEditorMode === 'edit');
@@ -835,6 +840,9 @@ function openCardEditorDialog(mode, card) {
   if (typeof dlg.showModal === 'function' && !dlg.open) {
     dlg.showModal();
   }
+  if (typeof renderPermissions === 'function') {
+    renderPermissions();
+  }
 }
 
 function renderCardEditorGovernance(card) {
@@ -851,8 +859,8 @@ function renderCardEditorGovernance(card) {
       ['State', card.state || '-'],
       ['workingChangeId', card.workingChangeId || '-'],
       ['implementedByPersonaIds', Array.isArray(card.implementedByPersonaIds) && card.implementedByPersonaIds.length > 0 ? card.implementedByPersonaIds.join(', ') : '(none)'],
-      ['reworkCount', String(card.reworkCount || 0) + ' / ' + String(card.maxReworks != null ? card.maxReworks : 3)],
-      ['sortOrder', card.sortOrder != null ? String(card.sortOrder) : '-'],
+      ['reworkCount', formatRatio(card.reworkCount || 0, card.maxReworks != null ? card.maxReworks : 3)],
+      ['sortOrder', card.sortOrder != null ? formatNumber(card.sortOrder) : '-'],
       ['originChatContextId', card.originChatContextId || '-'],
       ['dependsOnCardIds', Array.isArray(card.dependsOnCardIds) && card.dependsOnCardIds.length > 0 ? card.dependsOnCardIds.join(', ') : '(none)'],
       ['unmetDependencyCardIds', Array.isArray(card.unmetDependencyCardIds) && card.unmetDependencyCardIds.length > 0 ? card.unmetDependencyCardIds.join(', ') : '(none)'],
@@ -875,13 +883,13 @@ function renderCardEditorGovernance(card) {
     budgetEl.replaceChildren();
     const b = card.budget || {};
     const tUsed = b.consumedTotalTokens || 0;
-    const tMax = b.maxTotalTokens || '-';
+    const tMax = b.maxTotalTokens != null ? b.maxTotalTokens : '-';
     const uUsed = b.consumedUncachedPromptTokens || 0;
-    const uMax = b.maxUncachedPromptTokens || '-';
+    const uMax = b.maxUncachedPromptTokens != null ? b.maxUncachedPromptTokens : '-';
     const line = document.createElement('div');
     line.textContent =
-      'Tokens: ' + tUsed + ' / ' + tMax +
-      ' | consumedUncachedPromptTokens: ' + uUsed + ' / ' + uMax;
+      'Tokens: ' + formatRatio(tUsed, tMax) +
+      ' | consumedUncachedPromptTokens: ' + formatRatio(uUsed, uMax);
     budgetEl.appendChild(line);
   }
 
@@ -899,14 +907,15 @@ function renderCardEditorGovernance(card) {
       const ansEl = document.getElementById('ce-needs-input-answer');
       const contBtn = document.getElementById('btn-ce-continue-run');
       if (rEl) {
-        rEl.textContent = isStepLimit ? '⏸ ループ上限一時停止（継続可能）' : 'NEEDS INPUT';
+        rEl.textContent = isStepLimit ? 'ループ上限一時停止（継続可能）' : 'NEEDS INPUT';
         rEl.className = 'badge ' + (isStepLimit ? 'step-limit' : 'needs-input');
       }
       if (contBtn) {
+        contBtn.textContent = '続けて再開';
         contBtn.classList.toggle('hidden', !isStepLimit);
         contBtn.disabled = continuingCardIds.has(cid);
       }
-      if (qEl) qEl.textContent = pi.question || (isStepLimit ? 'ループ上限に到達して一時停止しています。「続けて」を押して再開できます。' : '回答を入力してください');
+      if (qEl) qEl.textContent = pi.question || (isStepLimit ? 'ループ上限に到達して一時停止しています。「続けて再開」を押して続行できます。' : '回答を入力してください');
       if (sEl) sEl.textContent = pi.contextSummary || '';
       if (ansEl) ansEl.value = '';
       if (oEl) {
@@ -935,7 +944,7 @@ function renderCardEditorGovernance(card) {
     if (st === 'backlog' || st === 'ready' || st === 'paused' || st === 'todo') {
       const startBtn = document.createElement('button');
       startBtn.type = 'button';
-      startBtn.className = 'ok small';
+      startBtn.className = 'subtle small';
       startBtn.textContent = '実行開始';
       startBtn.addEventListener('click', async () => {
         await startOrResumeCard(card);
@@ -958,7 +967,7 @@ function renderCardEditorGovernance(card) {
         const runRevBtn = document.createElement('button');
         runRevBtn.id = 'btn-ce-run-review';
         runRevBtn.type = 'button';
-        runRevBtn.className = 'primary small';
+        runRevBtn.className = 'subtle small';
         runRevBtn.textContent = (revInfo && revInfo.hasFindings) ? '自動レビューを再実行' : '自動レビューを実行';
         runRevBtn.addEventListener('click', async () => {
           await triggerManualBoardReview(cid, card.reviewerPersonaId);
@@ -970,8 +979,8 @@ function renderCardEditorGovernance(card) {
 
       const approveBtn = document.createElement('button');
       approveBtn.type = 'button';
-      approveBtn.className = 'ok small';
-      approveBtn.textContent = 'Approve -> Done';
+      approveBtn.className = 'subtle small';
+      approveBtn.textContent = '承認して完了';
       approveBtn.addEventListener('click', async () => {
         try {
           await api('/api/board/transition', 'POST', {
@@ -979,12 +988,12 @@ function renderCardEditorGovernance(card) {
             toState: 'done',
             actorType: 'human'
           });
-          showToast('Approve -> Done 完了', 'ok');
+          showToast('承認して完了しました', 'ok');
           const dlg = document.getElementById('card-editor-dialog');
           if (dlg && dlg.open) dlg.close();
           scheduleStateOnlyRefresh();
         } catch (err) {
-          showToast('Approve エラー: ' + err.message, 'error');
+          showToast('承認エラー: ' + err.message, 'error');
         }
       });
       actionBar.appendChild(approveBtn);
@@ -1007,7 +1016,7 @@ function renderCardEditorGovernance(card) {
       const retryBtn = document.createElement('button');
       retryBtn.id = 'btn-ce-retry-integrate';
       retryBtn.type = 'button';
-      retryBtn.className = 'primary small';
+      retryBtn.className = 'subtle small';
       retryBtn.textContent = '本流へ再統合';
       retryBtn.addEventListener('click', async () => {
         try {
@@ -1033,7 +1042,7 @@ function renderCardEditorGovernance(card) {
         try {
           const res = await archiveCardApi(cid, false);
           const count = Array.isArray(res && res.archivedCardIds) ? res.archivedCardIds.length : 1;
-          showToast('WS をアーカイブしました (' + count + '件)', 'ok');
+          showToast('WS をアーカイブしました (' + formatNumber(count) + '件)', 'ok');
           const dlg = document.getElementById('card-editor-dialog');
           if (dlg && dlg.open) dlg.close();
           scheduleStateOnlyRefresh();
@@ -1054,7 +1063,7 @@ function renderCardEditorGovernance(card) {
       const squashBtn = document.createElement('button');
       squashBtn.id = 'btn-ce-plan-squash';
       squashBtn.type = 'button';
-      squashBtn.className = 'warn small';
+      squashBtn.className = 'subtle small';
       squashBtn.textContent = 'プラン一括 Squash';
       squashBtn.addEventListener('click', () => {
         openPlanSquashDialog(acceptanceHeader.planDir, cid);
@@ -1065,7 +1074,7 @@ function renderCardEditorGovernance(card) {
     const deleteBtn = document.createElement('button');
     deleteBtn.id = 'btn-ce-delete-card';
     deleteBtn.type = 'button';
-    deleteBtn.className = 'danger small';
+    deleteBtn.className = 'danger-ghost small';
     deleteBtn.textContent = 'カード削除';
     deleteBtn.addEventListener('click', () => {
       openCardDeleteDialog(card);
@@ -1073,7 +1082,7 @@ function renderCardEditorGovernance(card) {
     actionBar.appendChild(deleteBtn);
   }
 
-  // Review results & discussionLog timeline ([D-1518] §4.6, strictly DOM textContent)
+  // Review results & discussionLog timeline ([D-1518], strictly DOM textContent)
   const discList = document.getElementById('ce-discussion-list');
   if (discList) {
     discList.replaceChildren();
@@ -1081,6 +1090,7 @@ function renderCardEditorGovernance(card) {
     if (entries.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'muted-text';
+      empty.style.padding = '8px 10px';
       empty.textContent = '(ディスカッション・レビュー履歴はまだありません)';
       discList.appendChild(empty);
     } else {
@@ -1111,8 +1121,8 @@ function renderCardEditorGovernance(card) {
 
         if (entry.timestampUtc) {
           const ts = document.createElement('span');
-          ts.className = 'muted-text';
-          ts.textContent = String(entry.timestampUtc).replace('T', ' ').slice(0, 19);
+          ts.className = 'muted-text tabular-nums';
+          ts.textContent = formatDateTime(entry.timestampUtc);
           head.appendChild(ts);
         }
 
@@ -1120,7 +1130,7 @@ function renderCardEditorGovernance(card) {
 
         const body = document.createElement('div');
         body.className = 'discussion-entry-body';
-        body.textContent = entry.message || '';
+        body.textContent = entry.message;
         item.appendChild(body);
 
         discList.appendChild(item);
@@ -1224,12 +1234,12 @@ async function submitCardEditorForm() {
   }
 }
 
-// Task Decomposition Preview Dialog (U-02, [D-1420])
+// Task Decomposition Preview Dialog
 
 async function openDecomposePreview({ sourceCardId, requirementText }) {
   if (!state.botMode) {
-    showToast('要件分析＆タスク分解には Bot フォルダの接続が必要です', 'error');
-    openWorkspaceSwitchDialog('botHome');
+    showToast('タスク分解には Bot フォルダの接続が必要です', 'error');
+    openSettingsDialog('workspace', { target: 'botHome' });
     return;
   }
   const dlg = document.getElementById('decompose-preview-dialog');
@@ -1242,11 +1252,14 @@ async function openDecomposePreview({ sourceCardId, requirementText }) {
     errEl.textContent = '';
     errEl.classList.add('hidden');
   }
-  if (sumEl) sumEl.textContent = 'コードベースを Read-Only 調査し、サブタスク分解案を生成しています...';
+  if (sumEl) sumEl.textContent = 'コードベースを調査し、サブタスク分解案を生成しています...';
   listEl.replaceChildren();
   currentDecomposePreview = null;
   if (typeof dlg.showModal === 'function' && !dlg.open) {
     dlg.showModal();
+  }
+  if (typeof renderPermissions === 'function') {
+    renderPermissions();
   }
 
   try {
@@ -1300,36 +1313,42 @@ function openPlanSquashDialog(planDir, cardId) {
   if (typeof dlg.showModal === 'function' && !dlg.open) {
     dlg.showModal();
   }
+  if (typeof renderPermissions === 'function') {
+    renderPermissions();
+  }
 }
 
 async function submitPlanSquashDialog() {
   if (!pendingSquashTarget) return;
+  const target = {
+    planDir: pendingSquashTarget.planDir,
+    cardId: pendingSquashTarget.cardId
+  };
   const dlg = document.getElementById('plan-squash-dialog');
   const editorDlg = document.getElementById('card-editor-dialog');
   const msgEl = document.getElementById('squash-message-input');
   const errEl = document.getElementById('squash-error');
+  const message = (msgEl && msgEl.value ? msgEl.value : '').trim();
   if (errEl) {
     errEl.textContent = '';
     errEl.classList.add('hidden');
   }
+  pendingSquashTarget = null;
+  // Pre-close modal dialogs BEFORE awaiting planSquashApi so modal Top-Layer inertness
+  // never blocks the floating #permission-banner approval buttons (RV-001 / [D-3306].2).
+  if (dlg && dlg.open) dlg.close();
+  if (editorDlg && editorDlg.open) editorDlg.close();
+  showToast('一括 Squash の承認リクエストを確認してください', 'ok');
   try {
-    const message = (msgEl && msgEl.value ? msgEl.value : '').trim();
     const res = await planSquashApi({
-      planDir: pendingSquashTarget.planDir,
-      cardId: pendingSquashTarget.cardId,
+      planDir: target.planDir,
+      cardId: target.cardId,
       message: message || undefined
     });
     const squashedId = (res && (res.squashedCommitId || res.squashedChangeId)) || 'ok';
     showToast('プラン一括 Squash が完了しました: ' + squashedId, 'ok');
-    pendingSquashTarget = null;
-    if (dlg && dlg.open) dlg.close();
-    if (editorDlg && editorDlg.open) editorDlg.close();
     scheduleStateOnlyRefresh();
   } catch (err) {
-    if (errEl) {
-      errEl.textContent = err.message;
-      errEl.classList.remove('hidden');
-    }
     showToast('プラン一括 Squash エラー: ' + err.message, 'error');
   }
 }
@@ -1355,7 +1374,7 @@ function renderDecomposePreviewItems() {
     top.className = 'chat-controls';
 
     const incLabel = document.createElement('label');
-    incLabel.className = 'checkbox-label';
+    incLabel.className = 'checkbox-label tabular-nums';
     const cb = document.createElement('input');
     cb.type = 'checkbox';
     cb.checked = item.included;
@@ -1363,7 +1382,7 @@ function renderDecomposePreviewItems() {
       item.included = cb.checked;
     });
     incLabel.appendChild(cb);
-    incLabel.appendChild(document.createTextNode('採用 #' + (idx + 1)));
+    incLabel.appendChild(document.createTextNode('採用 #' + formatNumber(idx + 1)));
     top.appendChild(incLabel);
 
     const sp = document.createElement('span');
@@ -1372,8 +1391,8 @@ function renderDecomposePreviewItems() {
 
     const upBtn = document.createElement('button');
     upBtn.type = 'button';
-    upBtn.className = 'subtle small';
-    upBtn.textContent = 'Up';
+    upBtn.className = 'ghost small';
+    upBtn.textContent = '上へ';
     upBtn.disabled = idx === 0;
     upBtn.addEventListener('click', () => {
       const tmp = items[idx - 1];
@@ -1385,8 +1404,8 @@ function renderDecomposePreviewItems() {
 
     const dnBtn = document.createElement('button');
     dnBtn.type = 'button';
-    dnBtn.className = 'subtle small';
-    dnBtn.textContent = 'Dn';
+    dnBtn.className = 'ghost small';
+    dnBtn.textContent = '下へ';
     dnBtn.disabled = idx === items.length - 1;
     dnBtn.addEventListener('click', () => {
       const tmp = items[idx + 1];
@@ -1444,8 +1463,8 @@ function renderDecomposePreviewItems() {
       return wrap;
     };
 
-    metaRow.appendChild(makePersonaSelect('Assignee', item.assigneePersonaId, v => { item.assigneePersonaId = v; }));
-    metaRow.appendChild(makePersonaSelect('Reviewer', item.reviewerPersonaId, v => { item.reviewerPersonaId = v; }));
+    metaRow.appendChild(makePersonaSelect('担当 (Assignee)', item.assigneePersonaId, v => { item.assigneePersonaId = v; }));
+    metaRow.appendChild(makePersonaSelect('レビュアー (Reviewer)', item.reviewerPersonaId, v => { item.reviewerPersonaId = v; }));
     card.appendChild(metaRow);
 
     const depWrap = document.createElement('div');
@@ -1546,7 +1565,7 @@ async function commitDecomposePreview() {
       items: selectedItems
     });
     const createdCount = Array.isArray(res.cards) ? res.cards.length : selectedItems.length;
-    showToast('サブタスクを ' + createdCount + ' 件カンバンへ反映しました', 'ok');
+    showToast('サブタスクを ' + formatNumber(createdCount) + ' 件カンバンへ反映しました', 'ok');
     currentDecomposePreview = null;
     if (dlg && dlg.open) dlg.close();
     selectRightTab('kanban');
@@ -1556,56 +1575,6 @@ async function commitDecomposePreview() {
       errEl.textContent = err.message;
       errEl.classList.remove('hidden');
     }
-  }
-}
-
-function openPlanSquashDialog(planDir, cardId) {
-  const dlg = document.getElementById('plan-squash-dialog');
-  const metaEl = document.getElementById('squash-target-meta');
-  const msgEl = document.getElementById('squash-message-input');
-  const errEl = document.getElementById('squash-error');
-  if (!dlg) return;
-  pendingSquashTarget = { planDir, cardId };
-  if (metaEl) metaEl.textContent = '対象プラン: ' + (planDir || '-') + ' (Acceptance: ' + (cardId || '-') + ')';
-  if (msgEl) msgEl.value = '';
-  if (errEl) {
-    errEl.textContent = '';
-    errEl.classList.add('hidden');
-  }
-  if (typeof dlg.showModal === 'function' && !dlg.open) {
-    dlg.showModal();
-  }
-}
-
-async function submitPlanSquashDialog() {
-  if (!pendingSquashTarget) return;
-  const dlg = document.getElementById('plan-squash-dialog');
-  const editorDlg = document.getElementById('card-editor-dialog');
-  const msgEl = document.getElementById('squash-message-input');
-  const errEl = document.getElementById('squash-error');
-  if (errEl) {
-    errEl.textContent = '';
-    errEl.classList.add('hidden');
-  }
-  try {
-    const message = (msgEl && msgEl.value ? msgEl.value : '').trim();
-    const res = await planSquashApi({
-      planDir: pendingSquashTarget.planDir,
-      cardId: pendingSquashTarget.cardId,
-      message: message || undefined
-    });
-    const squashedId = (res && (res.squashedCommitId || res.squashedChangeId)) || 'ok';
-    showToast('プラン一括 Squash が完了しました: ' + squashedId, 'ok');
-    pendingSquashTarget = null;
-    if (dlg && dlg.open) dlg.close();
-    if (editorDlg && editorDlg.open) editorDlg.close();
-    scheduleStateOnlyRefresh();
-  } catch (err) {
-    if (errEl) {
-      errEl.textContent = err.message;
-      errEl.classList.remove('hidden');
-    }
-    showToast('プラン一括 Squash エラー: ' + err.message, 'error');
   }
 }
 
@@ -1656,6 +1625,9 @@ function openCardDeleteDialog(card) {
   if (typeof dlg.showModal === 'function' && !dlg.open) {
     dlg.showModal();
   }
+  if (typeof renderPermissions === 'function') {
+    renderPermissions();
+  }
 }
 
 function openBatchDeleteDialog(cards, label) {
@@ -1687,7 +1659,7 @@ function openBatchDeleteDialog(cards, label) {
   };
   if (titleEl) titleEl.textContent = (label || 'カード一括削除') + 'の確認';
   if (metaEl) {
-    metaEl.textContent = targets.length + ' 件のカードを一括削除しますか？' +
+    metaEl.textContent = formatNumber(targets.length) + ' 件のカードを一括削除しますか？' +
       (allDone ? '（Done カードの統合済みコミットは保持されます）' : '');
   }
   renderDeleteTargetList(targets);
@@ -1695,13 +1667,16 @@ function openBatchDeleteDialog(cards, label) {
   if (abandonCb) abandonCb.checked = !allDone;
   if (forceWrap) forceWrap.classList.remove('force-highlight');
   if (forceCb) forceCb.checked = false;
-  if (confirmBtn) confirmBtn.textContent = targets.length + ' 件を一括削除';
+  if (confirmBtn) confirmBtn.textContent = formatNumber(targets.length) + ' 件を一括削除';
   if (errEl) {
     errEl.textContent = '';
     errEl.classList.add('hidden');
   }
   if (typeof dlg.showModal === 'function' && !dlg.open) {
     dlg.showModal();
+  }
+  if (typeof renderPermissions === 'function') {
+    renderPermissions();
   }
 }
 
@@ -1763,18 +1738,18 @@ async function confirmCardDeleteDialog() {
         const hint = force ? '' : '（「強制削除 (force)」にチェックを入れて再試行できます）';
         if (errEl) {
           errEl.textContent =
-            deletedIds.length + ' 件削除、' + failedCards.length + ' 件失敗: ' + detailText + ' ' + hint;
+            formatNumber(deletedIds.length) + ' 件削除、' + formatNumber(failedCards.length) + ' 件失敗: ' + detailText + ' ' + hint;
           errEl.classList.remove('hidden');
         }
         if (!force && forceWrap) {
           forceWrap.classList.add('force-highlight');
         }
         const confirmBtn = document.getElementById('btn-delete-confirm');
-        if (confirmBtn) confirmBtn.textContent = '残り ' + failedIds.length + ' 件を削除';
-        showToast(deletedIds.length + ' 件削除しましたが、' + failedCards.length + ' 件が失敗しました', 'warn');
+        if (confirmBtn) confirmBtn.textContent = '残り ' + formatNumber(failedIds.length) + ' 件を削除';
+        showToast(formatNumber(deletedIds.length) + ' 件削除しましたが、' + formatNumber(failedCards.length) + ' 件が失敗しました', 'warn');
         return;
       }
-      showToast(deletedIds.length + ' 件のカードを削除しました', 'ok');
+      showToast(formatNumber(deletedIds.length) + ' 件のカードを削除しました', 'ok');
       pendingDeleteTarget = null;
       if (kanbanBulkMode && selectedBulkCardIds.size === 0) {
         kanbanBulkMode = false;
