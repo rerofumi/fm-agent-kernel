@@ -1,5 +1,5 @@
 tier: Light
-state: accepting
+state: done
 worklog: disabled
 env_manifest: /workspace/docs/plan_20261231_kanban_theme_toggle/env_manifest.md
 mode: normal
@@ -25,12 +25,12 @@ mode: normal
 - 保留理由 / 再開条件: なし（`fail` / `unverified` / `human-pending` 残件 0 件）
 
 ## 本流統合状態（6 項目必須・`state: accepting` → `state: done` の確定記録）
-- **統合状態**: `待ち`
-- **対象 `changeId`**: `tzmzzzpouqpn`（plan `theme-plan-20261231`）→ `kwvstznqxzpt`（WP-1 `theme-wp1-20261231`）→ `vklpzqyrwvur`（WP-1-fix1 `theme-wp1-fix1-20261231`）→ `mvrkxxpukssq`（acceptance 本カード `theme-acc-20261231`）
-- **確定 `commitId`**: `-`（`PlanStatusMainlineFinalizer` が本流統合後に記録）
-- **統合手段**: `-`
-- **統合者**: `-`
-- **統合後検証結果**: `-`（独立受け入れ検証は下記「独立受け入れ検証記録」参照）
+- **統合状態**: `統合済み`
+- **対象 `changeId`**: `tzmzzzpouqpn, kwvstznqxzpt, mvrkxxpukssq, vklpzqyrwvur`
+- **確定 `commitId`**: `12f8db6202eb077f3a74fc3ef936db5d20aea22c`
+- **統合手段**: `BoardMainlineIntegrator (jj new + PlanStatusMainlineFinalizer)`
+- **統合者**: `system:auto_integrator`
+- **統合後検証結果**: `全対象changeId本流到達: OK / 全今回実装REQ pass: OK / hasConflicts=false: OK`
 
 ## WP 実行順・統合記録（`Kind: acceptance` がカード `done` かつ 本流統合済み receipt からコンパイル）
 | 実行順 | WP | Card ID | 依存元 (`dependsOnCardIds`) | 担当 / レビュー | Receipt `changeId` | `jj log` 確定 `commitId` | 状況 | Receipt 参照 |
