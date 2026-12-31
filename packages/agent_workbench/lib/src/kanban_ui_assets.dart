@@ -32,10 +32,13 @@ const String kanbanUiStyles = r'''
   --on-accent: #ffffff;
   --on-danger: #ffffff;
   --on-warn: #09090b;
-  --accent-hover: #1d4ed8;
-  --danger-hover: #b91c1c;
-  --danger-border: rgba(220, 38, 38, 0.35);
-  --warn-border: rgba(217, 119, 6, 0.4);
+  --accent-hover: #2b6bf0;
+  --danger-hover: #e02828;
+  --danger-border: #fecaca;
+  --danger-ghost-hover-bg: #dc2626;
+  --danger-ghost-hover-text: #ffffff;
+  --warn-border: #d97706;
+  --warn-border-hover: #f59e0b;
   --warn-border-subtle: rgba(217, 119, 6, 0.25);
   --warn-border-strong: rgba(217, 119, 6, 0.45);
   --warn-hover: rgba(217, 119, 6, 0.24);
@@ -77,8 +80,11 @@ html[data-theme="light"] {
   --on-warn: #09090b;
   --accent-hover: #1e40af;
   --danger-hover: #991b1b;
-  --danger-border: rgba(185, 28, 28, 0.42);
-  --warn-border: rgba(180, 83, 9, 0.45);
+  --danger-border: #dc2626;
+  --danger-ghost-hover-bg: #450a0a;
+  --danger-ghost-hover-text: #ffffff;
+  --warn-border: #b45309;
+  --warn-border-hover: #92400e;
   --warn-border-subtle: rgba(180, 83, 9, 0.28);
   --warn-border-strong: rgba(180, 83, 9, 0.52);
   --warn-hover: rgba(217, 119, 6, 0.22);
@@ -261,7 +267,7 @@ button.primary:hover:not(:disabled) {
   color: var(--on-accent);
 }
 
-/* Ghost & Danger-Ghost (neutral at rest, subtle red only on hover) */
+/* Ghost & Danger-Ghost (neutral at rest; danger-ghost shifts to high-contrast danger tokens on hover for 3:1 boundary/bg and 4.5:1 text) */
 button.ghost {
   background: transparent;
   border-color: transparent;
@@ -285,12 +291,12 @@ button.danger-ghost,
 button.danger-ghost:hover:not(:disabled),
 .card-quick-delete:hover:not(:disabled),
 .lane-clear-btn:hover:not(:disabled) {
-  background: var(--danger-soft);
+  background: var(--danger-ghost-hover-bg);
   border-color: var(--danger-border);
-  color: var(--danger-text);
+  color: var(--danger-ghost-hover-text);
 }
 
-/* Solid red reserved strictly for final delete confirmation modal (#btn-delete-confirm) */
+/* Solid .danger class reserved strictly for final delete confirmation modal (#btn-delete-confirm); danger-ghost uses hover-only tokens above */
 button.danger {
   background: var(--danger);
   border-color: var(--danger);
@@ -312,7 +318,7 @@ button.warn-pill {
 
 button.warn-pill:hover:not(:disabled) {
   background: var(--warn-hover);
-  border-color: var(--warn);
+  border-color: var(--warn-border-hover);
   color: var(--warn-text);
 }
 
@@ -9598,10 +9604,13 @@ const String kanbanIndexHtml = r'''
   --on-accent: #ffffff;
   --on-danger: #ffffff;
   --on-warn: #09090b;
-  --accent-hover: #1d4ed8;
-  --danger-hover: #b91c1c;
-  --danger-border: rgba(220, 38, 38, 0.35);
-  --warn-border: rgba(217, 119, 6, 0.4);
+  --accent-hover: #2b6bf0;
+  --danger-hover: #e02828;
+  --danger-border: #fecaca;
+  --danger-ghost-hover-bg: #dc2626;
+  --danger-ghost-hover-text: #ffffff;
+  --warn-border: #d97706;
+  --warn-border-hover: #f59e0b;
   --warn-border-subtle: rgba(217, 119, 6, 0.25);
   --warn-border-strong: rgba(217, 119, 6, 0.45);
   --warn-hover: rgba(217, 119, 6, 0.24);
@@ -9643,8 +9652,11 @@ html[data-theme="light"] {
   --on-warn: #09090b;
   --accent-hover: #1e40af;
   --danger-hover: #991b1b;
-  --danger-border: rgba(185, 28, 28, 0.42);
-  --warn-border: rgba(180, 83, 9, 0.45);
+  --danger-border: #dc2626;
+  --danger-ghost-hover-bg: #450a0a;
+  --danger-ghost-hover-text: #ffffff;
+  --warn-border: #b45309;
+  --warn-border-hover: #92400e;
   --warn-border-subtle: rgba(180, 83, 9, 0.28);
   --warn-border-strong: rgba(180, 83, 9, 0.52);
   --warn-hover: rgba(217, 119, 6, 0.22);
@@ -9827,7 +9839,7 @@ button.primary:hover:not(:disabled) {
   color: var(--on-accent);
 }
 
-/* Ghost & Danger-Ghost (neutral at rest, subtle red only on hover) */
+/* Ghost & Danger-Ghost (neutral at rest; danger-ghost shifts to high-contrast danger tokens on hover for 3:1 boundary/bg and 4.5:1 text) */
 button.ghost {
   background: transparent;
   border-color: transparent;
@@ -9851,12 +9863,12 @@ button.danger-ghost,
 button.danger-ghost:hover:not(:disabled),
 .card-quick-delete:hover:not(:disabled),
 .lane-clear-btn:hover:not(:disabled) {
-  background: var(--danger-soft);
+  background: var(--danger-ghost-hover-bg);
   border-color: var(--danger-border);
-  color: var(--danger-text);
+  color: var(--danger-ghost-hover-text);
 }
 
-/* Solid red reserved strictly for final delete confirmation modal (#btn-delete-confirm) */
+/* Solid .danger class reserved strictly for final delete confirmation modal (#btn-delete-confirm); danger-ghost uses hover-only tokens above */
 button.danger {
   background: var(--danger);
   border-color: var(--danger);
@@ -9878,7 +9890,7 @@ button.warn-pill {
 
 button.warn-pill:hover:not(:disabled) {
   background: var(--warn-hover);
-  border-color: var(--warn);
+  border-color: var(--warn-border-hover);
   color: var(--warn-text);
 }
 
