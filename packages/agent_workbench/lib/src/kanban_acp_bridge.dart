@@ -692,7 +692,7 @@ class KanbanAcpBridge {
         message: message,
       );
 
-  Map<String, dynamic> setPermissionPolicy({
+  Future<Map<String, dynamic>> setPermissionPolicy({
     bool? autoApprove,
     String? policy,
   }) =>

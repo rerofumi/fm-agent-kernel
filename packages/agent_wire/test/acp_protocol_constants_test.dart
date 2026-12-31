@@ -140,5 +140,20 @@ void main() {
     test('agentWirePackageVersion export remains preserved', () {
       expect(agentWirePackageVersion, equals('0.1.0'));
     });
+
+    test('defines auto_approval and verification RPC method constants ([D-4201], [D-4301])', () {
+      expect(
+        AcpMethods.autoApprovalStatus,
+        equals('_fm_agent_os/auto_approval/status'),
+      );
+      expect(
+        AcpMethods.autoApprovalSetMode,
+        equals('_fm_agent_os/auto_approval/set_mode'),
+      );
+      expect(
+        AcpMethods.verificationStatus,
+        equals('_fm_agent_os/verification/status'),
+      );
+    });
   });
 }

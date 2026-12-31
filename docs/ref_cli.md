@@ -70,13 +70,14 @@ build\acp_cli_client.exe context inspect `
   --json
 ```
 
-`context inspect` で利用できるオプション: `--mode`（既定 `auto`）, `--cwd` (`-c`), `--bot-home`, `--persona`, `--model` (`-m`), `--default-model`, `--reasoning-effort`, `--skills-dir`（複数指定可）, `--json`, `--profile <full|coding|core>`（既定 `full`: 全 7 サービス、`coding`: `kanban` + `shared_board` + `observer` + `mcp_hub` + `decision` 5 種［`growth` / `conference` なし］、`core`: 0 件）, `--enable-service <id>`, `--disable-service <id>`（既知 ID 7 種: `kanban`, `shared_board`, `observer`, `growth`, `conference`, `mcp_hub`, `decision`、左から右後勝ち）, `--no-kanban`（`--disable-service kanban` 互換）, `--help` (`-h`)。未知のプロファイル名またはサービス ID 指定時は `exitCode = 64` で終了します。`--profile core` 指定時は Ring 1 全サービス非マウント状態（コア **43 syscall**）の診断結果を返します。
+`context inspect` で利用できるオプション: `--mode`（既定 `auto`）, `--cwd` (`-c`), `--bot-home`, `--persona`, `--model` (`-m`), `--default-model`, `--reasoning-effort`, `--skills-dir`（複数指定可）, `--json`, `--profile <full|coding|core>`（既定 `full`: 全 10 サービス、`coding`: `auto_approval` + `decision` + `kanban` + `mcp_hub` + `observer` + `shared_board` + `tool_assist` + `verification` 8 種［`growth` / `conference` なし］、`core`: 0 件）, `--enable-service <id>`, `--disable-service <id>`（既知 ID 10 種: `kanban`, `shared_board`, `observer`, `growth`, `conference`, `mcp_hub`, `decision`, `tool_assist`, `auto_approval`, `verification`、左から右後勝ち）, `--no-kanban`（`--disable-service kanban` 互換）, `--help` (`-h`)。未知のプロファイル名またはサービス ID 指定時は `exitCode = 64` で終了します。`--profile core` 指定時は Ring 1 全サービス非マウント状態（コア **43 syscall**）の診断結果を返します。
 
 マウント済みサービス一覧（`mountedServices`）のテキスト出力形式（`id`, `version`, Tier 別件数, **Segment 0 推定トークン内訳**, `'svc:*'` スコープ・権限を表示）：
 
 ```text
-# --profile full（既定起動時・全 7 サービス: conference + decision + growth + kanban + mcp_hub + observer + shared_board）
---- Mounted Services (7) ---
+# --profile full（既定起動時・全 10 サービス: auto_approval + conference + decision + growth + kanban + mcp_hub + observer + shared_board + tool_assist + verification）
+--- Mounted Services (10) ---
+  * auto_approval v1.0.0 (direct=0, discoverable=0, hidden=0, ~0 tok [tools=0, index=0]) scopes=[] rights=[]
   * conference v1.0.0 (direct=0, discoverable=1, hidden=0, ~129 tok [tools=0, index=129]) scopes=[svc:conference] rights=[read]
   * decision v1.0.0 (direct=0, discoverable=2, hidden=0, ~0 tok [tools=0, index=0]) scopes=[] rights=[]   # .agent_os/models.json "decision" 未設定時（有効設定時は index>0, scopes=[svc:decision] rights=[read]）
   * growth v1.0.0 (direct=0, discoverable=0, hidden=0, ~0 tok [tools=0, index=0]) scopes=[] rights=[]
@@ -84,15 +85,17 @@ build\acp_cli_client.exe context inspect `
   * mcp_hub v1.0.0 (direct=0, discoverable=4, hidden=0, ~71 tok [tools=0, index=71]) scopes=[svc:mcp_hub] rights=[mcpCall, read]
   * observer v1.0.0 (direct=0, discoverable=0, hidden=0, ~0 tok [tools=0, index=0]) scopes=[] rights=[]
   * shared_board v1.0.0 (direct=3, discoverable=0, hidden=0, ~<M> tok [tools=<M>, index=0]) scopes=[svc:shared_board] rights=[read, writeCow]
+  * tool_assist v1.0.0 (direct=0, discoverable=0, hidden=0, ~0 tok [tools=0, index=0]) scopes=[] rights=[]
+  * verification v1.0.0 (direct=0, discoverable=2, hidden=0, ~<V> tok [tools=0, index=<V>]) scopes=[svc:verification] rights=[read]
 
-# --profile coding（decision + kanban + mcp_hub + observer + shared_board: growth / conference 非マウント）
---- Mounted Services (5) ---
+# --profile coding（auto_approval + decision + kanban + mcp_hub + observer + shared_board + tool_assist + verification: growth / conference 非マウント）
+--- Mounted Services (8) ---
 
 # --profile core 指定時
 Mounted Services: none
 ```
 
-> ゼロ HTTP `context inspect`（クリーン `PATH` 実測）において、`--profile full`（7 サービス）では `conference` が `estimatedToolSchemaTokens: 0`・`estimatedServiceIndexTokens: 129`、`mcp_hub` が `estimatedToolSchemaTokens: 0`・`estimatedServiceIndexTokens: 71`、`decision` が `.agent_os/models.json` 未設定時 `estimatedToolSchemaTokens: 0`・`estimatedServiceIndexTokens: 0`（有効設定時は `direct: 0, discoverable: 2, estimatedToolSchemaTokens: 0, estimatedServiceIndexTokens > 0`）として報告され、`--profile coding`（5 サービス）では `conference` / `growth` 非マウント・`mcp_hub` / `decision` 搭載、`--profile core`（0 サービス）では `Mounted Services: none` です。
+> ゼロ HTTP `context inspect`（クリーン `PATH` 実測）において、`--profile full`（10 サービス）では `tool_assist` / `auto_approval` がともに `0 tok`（`hidden`）、`verification` が `direct: 0, discoverable: 2, estimatedToolSchemaTokens: 0`、`conference` が `estimatedToolSchemaTokens: 0`・`estimatedServiceIndexTokens: 129`、`mcp_hub` が `estimatedToolSchemaTokens: 0`・`estimatedServiceIndexTokens: 71`、`decision` が `.agent_os/models.json` 未設定時 `estimatedToolSchemaTokens: 0`・`estimatedServiceIndexTokens: 0` として報告され、`--profile coding`（8 サービス）では `conference` / `growth` 非マウント、`--profile core`（0 サービス）では `Mounted Services: none` です。
 
 ---
 
@@ -116,9 +119,9 @@ Mounted Services: none
 | `--provider-url <id>=<url>` | | なし | プロバイダ ID 単位のベース URL 上書き（組み込み・動的 `openai-compat` 両対応、複数指定可・後勝ち、子デーモンへ転送。不正形式は終了コード `64`） |
 | `--max-steps <n>` | | `64` | 1 ターンあたりの最大 ReAct ステップ数（正の整数） |
 | `--kanban-max-steps <n>` | | なし | カンバンカード 1 ターンあたりの最大自律 ReAct ステップ数（`1..1000`、子デーモンへ転送） |
-| `--profile <full\|coding\|core>` | | `full` | 組み込み Ring 1 サービス起動プロファイル（`full`: `kanban` + `shared_board` + `observer` + `growth` + `conference` + `mcp_hub` + `decision` 全 7 種, `coding`: `kanban` + `shared_board` + `observer` + `mcp_hub` + `decision` 5 種［`growth` / `conference` なし］, `core`: 0 件。未知値は終了コード `64`） |
-| `--enable-service <id>` | | なし | 組み込み Ring 1 サービス ID（`kanban`, `shared_board`, `observer`, `growth`, `conference`, `mcp_hub`, `decision`）を有効化（複数指定可、左から右の後勝ち増減。未知値は終了コード `64`） |
-| `--disable-service <id>` | | なし | 組み込み Ring 1 サービス ID（`kanban`, `shared_board`, `observer`, `growth`, `conference`, `mcp_hub`, `decision`）を無効化（複数指定可、左から右の後勝ち増減。未知値は終了コード `64`） |
+| `--profile <full\|coding\|core>` | | `full` | 組み込み Ring 1 サービス起動プロファイル（`full`: 全 10 種, `coding`: `auto_approval` + `decision` + `kanban` + `mcp_hub` + `observer` + `shared_board` + `tool_assist` + `verification` 8 種［`growth` / `conference` なし］, `core`: 0 件。未知値は終了コード `64`） |
+| `--enable-service <id>` | | なし | 組み込み Ring 1 サービス ID（`kanban`, `shared_board`, `observer`, `growth`, `conference`, `mcp_hub`, `decision`, `tool_assist`, `auto_approval`, `verification`）を有効化（複数指定可、左から右の後勝ち増減。未知値は終了コード `64`） |
+| `--disable-service <id>` | | なし | 組み込み Ring 1 サービス ID（`kanban`, `shared_board`, `observer`, `growth`, `conference`, `mcp_hub`, `decision`, `tool_assist`, `auto_approval`, `verification`）を無効化（複数指定可、左から右の後勝ち増減。未知値は終了コード `64`） |
 | `--no-kanban` | | 無効 | `--disable-service kanban` の後方互換エイリアス。子デーモンで Ring 1 `agent_kanban` を非マウントにする（コア **43 syscall**）。`/kanban`・`/stack` は Fail-Closed 表示、`/diff <rev>` は `jj` revset へ自動フォールバック |
 | `--max-syscalls <n>` | | 自動算出 | 1 ターンあたりの最大システムコール数（正の整数、既定 `max(256, maxSteps * 8)`） |
 | `--skills-dir <path>` | | なし | 外部 `<skill>/SKILL.md` ディレクトリ（複数指定可、先指定優先、`splitCommas: false`） |
@@ -227,8 +230,8 @@ Ring 1 `agent_shared_board` サービスマウント時にのみ利用可能で�
 | `/growth` | 両モード | Ring 1 `agent_growth` マウント時にペルソナの成長履歴（`[growth:*]` / `[genesis:*]` コミット・内省ジョブ状態）を表示（Bot モード向け・Single モードの `/help` には非表示）。非マウント時（`--profile coding` / `--profile core` / `--disable-service growth`）は `-32601 Method not found` を受けて `[Growth Error]` を表示し失敗（`failed: true`） |
 | `/reflect [wait \| --wait \| --no-wait] [--persona <personaId>]` | 両モード | Ring 1 `agent_growth` マウント時に事後内省を手動起動（Bot モード向け・Single モードの `/help` には非表示。既定は同期完了待機 `wait=true`、`--no-wait` で非同期起動、`--persona <id>` 指定時は対象ペルソナの内省を実行）。非マウント時は `-32601 Method not found` を受けて `[Reflect Error]` を表示し失敗（`failed: true`、裏側 LLM 推論・`ws-retro-*` 作成 0 件） |
 | `/answer <text>` | 両モード | 構造化停止（`needs_input` 等）でサスペンド中のセッションへ回答を投入して再開（再開ターン中も `/cancel`, `/pause`, `/resume`, `/kill`, `/ps` の mid-turn 制御が有効） |
-| `/permission [<policy>]` | 両モード | 現在の承認ポリシーを表示、またはセッション中に動的変更 |
-| `/rpc <method> [<jsonObject> \| --file <jsonFilePath>] [--timeout-ms <ms>]` | 両モード | デーモン JSON-RPC メソッドを直接呼び出し整形 JSON で出力。`/` を含まない名前（`initialize` 除く）は `_fm_agent_os/<method>` へ自動補完。クォートなし生 JSON オブジェクト・`--file` 厳格 UTF-8 読込に対応し、非オブジェクト JSON や不正 JSON は送信前にエラー拒否。timeout 時は `TIMEOUT: UNKNOWN_OUTCOME` を返し **自動再試行なし**（Ring 1 `decision` の状態確認は `/rpc _fm_agent_os/decision/status` または `context inspect` を使用。CLI 専用の `/decision` スラッシュコマンドは対象外） |
+| `/permission [<policy>]` | 両モード | 現在の承認ポリシーを表示、またはセッション中に動的変更（`interactive` / `decision` / `allow_once` / `allow_always` / `reject_once` / ルール指定。`decision` 切替時はデーモン側 `_fm_agent_os/auto_approval/set_mode` と同期し、Decision モデル未設定時は Fail-Closed 拒否） |
+| `/rpc <method> [<jsonObject> \| --file <jsonFilePath>] [--timeout-ms <ms>]` | 両モード | デーモン JSON-RPC メソッドを直接呼び出し整形 JSON で出力。`/` を含まない名前（`initialize` 除く）は `_fm_agent_os/<method>` へ自動補完。クォートなし生 JSON オブジェクト・`--file` 厳格 UTF-8 読込に対応し、非オブジェクト JSON や不正 JSON は送信前にエラー拒否。timeout 時は `TIMEOUT: UNKNOWN_OUTCOME` を返し **自動再試行なし**（Ring 1 `decision` / `auto_approval` / `verification` の状態確認は `/rpc _fm_agent_os/decision/status`・`/rpc _fm_agent_os/auto_approval/status`・`/rpc _fm_agent_os/verification/status` または `context inspect` を使用） |
 | `/help` | 両モード | 現在のモード（Single / Bot）で有効なコマンド一覧を表示 |
 | `/quit`（`/exit`） | 両モード | `stdin` を閉じてデーモンをクリーン終了 |
 
@@ -267,6 +270,7 @@ Ring 1 `agent_shared_board` サービスマウント時にのみ利用可能で�
 `sys_tx_squash`・Ring 1 `mcp_hub` `call_tool`（承認署名 `'svc:mcp_hub:call_tool:<server>:<tool>'` 隔離）・未許可の `sys_exec` 等で承認要求が発生した際の振る舞いを制御します。
 
 - **`interactive`**（既定）: ターミナル上で都度確認（1 回許可 / 常に許可 / 拒否）
+- **`decision`**: Ring 1 `agent_auto_approval`（＋`agent_decision`）による AI 判定自動承認。高確信で安全と判定できた範囲のみ `allow_once` 相当で自動許可し、固定除外対象（`sys_tx_squash`, `sys_tx_rollback`, `sys_spawn` 等）・判定不能・不確実・Decision 未設定・評価失敗時は **必ず Fail-Closed でターミナルの人間承認プロンプトへフォールバック**します（`agent_os_daemon` 側 `_fm_agent_os/auto_approval/set_mode` と同期）。
 - **`allow_once`** / **`allow_always`** / **`reject_once`**: すべての承認要求に対して自動応答
 - **カンマ区切りシーケンス・ルール指定**: 例 `squash=reject_once,exec=allow_once` のように操作種別ごとにポリシーを記述可能
 

@@ -1,4 +1,5 @@
 import 'package:agent_kernel/agent_kernel.dart';
+import 'package:agent_runtime/agent_runtime.dart' show ApprovalInterceptor;
 import 'package:agent_wire/agent_wire.dart';
 
 import 'json_rpc_peer.dart';
@@ -245,5 +246,74 @@ class AcpApprovalHandler implements ApprovalHandler {
         pid == 1 ? 'Allow for session' : 'Allow for this process (pid=$pid)',
       ApprovalOption.rejectOnce => 'Deny',
     };
+  }
+}
+
+/// Fail-Closed wrapper delegating [ApprovalRequest]s to a mounted daemon-side
+/// [ApprovalInterceptor] (`AutoApprovalSystemService`) before falling back to
+/// human approval ([AcpApprovalHandler]) ([D-4201]).
+///
+/// Only accepts [ApprovalOption.allowOnce] from the interceptor; any `null`,
+/// non-`allowOnce` (including `allowAlways`), or thrown exception fails closed
+/// to [delegate].
+class InterceptingApprovalHandler implements ApprovalHandler {
+  InterceptingApprovalHandler({
+    required ApprovalHandler delegate,
+    required ApprovalInterceptor? Function() interceptorProvider,
+    required String Function() cwdProvider,
+    String? Function()? agentHomeDirProvider,
+    this.onDecision,
+  })  : _delegate = delegate,
+        _interceptorProvider = interceptorProvider,
+        _cwdProvider = cwdProvider,
+        _agentHomeDirProvider = agentHomeDirProvider;
+
+  final ApprovalHandler _delegate;
+  final ApprovalInterceptor? Function() _interceptorProvider;
+  final String Function() _cwdProvider;
+  final String? Function()? _agentHomeDirProvider;
+  final ApprovalResolutionObserver? onDecision;
+
+  @override
+  Future<ApprovalDecision> requestApproval(
+    ApprovalRequest request, {
+    CancellationToken? cancelToken,
+  }) async {
+    if (cancelToken?.isCancelled ?? false) {
+      const decision = ApprovalDecision.cancelled();
+      onDecision?.call(request, decision);
+      return decision;
+    }
+
+    final interceptor = _interceptorProvider();
+    if (interceptor != null) {
+      ApprovalDecision? intercepted;
+      try {
+        intercepted = await interceptor.tryAutoApprove(
+          request,
+          cwd: _cwdProvider(),
+          agentHomeDir: _agentHomeDirProvider?.call(),
+          cancelToken: cancelToken,
+        );
+      } on Object {
+        intercepted = null;
+      }
+
+      if (cancelToken?.isCancelled ?? false) {
+        const decision = ApprovalDecision.cancelled();
+        onDecision?.call(request, decision);
+        return decision;
+      }
+
+      // Strictly accept allowOnce only; defensively ignore allowAlways or reject.
+      if (intercepted != null &&
+          !intercepted.cancelled &&
+          intercepted.option == ApprovalOption.allowOnce) {
+        onDecision?.call(request, intercepted);
+        return intercepted;
+      }
+    }
+
+    return _delegate.requestApproval(request, cancelToken: cancelToken);
   }
 }

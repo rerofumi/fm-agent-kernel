@@ -82,6 +82,7 @@ class AcpServerConfig {
     this.enabledServiceIds,
     this.services,
     this.extraServices = const <SystemService>[],
+    this.initialApprovalMode,
   });
 
   final String? startupModel;
@@ -223,6 +224,10 @@ class AcpServerConfig {
   /// Additional [SystemService]s mounted after the default service list
   /// when [services] is `null` ([D-2011]).
   final List<SystemService> extraServices;
+
+  /// Optional initial daemon-side approval mode (`interactive` | `decision` | `allow_once`)
+  /// passed to `AutoApprovalSystemService` ([D-4201], [D-4204]).
+  final String? initialApprovalMode;
 }
 
 /// Converts a kernel/runtime [SyscallError] into a structured [JsonRpcException] ([D-1314]).

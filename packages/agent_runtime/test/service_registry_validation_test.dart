@@ -780,6 +780,10 @@ void main() {
       expect(ctx.runtime!.decisionEvaluationPort, same(fakePort));
       ctx.runtime!.setDecisionEvaluationPort(null);
       expect(ctx.runtime!.decisionEvaluationPort, isNull);
+
+      final interceptor = _FakeApprovalInterceptor();
+      ctx.extensions!.registerApprovalInterceptor(interceptor);
+      expect(fullHost.registeredApprovalInterceptor, same(interceptor));
     });
 
     test('buildMountedServicesReport synchronizes estimatedServiceIndexTokens with CSpace and schemaContext visibility ([D-3011])', () {
@@ -930,6 +934,17 @@ class _FakeDecisionPort implements RuntimeDecisionEvaluationPort {
       null;
 }
 
+class _FakeApprovalInterceptor implements ApprovalInterceptor {
+  @override
+  Future<ApprovalDecision?> tryAutoApprove(
+    ApprovalRequest request, {
+    required String cwd,
+    String? agentHomeDir,
+    CancellationToken? cancelToken,
+  }) async =>
+      null;
+}
+
 class _FullStubSystemServiceHost
     extends _MinimalCoreWorkspaceHost
     implements SystemServiceHost {
@@ -937,6 +952,7 @@ class _FullStubSystemServiceHost
   final BackgroundJobPort backgroundJobs = BackgroundJobEngine().scopeFor('test');
 
   RuntimeDecisionEvaluationPort? _decisionEvaluationPort;
+  ApprovalInterceptor? registeredApprovalInterceptor;
 
   @override
   RuntimeDecisionEvaluationPort? get decisionEvaluationPort =>
@@ -945,6 +961,11 @@ class _FullStubSystemServiceHost
   @override
   void setDecisionEvaluationPort(RuntimeDecisionEvaluationPort? port) {
     _decisionEvaluationPort = port;
+  }
+
+  @override
+  void registerApprovalInterceptor(ApprovalInterceptor interceptor) {
+    registeredApprovalInterceptor = interceptor;
   }
 
   @override

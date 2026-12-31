@@ -74,7 +74,7 @@ Future<void> _expectMethodNotFound(
 }
 
 void main() {
-  group('Profile matrix & AcpServerConfig precedence [D-2309], [D-2512], [D-2713], [D-2814], [D-3015]', () {
+  group('Profile matrix & AcpServerConfig precedence [D-2309], [D-2512], [D-2713], [D-2814], [D-3015], [D-4002]', () {
     final matrix = <({
       String name,
       List<String> cliArgs,
@@ -87,6 +87,8 @@ void main() {
       bool expectConferenceRpc,
       bool expectMcpHubRpc,
       bool expectDecisionRpc,
+      bool expectAutoApprovalRpc,
+      bool expectVerificationRpc,
     })>[
       (
         name: '① core (no Ring 1 services)',
@@ -100,16 +102,21 @@ void main() {
         expectConferenceRpc: false,
         expectMcpHubRpc: false,
         expectDecisionRpc: false,
+        expectAutoApprovalRpc: false,
+        expectVerificationRpc: false,
       ),
       (
-        name: '② coding (--profile coding: decision + kanban + mcp_hub + observer + shared_board, no growth/conference)',
+        name: '② coding (--profile coding: 8 services, no growth/conference)',
         cliArgs: const <String>['--profile', 'coding'],
         expectedMounted: const <String>[
+          'auto_approval',
           'decision',
           'kanban',
           'mcp_hub',
           'observer',
           'shared_board',
+          'tool_assist',
+          'verification',
         ],
         expectedDirectTools: const <String>[
           'kanban_board_get',
@@ -129,6 +136,8 @@ void main() {
         expectConferenceRpc: false,
         expectMcpHubRpc: true,
         expectDecisionRpc: true,
+        expectAutoApprovalRpc: true,
+        expectVerificationRpc: true,
       ),
       (
         name: '③ kanban only (--profile core --enable-service kanban)',
@@ -149,6 +158,8 @@ void main() {
         expectConferenceRpc: false,
         expectMcpHubRpc: false,
         expectDecisionRpc: false,
+        expectAutoApprovalRpc: false,
+        expectVerificationRpc: false,
       ),
       (
         name: '④ growth only (--profile core --enable-service growth)',
@@ -162,17 +173,22 @@ void main() {
         expectConferenceRpc: false,
         expectMcpHubRpc: false,
         expectDecisionRpc: false,
+        expectAutoApprovalRpc: false,
+        expectVerificationRpc: false,
       ),
       (
-        name: '⑤ conference + decision + growth + mcp_hub + observer + shared_board (--no-kanban)',
+        name: '⑤ 9 services without kanban (--no-kanban)',
         cliArgs: const <String>['--no-kanban'],
         expectedMounted: const <String>[
+          'auto_approval',
           'conference',
           'decision',
           'growth',
           'mcp_hub',
           'observer',
           'shared_board',
+          'tool_assist',
+          'verification',
         ],
         expectedDirectTools: const <String>[
           'shared_board_list',
@@ -186,6 +202,8 @@ void main() {
         expectConferenceRpc: true,
         expectMcpHubRpc: true,
         expectDecisionRpc: true,
+        expectAutoApprovalRpc: true,
+        expectVerificationRpc: true,
       ),
       (
         name: '⑥ full --disable-service conference (no conference RPCs)',
@@ -196,12 +214,15 @@ void main() {
           'conference',
         ],
         expectedMounted: const <String>[
+          'auto_approval',
           'decision',
           'growth',
           'kanban',
           'mcp_hub',
           'observer',
           'shared_board',
+          'tool_assist',
+          'verification',
         ],
         expectedDirectTools: const <String>[
           'kanban_board_get',
@@ -221,6 +242,8 @@ void main() {
         expectConferenceRpc: false,
         expectMcpHubRpc: true,
         expectDecisionRpc: true,
+        expectAutoApprovalRpc: true,
+        expectVerificationRpc: true,
       ),
       (
         name: '⑦ coding --enable-service conference',
@@ -231,12 +254,15 @@ void main() {
           'conference',
         ],
         expectedMounted: const <String>[
+          'auto_approval',
           'conference',
           'decision',
           'kanban',
           'mcp_hub',
           'observer',
           'shared_board',
+          'tool_assist',
+          'verification',
         ],
         expectedDirectTools: const <String>[
           'kanban_board_get',
@@ -256,6 +282,8 @@ void main() {
         expectConferenceRpc: true,
         expectMcpHubRpc: true,
         expectDecisionRpc: true,
+        expectAutoApprovalRpc: true,
+        expectVerificationRpc: true,
       ),
       (
         name: '⑧ conference only (--profile core --enable-service conference)',
@@ -274,6 +302,8 @@ void main() {
         expectConferenceRpc: true,
         expectMcpHubRpc: false,
         expectDecisionRpc: false,
+        expectAutoApprovalRpc: false,
+        expectVerificationRpc: false,
       ),
       (
         name: '⑨ full --disable-service decision (no decision RPC)',
@@ -284,12 +314,15 @@ void main() {
           'decision',
         ],
         expectedMounted: const <String>[
+          'auto_approval',
           'conference',
           'growth',
           'kanban',
           'mcp_hub',
           'observer',
           'shared_board',
+          'tool_assist',
+          'verification',
         ],
         expectedDirectTools: const <String>[
           'kanban_board_get',
@@ -309,11 +342,14 @@ void main() {
         expectConferenceRpc: true,
         expectMcpHubRpc: true,
         expectDecisionRpc: false,
+        expectAutoApprovalRpc: true,
+        expectVerificationRpc: true,
       ),
       (
-        name: '⑩ full (--profile full: all 7 services)',
+        name: '⑩ full (--profile full: all 10 services)',
         cliArgs: const <String>['--profile', 'full'],
         expectedMounted: const <String>[
+          'auto_approval',
           'conference',
           'decision',
           'growth',
@@ -321,6 +357,8 @@ void main() {
           'mcp_hub',
           'observer',
           'shared_board',
+          'tool_assist',
+          'verification',
         ],
         expectedDirectTools: const <String>[
           'kanban_board_get',
@@ -340,6 +378,8 @@ void main() {
         expectConferenceRpc: true,
         expectMcpHubRpc: true,
         expectDecisionRpc: true,
+        expectAutoApprovalRpc: true,
+        expectVerificationRpc: true,
       ),
     ];
 
@@ -535,6 +575,41 @@ void main() {
           await _expectMethodNotFound(
             started.client,
             AcpMethods.decisionStatus,
+            scopeParams,
+          );
+        }
+
+        if (c.expectAutoApprovalRpc) {
+          final res = await started.client.sendRequest(
+            AcpMethods.autoApprovalStatus,
+            scopeParams,
+          ) as Map<String, dynamic>;
+          expect(res['mounted'], isTrue);
+          expect(res['mode'], equals('interactive'));
+        } else {
+          await _expectMethodNotFound(
+            started.client,
+            AcpMethods.autoApprovalStatus,
+            scopeParams,
+          );
+          await _expectMethodNotFound(
+            started.client,
+            AcpMethods.autoApprovalSetMode,
+            <String, dynamic>{...scopeParams, 'mode': 'interactive'},
+          );
+        }
+
+        if (c.expectVerificationRpc) {
+          final res = await started.client.sendRequest(
+            AcpMethods.verificationStatus,
+            scopeParams,
+          ) as Map<String, dynamic>;
+          expect(res['mounted'], isTrue);
+          expect(res['configured'], isFalse);
+        } else {
+          await _expectMethodNotFound(
+            started.client,
+            AcpMethods.verificationStatus,
             scopeParams,
           );
         }

@@ -430,13 +430,14 @@
                 <label for="session-reasoning-effort">推論強度 (Reasoning Effort)</label>
                 <select id="session-reasoning-effort"></select>
               </div>
-              <div class="form-row">
-                <label>ツール実行の承認方式</label>
-                <div>
-                  <button id="auto-approve-toggle" type="button" class="auto-approve-btn" role="switch" aria-checked="false" title="ツール実行の自動承認を ON/OFF 切替">
-                    <span id="auto-approve-badge">手動承認</span>
-                  </button>
+              <div class="form-row full">
+                <label id="approval-policy-label">ツール実行の承認方式</label>
+                <div id="approval-policy-group" class="approval-policy-group" role="radiogroup" aria-labelledby="approval-policy-label" aria-label="ツール実行の承認方式">
+                  <button id="approval-mode-interactive" type="button" class="approval-policy-btn is-selected" role="radio" aria-checked="true" data-policy="interactive">手動</button>
+                  <button id="approval-mode-decision" type="button" class="approval-policy-btn" role="radio" aria-checked="false" data-policy="decision" disabled aria-disabled="true">AI判定</button>
+                  <button id="approval-mode-allow-once" type="button" class="approval-policy-btn" role="radio" aria-checked="false" data-policy="allow_once">全自動</button>
                 </div>
+                <div id="approval-mode-hint" class="muted-text approval-mode-hint">AI判定を利用するには .agent_os/models.json に "decision" を設定してください</div>
               </div>
               <div class="form-row">
                 <label for="input-chat-max-steps">チャット用ループ上限 (1〜1000 / 既定 64)</label>

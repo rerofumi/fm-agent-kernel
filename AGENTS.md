@@ -34,8 +34,8 @@
    - `build/agent_os_daemon.exe`、`build/acp_cli_client.exe`、`build/acp_kanban_app.exe` が稼働中のまま `mise run build` を実行すると、実行ファイルのロックにより上書き失敗する場合があります。リビルド前に稼働中プロセスを終了してください。
 3. **厳格な静的解析（Strict Analyzer）**
    - `analysis_options.yaml` で `strict-casts` / `strict-inference` / `strict-raw-types` が有効です。変更後は `mise run check`（または関連テスト＋`mise run analyze`）でエラー・警告ゼロを確認してください。
-4. **14 パッケージの依存境界（DAG）を厳守**
-   - コア 5 パッケージ（`agent_wire`, `agent_kernel`, `agent_domain`, `agent_drivers`, `agent_runtime`）および `agent_workbench` は、7 つの Ring 1 サービス（`agent_kanban`, `agent_shared_board`, `agent_observer`, `agent_growth`, `agent_conference`, `agent_mcp_hub`, `agent_decision`）に依存してはなりません。
+4. **17 パッケージの依存境界（DAG）を厳守**
+   - コア 5 パッケージ（`agent_wire`, `agent_kernel`, `agent_domain`, `agent_drivers`, `agent_runtime`）および `agent_workbench` は、10 個の Ring 1 サービス（`agent_kanban`, `agent_shared_board`, `agent_observer`, `agent_growth`, `agent_conference`, `agent_mcp_hub`, `agent_decision`, `agent_tool_assist`, `agent_auto_approval`, `agent_verification`）に依存してはなりません。
    - Ring 1 パッケージ同士の相互依存も禁止です。
    - `agent_workbench` は `agent_wire` のみに依存する Pure-Wire クライアントです。
    - ワークスペース構成やパッケージを変更した場合は、`pubspec.yaml` だけでなく `mise.toml` の `sources` および `test` タスクも同期してください。

@@ -176,12 +176,71 @@ final class DecisionModelConfig {
           : DecisionWireFormat.systemone;
 }
 
-/// Parsed `.agent_os/models.json` configuration across all supported providers ([D-406], [D-3001], [D-3204]).
+/// System-fixed syscalls that must always require human approval ([D-4202]).
+///
+/// Configuration in `.agent_os/models.json` can only add to this set and can
+/// never remove baseline syscalls.
+const Set<String> kBaselineHumanOnlySyscalls = <String>{
+  'sys_tx_squash',
+  'sys_tx_rollback',
+  'sys_spawn',
+};
+
+/// Static configuration for `agent_auto_approval` parsed from top-level
+/// `"autoApproval"` in `.agent_os/models.json` ([D-4202]).
+final class AutoApprovalStaticConfig {
+  AutoApprovalStaticConfig({
+    this.defaultMode = defaultApprovalMode,
+    this.safetyThreshold = defaultSafetyThreshold,
+    this.timeoutMs = defaultTimeoutMs,
+    Iterable<String> alwaysRequireHumanSyscalls = const <String>[],
+  }) : alwaysRequireHumanSyscalls = Set<String>.unmodifiable(<String>{
+          ...kBaselineHumanOnlySyscalls,
+          for (final item in alwaysRequireHumanSyscalls)
+            if (item.trim().isNotEmpty) item.trim(),
+        });
+
+  /// Returns default fail-closed static configuration (`interactive`, `0.90`, `4000ms`).
+  factory AutoApprovalStaticConfig.defaults() => AutoApprovalStaticConfig();
+
+  static const String defaultApprovalMode = 'interactive';
+  static const Set<String> validModes = <String>{
+    'interactive',
+    'decision',
+    'allow_once',
+  };
+  static const double defaultSafetyThreshold = 0.90;
+  static const double minSafetyThreshold = 0.50;
+  static const double maxSafetyThreshold = 0.99;
+  static const int defaultTimeoutMs = 4000;
+  static const int minTimeoutMs = 500;
+  static const int maxTimeoutMs = 30000;
+
+  /// Default runtime approval mode (`'interactive' | 'decision' | 'allow_once'`).
+  final String defaultMode;
+
+  /// Minimum Decision safety probability required to auto-approve (`[0.50, 0.99]`).
+  final double safetyThreshold;
+
+  /// Maximum Decision evaluation timeout in milliseconds (`[500, 30000]`).
+  final int timeoutMs;
+
+  /// Syscalls that must always fall back to human approval (always includes [kBaselineHumanOnlySyscalls]).
+  final Set<String> alwaysRequireHumanSyscalls;
+
+  /// Deterministically sorted view of [alwaysRequireHumanSyscalls] for RPC/status responses.
+  List<String> get sortedAlwaysRequireHumanSyscalls =>
+      List<String>.unmodifiable(alwaysRequireHumanSyscalls.toList()..sort());
+}
+
+/// Parsed `.agent_os/models.json` configuration across all supported providers ([D-406], [D-3001], [D-3204], [D-4202]).
 class ModelsConfig {
   ModelsConfig({
     Map<LlmProviderId, ProviderModelsConfig>? providers,
     this.decision,
-  }) : _providers = Map<LlmProviderId, ProviderModelsConfig>.unmodifiable(
+    AutoApprovalStaticConfig? autoApproval,
+  })  : autoApproval = autoApproval ?? AutoApprovalStaticConfig.defaults(),
+        _providers = Map<LlmProviderId, ProviderModelsConfig>.unmodifiable(
           <LlmProviderId, ProviderModelsConfig>{
             for (final id in LlmProviderId.values)
               id: providers?[id] ?? ProviderModelsConfig.defaults(id),
@@ -211,6 +270,9 @@ class ModelsConfig {
 
   /// Optional system-wide Decision model configuration parsed from top-level `"decision"` ([D-3001]).
   final DecisionModelConfig? decision;
+
+  /// Static auto-approval configuration parsed from top-level `"autoApproval"` ([D-4202]).
+  final AutoApprovalStaticConfig autoApproval;
 
   UnmodifiableMapView<LlmProviderId, ProviderModelsConfig> get providers =>
       UnmodifiableMapView<LlmProviderId, ProviderModelsConfig>(_providers);
@@ -512,13 +574,120 @@ class ModelsConfig {
       sourcePath: sourcePath,
     );
 
+    final parsedAutoApproval = _parseAutoApprovalConfig(
+      decoded['autoApproval'],
+      warnings: warnings,
+      sourcePath: sourcePath,
+    );
+
     return ModelsConfigLoadResult(
       config: ModelsConfig(
         providers: parsedProviders,
         decision: parsedDecision,
+        autoApproval: parsedAutoApproval,
       ),
       sourcePath: sourcePath,
       warnings: warnings,
+    );
+  }
+
+  static AutoApprovalStaticConfig _parseAutoApprovalConfig(
+    Object? rawAutoApproval, {
+    required List<String> warnings,
+    String? sourcePath,
+  }) {
+    if (rawAutoApproval == null) {
+      return AutoApprovalStaticConfig.defaults();
+    }
+    final label = sourcePath ?? 'models.json';
+    if (rawAutoApproval is! Map) {
+      warnings.add(
+        'INVALID_AUTO_APPROVAL_CONFIG: Top-level "autoApproval" in $label must be a JSON object. Falling back to defaults.',
+      );
+      return AutoApprovalStaticConfig.defaults();
+    }
+
+    // Reject raw secret keys unconditionally without echoing any raw value ([D-4202]).
+    for (final entry in rawAutoApproval.entries) {
+      final rawKey = entry.key.toString();
+      if (_forbiddenSecretKeys.contains(rawKey.trim().toLowerCase())) {
+        warnings.add(
+          'RAW_API_KEY_FORBIDDEN_IN_MODELS_JSON: Raw secret key "$rawKey" is forbidden in autoApproval config; invalidating autoApproval configuration and falling back to defaults.',
+        );
+        return AutoApprovalStaticConfig.defaults();
+      }
+    }
+
+    var defaultMode = AutoApprovalStaticConfig.defaultApprovalMode;
+    final rawDefaultMode = rawAutoApproval['defaultMode'];
+    if (rawDefaultMode != null) {
+      if (rawDefaultMode is String &&
+          AutoApprovalStaticConfig.validModes.contains(rawDefaultMode.trim())) {
+        defaultMode = rawDefaultMode.trim();
+      } else {
+        warnings.add(
+          'INVALID_AUTO_APPROVAL_DEFAULT_MODE: Field "autoApproval.defaultMode" in $label must be one of "interactive", "decision", or "allow_once"; falling back to "interactive".',
+        );
+      }
+    }
+
+    var safetyThreshold = AutoApprovalStaticConfig.defaultSafetyThreshold;
+    final rawThreshold = rawAutoApproval['safetyThreshold'];
+    if (rawThreshold != null) {
+      if (rawThreshold is num &&
+          rawThreshold.isFinite &&
+          rawThreshold.toDouble() >=
+              AutoApprovalStaticConfig.minSafetyThreshold &&
+          rawThreshold.toDouble() <=
+              AutoApprovalStaticConfig.maxSafetyThreshold) {
+        safetyThreshold = rawThreshold.toDouble();
+      } else {
+        warnings.add(
+          'INVALID_AUTO_APPROVAL_SAFETY_THRESHOLD: Field "autoApproval.safetyThreshold" in $label must be a number in 0.50..0.99; falling back to 0.90.',
+        );
+      }
+    }
+
+    var timeoutMs = AutoApprovalStaticConfig.defaultTimeoutMs;
+    final rawTimeoutMs = rawAutoApproval['timeoutMs'];
+    if (rawTimeoutMs != null) {
+      if (rawTimeoutMs is int &&
+          rawTimeoutMs >= AutoApprovalStaticConfig.minTimeoutMs &&
+          rawTimeoutMs <= AutoApprovalStaticConfig.maxTimeoutMs) {
+        timeoutMs = rawTimeoutMs;
+      } else {
+        warnings.add(
+          'INVALID_AUTO_APPROVAL_TIMEOUT_MS: Field "autoApproval.timeoutMs" in $label must be an integer in 500..30000; falling back to 4000.',
+        );
+      }
+    }
+
+    final extraSyscalls = <String>[];
+    final rawAlwaysHuman = rawAutoApproval['alwaysRequireHumanSyscalls'];
+    if (rawAlwaysHuman != null) {
+      if (rawAlwaysHuman is List) {
+        for (var i = 0; i < rawAlwaysHuman.length; i++) {
+          final item = rawAlwaysHuman[i];
+          if (item is! String || item.trim().isEmpty) {
+            warnings.add(
+              'INVALID_AUTO_APPROVAL_SYSCALL: Entry "autoApproval.alwaysRequireHumanSyscalls[$i]" in $label must be a non-empty string; ignoring.',
+            );
+            continue;
+          }
+          extraSyscalls.add(item.trim());
+        }
+      } else {
+        warnings.add(
+          'INVALID_AUTO_APPROVAL_SYSCALL: Field "autoApproval.alwaysRequireHumanSyscalls" in $label must be an array of strings; using baseline syscalls only.',
+        );
+      }
+    }
+
+    return AutoApprovalStaticConfig(
+      defaultMode: defaultMode,
+      safetyThreshold: safetyThreshold,
+      timeoutMs: timeoutMs,
+      alwaysRequireHumanSyscalls: extraSyscalls,
     );
   }
 

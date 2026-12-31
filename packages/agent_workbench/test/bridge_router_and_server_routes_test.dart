@@ -284,7 +284,7 @@ void main() {
           'options': const <Map<String, dynamic>>[],
         },
       );
-      final policyResult = broker.setPermissionPolicy(autoApprove: true);
+      final policyResult = await broker.setPermissionPolicy(autoApprove: true);
       expect(policyResult['resolvedCount'], equals(1));
       final permOutcome = await permFuture;
       expect(

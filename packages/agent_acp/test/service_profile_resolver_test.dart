@@ -3,13 +3,14 @@ import 'package:args/args.dart';
 import 'package:test/test.dart';
 
 void main() {
-  group('ServiceProfileResolver [D-2308], [D-2512], [D-2713], [D-2814], [D-3015]', () {
-    test('defaults to full profile with sorted conference, decision, growth, kanban, mcp_hub, observer, and shared_board', () {
+  group('ServiceProfileResolver [D-2308], [D-2512], [D-2713], [D-2814], [D-3015], [D-4002]', () {
+    test('defaults to full profile with sorted 10 built-in services', () {
       final resolved = ServiceProfileResolver.resolveFromArgs(const <String>[]);
       expect(resolved.profile, ServiceProfile.full);
       expect(
         resolved.enabledServiceIds,
         equals(<String>[
+          'auto_approval',
           'conference',
           'decision',
           'growth',
@@ -17,11 +18,14 @@ void main() {
           'mcp_hub',
           'observer',
           'shared_board',
+          'tool_assist',
+          'verification',
         ]),
       );
       expect(
         resolved.enabledServiceIdSet,
         equals(<String>{
+          'auto_approval',
           'conference',
           'decision',
           'growth',
@@ -29,6 +33,8 @@ void main() {
           'mcp_hub',
           'observer',
           'shared_board',
+          'tool_assist',
+          'verification',
         }),
       );
     });
@@ -38,6 +44,7 @@ void main() {
         ServiceProfileResolver.resolveFromArgs(<String>['--profile', 'full'])
             .enabledServiceIds,
         equals(<String>[
+          'auto_approval',
           'conference',
           'decision',
           'growth',
@@ -45,6 +52,8 @@ void main() {
           'mcp_hub',
           'observer',
           'shared_board',
+          'tool_assist',
+          'verification',
         ]),
       );
       expect(
@@ -56,11 +65,14 @@ void main() {
         ServiceProfileResolver.resolveFromArgs(<String>['--profile', 'coding'])
             .enabledServiceIds,
         equals(<String>[
+          'auto_approval',
           'decision',
           'kanban',
           'mcp_hub',
           'observer',
           'shared_board',
+          'tool_assist',
+          'verification',
         ]),
       );
       expect(
@@ -76,12 +88,15 @@ void main() {
           'growth',
         ]).enabledServiceIds,
         equals(<String>[
+          'auto_approval',
           'conference',
           'decision',
           'kanban',
           'mcp_hub',
           'observer',
           'shared_board',
+          'tool_assist',
+          'verification',
         ]),
       );
       expect(
@@ -94,11 +109,14 @@ void main() {
           'conference',
         ]).enabledServiceIds,
         equals(<String>[
+          'auto_approval',
           'decision',
           'kanban',
           'mcp_hub',
           'observer',
           'shared_board',
+          'tool_assist',
+          'verification',
         ]),
       );
       expect(
@@ -109,12 +127,15 @@ void main() {
           'decision',
         ]).enabledServiceIds,
         equals(<String>[
+          'auto_approval',
           'conference',
           'growth',
           'kanban',
           'mcp_hub',
           'observer',
           'shared_board',
+          'tool_assist',
+          'verification',
         ]),
       );
       expect(
@@ -152,6 +173,19 @@ void main() {
           'decision',
         ]).enabledServiceIds,
         equals(<String>['decision']),
+      );
+      expect(
+        ServiceProfileResolver.resolveFromArgs(<String>[
+          '--profile',
+          'core',
+          '--enable-service',
+          'tool_assist',
+          '--enable-service',
+          'auto_approval',
+          '--enable-service',
+          'verification',
+        ]).enabledServiceIds,
+        equals(<String>['auto_approval', 'tool_assist', 'verification']),
       );
     });
 
@@ -217,6 +251,7 @@ void main() {
           'kanban',
         ]).enabledServiceIds,
         equals(<String>[
+          'auto_approval',
           'conference',
           'decision',
           'growth',
@@ -224,6 +259,8 @@ void main() {
           'mcp_hub',
           'observer',
           'shared_board',
+          'tool_assist',
+          'verification',
         ]),
       );
 

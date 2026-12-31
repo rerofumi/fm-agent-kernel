@@ -303,7 +303,7 @@ void main() {
       expect(started.server.findService<ConferenceSystemService>(), isNotNull);
       expect(
         started.server.rpcRouter.registeredRequestMethods.length,
-        equals(65),
+        equals(68),
       );
       expect(SyscallCatalog.coreEntries.length, equals(43));
 

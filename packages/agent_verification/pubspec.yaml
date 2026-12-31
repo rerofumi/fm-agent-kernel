@@ -1,0 +1,21 @@
+name: agent_verification
+description: Ring 1 sterile jj workspace Verification SystemService (pre-squash gate, review async suite, on-demand commands).
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ^3.10.0
+
+resolution: workspace
+
+dependencies:
+  agent_domain: ^0.1.0
+  agent_drivers: ^0.1.0
+  agent_kernel: ^0.1.0
+  agent_runtime: ^0.1.0
+  agent_wire: ^0.1.0
+  path: ^1.9.0
+
+dev_dependencies:
+  lints: ">=5.0.0 <7.0.0"
+  test: ^1.25.0

@@ -71,8 +71,11 @@ void main() {
       final wsInitJs = readWebFile(<String>['js', '08_ws_and_init.js']);
 
       for (final id in const <String>[
-        'id="auto-approve-toggle"',
-        'id="auto-approve-badge"',
+        'id="approval-policy-group"',
+        'id="approval-mode-interactive"',
+        'id="approval-mode-decision"',
+        'id="approval-mode-allow-once"',
+        'id="approval-mode-hint"',
         'id="session-model-reason-badge"',
         'id="btn-runtime-limits"',
         'id="settings-dialog"',

@@ -2,13 +2,13 @@
 dart = "3.14.1"
 
 [tasks."pub:get"]
-description = "Resolve dependencies across the 14-package Dart workspace"
+description = "Resolve dependencies across the 17-package Dart workspace"
 sources = ["pubspec.yaml", "packages/*/pubspec.yaml"]
 outputs = [".dart_tool/package_config.json", "pubspec.lock"]
 run = "dart pub get"
 
 [tasks.analyze]
-description = "Run dart analyze across all 14 workspace packages"
+description = "Run dart analyze across all 17 workspace packages"
 depends = ["pub:get"]
 run = "dart analyze"
 
@@ -47,12 +47,16 @@ sources = [
   "packages/agent_conference/**/*.dart",
   "packages/agent_mcp_hub/**/*.dart",
   "packages/agent_decision/**/*.dart",
+  "packages/agent_tool_assist/**/*.dart",
+  "packages/agent_auto_approval/**/*.dart",
+  "packages/agent_verification/**/*.dart",
   "packages/agent_acp/**/*.dart",
+  "tool/build_exe.dart",
   "pubspec.yaml",
   "pubspec.lock",
 ]
 outputs = ["build/agent_os_daemon.exe"]
-run = "dart compile exe packages/agent_acp/bin/agent_os_daemon.dart -o build/agent_os_daemon.exe"
+run = "dart run tool/build_exe.dart packages/agent_acp/bin/agent_os_daemon.dart build/agent_os_daemon.exe"
 
 [tasks."build:cli"]
 description = "Build AOT executable: build/acp_cli_client.exe"
@@ -70,12 +74,16 @@ sources = [
   "packages/agent_conference/**/*.dart",
   "packages/agent_mcp_hub/**/*.dart",
   "packages/agent_decision/**/*.dart",
+  "packages/agent_tool_assist/**/*.dart",
+  "packages/agent_auto_approval/**/*.dart",
+  "packages/agent_verification/**/*.dart",
   "packages/agent_acp/**/*.dart",
+  "tool/build_exe.dart",
   "pubspec.yaml",
   "pubspec.lock",
 ]
 outputs = ["build/acp_cli_client.exe"]
-run = "dart compile exe packages/agent_acp/bin/acp_cli_client.dart -o build/acp_cli_client.exe"
+run = "dart run tool/build_exe.dart packages/agent_acp/bin/acp_cli_client.dart build/acp_cli_client.exe"
 
 [tasks."build:kanban"]
 description = "Build AOT executable: build/acp_kanban_app.exe"
@@ -84,11 +92,12 @@ sources = [
   "packages/agent_wire/**/*.dart",
   "packages/agent_workbench/**/*.dart",
   "packages/agent_workbench/web/**/*",
+  "tool/build_exe.dart",
   "pubspec.yaml",
   "pubspec.lock",
 ]
 outputs = ["build/acp_kanban_app.exe"]
-run = "dart compile exe packages/agent_workbench/bin/acp_kanban_app.dart -o build/acp_kanban_app.exe"
+run = "dart run tool/build_exe.dart packages/agent_workbench/bin/acp_kanban_app.dart build/acp_kanban_app.exe"
 
 [tasks.build]
 description = "Build all 3 AOT executables into build/"
@@ -96,9 +105,9 @@ alias = "build:exe"
 depends = ["build:daemon", "build:cli", "build:kanban"]
 
 [tasks.test]
-description = "Run automated tests across all 14 workspace packages"
+description = "Run automated tests across all 17 workspace packages"
 depends = ["pub:get"]
-run = "dart test packages/agent_wire/test packages/agent_kernel/test packages/agent_domain/test packages/agent_drivers/test packages/agent_runtime/test packages/agent_kanban/test packages/agent_shared_board/test packages/agent_observer/test packages/agent_growth/test packages/agent_conference/test packages/agent_mcp_hub/test packages/agent_decision/test packages/agent_acp/test packages/agent_workbench/test"
+run = "dart test packages/agent_wire/test packages/agent_kernel/test packages/agent_domain/test packages/agent_drivers/test packages/agent_runtime/test packages/agent_kanban/test packages/agent_shared_board/test packages/agent_observer/test packages/agent_growth/test packages/agent_conference/test packages/agent_mcp_hub/test packages/agent_decision/test packages/agent_tool_assist/test packages/agent_auto_approval/test packages/agent_verification/test packages/agent_acp/test packages/agent_workbench/test"
 
 [tasks.check]
 description = "Run analyze, web asset sync check, and all workspace tests"

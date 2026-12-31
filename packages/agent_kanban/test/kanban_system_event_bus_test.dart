@@ -134,6 +134,9 @@ class _CapturingSystemServiceHost implements SystemServiceHost {
 
   @override
   void registerGroupChatRpcDelegate(GroupChatRpcDelegate delegate) {}
+
+  @override
+  void registerApprovalInterceptor(ApprovalInterceptor interceptor) {}
 }
 
 void main() {

@@ -149,7 +149,7 @@ class CliSessionControlCommands {
     }
   }
 
-  CliLineAction handlePermission(String trimmed) {
+  Future<CliLineAction> handlePermission(String trimmed) async {
     if (trimmed == '/permission') {
       out.writeln(
         'Current permission policy: ${permissionHandler.policy.rawSpec}',
@@ -157,16 +157,56 @@ class CliSessionControlCommands {
       return const CliLineAction();
     }
     final spec = trimmed.substring('/permission '.length).trim();
+    final CliPermissionPolicy nextPolicy;
     try {
-      permissionHandler.policy = CliPermissionPolicy.parse(spec);
-      out.writeln(
-        '[Permission] Policy set to ${permissionHandler.policy.rawSpec}',
-      );
-      return const CliLineAction();
+      nextPolicy = CliPermissionPolicy.parse(spec);
     } on FormatException catch (e) {
       out.writeln('[Permission Error] ${e.message}');
       return const CliLineAction(failed: true);
     }
+
+    final scopeParams = <String, dynamic>{
+      'cwd': state.cwd,
+      if (state.agentHomeDir != null) 'agentHomeDir': state.agentHomeDir,
+    };
+
+    if (nextPolicy.isDecision) {
+      try {
+        await peer.sendRequest(
+          AcpMethods.autoApprovalSetMode,
+          <String, dynamic>{
+            ...scopeParams,
+            'mode': 'decision',
+          },
+        );
+      } on JsonRpcException catch (e) {
+        CliIoHelpers.formatRpcError(
+          out,
+          '[Permission Error]',
+          e,
+          includeDataDetails: false,
+        );
+        return const CliLineAction(failed: true);
+      }
+    } else {
+      try {
+        await peer.sendRequest(
+          AcpMethods.autoApprovalSetMode,
+          <String, dynamic>{
+            ...scopeParams,
+            'mode': 'interactive',
+          },
+        );
+      } on JsonRpcException {
+        // Ignore when auto_approval service is unmounted (-32601) or unavailable.
+      }
+    }
+
+    permissionHandler.policy = nextPolicy;
+    out.writeln(
+      '[Permission] Policy set to ${permissionHandler.policy.rawSpec}',
+    );
+    return const CliLineAction();
   }
 
   Future<CliLineAction> handleStatus() async {

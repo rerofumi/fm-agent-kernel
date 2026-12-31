@@ -1,22 +1,34 @@
 import 'package:args/args.dart';
 
-/// Built-in Ring 1 service startup profiles supported by the 1-exe build ([D-2308], [D-2512], [D-2713], [D-2814], [D-3015]).
+/// Built-in Ring 1 service startup profiles supported by the 1-exe build ([D-2308], [D-2512], [D-2713], [D-2814], [D-3015], [D-4002]).
 enum ServiceProfile {
   full(
     'full',
     <String>{
-      'kanban',
-      'shared_board',
-      'observer',
-      'growth',
+      'auto_approval',
       'conference',
-      'mcp_hub',
       'decision',
+      'growth',
+      'kanban',
+      'mcp_hub',
+      'observer',
+      'shared_board',
+      'tool_assist',
+      'verification',
     },
   ),
   coding(
     'coding',
-    <String>{'kanban', 'shared_board', 'observer', 'mcp_hub', 'decision'},
+    <String>{
+      'auto_approval',
+      'decision',
+      'kanban',
+      'mcp_hub',
+      'observer',
+      'shared_board',
+      'tool_assist',
+      'verification',
+    },
   ),
   core('core', <String>{});
 
@@ -40,15 +52,18 @@ enum ServiceProfile {
   }
 }
 
-/// All known built-in Ring 1 service IDs supported by this 1-exe build ([D-2308], [D-2512], [D-2713], [D-2814], [D-3015]).
+/// All known built-in Ring 1 service IDs supported by this 1-exe build ([D-2308], [D-2512], [D-2713], [D-2814], [D-3015], [D-4002]).
 const Set<String> kKnownBuiltinServiceIds = <String>{
-  'kanban',
-  'shared_board',
-  'observer',
-  'growth',
+  'auto_approval',
   'conference',
-  'mcp_hub',
   'decision',
+  'growth',
+  'kanban',
+  'mcp_hub',
+  'observer',
+  'shared_board',
+  'tool_assist',
+  'verification',
 };
 
 /// Result of resolving `--profile`, `--enable-service`, `--disable-service`,
@@ -85,7 +100,7 @@ final class ServiceProfileResolver {
         'profile',
         defaultsTo: ServiceProfile.full.wireValue,
         help:
-            'Built-in Ring 1 service profile: full (all 7) | coding (kanban+shared_board+observer+mcp_hub+decision, no growth/conference) | core (none).',
+            'Built-in Ring 1 service profile: full (all 10) | coding (auto_approval+decision+kanban+mcp_hub+observer+shared_board+tool_assist+verification, no growth/conference) | core (none).',
       )
       ..addMultiOption(
         'enable-service',

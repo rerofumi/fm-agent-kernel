@@ -97,6 +97,24 @@ class CliSessionRenderer {
     );
   }
 
+  /// Displays a `_fm_agent_os/auto_approval_event` notification ([D-4203]).
+  void handleAutoApprovalEvent(
+    Map<String, dynamic> params, {
+    bool quiet = false,
+  }) {
+    if (quiet) {
+      return;
+    }
+    finishTurnDisplay();
+    final syscall = params['syscallName'] ?? '(unknown)';
+    final prob = params['probability'];
+    final model = params['resolvedModel'];
+    final probText = prob is num ? ' p=${prob.toStringAsFixed(2)}' : '';
+    final modelText =
+        model is String && model.isNotEmpty ? ' model=$model' : '';
+    out.writeln('[AI判定 自動承認] syscall=$syscall$probText$modelText');
+  }
+
   /// Displays a `_fm_agent_os/board_event` notification ([D-1611], [D-1818], [D-1819]).
   void handleBoardEvent(Map<String, dynamic> params, CliSessionState state) {
     if (state.quiet) {

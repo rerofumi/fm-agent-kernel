@@ -25,7 +25,7 @@ class SessionLifecycleRpcHandlers {
       'protocolVersion': host.acpProtocolVersion,
       'agentInfo': <String, dynamic>{
         'name': 'fm-agent-os',
-        'version': '0.1.0',
+        'version': fmAgentOsVersion,
       },
       'agentCapabilities': <String, dynamic>{
         'promptCapabilities': <String, dynamic>{

@@ -278,7 +278,10 @@ void main() {
       expect(helpOut.toString(), contains('conference'));
       expect(helpOut.toString(), contains('mcp_hub'));
       expect(helpOut.toString(), contains('decision'));
-      expect(helpOut.toString(), contains('all 7'));
+      expect(helpOut.toString(), contains('tool_assist'));
+      expect(helpOut.toString(), contains('auto_approval'));
+      expect(helpOut.toString(), contains('verification'));
+      expect(helpOut.toString(), contains('all 10'));
 
       // 4. `acp_cli_client context` (missing subcommand) Usage line matches ContextInspectSubcommand.
       final ctxOut = StringBuffer();

@@ -28,6 +28,7 @@ export 'src/prompts/agent_prompts.dart';
 export 'src/runner/agent_loop_events.dart';
 export 'src/runner/leading_pass_stream_gate.dart';
 export 'src/runner/turn_usage_aggregator.dart';
+export 'src/services/approval_interceptor.dart';
 export 'src/services/background_job_engine.dart';
 export 'src/services/decision_evaluation_port.dart';
 export 'src/services/service_manifest.dart';

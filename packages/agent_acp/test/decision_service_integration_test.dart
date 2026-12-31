@@ -164,7 +164,7 @@ Future<SyscallResult<Map<String, dynamic>>> _invokeOnSession(
 
 void main() {
   group('DecisionSystemService ACP integration [REQ-03, REQ-05, REQ-06, REQ-09]', () {
-    test('unconfigured decision mounts with 65 RPCs, 0 Segment 0 tokens, hidden from sys_service_list, and EPERM on direct call', () async {
+    test('unconfigured decision mounts with 68 RPCs, 0 Segment 0 tokens, hidden from sys_service_list, and EPERM on direct call', () async {
       final repo = initTempJjRepo(
         prefix: 'fm_dec_unconf_',
         initialFiles: const <String, String>{
@@ -184,7 +184,7 @@ void main() {
       expect(started.server.decisionEvaluationPort, isNotNull);
       expect(
         started.server.rpcRouter.registeredRequestMethods.length,
-        equals(65),
+        equals(68),
       );
       expect(SyscallCatalog.coreEntries.length, equals(43));
       expect(kAcpSyscallCatalog.length, equals(42));

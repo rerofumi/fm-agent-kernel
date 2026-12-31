@@ -510,7 +510,7 @@ class StdioMcpClient {
           'capabilities': <String, dynamic>{},
           'clientInfo': <String, dynamic>{
             'name': 'fm-agent-os',
-            'version': '0.1.0',
+            'version': fmAgentOsVersion,
           },
         },
         timeout: initializeTimeout,

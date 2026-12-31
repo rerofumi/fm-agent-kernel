@@ -362,12 +362,15 @@ void main() {
       expect(
         resolved.enabledServiceIds,
         equals(<String>[
+          'auto_approval',
           'conference',
           'decision',
           'growth',
           'kanban',
           'mcp_hub',
           'shared_board',
+          'tool_assist',
+          'verification',
         ]),
       );
 

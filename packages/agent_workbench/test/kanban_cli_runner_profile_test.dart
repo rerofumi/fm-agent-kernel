@@ -43,22 +43,49 @@ void main() {
         'mcp_hub',
         '--enable-service',
         'decision',
+        '--enable-service',
+        'tool_assist',
+        '--enable-service',
+        'auto_approval',
+        '--enable-service',
+        'verification',
         '--disable-service',
         'observer',
         '--disable-service',
         'mcp_hub',
         '--disable-service',
         'decision',
+        '--disable-service',
+        'tool_assist',
+        '--disable-service',
+        'auto_approval',
+        '--disable-service',
+        'verification',
         '--no-kanban',
       ]);
       expect(parsed.option('profile'), equals('coding'));
       expect(
         parsed.multiOption('enable-service'),
-        equals(<String>['growth', 'conference', 'mcp_hub', 'decision']),
+        equals(<String>[
+          'growth',
+          'conference',
+          'mcp_hub',
+          'decision',
+          'tool_assist',
+          'auto_approval',
+          'verification',
+        ]),
       );
       expect(
         parsed.multiOption('disable-service'),
-        equals(<String>['observer', 'mcp_hub', 'decision']),
+        equals(<String>[
+          'observer',
+          'mcp_hub',
+          'decision',
+          'tool_assist',
+          'auto_approval',
+          'verification',
+        ]),
       );
       expect(parsed.flag('no-kanban'), isTrue);
     });
@@ -86,6 +113,15 @@ void main() {
         '--enable-service',
         'decision',
         '--disable-service=decision',
+        '--enable-service',
+        'tool_assist',
+        '--disable-service=tool_assist',
+        '--enable-service',
+        'auto_approval',
+        '--disable-service=auto_approval',
+        '--enable-service',
+        'verification',
+        '--disable-service=verification',
         '--',
         '--profile',
         'bogus',
@@ -116,6 +152,15 @@ void main() {
           '--enable-service',
           'decision',
           '--disable-service=decision',
+          '--enable-service',
+          'tool_assist',
+          '--disable-service=tool_assist',
+          '--enable-service',
+          'auto_approval',
+          '--disable-service=auto_approval',
+          '--enable-service',
+          'verification',
+          '--disable-service=verification',
         ]),
       );
     });
@@ -310,18 +355,25 @@ void main() {
       expect(out.toString(), contains('conference'));
       expect(out.toString(), contains('mcp_hub'));
       expect(out.toString(), contains('decision'));
-      expect(out.toString(), contains('full (all 7)'));
+      expect(out.toString(), contains('tool_assist'));
+      expect(out.toString(), contains('auto_approval'));
+      expect(out.toString(), contains('verification'));
+      expect(out.toString(), contains('full (all 10)'));
       expect(
         out.toString(),
         contains(
-          'coding (kanban+shared_board+observer+mcp_hub+decision, no growth/conference)',
+          'coding (8: kanban+shared_board+observer+mcp_hub+decision+tool_assist+auto_approval+verification, no growth/conference)',
         ),
       );
       expect(
         out.toString(),
         contains(
-          '(kanban, shared_board, observer, growth, conference, mcp_hub, decision)',
+          '(kanban, shared_board, observer, growth, conference, mcp_hub, decision, tool_assist, auto_approval, verification)',
         ),
+      );
+      expect(
+        out.toString(),
+        contains('interactive | decision | allow_once | allow_always | reject_once'),
       );
     });
   });

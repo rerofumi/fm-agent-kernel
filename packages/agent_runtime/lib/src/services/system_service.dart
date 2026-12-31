@@ -10,6 +10,7 @@ import '../persona_inspection_service.dart';
 import '../persona_management_service.dart';
 import '../process_signal_dispatcher.dart';
 import '../session/session_lifecycle_policy.dart';
+import 'approval_interceptor.dart';
 import 'background_job_engine.dart';
 import 'decision_evaluation_port.dart';
 import 'service_manifest.dart';
@@ -267,6 +268,9 @@ abstract interface class ServiceHostExtensions {
 
   /// Registers the single optional [GroupChatRpcDelegate] (throws [StateError] on duplicate).
   void registerGroupChatRpcDelegate(GroupChatRpcDelegate delegate);
+
+  /// Registers the single optional [ApprovalInterceptor] (throws [StateError] on duplicate; [D-4201]).
+  void registerApprovalInterceptor(ApprovalInterceptor interceptor);
 }
 
 /// Role-scoped facade bundle for services that only need a subset of host capabilities ([D-2307]).

@@ -23,12 +23,14 @@ class AcpBootstrapWiring {
     required AcpNotificationBroadcaster broadcaster,
     required List<AcpModelOption> defaultModelCatalog,
     required ServiceRegistry Function() serviceRegistryProvider,
+    ApprovalInterceptor? Function()? approvalInterceptorProvider,
   })  : _peer = peer,
         _container = container,
         _scopeState = scopeState,
         _broadcaster = broadcaster,
         _defaultModelCatalog = defaultModelCatalog,
-        _serviceRegistryProvider = serviceRegistryProvider;
+        _serviceRegistryProvider = serviceRegistryProvider,
+        _approvalInterceptorProvider = approvalInterceptorProvider;
 
   final JsonRpcPeer _peer;
   final AcpServerConfig config;
@@ -37,6 +39,7 @@ class AcpBootstrapWiring {
   final AcpNotificationBroadcaster _broadcaster;
   final List<AcpModelOption> _defaultModelCatalog;
   final ServiceRegistry Function() _serviceRegistryProvider;
+  final ApprovalInterceptor? Function()? _approvalInterceptorProvider;
 
   final Map<String, AcpSessionEntry> _sessions = <String, AcpSessionEntry>{};
   final Map<String, AcpEventBinding> _pendingBindingsBySessionId =
@@ -235,14 +238,29 @@ class AcpBootstrapWiring {
           )
         : binding;
 
-    final approvalHandler = base.approvalHandler ??
-        AcpApprovalHandler(
-          peer: _peer,
-          activeToolCallIdProvider: () =>
-              effectiveBinding.mapper?.activeToolCallId,
-          onDecision: (req, decision) =>
-              effectiveBinding.mapper?.recordApprovalResolution(req, decision),
-        );
+    final ApprovalHandler approvalHandler;
+    if (base.approvalHandler != null) {
+      approvalHandler = base.approvalHandler!;
+    } else {
+      void recordDecision(ApprovalRequest req, ApprovalDecision decision) =>
+          effectiveBinding.mapper?.recordApprovalResolution(req, decision);
+      final acpHandler = AcpApprovalHandler(
+        peer: _peer,
+        activeToolCallIdProvider: () =>
+            effectiveBinding.mapper?.activeToolCallId,
+        onDecision: recordDecision,
+      );
+      final interceptorProvider = _approvalInterceptorProvider;
+      approvalHandler = interceptorProvider != null
+          ? InterceptingApprovalHandler(
+              delegate: acpHandler,
+              interceptorProvider: interceptorProvider,
+              cwdProvider: () => base.workspaceHostRoot,
+              agentHomeDirProvider: () => base.agentHomeDir,
+              onDecision: recordDecision,
+            )
+          : acpHandler;
+    }
     final hasObserverHook =
         base.hooks.any((h) => h is AcpSyscallObserverHook);
     final observerHook =

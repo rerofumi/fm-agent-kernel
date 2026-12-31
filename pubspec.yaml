@@ -19,6 +19,9 @@ workspace:
   - packages/agent_conference
   - packages/agent_mcp_hub
   - packages/agent_decision
+  - packages/agent_tool_assist
+  - packages/agent_auto_approval
+  - packages/agent_verification
 
 dev_dependencies:
   lints: ">=5.0.0 <7.0.0"

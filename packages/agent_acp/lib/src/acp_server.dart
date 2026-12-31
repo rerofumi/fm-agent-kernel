@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:agent_auto_approval/agent_auto_approval.dart'
+    show AutoApprovalSystemService;
 import 'package:agent_conference/agent_conference.dart'
     show ConferenceSystemService;
 import 'package:agent_decision/agent_decision.dart' show DecisionSystemService;
@@ -13,6 +15,10 @@ import 'package:agent_observer/agent_observer.dart' show ObserverSystemService;
 import 'package:agent_runtime/agent_runtime.dart';
 import 'package:agent_shared_board/agent_shared_board.dart'
     show SharedBoardSystemService;
+import 'package:agent_tool_assist/agent_tool_assist.dart'
+    show ToolAssistManifestSnapshots, ToolAssistSystemService;
+import 'package:agent_verification/agent_verification.dart'
+    show VerificationSystemService;
 import 'package:agent_wire/agent_wire.dart' show AcpMetaKeys, AcpNotifications;
 
 import 'json_rpc_peer.dart';
@@ -87,6 +93,7 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
       broadcaster: _broadcaster,
       defaultModelCatalog: defaultModelCatalog,
       serviceRegistryProvider: () => _serviceRegistry,
+      approvalInterceptorProvider: () => _approvalInterceptor,
     );
     _scopeState.attach(
       container: _container,
@@ -141,9 +148,17 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
           ),
         if (ids.contains('decision'))
           DecisionSystemService(
-          clock: config.clock,
-          providerBaseUrls: config.effectiveProviderBaseUrls,
-        ),
+            clock: config.clock,
+            providerBaseUrls: config.effectiveProviderBaseUrls,
+          ),
+        if (ids.contains('tool_assist')) ToolAssistSystemService(),
+        if (ids.contains('auto_approval'))
+          AutoApprovalSystemService(
+            initialMode: config.initialApprovalMode,
+            fallbackConfigDir: config.fallbackCwd,
+          ),
+        if (ids.contains('verification'))
+          VerificationSystemService(clock: config.clock),
         ...config.extraServices,
       ];
     } else {
@@ -167,6 +182,12 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
           clock: config.clock,
           providerBaseUrls: config.effectiveProviderBaseUrls,
         ),
+        ToolAssistSystemService(),
+        AutoApprovalSystemService(
+          initialMode: config.initialApprovalMode,
+          fallbackConfigDir: config.fallbackCwd,
+        ),
+        VerificationSystemService(clock: config.clock),
         ...config.extraServices,
       ];
     }
@@ -175,6 +196,12 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
       reservedCoreRpcMethods: _router.registeredRequestMethods.toSet(),
       reservedCoreRpcNotifications: _router.registeredNotificationMethods.toSet(),
     );
+    final toolAssist = findService<ToolAssistSystemService>();
+    if (toolAssist != null) {
+      final manifestSnapshot =
+          ToolAssistManifestSnapshots.fromRegistry(_serviceRegistry);
+      toolAssist.setManifestSnapshotProvider(() => manifestSnapshot);
+    }
     for (final service in _serviceRegistry.mountOrderServices) {
       final scopedBus = _container.eventBus.scopeFor(service.serviceId);
       final scopedJobs =
@@ -268,6 +295,7 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
   bool _hostJobPortCreated = false;
   TaskBoundRpcDelegate? _taskBoundRpcDelegate;
   GroupChatRpcDelegate? _groupChatRpcDelegate;
+  ApprovalInterceptor? _approvalInterceptor;
   RuntimeDecisionEvaluationPort? _decisionEvaluationPort;
 
   bool _disposed = false;
@@ -299,6 +327,9 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
   /// The registered group-chat delegate, if any ([D-2703]).
   @override
   GroupChatRpcDelegate? get groupChatRpcDelegate => _groupChatRpcDelegate;
+
+  /// The registered approval interceptor, if any ([D-4201]).
+  ApprovalInterceptor? get approvalInterceptor => _approvalInterceptor;
 
   /// Typed accessor for a mounted [SystemService] (e.g.
   /// `findService<KanbanSystemService>()`; [D-2010]).
@@ -529,6 +560,16 @@ class AcpServer implements AcpServerHost, SystemServiceHost {
       );
     }
     _groupChatRpcDelegate = delegate;
+  }
+
+  @override
+  void registerApprovalInterceptor(ApprovalInterceptor interceptor) {
+    if (_approvalInterceptor != null) {
+      throw StateError(
+        'An ApprovalInterceptor is already registered on this AcpServer.',
+      );
+    }
+    _approvalInterceptor = interceptor;
   }
 
   // ---------------------------------------------------------------------------
@@ -873,4 +914,8 @@ final class _ScopedSystemServiceHost implements SystemServiceHost {
   @override
   void registerGroupChatRpcDelegate(GroupChatRpcDelegate delegate) =>
       _delegate.registerGroupChatRpcDelegate(delegate);
+
+  @override
+  void registerApprovalInterceptor(ApprovalInterceptor interceptor) =>
+      _delegate.registerApprovalInterceptor(interceptor);
 }

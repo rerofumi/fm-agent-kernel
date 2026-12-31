@@ -186,26 +186,53 @@ function renderHeader() {
     }
   }
 
-  // Auto-approve toggle ([D-1516], [D-3307])
-  const autoToggle = document.getElementById('auto-approve-toggle');
-  const autoBadge = document.getElementById('auto-approve-badge');
-  const autoOn = Boolean(state.autoApprove);
-  if (autoToggle) {
-    autoToggle.setAttribute('aria-checked', autoOn ? 'true' : 'false');
-    autoToggle.classList.toggle('is-on', autoOn);
-    if (autoBadge) {
-      autoBadge.textContent = autoOn ? '自動承認 ON' : '手動承認';
+  // 3-choice approval policy segmented control ([D-4205])
+  const currentPolicy = normalizeApprovalPolicy(state.permissionPolicy, state.autoApprove);
+  const decisionInfo = (state.decisionApproval && typeof state.decisionApproval === 'object')
+    ? state.decisionApproval
+    : { available: false, unavailableReason: null, model: null };
+  const decisionAvailable = Boolean(decisionInfo.available);
+  const policyButtons = [
+    { id: 'approval-mode-interactive', policy: 'interactive' },
+    { id: 'approval-mode-decision', policy: 'decision' },
+    { id: 'approval-mode-allow-once', policy: 'allow_once' }
+  ];
+  for (const item of policyButtons) {
+    const btn = document.getElementById(item.id);
+    if (!btn) continue;
+    const isSelected = currentPolicy === item.policy;
+    btn.setAttribute('aria-checked', isSelected ? 'true' : 'false');
+    btn.classList.toggle('is-selected', isSelected);
+    if (item.policy === 'decision') {
+      btn.disabled = !decisionAvailable;
+      btn.setAttribute('aria-disabled', decisionAvailable ? 'false' : 'true');
+    }
+  }
+  const approvalHint = document.getElementById('approval-mode-hint');
+  if (approvalHint) {
+    if (!decisionAvailable) {
+      approvalHint.textContent = 'AI判定を利用するには .agent_os/models.json に "decision" を設定してください';
+    } else if (currentPolicy === 'decision') {
+      const modelLabel = decisionInfo.model ? (' (' + decisionInfo.model + ')') : '';
+      approvalHint.textContent = 'AI判定承認有効' + modelLabel + ' — 判定不能・不確実時は手動承認へフォールバックします';
+    } else if (currentPolicy === 'allow_once') {
+      approvalHint.textContent = '全自動承認 (allow_once) — すべてのツール実行を確認なしで許可します';
+    } else {
+      const modelHint = decisionInfo.model ? ('（AI判定モデル利用可能: ' + decisionInfo.model + '）') : '';
+      approvalHint.textContent = '手動承認 — ツール実行ごとに確認プロンプトを表示します' + modelHint;
     }
   }
 
-  // Topbar runtime summary pill button ([D-3307].3)
+  // Topbar runtime summary pill button ([D-3307].3, [D-4205]: zero layout shift)
   const limitsBtn = document.getElementById('btn-runtime-limits');
   if (limitsBtn) {
     const rs = state.runtimeSettings || {};
     const chatMax = rs.chatMaxStepsPerTurn || 64;
     const kanbanMax = rs.kanbanMaxStepsPerTurn || 200;
-    const autoLabel = autoOn ? '自動承認 ON' : '手動承認';
-    limitsBtn.textContent = autoLabel + ' · 上限 ' + formatNumber(chatMax) + ' / ' + formatNumber(kanbanMax);
+    const policyLabel = currentPolicy === 'decision'
+      ? 'AI判定承認'
+      : (currentPolicy === 'allow_once' ? '全自動承認' : '手動承認');
+    limitsBtn.textContent = policyLabel + ' · 上限 ' + formatNumber(chatMax) + ' / ' + formatNumber(kanbanMax);
   }
 
   // Reasoning effort selector ([D-1012])
@@ -237,27 +264,51 @@ function renderHeader() {
   }
 }
 
-async function toggleAutoApprovePolicy() {
-  const nextAuto = !Boolean(state.autoApprove);
+function normalizeApprovalPolicy(rawPolicy, autoApproveFlag) {
+  const normalized = String(rawPolicy || '').trim().toLowerCase();
+  if (normalized === 'decision') return 'decision';
+  if (normalized === 'allow_once' || normalized === 'allow_always') return 'allow_once';
+  if (normalized === 'interactive') return 'interactive';
+  return autoApproveFlag ? 'allow_once' : 'interactive';
+}
+
+async function setApprovalPolicy(nextPolicy) {
+  const normalized = normalizeApprovalPolicy(nextPolicy, false);
+  if (normalized === 'decision') {
+    const decisionInfo = (state.decisionApproval && typeof state.decisionApproval === 'object')
+      ? state.decisionApproval
+      : { available: false };
+    if (!decisionInfo.available) {
+      showToast('AI判定を利用するには .agent_os/models.json に "decision" を設定してください', 'error');
+      renderHeader();
+      return;
+    }
+  }
   try {
-    const res = await api('/api/permissions/policy', 'POST', { autoApprove: nextAuto });
+    const res = await api('/api/permissions/policy', 'POST', { policy: normalized });
+    state.permissionPolicy = res.permissionPolicy || normalized;
     state.autoApprove = Boolean(res.autoApprove);
-    state.permissionPolicy = res.permissionPolicy || (nextAuto ? 'allow_once' : 'interactive');
+    if (res.decisionApproval && typeof res.decisionApproval === 'object') {
+      state.decisionApproval = res.decisionApproval;
+    }
     renderHeader();
-    if (nextAuto) {
+    if (state.permissionPolicy === 'allow_once') {
       const resolved = typeof res.resolvedCount === 'number' ? res.resolvedCount : 0;
       showToast(
         resolved > 0
-          ? ('自動承認 ON に切替（保留中 ' + formatNumber(resolved) + ' 件を即時承認しました）')
-          : '自動承認 ON に切り替えました',
+          ? ('全自動承認に切替（保留中 ' + formatNumber(resolved) + ' 件を即時承認しました）')
+          : '全自動承認に切り替えました',
         'ok'
       );
+    } else if (state.permissionPolicy === 'decision') {
+      showToast('AI判定承認に切り替えました（判定不能時は手動承認へフォールバック）', 'ok');
     } else {
-      showToast('自動承認を解除しました（手動承認モード）', 'ok');
+      showToast('手動承認モードに切り替えました', 'ok');
     }
     scheduleStateOnlyRefresh();
   } catch (err) {
-    showToast('自動承認切替エラー: ' + err.message, 'error');
+    showToast('承認方式切替エラー: ' + err.message, 'error');
+    renderHeader();
   }
 }
 

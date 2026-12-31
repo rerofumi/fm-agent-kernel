@@ -62,6 +62,14 @@ abstract final class AcpMethods {
 
   // Decision `_fm_agent_os/*` methods ([D-3015])
   static const String decisionStatus = '_fm_agent_os/decision/status';
+
+  // Auto Approval `_fm_agent_os/*` methods ([D-4201], [D-4204])
+  static const String autoApprovalStatus = '_fm_agent_os/auto_approval/status';
+  static const String autoApprovalSetMode =
+      '_fm_agent_os/auto_approval/set_mode';
+
+  // Verification `_fm_agent_os/*` methods ([D-4301], [D-4305])
+  static const String verificationStatus = '_fm_agent_os/verification/status';
 }
 
 /// ACP standard and `_fm_agent_os/*` JSON-RPC notification names ([D-1901]).

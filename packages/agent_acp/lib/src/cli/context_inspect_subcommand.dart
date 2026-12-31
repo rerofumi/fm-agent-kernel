@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'package:agent_auto_approval/agent_auto_approval.dart'
+    show AutoApprovalSystemService;
 import 'package:agent_conference/agent_conference.dart'
     show ConferenceSystemService;
 import 'package:agent_decision/agent_decision.dart' show DecisionSystemService;
@@ -11,6 +13,10 @@ import 'package:agent_observer/agent_observer.dart' show ObserverSystemService;
 import 'package:agent_runtime/agent_runtime.dart';
 import 'package:agent_shared_board/agent_shared_board.dart'
     show SharedBoardSystemService;
+import 'package:agent_tool_assist/agent_tool_assist.dart'
+    show ToolAssistSystemService;
+import 'package:agent_verification/agent_verification.dart'
+    show VerificationSystemService;
 import 'package:agent_wire/agent_wire.dart';
 import 'package:args/args.dart';
 
@@ -177,6 +183,12 @@ class ContextInspectSubcommand {
           McpHubSystemService(),
         if (resolvedServices.enabledServiceIds.contains('decision'))
           DecisionSystemService(),
+        if (resolvedServices.enabledServiceIds.contains('tool_assist'))
+          ToolAssistSystemService(),
+        if (resolvedServices.enabledServiceIds.contains('auto_approval'))
+          AutoApprovalSystemService(),
+        if (resolvedServices.enabledServiceIds.contains('verification'))
+          VerificationSystemService(),
       ],
     );
 

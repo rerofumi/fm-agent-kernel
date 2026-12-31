@@ -187,6 +187,28 @@ class BridgeSnapshotBuilder {
               _state.primaryModelResolutionLayer = pm['selectedLayer'] as String;
             }
           }
+          Map<String, dynamic>? autoApprovalStatus;
+          if (rawStatus['serviceStatus'] is Map) {
+            final serviceStatus = rawStatus['serviceStatus'] as Map;
+            if (serviceStatus['auto_approval'] is Map) {
+              autoApprovalStatus = Map<String, dynamic>.from(
+                serviceStatus['auto_approval'] as Map,
+              );
+            }
+          }
+          if (autoApprovalStatus == null && rawStatus['autoApproval'] is Map) {
+            autoApprovalStatus = Map<String, dynamic>.from(
+              rawStatus['autoApproval'] as Map,
+            );
+          }
+          if (autoApprovalStatus != null) {
+            _state.applyAutoApprovalStatus(autoApprovalStatus);
+          } else {
+            _state.decisionApprovalAvailable = false;
+            _state.decisionApprovalUnavailableReason =
+                'AUTO_APPROVAL_UNMOUNTED';
+            _state.decisionApprovalModel = null;
+          }
         }
       } on WireJsonRpcException catch (e) {
         if (e.code == WireJsonRpcErrorCodes.methodNotFound) {
@@ -281,6 +303,7 @@ class BridgeSnapshotBuilder {
       'activeGroupChat': _state.isGroupChatActive,
       'permissionPolicy': _state.permissionPolicy,
       'autoApprove': _state.autoApproveEnabled,
+      'decisionApproval': _state.toDecisionApprovalJson(),
       'runtimeSettings':
           _state.cachedRuntimeSettings ?? BridgeTransportState.defaultRuntimeSettings(),
     };

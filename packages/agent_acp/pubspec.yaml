@@ -9,6 +9,7 @@ environment:
 resolution: workspace
 
 dependencies:
+  agent_auto_approval: ^0.1.0
   agent_conference: ^0.1.0
   agent_decision: ^0.1.0
   agent_domain: ^0.1.0
@@ -17,6 +18,8 @@ dependencies:
   agent_mcp_hub: ^0.1.0
   agent_observer: ^0.1.0
   agent_shared_board: ^0.1.0
+  agent_tool_assist: ^0.1.0
+  agent_verification: ^0.1.0
   agent_drivers: ^0.1.0
   agent_kernel: ^0.1.0
   agent_runtime: ^0.1.0

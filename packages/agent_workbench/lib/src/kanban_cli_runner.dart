@@ -45,6 +45,17 @@ class KanbanCliRunner {
     'conference',
     'mcp_hub',
     'decision',
+    'tool_assist',
+    'auto_approval',
+    'verification',
+  };
+
+  static const Set<String> _allowedPermissionPolicies = <String>{
+    'interactive',
+    'decision',
+    'allow_once',
+    'allow_always',
+    'reject_once',
   };
 
   /// Resolves the daemon executable following [D-915] §1.2 (`TA-P4-01`) and [D-1211]:
@@ -274,25 +285,25 @@ class KanbanCliRunner {
         'permission-policy',
         defaultsTo: 'interactive',
         help:
-            'Approval policy: interactive | allow_once | allow_always | reject_once.',
+            'Approval policy: interactive | decision | allow_once | allow_always | reject_once.',
       )
       ..addOption(
         'profile',
         defaultsTo: 'full',
         help:
-            'Built-in Ring 1 service profile: full (all 7) | coding (kanban+shared_board+observer+mcp_hub+decision, no growth/conference) | core (none).',
+            'Built-in Ring 1 service profile: full (all 10) | coding (8: kanban+shared_board+observer+mcp_hub+decision+tool_assist+auto_approval+verification, no growth/conference) | core (none).',
       )
       ..addMultiOption(
         'enable-service',
         splitCommas: false,
         help:
-            'Enable a built-in Ring 1 service ID (kanban, shared_board, observer, growth, conference, mcp_hub, decision); repeatable, last-write-wins.',
+            'Enable a built-in Ring 1 service ID (kanban, shared_board, observer, growth, conference, mcp_hub, decision, tool_assist, auto_approval, verification); repeatable, last-write-wins.',
       )
       ..addMultiOption(
         'disable-service',
         splitCommas: false,
         help:
-            'Disable a built-in Ring 1 service ID (kanban, shared_board, observer, growth, conference, mcp_hub, decision); repeatable, last-write-wins.',
+            'Disable a built-in Ring 1 service ID (kanban, shared_board, observer, growth, conference, mcp_hub, decision, tool_assist, auto_approval, verification); repeatable, last-write-wins.',
       )
       ..addFlag(
         'no-kanban',
@@ -467,6 +478,15 @@ class KanbanCliRunner {
         .where((s) => s.isNotEmpty)
         .toList(growable: false);
 
+    final rawPermissionPolicy = parsed.option('permission-policy') ?? 'interactive';
+    final permissionPolicy = rawPermissionPolicy.trim().toLowerCase();
+    if (!_allowedPermissionPolicies.contains(permissionPolicy)) {
+      _err.writeln(
+        'Argument error: Invalid --permission-policy "$rawPermissionPolicy". Expected one of: interactive, decision, allow_once, allow_always, reject_once.',
+      );
+      return 64;
+    }
+
     final resolvedLaunchSpec = resolveDaemonLaunch(
       explicitDaemonPath: parsed.option('daemon'),
       botHome: paths.botHome,
@@ -509,12 +529,22 @@ class KanbanCliRunner {
         defaultModel: defaultModel,
         environment: childEnv.isEmpty ? null : childEnv,
         redactor: redactor,
-        permissionPolicy: parsed.option('permission-policy') ?? 'interactive',
+        permissionPolicy:
+            permissionPolicy == 'decision' ? 'interactive' : permissionPolicy,
         mcpServers: mcpServers,
         maxContextTokens: maxContextTokens,
         onDaemonStderr: (line) => _err.writeln('[daemon] $line'),
       );
       await bridge.connect();
+      if (permissionPolicy == 'decision') {
+        try {
+          await bridge.setPermissionPolicy(policy: 'decision');
+        } on WireJsonRpcException catch (e) {
+          _err.writeln(
+            '[acp_kanban_app] Warning: --permission-policy decision unavailable (${redactor.redactString(e.message)}); falling back to interactive.',
+          );
+        }
+      }
     } catch (e) {
       await bridge?.dispose();
       _err.writeln(

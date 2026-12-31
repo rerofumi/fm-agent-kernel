@@ -105,6 +105,7 @@ void main() {
       expect(
         fullServices.map((e) => e['id']).toList(),
         equals(<String>[
+          'auto_approval',
           'conference',
           'decision',
           'growth',
@@ -112,14 +113,41 @@ void main() {
           'mcp_hub',
           'observer',
           'shared_board',
+          'tool_assist',
+          'verification',
         ]),
       );
       var conferenceIndexTokens = 0;
       for (final svc in fullServices) {
-        if (svc['id'] == 'observer' || svc['id'] == 'growth') {
+        if (svc['id'] == 'observer' ||
+            svc['id'] == 'growth' ||
+            svc['id'] == 'tool_assist' ||
+            svc['id'] == 'auto_approval') {
           expect(svc['estimatedToolSchemaTokens'], 0);
           expect(svc['estimatedServiceIndexTokens'], 0);
           expect(svc['estimatedSegment0Tokens'], 0);
+        } else if (svc['id'] == 'verification') {
+          expect(
+            svc['commandCounts'],
+            equals(<String, dynamic>{
+              'direct': 0,
+              'discoverable': 2,
+              'hidden': 0,
+            }),
+          );
+          expect(svc['directTools'], isEmpty);
+          expect(
+            svc['discoverableCommands'],
+            equals(<String>['verification_run', 'verification_status']),
+          );
+          expect(svc['estimatedToolSchemaTokens'], 0);
+          expect(svc['estimatedServiceIndexTokens'], greaterThan(0));
+          expect(
+            svc['estimatedSegment0Tokens'],
+            equals(svc['estimatedServiceIndexTokens']),
+          );
+          expect(svc['grantedScopes'], equals(<String>['svc:verification']));
+          expect(svc['grantedRights'], equals(<String>['read']));
         } else if (svc['id'] == 'decision') {
           // Unconfigured decision model: 0 Segment 0 tokens (tools=0, index=0) and no svc:decision grant ([D-3006], [D-3011]).
           expect(
@@ -205,7 +233,7 @@ void main() {
         );
       }
 
-      // coding (JSON) -> decision, kanban, mcp_hub, observer, shared_board; Segment 0 total excludes conference index row
+      // coding (JSON) -> 8 services (no growth/conference); Segment 0 total excludes conference index row
       final (codingCode, codingJsonStr, codingErr) =
           await runInspect(<String>['--profile', 'coding', '--json']);
       expect(codingCode, 0, reason: codingErr);
@@ -215,11 +243,14 @@ void main() {
       expect(
         codingServices.map((e) => e['id']).toList(),
         equals(<String>[
+          'auto_approval',
           'decision',
           'kanban',
           'mcp_hub',
           'observer',
           'shared_board',
+          'tool_assist',
+          'verification',
         ]),
       );
       final fullSeg0Total = fullServices.fold<int>(
@@ -236,7 +267,13 @@ void main() {
       final (textCode, textOut, textErr) =
           await runInspect(<String>['--profile', 'full']);
       expect(textCode, 0, reason: textErr);
-      expect(textOut, contains('--- Mounted Services (7) ---'));
+      expect(textOut, contains('--- Mounted Services (10) ---'));
+      expect(
+        textOut,
+        matches(
+          RegExp(r'\* auto_approval v1\.0\.0 .*~0 tok \[tools=0, index=0\]'),
+        ),
+      );
       expect(
         textOut,
         matches(
@@ -266,6 +303,18 @@ void main() {
         textOut,
         matches(RegExp(r'\* shared_board v1\.0\.0 .*~\d+ tok \[tools=\d+, index=\d+\]')),
       );
+      expect(
+        textOut,
+        matches(
+          RegExp(r'\* tool_assist v1\.0\.0 .*~0 tok \[tools=0, index=0\]'),
+        ),
+      );
+      expect(
+        textOut,
+        matches(
+          RegExp(r'\* verification v1\.0\.0 .*~\d+ tok \[tools=0, index=\d+\]'),
+        ),
+      );
 
       // core (text) -> none
       final (coreCode, coreOut, coreErr) =
@@ -273,7 +322,7 @@ void main() {
       expect(coreCode, 0, reason: coreErr);
       expect(coreOut, contains('Mounted Services: none'));
 
-      // --disable-service shared_board -> conference + decision + growth + kanban + mcp_hub + observer
+      // --disable-service shared_board -> 9 services
       final (noSbCode, noSbJsonStr, noSbErr) = await runInspect(<String>[
         '--profile',
         'full',
@@ -289,16 +338,19 @@ void main() {
             .map((e) => e['id'])
             .toList(),
         equals(<String>[
+          'auto_approval',
           'conference',
           'decision',
           'growth',
           'kanban',
           'mcp_hub',
           'observer',
+          'tool_assist',
+          'verification',
         ]),
       );
 
-      // --no-kanban -> conference + decision + growth + mcp_hub + observer + shared_board
+      // --no-kanban -> 9 services
       final (noKCode, noKJsonStr, noKErr) =
           await runInspect(<String>['--no-kanban', '--json']);
       expect(noKCode, 0, reason: noKErr);
@@ -309,12 +361,15 @@ void main() {
             .map((e) => e['id'])
             .toList(),
         equals(<String>[
+          'auto_approval',
           'conference',
           'decision',
           'growth',
           'mcp_hub',
           'observer',
           'shared_board',
+          'tool_assist',
+          'verification',
         ]),
       );
 

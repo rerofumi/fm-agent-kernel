@@ -10,6 +10,7 @@ class CliPermissionPolicy {
   CliPermissionPolicy._({
     required this.rawSpec,
     this.isInteractive = false,
+    this.isDecision = false,
     List<String> sequence = const <String>[],
     Map<String, String> rules = const <String, String>{},
   })  : _sequence = List<String>.from(sequence),
@@ -17,17 +18,25 @@ class CliPermissionPolicy {
 
   final String rawSpec;
   final bool isInteractive;
+  final bool isDecision;
   final List<String> _sequence;
   final Map<String, String> _rules;
   int _seqCursor = 0;
 
-  /// Parses `--permission-policy` value (`interactive`, `allow_once`, `reject_once`, etc.).
+  /// Parses `--permission-policy` value (`interactive`, `decision`, `allow_once`, `reject_once`, etc.).
   static CliPermissionPolicy parse(String raw) {
     final trimmed = raw.trim();
     if (trimmed.isEmpty ||
         trimmed.toLowerCase() == 'interactive' ||
         trimmed.toLowerCase() == 'prompt') {
       return CliPermissionPolicy._(rawSpec: 'interactive', isInteractive: true);
+    }
+    if (trimmed.toLowerCase() == 'decision') {
+      return CliPermissionPolicy._(
+        rawSpec: 'decision',
+        isInteractive: true,
+        isDecision: true,
+      );
     }
 
     final parts = trimmed
@@ -94,7 +103,7 @@ class CliPermissionPolicy {
       'allow_always' || 'always' || 'a' => 'allow_always',
       'deny' || 'reject' || 'reject_once' || 'n' || 'no' => 'reject_once',
       _ => throw FormatException(
-          'Unknown permission decision "$raw". Expected interactive|allow_once|allow_always|reject_once.',
+          'Unknown permission decision "$raw". Expected interactive|decision|allow_once|allow_always|reject_once.',
         ),
     };
   }

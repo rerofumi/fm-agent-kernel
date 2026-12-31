@@ -475,6 +475,9 @@ void main() {
               'conference',
               'mcp_hub',
               'decision',
+              'tool_assist',
+              'auto_approval',
+              'verification',
             ],
           ),
           'services:[]': (

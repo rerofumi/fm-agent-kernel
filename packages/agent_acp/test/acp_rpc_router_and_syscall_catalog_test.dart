@@ -119,9 +119,14 @@ void main() {
       AcpMethods.mcpHubDisconnect,
       // Decision (1)
       AcpMethods.decisionStatus,
+      // Auto Approval (2)
+      AcpMethods.autoApprovalStatus,
+      AcpMethods.autoApprovalSetMode,
+      // Verification (1)
+      AcpMethods.verificationStatus,
     };
 
-    test('AcpServer registers all 65 client->daemon RPC routes and session/cancel notification',
+    test('AcpServer registers all 68 client->daemon RPC routes and session/cancel notification',
         () async {
       final inbound = StreamController<List<int>>.broadcast();
       final outbound = StreamController<List<int>>.broadcast();

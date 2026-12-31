@@ -63,6 +63,9 @@ class BridgeTransportState {
   String primaryContextId = 'chat:main';
   bool isGroupChatActive = false;
   String permissionPolicy;
+  bool decisionApprovalAvailable = false;
+  String? decisionApprovalUnavailableReason;
+  String? decisionApprovalModel;
   Map<String, dynamic>? cachedRuntimeSettings;
   String? primarySessionSelectedModel;
   String? primaryModelResolutionLayer;
@@ -92,6 +95,30 @@ class BridgeTransportState {
 
   bool get autoApproveEnabled =>
       permissionPolicy == 'allow_once' || permissionPolicy == 'allow_always';
+
+  Map<String, dynamic> toDecisionApprovalJson() {
+    return <String, dynamic>{
+      'available': decisionApprovalAvailable,
+      'unavailableReason': decisionApprovalUnavailableReason,
+      'model': decisionApprovalModel,
+    };
+  }
+
+  void applyAutoApprovalStatus(Map<String, dynamic> status) {
+    final mounted = status['mounted'] != false;
+    final available = mounted && status['decisionAvailable'] == true;
+    decisionApprovalAvailable = available;
+    final rawReason = status['unavailableReason'];
+    decisionApprovalUnavailableReason =
+        (rawReason is String && rawReason.trim().isNotEmpty)
+            ? rawReason.trim()
+            : (available ? null : 'DECISION_MODEL_UNAVAILABLE');
+    final rawModel = status['decisionModel'];
+    decisionApprovalModel =
+        (rawModel is String && rawModel.trim().isNotEmpty)
+            ? rawModel.trim()
+            : null;
+  }
 
   int? get daemonPid => daemonProcess?.pid ?? daemonPidFromStatus;
 

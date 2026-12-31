@@ -138,7 +138,7 @@ mise run build:daemon   # agent_os_daemon.exe only
 mise run build:cli      # acp_cli_client.exe only
 mise run build:kanban   # acp_kanban_app.exe only (automatically embeds Web UI assets)
 
-# Run static analysis, Web asset sync check, and all 14 package test suites
+# Run static analysis, Web asset sync check, and all 17 package test suites
 mise run check
 ```
 
@@ -152,9 +152,9 @@ Running `mise run build` produces **3 executables** in `build/`:
 
 | Executable | Description |
 | :--- | :--- |
-| **`build/agent_os_daemon.exe`** | The FM Agent OS kernel daemon (ACP v1 `stdio` server). Mounts 7 Ring 1 services (`kanban`, `shared_board`, `observer`, `growth`, `conference`, `mcp_hub`, `decision`) configurable via `--profile full\|coding\|core` (default `full`) and `--enable-service`/`--disable-service` (`--profile core` exposes 43 core syscalls only). Supports ACP v1 multimodal image input (inline base64 PNG/JPEG/WebP, pure-Dart lossless EXIF stripping, context-scoped virtual memory & `sys_mem_pagein` re-projection). Automatically launched by the CLI and Web Workbench, or usable directly from external ACP v1 clients such as Zed. |
+| **`build/agent_os_daemon.exe`** | The FM Agent OS kernel daemon (ACP v1 `stdio` server). Mounts 10 Ring 1 services (`kanban`, `shared_board`, `observer`, `growth`, `conference`, `mcp_hub`, `decision`, `tool_assist`, `auto_approval`, `verification`) configurable via `--profile full\|coding\|core` (default `full`: 10, `coding`: 8, `core`: 0) and `--enable-service`/`--disable-service` (`--profile core` exposes 43 core syscalls only). Supports ACP v1 multimodal image input (inline base64 PNG/JPEG/WebP, pure-Dart lossless EXIF stripping, context-scoped virtual memory & `sys_mem_pagein` re-projection). Automatically launched by the CLI and Web Workbench, or usable directly from external ACP v1 clients such as Zed. |
 | **`build/acp_cli_client.exe`** | Interactive terminal REPL, deterministic batch runner, and offline `context inspect` diagnostic CLI client. Supports two modes: **Single Agent mode (Mode A)** for standard repositories and **Multi-Persona Bot mode (Mode B/C)** via Bot Home auto-detection or `--bot-home` (`--mode` override, `/use` group/1:1 switching, `/kanban`, `/board`, `/personas`, `/history`, `/workspace`, and generic `/rpc`). |
-| **`build/acp_kanban_app.exe`** | Loopback-only (`127.0.0.1`) **3-pane local Web Workbench** providing Single/Group Bot Chat, 6-column Kanban (with dedicated `Blocked`), Shared Text Boards, Profile CRUD, Growth Monitor, Logs/Processes, dynamic project/Bot-Home switching, and Dark/Light theme toggle (`Settings -> Runtime/Approval -> Appearance` / 「設定 → 実行・承認 → 外観」; default `dark`, applied immediately independent of the Save button, persisted in `localStorage` key `tsuka_kanban_theme` shared across workspaces/profiles within the same origin and not carried over across port changes; OS preference tracking, persistent topbar button, and server-side persistence are out of scope). |
+| **`build/acp_kanban_app.exe`** | Loopback-only (`127.0.0.1`) **3-pane local Web Workbench** providing Single/Group Bot Chat, 6-column Kanban (with dedicated `Blocked`), Shared Text Boards, Profile CRUD, Growth Monitor, Logs/Processes, dynamic project/Bot-Home switching, 3-way approval switch (Manual / AI Decision / Full Auto), and Dark/Light theme toggle (`Settings -> Runtime/Approval -> Appearance` / 「設定 → 実行・承認 → 外観」; default `dark`, applied immediately independent of the Save button, persisted in `localStorage` key `tsuka_kanban_theme` shared across workspaces/profiles within the same origin and not carried over across port changes; OS preference tracking, persistent topbar button, and server-side persistence are out of scope). |
 
 ---
 
@@ -216,7 +216,7 @@ build\acp_cli_client.exe context inspect --bot-home <bot_home_jj_repo> --cwd <ta
 *(Currently written in Japanese)*
 
 - [Features (`docs/feature.md`)](./docs/feature.md) — Protection rings, `jj` parallel workspaces, multi-persona modes, autonomous growth, and Kanban features
-- [Architecture (`docs/architect.md`)](./docs/architect.md) — 14-package dependency graph (5 core + 7 Ring 1 services + ACP + Workbench), 43 core syscalls + Ring 1 `ServiceManifest` (65 RPCs), context/cache/reasoning design, and system boundaries
+- [Architecture (`docs/architect.md`)](./docs/architect.md) — 17-package dependency graph (5 core + 10 Ring 1 services + ACP + Workbench), 43 core syscalls + Ring 1 `ServiceManifest` (68 RPCs), context/cache/reasoning design, and system boundaries
 - [Reference & Configuration (`docs/reference.md`)](./docs/reference.md) — Tool comparison, `.env` / `models.json` / `exec_policy.json` / skill setup, and audit logs
 - [`agent_os_daemon` Details (`docs/ref_kernel.md`)](./docs/ref_kernel.md) — Daemon CLI flags, ACP v1 & `_fm_agent_os/*` RPC methods, and event notifications
 - [`acp_cli_client` Details (`docs/ref_cli.md`)](./docs/ref_cli.md) — CLI flags, REPL slash commands, approval policies, and `context inspect`

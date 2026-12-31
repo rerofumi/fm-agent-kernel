@@ -125,6 +125,11 @@ Future<void> _runDaemon(List<String> args) async {
       help:
           'Register an MCP server (stdio/http JSON object or "name=command [args...]").',
     )
+    ..addOption(
+      'permission-policy',
+      help:
+          'Initial daemon-side approval mode: interactive | decision | allow_once (defaults to .agent_os/models.json autoApproval.defaultMode or interactive).',
+    )
     ..addFlag(
       'help',
       abbr: 'h',
@@ -158,6 +163,20 @@ Future<void> _runDaemon(List<String> args) async {
     stderr.writeln('Argument error: ${e.message}');
     exitCode = 64;
     return;
+  }
+
+  final rawPermissionPolicy = parsed.option('permission-policy');
+  String? explicitApprovalMode;
+  if (rawPermissionPolicy != null && rawPermissionPolicy.trim().isNotEmpty) {
+    final normalized = rawPermissionPolicy.trim();
+    if (!AutoApprovalStaticConfig.validModes.contains(normalized)) {
+      stderr.writeln(
+        'Invalid --permission-policy "$rawPermissionPolicy": expected one of ${AutoApprovalStaticConfig.validModes.join(', ')}.',
+      );
+      exitCode = 64;
+      return;
+    }
+    explicitApprovalMode = normalized;
   }
 
   final maxSteps = int.tryParse(parsed.option('max-steps') ?? '64');
@@ -417,6 +436,8 @@ Future<void> _runDaemon(List<String> args) async {
       skillsDirEnv: Platform.environment['AGENT_OS_SKILLS_DIR'],
       maxContextTokens: maxContextTokens,
       mcpServers: mcpServers,
+      initialApprovalMode:
+          explicitApprovalMode ?? modelsLoadResult.config.autoApproval.defaultMode,
     ),
   );
 

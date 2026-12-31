@@ -18,6 +18,11 @@ let state = {
   activeGroupChat: false,
   permissionPolicy: 'interactive',
   autoApprove: false,
+  decisionApproval: {
+    available: false,
+    unavailableReason: null,
+    model: null
+  },
   runtimeSettings: {
     chatMaxStepsPerTurn: 64,
     kanbanMaxStepsPerTurn: 200,

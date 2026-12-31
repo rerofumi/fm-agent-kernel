@@ -466,9 +466,7 @@ class CliSlashCommandHandler {
         helpCategory: 'Process & Debug',
         usage: '/permission [<policy>]',
         summary: 'Inspect or update the approval policy.',
-        execute: (trimmed, _) => Future<CliLineAction>.value(
-          _sessionControl.handlePermission(trimmed),
-        ),
+        execute: (trimmed, _) => _sessionControl.handlePermission(trimmed),
       ),
     );
     reg.register(

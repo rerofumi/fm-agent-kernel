@@ -170,14 +170,16 @@ class BridgePermissionBroker {
     return pending.completer.future;
   }
 
-  /// Dynamically toggles auto-approve permission policy (`'allow_once'` vs `'interactive'`)
-  /// without ever polluting Ring 0 `ApprovalGate` with `'allow_always'` ([D-1514] §2.1).
-  Map<String, dynamic> setPermissionPolicy({
+  /// Dynamically switches approval policy (`'interactive'`, `'decision'`, or `'allow_once'`)
+  /// while keeping `autoApprove: true|false` backward compatibility and never
+  /// polluting Ring 0 `ApprovalGate` with `'allow_always'` ([D-1514] §2.1, [D-4205]).
+  Future<Map<String, dynamic>> setPermissionPolicy({
     bool? autoApprove,
     String? policy,
-  }) {
+  }) async {
     const validPolicies = <String>{
       'interactive',
+      'decision',
       'allow_once',
       'allow_always',
       'reject_once',
@@ -192,7 +194,7 @@ class BridgePermissionBroker {
       normalizedPolicy = policy.trim().toLowerCase();
       if (!validPolicies.contains(normalizedPolicy)) {
         throw FormatException(
-          'Invalid permission policy "$policy". Expected interactive, allow_once, allow_always, or reject_once.',
+          'Invalid permission policy "$policy". Expected interactive, decision, allow_once, allow_always, or reject_once.',
         );
       }
     }
@@ -206,6 +208,74 @@ class BridgePermissionBroker {
       nextPolicy = 'allow_once';
     } else {
       nextPolicy = normalizedPolicy!;
+    }
+
+    if (nextPolicy == 'decision') {
+      try {
+        final rawRes = await _state.peer.sendRequest(
+          AcpMethods.autoApprovalSetMode,
+          <String, dynamic>{
+            'mode': 'decision',
+            'cwd': _state.cwd,
+            if (_state.isBotMode) 'agentHomeDir': _state.botHome,
+          },
+        );
+        if (rawRes is Map) {
+          _state.applyAutoApprovalStatus(Map<String, dynamic>.from(rawRes));
+        }
+        if (!_state.decisionApprovalAvailable) {
+          throw WireJsonRpcException(
+            WireJsonRpcErrorCodes.invalidParams,
+            'Decision approval model is unavailable.',
+            data: <String, dynamic>{
+              'reason': _state.decisionApprovalUnavailableReason ??
+                  'DECISION_MODEL_UNAVAILABLE',
+            },
+          );
+        }
+      } on WireJsonRpcException catch (e) {
+        if (e.code == WireJsonRpcErrorCodes.methodNotFound) {
+          _state.decisionApprovalAvailable = false;
+          _state.decisionApprovalUnavailableReason = 'AUTO_APPROVAL_UNMOUNTED';
+          _state.decisionApprovalModel = null;
+          throw const WireJsonRpcException(
+            WireJsonRpcErrorCodes.invalidParams,
+            'auto_approval service is not mounted on daemon.',
+            data: <String, dynamic>{
+              'reason': 'AUTO_APPROVAL_UNMOUNTED',
+            },
+          );
+        }
+        if (e.data is Map) {
+          final rawReason = (e.data as Map)['reason'];
+          if (rawReason is String && rawReason.trim().isNotEmpty) {
+            _state.decisionApprovalAvailable = false;
+            _state.decisionApprovalUnavailableReason = rawReason.trim();
+          }
+        }
+        rethrow;
+      }
+    } else if (!_state.peer.isClosed) {
+      // Best-effort disable daemon-side AI evaluation when leaving decision mode.
+      try {
+        final rawRes = await _state.peer.sendRequest(
+          AcpMethods.autoApprovalSetMode,
+          <String, dynamic>{
+            'mode': 'interactive',
+            'cwd': _state.cwd,
+            if (_state.isBotMode) 'agentHomeDir': _state.botHome,
+          },
+        );
+        if (rawRes is Map) {
+          _state.applyAutoApprovalStatus(Map<String, dynamic>.from(rawRes));
+        }
+      } on WireJsonRpcException catch (e) {
+        if (e.code != WireJsonRpcErrorCodes.methodNotFound) {
+          rethrow;
+        }
+      } catch (_) {
+        // Ignore transport errors during best-effort daemon mode reset.
+      }
     }
 
     _state.permissionPolicy = nextPolicy;
@@ -241,6 +311,7 @@ class BridgePermissionBroker {
       'type': 'permission_policy_updated',
       'permissionPolicy': _state.permissionPolicy,
       'autoApprove': _state.autoApproveEnabled,
+      'decisionApproval': _state.toDecisionApprovalJson(),
       'resolvedCount': drainedCount,
     });
 
@@ -248,6 +319,7 @@ class BridgePermissionBroker {
       'ok': true,
       'permissionPolicy': _state.permissionPolicy,
       'autoApprove': _state.autoApproveEnabled,
+      'decisionApproval': _state.toDecisionApprovalJson(),
       'resolvedCount': drainedCount,
     };
   }

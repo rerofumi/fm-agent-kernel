@@ -631,4 +631,107 @@ void main() {
       expect(writeRes.error!.reason, equals('PROTECTED_INTERNAL_PATH'));
     });
   });
+
+  group('AutoApprovalStaticConfig parsing [D-4202]', () {
+    test('uses fail-closed defaults when "autoApproval" is omitted', () {
+      final result = ModelsConfig.parseJsonString('{}');
+      expect(result.hasWarnings, isFalse);
+      final cfg = result.config.autoApproval;
+      expect(cfg.defaultMode, equals('interactive'));
+      expect(cfg.safetyThreshold, equals(0.90));
+      expect(cfg.timeoutMs, equals(4000));
+      expect(
+        cfg.alwaysRequireHumanSyscalls,
+        equals(kBaselineHumanOnlySyscalls),
+      );
+      expect(
+        cfg.sortedAlwaysRequireHumanSyscalls,
+        equals(<String>['sys_spawn', 'sys_tx_rollback', 'sys_tx_squash']),
+      );
+    });
+
+    test('parses valid "autoApproval" fields and unions baseline human-only syscalls', () {
+      final result = ModelsConfig.parseJsonString(
+        jsonEncode(<String, dynamic>{
+          'autoApproval': <String, dynamic>{
+            'defaultMode': 'decision',
+            'safetyThreshold': 0.95,
+            'timeoutMs': 8000,
+            'alwaysRequireHumanSyscalls': <String>['sys_exec'],
+          },
+        }),
+      );
+      expect(result.hasWarnings, isFalse);
+      final cfg = result.config.autoApproval;
+      expect(cfg.defaultMode, equals('decision'));
+      expect(cfg.safetyThreshold, equals(0.95));
+      expect(cfg.timeoutMs, equals(8000));
+      expect(
+        cfg.alwaysRequireHumanSyscalls,
+        containsAll(<String>[
+          'sys_tx_squash',
+          'sys_tx_rollback',
+          'sys_spawn',
+          'sys_exec',
+        ]),
+      );
+    });
+
+    test('falls back with warnings on out-of-range or invalid values', () {
+      final result = ModelsConfig.parseJsonString(
+        jsonEncode(<String, dynamic>{
+          'autoApproval': <String, dynamic>{
+            'defaultMode': 'yolo',
+            'safetyThreshold': 0.49,
+            'timeoutMs': 100,
+            'alwaysRequireHumanSyscalls': <dynamic>['sys_exec', 42, ''],
+          },
+        }),
+      );
+      expect(result.warnings.length, greaterThanOrEqualTo(5));
+      final cfg = result.config.autoApproval;
+      expect(cfg.defaultMode, equals('interactive'));
+      expect(cfg.safetyThreshold, equals(0.90));
+      expect(cfg.timeoutMs, equals(4000));
+      expect(cfg.alwaysRequireHumanSyscalls, contains('sys_exec'));
+      expect(
+        cfg.alwaysRequireHumanSyscalls,
+        containsAll(kBaselineHumanOnlySyscalls),
+      );
+    });
+
+    test('rejects raw API keys inside "autoApproval" without echoing secret value and invalidates entire section', () {
+      const secretValue = 'sk-super-secret-do-not-leak-9999';
+      final result = ModelsConfig.parseJsonString(
+        jsonEncode(<String, dynamic>{
+          'autoApproval': <String, dynamic>{
+            'defaultMode': 'decision',
+            'safetyThreshold': 0.85,
+            'timeoutMs': 6000,
+            'apiKey': secretValue,
+            'alwaysRequireHumanSyscalls': <String>['sys_exec'],
+          },
+        }),
+      );
+      expect(result.hasWarnings, isTrue);
+      expect(
+        result.warnings.any(
+          (w) => w.contains('RAW_API_KEY_FORBIDDEN_IN_MODELS_JSON'),
+        ),
+        isTrue,
+      );
+      expect(
+        result.warnings.any((w) => w.contains(secretValue)),
+        isFalse,
+      );
+      final cfg = result.config.autoApproval;
+      expect(cfg.defaultMode, equals('interactive'));
+      expect(cfg.safetyThreshold, equals(0.90));
+      expect(cfg.timeoutMs, equals(4000));
+      expect(
+        cfg.alwaysRequireHumanSyscalls,
+        equals(kBaselineHumanOnlySyscalls),
+      );
+    });
+  });
 }

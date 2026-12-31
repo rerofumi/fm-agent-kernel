@@ -248,7 +248,7 @@ class AcpCliRunner {
         'permission-policy',
         defaultsTo: 'interactive',
         help:
-            'Approval policy: interactive | allow_once | allow_always | reject_once | <comma-seq/rules>.',
+            'Approval policy: interactive | decision | allow_once | allow_always | reject_once | <comma-seq/rules>.',
       )
       ..addFlag(
         'quiet',
@@ -600,7 +600,9 @@ class AcpCliRunner {
       },
     );
 
-    final needStdinReader = !hasBatchSource || permissionPolicy.isInteractive;
+    final needStdinReader = !hasBatchSource ||
+        permissionPolicy.isInteractive ||
+        permissionPolicy.isDecision;
     final stdinRouter =
         needStdinReader ? StdinLineRouter(_stdinStream ?? stdin) : null;
 
@@ -661,6 +663,8 @@ class AcpCliRunner {
           renderer.handleWorkspaceEvent(params, state);
         case AcpNotifications.teamEvent:
           renderer.handleTeamEvent(params, state);
+        case '_fm_agent_os/auto_approval_event':
+          renderer.handleAutoApprovalEvent(params, quiet: state.quiet);
       }
     };
     peer.onRequest = (method, params) async {
@@ -719,7 +723,7 @@ class AcpCliRunner {
         'protocolVersion': 1,
         'clientInfo': <String, dynamic>{
           'name': 'acp_cli_client',
-          'version': '0.1.0',
+          'version': fmAgentOsVersion,
         },
         'clientCapabilities': const <String, dynamic>{},
       });
@@ -862,10 +866,28 @@ class AcpCliRunner {
         state.updateJjMeta(cliAsStringMap(respMeta[AcpMetaKeys.jj]));
       }
 
+      if (permissionPolicy.isDecision) {
+        try {
+          await peer.sendRequest(
+            AcpMethods.autoApprovalSetMode,
+            <String, dynamic>{
+              'mode': 'decision',
+              'cwd': state.cwd,
+              if (state.agentHomeDir != null)
+                'agentHomeDir': state.agentHomeDir,
+            },
+          );
+        } on JsonRpcException catch (e) {
+          _err.writeln(
+            '[Permission Warning] Failed to enable decision approval mode (${e.message}); falling back to interactive human approval.',
+          );
+        }
+      }
+
       if (!quiet) {
         renderer.printBanner(
           agentName: (agentInfo['name'] as String?) ?? 'fm-agent-os',
-          agentVersion: (agentInfo['version'] as String?) ?? '0.1.0',
+          agentVersion: (agentInfo['version'] as String?) ?? fmAgentOsVersion,
           daemonExe: launchSpec.executable,
           cwd: state.cwd,
           state: state,

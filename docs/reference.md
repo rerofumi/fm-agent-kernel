@@ -156,6 +156,38 @@ Ring 1 `agent_decision` サービス（`evaluate` / `rank`）および OS 内部
 >
 > **設定の動作確認**: `build\acp_cli_client.exe context inspect`（オフライン 0 HTTP）または起動中デーモンへの `/rpc _fm_agent_os/decision/status` で、現在の `configured` / `available` / `effectiveWireFormat` / `baseUrlOrigin` 等を確認できます（詳細は [docs/ref_cli.md](./ref_cli.md)・[docs/ref_kernel.md](./ref_kernel.md) を参照）。
 
+#### Decision 自動承認設定（トップレベル `"autoApproval"`・任意）
+
+Ring 1 `agent_auto_approval` サービスによる AI 判定自動承認（`decision` モード）の静的パラメータを `.agent_os/models.json` のトップレベル `"autoApproval"` に集約できます。判定モデルには既存 `"decision"` を使用し、実行中 Bot の LLM モデルは流用しません。
+
+```json
+{
+  "decision": {
+    "enable": true,
+    "model": "local-ollama/d3:4b"
+  },
+  "autoApproval": {
+    "defaultMode": "interactive",
+    "safetyThreshold": 0.90,
+    "timeoutMs": 4000,
+    "alwaysRequireHumanSyscalls": [
+      "sys_tx_squash",
+      "sys_tx_rollback",
+      "sys_spawn"
+    ]
+  }
+}
+```
+
+| フィールド | 必須 | 型 / 既定値 | 説明 |
+| :--- | :---: | :--- | :--- |
+| `defaultMode` | 任意 | `"interactive"` \| `"decision"` \| `"allow_once"`（既定 `"interactive"`） | 起動時の既定承認モード（CLI `--permission-policy` が優先）。不正値は警告のうえ `"interactive"` へフォールバック。 |
+| `safetyThreshold` | 任意 | `double`（`0.50`〜`0.99`、既定 `0.90`） | 自動許可（`allow_once` 相当）に必要な最小安全確率閾値。未満・不確実・判定不能時は必ず Fail-Closed で人間承認へ回す。 |
+| `timeoutMs` | 任意 | `int`（`500`〜`30000`、既定 `4000`） | 1 回の Decision 評価タイムアウト（ms）。タイムアウト時は人間承認へフォールバック。 |
+| `alwaysRequireHumanSyscalls` | 任意 | `string[]` | 自動承認の固定除外 syscall 追加リスト。システム固定除外（`sys_tx_squash`, `sys_tx_rollback`, `sys_spawn`）との和集合で評価され、設定で固定除外を解除することはできません。 |
+
+> **セキュリティ注意**: `"autoApproval"` 内に生 API キー等の秘密キーを記述した場合も Fail-Safe で設定全体が無効化されます。また `"decision"` が未設定・利用不可の場合は `decision` モードへの切替が拒否され、実行時も常に人間承認へ Fail-Closed フォールバックします。
+
 ### 3.3 外部 `SKILL.md` と 5 階層スキル探索（任意）
 
 - **モード A（`--bot-home` 未指定）**: `1. --skills-dir`（指定順） → `2. 環境変数 AGENT_OS_SKILLS_DIR`（Windows は `;` 区切り） → `3. <cwd>/.agents/skills` → `4. <cwd>/.agent_os/skills` の優先順で `<skill>/SKILL.md` を Read-Only `/skills` にマウント。
@@ -197,6 +229,33 @@ Ring 1 `agent_decision` サービス（`evaluate` / `rank`）および OS 内部
 - JSON 構文不正や型不正時は **Fail-Closed** で警告出力のうえ既定へフォールバックします（ルートレベルの未知キーは警告して無視し他キーを継続、`allow[i]` 内の未知キーは当該ルールのみスキップ）。
 - シェル実行ファイル（`cmd`, `powershell`, `pwsh`, `sh`, `bash`, `wsl` 等）・生 `git`/`jj`・ネットワークコマンド・メタ文字・`/workspace` 外や保護パス指定は共通ハードガードにより `exec_policy.json` で自動許可（`allow`）へ上書きできません（Ring 3 では無条件拒否 `deny`、Ring 2 ではユーザー承認要求 `askUser`。なお生 `git`/`jj` コマンドは `AntiGitHabitGuardHook` により Ring 2 でも無条件拒否されます）。
 
+### 3.5 `.agent_os/services/verification/suites.json`（任意）
+
+Ring 1 `agent_verification` サービスが使用する決定論的検証スイートを `<targetRepoRoot>/.agent_os/services/verification/suites.json` に宣言できます（隔離ワークスペース実行時は親リポジトリ側へフォールバック解決）。
+
+```json
+{
+  "version": 1,
+  "suites": {
+    "fast": {
+      "timeoutMs": 60000,
+      "steps": [
+        { "name": "analyze", "executable": "mise", "args": ["run", "analyze"], "workingDir": ".", "timeoutMs": 30000 }
+      ]
+    },
+    "standard": {
+      "timeoutMs": 180000,
+      "steps": [
+        { "name": "check", "executable": "mise", "args": ["run", "check"] }
+      ]
+    }
+  }
+}
+```
+
+- **VFS 保護と未配置時スキップ**: `.agent_os` 配下は Ring 0 VFS 保護によりエージェントからの改ざんが `EPERM` で遮断されます。`suites.json` が未配置の場合はモード A（`TxHook.onTxSquash` Pre-Squash ゲート `fast`）・モード B（カンバン `review` 遷移連動非同期 `standard`）・モード C（オンデマンド `verification_run`）のいずれもエラーにせず自動スキップ（0 実行）します。構文・スキーマ不正時は Fail-Closed（`EINVAL: INVALID_VERIFICATION_SUITES_CONFIG`）となります。
+- **無菌室隔離と任意引数注入禁止**: 宣言済みコマンドは隔離 `jj workspace`（`ws-verify-*`）上の Win32 Job Object 隔離下で承認プロンプトなしに実行され、終了後に `ws-verify-*` は必ず回収されます。エージェントからの `executable` / `args` / `workingDir` 注入はスキーマレベルで拒否されます。
+
 ---
 
 ## 4. 3 つの運用モード
@@ -233,10 +292,11 @@ build\acp_kanban_app.exe --cwd E:\path\to\your_project
 | 区分 | パス（`.agent_os/` 配下） | 用意の要否・役割 |
 | :--- | :--- | :--- |
 | **手動で用意（任意）** | `.env` | クラウド LLM（OpenRouter / OpenAI / Gemini 等）や `sys_web_search` を使う場合に配置（プロセス環境変数で渡す場合は不要）。 |
-| **手動で用意（任意）** | `models.json` | プロバイダの有効化・自動取得抑止・許可モデル・同時実行数、およびシステム共通 Decision モデル（`"decision"`）を制御したい場合に配置。 |
+| **手動で用意（任意）** | `models.json` | プロバイダの有効化・自動取得抑止・許可モデル・同時実行数、およびシステム共通 Decision モデル（`"decision"`）・自動承認設定（`"autoApproval"`）を制御したい場合に配置。 |
 | **手動で用意（任意）** | `exec_policy.json` | 既定の `dart test` / `dart analyze` / `dart format` 以外に、承認なしで許可したいテスト・ビルドコマンド（`mise`, `cargo`, `npm` 等）がある場合に配置。 |
 | **手動で用意（任意）** | `skills/<skill>/SKILL.md` | そのプロジェクト固有のスキルを自動で読み込ませたい場合に配置。 |
 | **手動で用意（任意）** | `services/mcp_hub/servers.json` | プロジェクト固有の外部 MCP サーバー定義・ACL（`stdio` / `Streamable HTTP`）を宣言的に設定する場合に配置（Bot Home 側は `<bot_home>/services/mcp_hub/servers.json`）。 |
+| **手動で用意（任意）** | `services/verification/suites.json` | 決定論的検証スイート（`fast` / `standard` 等）を宣言する場合に配置（VFS Read-Only 保護・未配置時は自動スキップ）。 |
 | **実行時に自動生成** | `logs/`, `io_spill/`, `swap/` | 監査ログ（`syscalls.jsonl`, `llm_io.jsonl`）、長大出力退避、Dirty Page Swap 退避先。無くても自動作成される。 |
 | **実行時に自動生成** | `ws/` | 並列作業・タスク実行用の隔離 `jj workspace` 配置先。無くても自動作成される。 |
 | **実行時に自動生成** | `kanban/`（Mode A のみ） | Single モード時の永続カンバンデータ。無くても自動作成される。 |

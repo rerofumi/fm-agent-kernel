@@ -61,7 +61,7 @@ class BridgeActorSessionPool {
       'protocolVersion': 1,
       'clientInfo': <String, dynamic>{
         'name': 'acp_kanban_app',
-        'version': '0.2.0',
+        'version': fmAgentOsVersion,
       },
       'capabilities': <String, dynamic>{
         'fs': <String, dynamic>{'readTextFile': true, 'writeTextFile': true},

@@ -142,6 +142,9 @@ class _MockSystemServiceHost implements SystemServiceHost {
 
   @override
   void registerGroupChatRpcDelegate(GroupChatRpcDelegate delegate) {}
+
+  @override
+  void registerApprovalInterceptor(ApprovalInterceptor interceptor) {}
 }
 
 BoardCard _sampleCard({

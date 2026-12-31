@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
+import 'package:agent_auto_approval/agent_auto_approval.dart';
 import 'package:agent_conference/agent_conference.dart';
 import 'package:agent_decision/agent_decision.dart';
 import 'package:agent_growth/agent_growth.dart';
@@ -12,6 +13,8 @@ import 'package:agent_mcp_hub/agent_mcp_hub.dart';
 import 'package:agent_observer/agent_observer.dart';
 import 'package:agent_runtime/agent_runtime.dart';
 import 'package:agent_shared_board/agent_shared_board.dart';
+import 'package:agent_tool_assist/agent_tool_assist.dart';
+import 'package:agent_verification/agent_verification.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -149,7 +152,7 @@ void main() {
   group('Stage 3 E3 Automated Architecture & Purity Checks [D-301]..[D-324]',
       () {
     test(
-        'E3-1 [D-301], [D-1316], [D-1320], [D-1321], [D-1328], [D-2312], [D-2411], [D-2513], [D-2714], [D-2815], [D-3016]: 14-package workspace & agent_wire, agent_kernel & agent_domain enforce purity boundaries',
+        'E3-1 [D-301], [D-1316], [D-1320], [D-1321], [D-1328], [D-2312], [D-2411], [D-2513], [D-2714], [D-2815], [D-3016], [D-4001]: 17-package workspace & agent_wire, agent_kernel & agent_domain enforce purity boundaries',
         () {
       final rootPubspec =
           File(p.join(repoRoot, 'pubspec.yaml')).readAsStringSync();
@@ -166,13 +169,16 @@ void main() {
         'packages/agent_conference',
         'packages/agent_mcp_hub',
         'packages/agent_decision',
+        'packages/agent_tool_assist',
+        'packages/agent_auto_approval',
+        'packages/agent_verification',
         'packages/agent_acp',
         'packages/agent_workbench',
       ]) {
         expect(
           rootPubspec,
           contains(pkg),
-          reason: 'Root pubspec.yaml workspace must include $pkg ([D-1328], [D-2714], [D-2815], [D-3016])',
+          reason: 'Root pubspec.yaml workspace must include $pkg ([D-1328], [D-2714], [D-2815], [D-3016], [D-4001])',
         );
       }
 
@@ -198,6 +204,9 @@ void main() {
         'agent_conference:',
         'agent_mcp_hub:',
         'agent_decision:',
+        'agent_tool_assist:',
+        'agent_auto_approval:',
+        'agent_verification:',
       ]) {
         expect(
           wirePubspec,
@@ -227,6 +236,9 @@ void main() {
         'agent_conference:',
         'agent_mcp_hub:',
         'agent_decision:',
+        'agent_tool_assist:',
+        'agent_auto_approval:',
+        'agent_verification:',
       ]) {
         expect(
           kernelPubspec,
@@ -255,6 +267,9 @@ void main() {
         'agent_conference:',
         'agent_mcp_hub:',
         'agent_decision:',
+        'agent_tool_assist:',
+        'agent_auto_approval:',
+        'agent_verification:',
       ]) {
         expect(
           domainPubspec,
@@ -279,6 +294,9 @@ void main() {
         RegExp(r"import\s+'package:agent_conference/"),
         RegExp(r"import\s+'package:agent_mcp_hub/"),
         RegExp(r"import\s+'package:agent_decision/"),
+        RegExp(r"import\s+'package:agent_tool_assist/"),
+        RegExp(r"import\s+'package:agent_auto_approval/"),
+        RegExp(r"import\s+'package:agent_verification/"),
         RegExp(r"import\s+'package:agent_acp/"),
         RegExp(r"import\s+'package:agent_workbench/"),
         RegExp(r'\bHttpClient\b|\bHttpServer\b'),
@@ -438,6 +456,9 @@ void main() {
         Directory(p.join(repoRoot, 'packages', 'agent_conference', 'lib')),
         Directory(p.join(repoRoot, 'packages', 'agent_mcp_hub', 'lib')),
         Directory(p.join(repoRoot, 'packages', 'agent_decision', 'lib')),
+        Directory(p.join(repoRoot, 'packages', 'agent_tool_assist', 'lib')),
+        Directory(p.join(repoRoot, 'packages', 'agent_auto_approval', 'lib')),
+        Directory(p.join(repoRoot, 'packages', 'agent_verification', 'lib')),
       ];
 
       final acpEngineFiles = <File>[
@@ -448,9 +469,9 @@ void main() {
         File(daemonEntry),
       ];
 
-      // Match direct dart:io `stdout` sink usage (not `proc.stdout`, `'...stdout...'` strings).
+      // Match direct dart:io `stdout` sink usage (not `proc.stdout`, `'...stdout...'` strings, or JSON `'stdout': stdout` String fields).
       final directStdoutSink = RegExp(
-        r'\bstdout\s*\.\s*(write|writeln|add|addStream|flush|close)\b|:\s*stdout\b',
+        r"""\bstdout\s*\.\s*(write|writeln|add|addStream|flush|close)\b|(?<!'stdout')(?<!"stdout"):\s*stdout\b""",
       );
       final violations = <String>[];
 
@@ -504,6 +525,9 @@ void main() {
         'agent_conference:',
         'agent_mcp_hub:',
         'agent_decision:',
+        'agent_tool_assist:',
+        'agent_auto_approval:',
+        'agent_verification:',
       ]) {
         expect(
           workbenchPubspec,
@@ -567,6 +591,9 @@ void main() {
               uri.startsWith('package:agent_conference') ||
               uri.startsWith('package:agent_mcp_hub') ||
               uri.startsWith('package:agent_decision') ||
+              uri.startsWith('package:agent_tool_assist') ||
+              uri.startsWith('package:agent_auto_approval') ||
+              uri.startsWith('package:agent_verification') ||
               uri.startsWith('package:agent_acp')) {
             forbiddenHits.add('${p.relative(current, from: repoRoot)} -> $uri');
             continue;
@@ -705,7 +732,7 @@ void main() {
       expect(hits, isEmpty, reason: 'Backdoor flags detected: $hits');
     });
     test(
-        'E3-6 [D-2312], [D-2411], [D-2513], [D-2714], [D-2815], [D-3016]: Core 5 + agent_workbench have zero Ring 1 dependencies/symbols/wire literals & 7 Ring 1 mutual imports are 0 (42 ordered pairs)',
+        'E3-6 [D-2312], [D-2411], [D-2513], [D-2714], [D-2815], [D-3016], [D-4001]: Core 5 + agent_workbench have zero Ring 1 dependencies/symbols/wire literals & 10 Ring 1 mutual imports are 0 (90 ordered pairs)',
         () {
       const corePackages = <String>[
         'agent_wire',
@@ -722,12 +749,15 @@ void main() {
         'agent_conference',
         'agent_mcp_hub',
         'agent_decision',
+        'agent_tool_assist',
+        'agent_auto_approval',
+        'agent_verification',
       ];
 
       // Check 1: pubspec.yaml (core 5 + agent_workbench) has zero Ring 1 deps.
       final pubspecViolations = <String>[];
       final ring1PubspecRe = RegExp(
-        r'\b(agent_kanban|agent_shared_board|agent_observer|agent_growth|agent_conference|agent_mcp_hub|agent_decision)\s*:',
+        r'\b(agent_kanban|agent_shared_board|agent_observer|agent_growth|agent_conference|agent_mcp_hub|agent_decision|agent_tool_assist|agent_auto_approval|agent_verification)\s*:',
       );
       for (final pkg in <String>[...corePackages, 'agent_workbench']) {
         final pubspec = File(
@@ -768,7 +798,7 @@ void main() {
       // Check 3: comment-stripped forbidden imports/identifiers/wire literals.
       final forbiddenPatterns = <String, RegExp>{
         'import': RegExp(
-          r'''package:(agent_kanban|agent_shared_board|agent_observer|agent_growth|agent_conference|agent_mcp_hub|agent_decision)\b''',
+          r'''package:(agent_kanban|agent_shared_board|agent_observer|agent_growth|agent_conference|agent_mcp_hub|agent_decision|agent_tool_assist|agent_auto_approval|agent_verification)\b''',
         ),
         'domain/runtime': RegExp(
           r'\b(BoardCard\w*|BoardColumn\w*|BoardIntegrationStatus|BoardActorType|BoardStateMachine|BoardTransition\w*|BoardDiscussion\w*|PendingInputPrompt|CardBudget|AoDevCard\w*|MainlineMerge\w*|RebaseUnstartedCardResult|StackedTask\w*|StackedCascade\w*|WorkspaceTaskLedger|BoardCoordinator\w*|BoardEvent\w*|BoardMainline\w*|PlanSquash\w*|PlanStatusMainline\w*|BoardCardStore|FileSystemBoardCardStore|BoardCardMarkdownCodec|BoardCardFrontmatter\w*|JjMainline\w*|JjPlanSquash\w*|TaskDecompositionService|TaskBoundTurnRunner|ChatNotificationBridge|KanbanSystemService|KanbanRpc\w*|KanbanPrompts|kanbanMaxSteps\w*|SharedBoardDocument|SharedBoardStore|SharedBoardCoordinator\w*|SharedBoardEvent\w*|SharedBoardRpcHandlers|SharedBoardSystemService|sysSharedBoard\w*|sharedBoardCoordinator\w*|sharedBoardRegistry|ObserverSystemService|ObserverAggregator|ObserverRpc\w*)\b',
@@ -786,6 +816,15 @@ void main() {
         // DecisionDriver / DecisionModelConfig / RuntimeDecisionEvaluationPort ([D-3016]).
         'decision-domain/runtime': RegExp(
           r'\b(DecisionSystemService|DecisionAvailabilityResolver|DecisionTargetResolver|OwnSessionIoSpillReader|DecisionRankBatcher|DecisionCommandSpecs|DecisionRpcHandlers)\b',
+        ),
+        'tool-assist-domain/runtime': RegExp(
+          r'\b(ToolAssistSystemService|ToolAssistSyscallHook|ToolAssistLlmHook|ToolAssistSessionState|EditBlockAnchorSuggester|EinvalHintSuggester|DoomLoopBreaker)\b',
+        ),
+        'auto-approval-domain/runtime': RegExp(
+          r'\b(AutoApprovalSystemService|AutoApprovalEvaluator|AutoApprovalRpcHandlers)\b',
+        ),
+        'verification-domain/runtime': RegExp(
+          r'\b(VerificationSystemService|VerificationPreSquashTxHook|VerificationSandboxRunner|VerificationSuitesConfigLoader|VerificationReportStore)\b',
         ),
         'old-methods': RegExp(
           r'\b(allocateCardWorkspace|reattachCardWorkspace|removeCardWorkspace|allocateTaskWorkspace|removeTaskWorkspace|syncTaskWorkspaceAndCascade|integrateWorkerChangesIntoTask|diffForTask|cardWorkspaceName|cardWorkspaceRoot|taskWorkspaceName|taskWorkspaceRoot)\b',
@@ -808,12 +847,16 @@ void main() {
         'decision-wire': RegExp(
           r'(svc:decision|cap_svc_decision)',
         ),
+        'verification-wire': RegExp(
+          r'(ws-verify-|svc:verification|cap_svc_verification)',
+        ),
         'kanban-word': RegExp(r'kanban', caseSensitive: false),
       };
       // agent_wire legitimately defines AcpMethods.sharedBoard* / AcpNotifications.sharedBoardEvent,
       // AcpMethods.{reflect,growth*,skillPromoteShared} / AcpNotifications.growthEvent,
       // AcpMethods.{groupChatSend,groupChatCancel} / AcpNotifications.chatEvent,
-      // AcpMethods.mcpHub*, and AcpMethods.decisionStatus constants.
+      // AcpMethods.mcpHub*, AcpMethods.decisionStatus, AcpMethods.autoApproval*,
+      // and AcpMethods.verificationStatus constants.
       final sharedBoardWireCore4 = RegExp(r'''['"]_fm_agent_os/shared_board_''');
       final growthRpcWireCore4 = RegExp(
         r'''['"](_fm_agent_os/(reflect|growth_status|growth_timeline|growth_revert|skill_promote_shared|growth_event))['"]''',
@@ -823,6 +866,10 @@ void main() {
       );
       final mcpHubRpcWireCore4 = RegExp(r'''['"]_fm_agent_os/mcp_hub/''');
       final decisionRpcWireCore4 = RegExp(r'''['"]_fm_agent_os/decision/''');
+      final autoApprovalRpcWireCore4 =
+          RegExp(r'''['"]_fm_agent_os/auto_approval/''');
+      final verificationRpcWireCore4 =
+          RegExp(r'''['"]_fm_agent_os/verification/''');
       final violations = <String>[];
       for (final pkg in corePackages) {
         for (final file
@@ -861,10 +908,20 @@ void main() {
               '${p.relative(file.path, from: repoRoot)}: decision-rpc-wire (${decisionRpcWireCore4.pattern})',
             );
           }
+          if (pkg != 'agent_wire' && autoApprovalRpcWireCore4.hasMatch(stripped)) {
+            violations.add(
+              '${p.relative(file.path, from: repoRoot)}: auto-approval-rpc-wire (${autoApprovalRpcWireCore4.pattern})',
+            );
+          }
+          if (pkg != 'agent_wire' && verificationRpcWireCore4.hasMatch(stripped)) {
+            violations.add(
+              '${p.relative(file.path, from: repoRoot)}: verification-rpc-wire (${verificationRpcWireCore4.pattern})',
+            );
+          }
         }
       }
 
-      // Check 3b: agent_workbench/lib must also have zero conference, mcp_hub & decision domain/runtime/wire references.
+      // Check 3b: agent_workbench/lib must also have zero conference, mcp_hub, decision, tool_assist, auto_approval & verification domain/runtime/wire references.
       final workbenchConferencePatterns = <String, RegExp>{
         'import': forbiddenPatterns['import']!,
         'conference-domain/runtime':
@@ -875,6 +932,13 @@ void main() {
         'decision-domain/runtime': forbiddenPatterns['decision-domain/runtime']!,
         'decision-wire': forbiddenPatterns['decision-wire']!,
         'decision-rpc-wire': decisionRpcWireCore4,
+        'tool-assist-domain/runtime':
+            forbiddenPatterns['tool-assist-domain/runtime']!,
+        'auto-approval-domain/runtime':
+            forbiddenPatterns['auto-approval-domain/runtime']!,
+        'verification-domain/runtime':
+            forbiddenPatterns['verification-domain/runtime']!,
+        'verification-wire': forbiddenPatterns['verification-wire']!,
       };
       for (final file in _dartFilesIn(
         Directory(p.join(repoRoot, 'packages', 'agent_workbench', 'lib')),
@@ -890,7 +954,7 @@ void main() {
         }
       }
 
-      // Check 4: Ring 1 packages (7 services -> 42 ordered pairs) have zero mutual pubspec dependencies or package: imports.
+      // Check 4: Ring 1 packages (10 services -> 90 ordered pairs) have zero mutual pubspec dependencies or package: imports.
       final mutualViolations = <String>[];
       var checkedPairs = 0;
       for (final pkgA in ring1Packages) {
@@ -921,8 +985,8 @@ void main() {
       }
       expect(
         checkedPairs,
-        equals(42),
-        reason: 'Must check all 42 ordered pairs across 7 Ring 1 packages ([D-3016])',
+        equals(90),
+        reason: 'Must check all 90 ordered pairs across 10 Ring 1 packages ([D-4001])',
       );
       expect(violations, isEmpty, reason: 'E3-6 violations: $violations');
       expect(
@@ -1048,6 +1112,12 @@ void main() {
       addTearDown(mcpHubService.dispose);
       final decisionService = DecisionSystemService();
       addTearDown(decisionService.dispose);
+      final toolAssistService = ToolAssistSystemService();
+      addTearDown(toolAssistService.dispose);
+      final autoApprovalService = AutoApprovalSystemService();
+      addTearDown(autoApprovalService.dispose);
+      final verificationService = VerificationSystemService();
+      addTearDown(verificationService.dispose);
       final testEchoService = _ManifestContractEchoService();
 
       verifyManifestContract(kanbanService.manifest);
@@ -1057,6 +1127,9 @@ void main() {
       verifyManifestContract(conferenceService.manifest);
       verifyManifestContract(mcpHubService.manifest);
       verifyManifestContract(decisionService.manifest);
+      verifyManifestContract(toolAssistService.manifest);
+      verifyManifestContract(autoApprovalService.manifest);
+      verifyManifestContract(verificationService.manifest);
       verifyManifestContract(testEchoService.manifest);
 
       // ObserverSystemService must expose zero LLM commands (hidden read-only telemetry service, [D-2407]/[D-2411]).
@@ -1283,6 +1356,56 @@ void main() {
         reason: 'DecisionSystemService hidden command count must be 0',
       );
 
+      // ToolAssistSystemService contract: hidden (0 commands, 0 RPCs, 0 tok Segment 0) ([D-4101]).
+      final toolAssistManifest = toolAssistService.manifest;
+      expect(toolAssistManifest.serviceId, equals('tool_assist'));
+      expect(toolAssistManifest.commands, isEmpty);
+      expect(toolAssistManifest.rpcMethods, isEmpty);
+
+      // AutoApprovalSystemService contract: hidden (0 commands, 2 RPCs, 0 tok Segment 0) ([D-4201]).
+      final autoApprovalManifest = autoApprovalService.manifest;
+      expect(autoApprovalManifest.serviceId, equals('auto_approval'));
+      expect(autoApprovalManifest.commands, isEmpty);
+      expect(
+        autoApprovalManifest.rpcMethods,
+        equals(const <String>{
+          '_fm_agent_os/auto_approval/status',
+          '_fm_agent_os/auto_approval/set_mode',
+        }),
+      );
+      assertJsonRoundTrip(
+        autoApprovalManifest.rpcMethods.toList()..sort(),
+        'auto_approval.manifest.rpcMethods',
+      );
+
+      // VerificationSystemService contract: 2 discoverable commands, ws-verify-* prefix, 1 RPC ([D-4301]).
+      final verificationManifest = verificationService.manifest;
+      expect(verificationManifest.serviceId, equals('verification'));
+      expect(
+        verificationManifest.ownedWorkspacePrefixes,
+        equals(const <String>{'ws-verify-'}),
+      );
+      expect(
+        verificationManifest.botHomeReadOnlySubpaths,
+        contains('services/verification'),
+      );
+      expect(
+        verificationManifest.rpcMethods,
+        equals(const <String>{'_fm_agent_os/verification/status'}),
+      );
+      expect(
+        verificationManifest.commands
+            .where((c) => c.exposureTier == ServiceExposureTier.direct),
+        isEmpty,
+      );
+      expect(
+        verificationManifest.commands
+            .where((c) => c.exposureTier == ServiceExposureTier.discoverable)
+            .map((c) => c.name)
+            .toList(),
+        equals(const <String>['verification_run', 'verification_status']),
+      );
+
       final registry = ServiceRegistry(<SystemService>[
         kanbanService,
         sharedBoardService,
@@ -1291,6 +1414,9 @@ void main() {
         conferenceService,
         mcpHubService,
         decisionService,
+        toolAssistService,
+        autoApprovalService,
+        verificationService,
         testEchoService,
       ]);
 

@@ -138,7 +138,7 @@ mise run build:daemon   # agent_os_daemon.exe のみ
 mise run build:cli      # acp_cli_client.exe のみ
 mise run build:kanban   # acp_kanban_app.exe のみ（Web UI アセットの自動埋め込み込み）
 
-# 静的解析・Web アセット同期確認・全 14 パッケージ自動テストを一括実行
+# 静的解析・Web アセット同期確認・全 17 パッケージ自動テストを一括実行
 mise run check
 ```
 
@@ -152,9 +152,9 @@ mise run check
 
 | 生成ファイル | 役割 |
 | :--- | :--- |
-| **`build/agent_os_daemon.exe`** | FM Agent OS のカーネル本体（ACP v1 `stdio` デーモン）。全 7 種の Ring 1 サービス（`kanban` / `shared_board` / `observer` / `growth` / `conference` / `mcp_hub` / `decision`）をプロファイル（`--profile full\|coding\|core`、既定 `full`）や `--enable-service` / `--disable-service`（`--no-kanban` 互換）で着脱可能（`--profile core` 時はコア 43 syscall のみ公開）。チャット（既定 `64`）／カンバン（既定 `200`、`--kanban-max-steps` 指定可）の分離ループ上限と動的設定、4 利用文脈別のモデル解決優先順（`preferredModel > fallbackModel > --model > --default-model`）、隔離ワークスペースからの親 `.agent_os/{.env,models.json}` 解決、ACP v1 マルチモーダル画像入力（PNG/JPEG/WebP インライン base64・純 Dart 無劣化 EXIF 除去・コンテキスト単位仮想メモリ＆`sys_mem_pagein` 再投影）を備え、CLI・Web アプリ・Zed 等の外部 ACP クライアントから利用できます。 |
+| **`build/agent_os_daemon.exe`** | FM Agent OS のカーネル本体（ACP v1 `stdio` デーモン）。全 10 種の Ring 1 サービス（`kanban` / `shared_board` / `observer` / `growth` / `conference` / `mcp_hub` / `decision` / `tool_assist` / `auto_approval` / `verification`）をプロファイル（`--profile full\|coding\|core`、既定 `full`: 10 種 / `coding`: 8 種 / `core`: 0 種）や `--enable-service` / `--disable-service`（`--no-kanban` 互換）で着脱可能（`--profile core` 時はコア 43 syscall のみ公開）。チャット（既定 `64`）／カンバン（既定 `200`、`--kanban-max-steps` 指定可）の分離ループ上限と動的設定、4 利用文脈別のモデル解決優先順（`preferredModel > fallbackModel > --model > --default-model`）、隔離ワークスペースからの親 `.agent_os/{.env,models.json}` 解決、ACP v1 マルチモーダル画像入力（PNG/JPEG/WebP インライン base64・純 Dart 無劣化 EXIF 除去・コンテキスト単位仮想メモリ＆`sys_mem_pagein` 再投影）を備え、CLI・Web アプリ・Zed 等の外部 ACP クライアントから利用できます。 |
 | **`build/acp_cli_client.exe`** | ターミナル向けの対話 REPL・バッチ実行・オフライン診断（`context inspect`）用 CLI クライアント。通常リポジトリ向けの **Single Agent モード（モード A）** と、Bot ホーム自動検出／`--bot-home` による **Multi-Persona Bot モード（モード B/C：`--mode` 切替、`/use` グループ／1:1 切替、`/kanban`・`/board`・`/personas`・`/history`・`/workspace`・汎用 `/rpc`）** の 2 モードに対応しています。 |
-| **`build/acp_kanban_app.exe`** | ローカル限定（`127.0.0.1`）の **3 ペイン統合 Web ワークベンチ**。ブラウザから Bot 1対1／グループチャット（1on1 モデル選択・自動リセット、無言ツール／サブプロセス実行中ドット・現在ターン表示、常設ステータスフッター）・右ペイン実作業 4 タブ（横 1 列 6 カラムカンバン［ステップ上限一時停止＆3 箇所ワンアクション「続けて」再開、自動レビュー確実遷移・未遷移時フォールバック保存・手動再レビュー・`discussionLog` 履歴表示］・共有メモ・スキル／履歴・ログ／プロセス）・左サイドナビ付き統合設定ダイアログ（無再起動ワークスペース切替・GUI 自動承認スイッチ・分離ループ上限設定・外観テーマ切替［「設定 → 実行・承認 → 外観」でダーク／ライト即時切替、既定ダーク、`localStorage` キー `tsuka_kanban_theme` で同一 origin 共通・ポート変更非継承。OS 追従・トップバー常設ボタン・サーバー保存は対象外］・プロファイル CRUD・システム制御）および右下フローティング承認カードをゼロ・レイアウトシフトで操作できます。 |
+| **`build/acp_kanban_app.exe`** | ローカル限定（`127.0.0.1`）の **3 ペイン統合 Web ワークベンチ**。ブラウザから Bot 1対1／グループチャット（1on1 モデル選択・自動リセット、無言ツール／サブプロセス実行中ドット・現在ターン表示、常設ステータスフッター）・右ペイン実作業 4 タブ（横 1 列 6 カラムカンバン［ステップ上限一時停止＆3 箇所ワンアクション「続けて」再開、自動レビュー確実遷移・未遷移時フォールバック保存・手動再レビュー・`discussionLog` 履歴表示］・共有メモ・スキル／履歴・ログ／プロセス）・左サイドナビ付き統合設定ダイアログ（無再起動ワークスペース切替・GUI 3 択承認スイッチ（手動 / AI判定 / 全自動）・分離ループ上限設定・外観テーマ切替［「設定 → 実行・承認 → 外観」でダーク／ライト即時切替、既定ダーク、`localStorage` キー `tsuka_kanban_theme` で同一 origin 共通・ポート変更非継承。OS 追従・トップバー常設ボタン・サーバー保存は対象外］・プロファイル CRUD・システム制御）および右下フローティング承認カードをゼロ・レイアウトシフトで操作できます。 |
 
 ---
 
@@ -214,7 +214,7 @@ build\acp_cli_client.exe context inspect --bot-home <bot_home_jjリポジトリ>
 ## 詳細ドキュメント
 
 - [機能一覧 (`docs/feature.md`)](./docs/feature.md) — 保護リング・`jj` 並列ワークスペース・マルチペルソナ・自律成長・カンバン等の機能解説
-- [アーキテクチャ設計 (`docs/architect.md`)](./docs/architect.md) — 14 パッケージ依存構成（コア 5＋Ring 1 サービス 7＋ACP＋Workbench）・コア 43 種システムコール＋Ring 1 `ServiceManifest`（65 RPC）・コンテキスト設計・制約事項
+- [アーキテクチャ設計 (`docs/architect.md`)](./docs/architect.md) — 17 パッケージ依存構成（コア 5＋Ring 1 サービス 10＋ACP＋Workbench）・コア 43 種システムコール＋Ring 1 `ServiceManifest`（68 RPC）・コンテキスト設計・制約事項
 - [リファレンス・共通設定 (`docs/reference.md`)](./docs/reference.md) — 3 ツールの使い分け、`.env` / `models.json` / `exec_policy.json` / スキル設定、監査ログ一覧
 - [`agent_os_daemon` 詳細 (`docs/ref_kernel.md`)](./docs/ref_kernel.md) — デーモンの CLI オプション、ACP v1 ＆ `_fm_agent_os/*` RPC 一覧、通知仕様
 - [`acp_cli_client` 詳細 (`docs/ref_cli.md`)](./docs/ref_cli.md) — CLI オプション、REPL スラッシュコマンド一覧、承認ポリシー、`context inspect`

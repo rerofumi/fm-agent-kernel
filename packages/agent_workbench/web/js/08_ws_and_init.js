@@ -32,6 +32,14 @@ function handleWsMessage(msg) {
 
   // 2. session_update (ZERO HTTP API calls)
   if (msg.type === 'session_update') {
+    if (msg.method === '_fm_agent_os/auto_approval_event') {
+      const p = (msg.params && typeof msg.params === 'object') ? msg.params : msg;
+      const syscallName = p.syscallName || p.title || 'tool';
+      const detail = p.resolvedModel ? (p.resolvedModel + (p.probability != null ? (' p=' + p.probability) : '')) : '';
+      pushUnifiedLog('tool', '[AI判定 自動承認] ' + syscallName, detail);
+      markTabUnread('logs');
+      return;
+    }
     appendSessionChatChunk(msg);
     return;
   }
@@ -227,10 +235,13 @@ function handleWsMessage(msg) {
     return;
   }
 
-  // 10. permission_policy_updated / permission_auto_approved / runtime_settings_updated / model_changed ([D-1516])
+  // 10. permission_policy_updated / permission_auto_approved / runtime_settings_updated / model_changed ([D-1516], [D-4205])
   if (msg.type === 'permission_policy_updated') {
     state.permissionPolicy = msg.permissionPolicy || state.permissionPolicy;
     state.autoApprove = Boolean(msg.autoApprove);
+    if (msg.decisionApproval && typeof msg.decisionApproval === 'object') {
+      state.decisionApproval = msg.decisionApproval;
+    }
     if (state.autoApprove) {
       state.pendingPermissions = [];
       renderPermissions();
@@ -248,9 +259,12 @@ function handleWsMessage(msg) {
     const tc = msg.toolCall || {};
     const toolTitle = tc.title || tc.name || tc.toolCallId || 'tool';
     const actorStr = msg.personaId ? ('@' + msg.personaId) : 'agent';
+    const prefix = msg.source === 'decision'
+      ? '[AI判定 自動承認] '
+      : ('[自動承認 ' + (msg.optionId || 'allow_once') + '] ');
     pushUnifiedLog(
       'tool',
-      '[自動承認 ' + (msg.optionId || 'allow_once') + '] ' + actorStr + ' ' + toolTitle,
+      prefix + actorStr + ' ' + toolTitle,
       msg.contextId || msg.taskId || ''
     );
     markTabUnread('logs');
@@ -425,8 +439,16 @@ function bindWorkbenchEvents() {
   document.getElementById('btn-ws-browse-roots')?.addEventListener('click', () => browseWorkspacePath('__roots__'));
   document.getElementById('btn-ws-switch-submit')?.addEventListener('click', submitWorkspaceSwitch);
 
-  // Auto-Approve Toggle & Runtime Limits Save ([D-1516], [D-3307])
-  document.getElementById('auto-approve-toggle')?.addEventListener('click', toggleAutoApprovePolicy);
+  // 3-Choice Approval Policy Switch & Runtime Limits Save ([D-1516], [D-3307], [D-4205])
+  document.querySelectorAll('#approval-policy-group [data-policy]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (btn.disabled) return;
+      const nextPolicy = btn.getAttribute('data-policy');
+      if (nextPolicy) {
+        setApprovalPolicy(nextPolicy);
+      }
+    });
+  });
   document.getElementById('btn-save-runtime-limits')?.addEventListener('click', saveRuntimeLimitsDialog);
   document.querySelectorAll('input[name="theme-choice"]').forEach(radio => {
     radio.addEventListener('change', (ev) => {
