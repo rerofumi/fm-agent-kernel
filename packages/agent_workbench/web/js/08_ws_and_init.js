@@ -428,6 +428,13 @@ function bindWorkbenchEvents() {
   // Auto-Approve Toggle & Runtime Limits Save ([D-1516], [D-3307])
   document.getElementById('auto-approve-toggle')?.addEventListener('click', toggleAutoApprovePolicy);
   document.getElementById('btn-save-runtime-limits')?.addEventListener('click', saveRuntimeLimitsDialog);
+  document.querySelectorAll('input[name="theme-choice"]').forEach(radio => {
+    radio.addEventListener('change', (ev) => {
+      if (ev.target && ev.target.checked) {
+        setTheme(ev.target.value);
+      }
+    });
+  });
 
   // Model & Reasoning Effort
   document.getElementById('session-model')?.addEventListener('change', async (ev) => {
@@ -867,9 +874,17 @@ window.__fmWorkbenchHelpers = {
   formatNumber,
   formatBytes,
   formatRatio,
-  openSettingsDialog
+  openSettingsDialog,
+  THEME_STORAGE_KEY,
+  readStoredTheme,
+  persistTheme,
+  applyTheme,
+  setTheme,
+  initTheme,
+  getCurrentTheme
 };
 
+initTheme();
 bindWorkbenchEvents();
 connectWs();
 refresh();

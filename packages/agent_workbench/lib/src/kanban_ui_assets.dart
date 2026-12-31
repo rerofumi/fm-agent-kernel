@@ -28,6 +28,67 @@ const String kanbanUiStyles = r'''
   --danger: #dc2626;
   --danger-text: #f87171;
   --danger-soft: rgba(220, 38, 38, 0.16);
+  color-scheme: dark;
+  --on-accent: #ffffff;
+  --on-danger: #ffffff;
+  --on-warn: #09090b;
+  --accent-hover: #1d4ed8;
+  --danger-hover: #b91c1c;
+  --danger-border: rgba(220, 38, 38, 0.35);
+  --warn-border: rgba(217, 119, 6, 0.4);
+  --warn-border-subtle: rgba(217, 119, 6, 0.25);
+  --warn-border-strong: rgba(217, 119, 6, 0.45);
+  --warn-hover: rgba(217, 119, 6, 0.24);
+  --control-border: #71717a;
+  --control-border-hover: #a1a1aa;
+  --focus-ring: #60a5fa;
+  --shadow-sm: 0 8px 24px rgba(0, 0, 0, 0.45);
+  --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.55);
+  --shadow-lg: 0 20px 48px rgba(0, 0, 0, 0.6);
+  --backdrop: rgba(0, 0, 0, 0.65);
+}
+
+html[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f4f4f5;
+  --surface: #ffffff;
+  --surface-2: #f8f8fa;
+  --surface-3: #e4e4e7;
+  --surface-hover: rgba(0, 0, 0, 0.05);
+  --border: #d4d4d8;
+  --border-strong: #a1a1aa;
+  --text: #09090b;
+  --text-sub: #27272a;
+  --muted: #52525b;
+  --accent: #2563eb;
+  --accent-text: #1d4ed8;
+  --accent-soft: rgba(37, 99, 235, 0.12);
+  --ok: #15803d;
+  --ok-text: #166534;
+  --ok-soft: rgba(22, 163, 74, 0.14);
+  --warn: #d97706;
+  --warn-text: #92400e;
+  --warn-soft: rgba(217, 119, 6, 0.14);
+  --danger: #dc2626;
+  --danger-text: #b91c1c;
+  --danger-soft: rgba(220, 38, 38, 0.12);
+  --on-accent: #ffffff;
+  --on-danger: #ffffff;
+  --on-warn: #09090b;
+  --accent-hover: #1e40af;
+  --danger-hover: #991b1b;
+  --danger-border: rgba(185, 28, 28, 0.42);
+  --warn-border: rgba(180, 83, 9, 0.45);
+  --warn-border-subtle: rgba(180, 83, 9, 0.28);
+  --warn-border-strong: rgba(180, 83, 9, 0.52);
+  --warn-hover: rgba(217, 119, 6, 0.22);
+  --control-border: #71717a;
+  --control-border-hover: #52525b;
+  --focus-ring: #2563eb;
+  --shadow-sm: 0 8px 24px rgba(0, 0, 0, 0.12);
+  --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.16);
+  --shadow-lg: 0 20px 48px rgba(0, 0, 0, 0.22);
+  --backdrop: rgba(9, 9, 11, 0.38);
 }
 
 * {
@@ -102,7 +163,7 @@ button {
   font-family: inherit;
   font-size: 12px;
   border-radius: 6px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--control-border);
   background: var(--surface-2);
   color: var(--text);
 }
@@ -124,6 +185,16 @@ input[type="radio"] {
   cursor: pointer;
 }
 
+select:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+button:focus-visible,
+a:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
 button {
   height: 32px;
   padding: 0 12px;
@@ -135,14 +206,14 @@ button {
   font-weight: 500;
   color: var(--text-sub);
   background: var(--surface-2);
-  border: 1px solid var(--border);
+  border: 1px solid var(--control-border);
   white-space: nowrap;
   transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 
 button:hover:not(:disabled) {
   background: var(--surface-3);
-  border-color: var(--border-strong);
+  border-color: var(--control-border-hover);
   color: var(--text);
 }
 
@@ -164,7 +235,7 @@ button.subtle,
 button.ok,
 button.warn {
   background: var(--surface-2);
-  border-color: var(--border);
+  border-color: var(--control-border);
   color: var(--text-sub);
 }
 
@@ -172,7 +243,7 @@ button.subtle:hover:not(:disabled),
 button.ok:hover:not(:disabled),
 button.warn:hover:not(:disabled) {
   background: var(--surface-3);
-  border-color: var(--border-strong);
+  border-color: var(--control-border-hover);
   color: var(--text);
 }
 
@@ -180,14 +251,14 @@ button.warn:hover:not(:disabled) {
 button.primary {
   background: var(--accent);
   border-color: var(--accent);
-  color: #ffffff;
+  color: var(--on-accent);
   font-weight: 600;
 }
 
 button.primary:hover:not(:disabled) {
-  background: #1d4ed8;
-  border-color: #1d4ed8;
-  color: #ffffff;
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+  color: var(--on-accent);
 }
 
 /* Ghost & Danger-Ghost (neutral at rest, subtle red only on hover) */
@@ -215,7 +286,7 @@ button.danger-ghost:hover:not(:disabled),
 .card-quick-delete:hover:not(:disabled),
 .lane-clear-btn:hover:not(:disabled) {
   background: var(--danger-soft);
-  border-color: rgba(220, 38, 38, 0.35);
+  border-color: var(--danger-border);
   color: var(--danger-text);
 }
 
@@ -223,24 +294,24 @@ button.danger-ghost:hover:not(:disabled),
 button.danger {
   background: var(--danger);
   border-color: var(--danger);
-  color: #ffffff;
+  color: var(--on-danger);
   font-weight: 600;
 }
 
 button.danger:hover:not(:disabled) {
-  background: #b91c1c;
-  border-color: #b91c1c;
-  color: #ffffff;
+  background: var(--danger-hover);
+  border-color: var(--danger-hover);
+  color: var(--on-danger);
 }
 
 button.warn-pill {
   background: var(--warn-soft);
-  border-color: rgba(217, 119, 6, 0.4);
+  border-color: var(--warn-border);
   color: var(--warn-text);
 }
 
 button.warn-pill:hover:not(:disabled) {
-  background: rgba(217, 119, 6, 0.24);
+  background: var(--warn-hover);
   border-color: var(--warn);
   color: var(--warn-text);
 }
@@ -374,7 +445,7 @@ header.topbar {
 }
 
 .perm-indicator-btn:hover:not(:disabled) {
-  background: rgba(217, 119, 6, 0.24);
+  background: var(--warn-hover);
   color: var(--warn-text);
 }
 
@@ -387,7 +458,7 @@ header.topbar {
   padding: 0 5px;
   border-radius: 999px;
   background: var(--warn);
-  color: #ffffff;
+  color: var(--on-warn);
   font-size: 10.5px;
   font-weight: 700;
 }
@@ -407,7 +478,7 @@ header.topbar {
   height: 24px;
   min-height: 24px;
   background: transparent;
-  border: none;
+  border: 1px solid transparent;
   padding: 0 8px;
   font-size: 11.5px;
   color: var(--muted);
@@ -416,11 +487,20 @@ header.topbar {
 
 .pane-tabs button:hover:not(:disabled) {
   background: var(--surface-hover);
+  border-color: var(--control-border);
   color: var(--text);
 }
 
 .pane-tabs button.active {
   background: var(--surface-3);
+  border-color: var(--focus-ring);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.pane-tabs button.active:hover:not(:disabled) {
+  background: var(--surface-3);
+  border-color: var(--focus-ring);
   color: var(--text);
 }
 
@@ -444,7 +524,7 @@ header.topbar {
   border: 1px solid var(--border-strong);
   background: var(--surface-2);
   color: var(--text);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  box-shadow: var(--shadow-sm);
 }
 
 .toast-bar.visible,
@@ -484,7 +564,7 @@ header.topbar {
   background: var(--surface);
   border: 1px solid var(--border-strong);
   border-radius: 8px;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  box-shadow: var(--shadow-md);
   overflow: hidden;
 }
 
@@ -882,15 +962,16 @@ header.topbar button {
   border-radius: 6px;
 }
 
-.mode-tab:hover:not(:disabled) {
+.mode-tab:not(.active):hover:not(:disabled) {
   background: var(--surface-hover);
-  border-color: transparent;
+  border-color: var(--control-border);
   color: var(--text);
 }
 
-.mode-tab.active {
+.mode-tab.active,
+.mode-tab.active:hover:not(:disabled) {
   background: var(--surface-3);
-  border-color: var(--border-strong);
+  border-color: var(--focus-ring);
   color: var(--text);
   font-weight: 600;
 }
@@ -1266,15 +1347,16 @@ header.topbar button {
   flex-shrink: 0;
 }
 
-.rtab:hover:not(:disabled) {
+.rtab:not(.active):hover:not(:disabled) {
   background: var(--surface-hover);
-  border-color: transparent;
+  border-color: var(--control-border);
   color: var(--text);
 }
 
-.rtab.active {
+.rtab.active,
+.rtab.active:hover:not(:disabled) {
   background: var(--surface-3);
-  border-color: var(--border-strong);
+  border-color: var(--focus-ring);
   color: var(--text);
   font-weight: 600;
 }
@@ -1353,7 +1435,7 @@ header.topbar button {
   background: var(--surface-2);
   border: 1px solid var(--danger);
   color: var(--danger-text);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  box-shadow: var(--shadow-sm);
 }
 
 #kanban-lanes.kanban-lanes {
@@ -1402,7 +1484,7 @@ header.topbar button {
 .lane.lane-blocked .lane-header {
   background: var(--warn-soft);
   color: var(--warn-text);
-  border-bottom-color: rgba(217, 119, 6, 0.25);
+  border-bottom-color: var(--warn-border-subtle);
 }
 
 .lane-header-actions {
@@ -1509,7 +1591,7 @@ header.topbar button {
 .force-highlight {
   padding: 6px 8px;
   border-radius: 6px;
-  border: 1px solid rgba(217, 119, 6, 0.4);
+  border: 1px solid var(--warn-border);
   background: var(--warn-soft);
 }
 
@@ -1708,11 +1790,11 @@ header.topbar button {
   gap: 8px;
   padding: 8px 12px;
   border-radius: 6px;
-  border: 1px solid rgba(217, 119, 6, 0.45);
+  border: 1px solid var(--warn-border-strong);
   background: var(--surface-2);
   color: var(--warn-text);
   font-size: 12px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  box-shadow: var(--shadow-sm);
 }
 
 .sb-workspace {
@@ -2004,7 +2086,7 @@ header.topbar button {
 
 .file-upload-btn:hover {
   background: var(--surface-3);
-  border-color: var(--border-strong);
+  border-color: var(--control-border-hover);
   color: var(--text);
 }
 
@@ -2083,7 +2165,7 @@ dialog.wb-dialog {
   max-width: 92vw;
   max-height: 90vh;
   overflow-y: auto;
-  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.6);
+  box-shadow: var(--shadow-lg);
 }
 
 dialog.wb-dialog.wide-dialog {
@@ -2092,7 +2174,7 @@ dialog.wb-dialog.wide-dialog {
 }
 
 dialog.wb-dialog::backdrop {
-  background: rgba(0, 0, 0, 0.65);
+  background: var(--backdrop);
 }
 
 dialog.wb-dialog h3 {
@@ -2171,7 +2253,7 @@ dialog.wb-dialog.settings-dialog[open] {
   background: var(--surface-3);
   color: var(--text);
   font-weight: 600;
-  box-shadow: inset 2px 0 0 var(--accent);
+  box-shadow: inset 2px 0 0 var(--focus-ring);
 }
 
 .settings-panels {
@@ -2339,14 +2421,14 @@ dialog.wb-dialog.settings-dialog[open] {
   padding: 0 12px;
   font-size: 12px;
   border-radius: 6px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--control-border);
   background: var(--surface-2);
   color: var(--text-sub);
 }
 
 .auto-approve-btn.is-on {
   background: var(--warn-soft);
-  border-color: rgba(217, 119, 6, 0.45);
+  border-color: var(--warn-border-strong);
   color: var(--warn-text);
 }
 
@@ -2454,6 +2536,73 @@ dialog.wb-dialog.settings-dialog[open] {
 
 .dep-checkbox-item:hover {
   background: var(--surface-hover);
+}
+
+/* Appearance theme selector inside #spanel-runtime (REQ-02 / D-002) */
+.settings-subsection {
+  margin-top: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.theme-fieldset {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-2);
+}
+
+.theme-fieldset legend {
+  padding: 0 4px;
+}
+
+.theme-radio-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.theme-radio-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 4px 12px;
+  border: 1px solid var(--control-border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.theme-radio-option:hover {
+  background: var(--surface-hover);
+}
+
+.theme-radio-option:has(input[type="radio"]:checked) {
+  background: var(--surface-3);
+  border-color: var(--focus-ring);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.theme-radio-option input[type="radio"]:checked {
+  accent-color: var(--focus-ring);
+}
+
+.theme-radio-option:has(input[type="radio"]:focus-visible) {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.theme-radio-option input[type="radio"] {
+  margin: 0;
 }''';
 
 /// Embedded Vanilla ES2022 JS bundle for the self-contained 3-pane Bot & Kanban Workbench UI ([D-918], [D-1325], [D-1326]).
@@ -3764,6 +3913,63 @@ function renderSafeMarkdown(containerEl, markdownSource) {
 // and Left Pane Bot Profile List ([D-3301]..[D-3307]).
 
 const VALID_SETTINGS_TABS = ['workspace', 'runtime', 'profiles', 'system'];
+const THEME_STORAGE_KEY = 'tsuka_kanban_theme';
+const VALID_THEMES = ['dark', 'light'];
+let currentTheme = 'dark';
+
+function normalizeTheme(raw) {
+  return VALID_THEMES.includes(raw) ? raw : null;
+}
+
+function readStoredTheme() {
+  try {
+    return normalizeTheme(window.localStorage.getItem(THEME_STORAGE_KEY));
+  } catch (_) {
+    return null;
+  }
+}
+
+function persistTheme(theme) {
+  try {
+    window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+function syncThemeRadios(theme) {
+  const normalized = normalizeTheme(theme) || 'dark';
+  const radios = document.querySelectorAll('input[name="theme-choice"]');
+  radios.forEach(radio => {
+    radio.checked = radio.value === normalized;
+  });
+}
+
+function applyTheme(theme) {
+  const next = normalizeTheme(theme) || 'dark';
+  currentTheme = next;
+  if (document.documentElement) {
+    document.documentElement.setAttribute('data-theme', next);
+  }
+  syncThemeRadios(next);
+  return next;
+}
+
+function setTheme(theme) {
+  const next = applyTheme(theme);
+  persistTheme(next);
+  return next;
+}
+
+function initTheme() {
+  const initial = readStoredTheme() || 'dark';
+  return applyTheme(initial);
+}
+
+function getCurrentTheme() {
+  return currentTheme;
+}
 
 function formatShortCwd(fullPath) {
   const raw = String(fullPath || '').trim();
@@ -4068,6 +4274,7 @@ async function openSettingsDialog(tabKey = 'workspace', options = {}) {
   } else if (normalized === 'runtime') {
     renderHeader();
     _syncRuntimeLimitsInputsFromState();
+    syncThemeRadios(currentTheme);
   } else if (normalized === 'profiles') {
     if (opts.personaId) {
       await selectPersona(opts.personaId);
@@ -8880,6 +9087,13 @@ function bindWorkbenchEvents() {
   // Auto-Approve Toggle & Runtime Limits Save ([D-1516], [D-3307])
   document.getElementById('auto-approve-toggle')?.addEventListener('click', toggleAutoApprovePolicy);
   document.getElementById('btn-save-runtime-limits')?.addEventListener('click', saveRuntimeLimitsDialog);
+  document.querySelectorAll('input[name="theme-choice"]').forEach(radio => {
+    radio.addEventListener('change', (ev) => {
+      if (ev.target && ev.target.checked) {
+        setTheme(ev.target.value);
+      }
+    });
+  });
 
   // Model & Reasoning Effort
   document.getElementById('session-model')?.addEventListener('change', async (ev) => {
@@ -9319,9 +9533,17 @@ window.__fmWorkbenchHelpers = {
   formatNumber,
   formatBytes,
   formatRatio,
-  openSettingsDialog
+  openSettingsDialog,
+  THEME_STORAGE_KEY,
+  readStoredTheme,
+  persistTheme,
+  applyTheme,
+  setTheme,
+  initTheme,
+  getCurrentTheme
 };
 
+initTheme();
 bindWorkbenchEvents();
 connectWs();
 refresh();
@@ -9337,6 +9559,16 @@ const String kanbanIndexHtml = r'''
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="csrf-token" content="__CSRF_TOKEN__" />
+  <script>
+    (function () {
+      var theme = 'dark';
+      try {
+        var stored = window.localStorage.getItem('tsuka_kanban_theme');
+        if (stored === 'light' || stored === 'dark') theme = stored;
+      } catch (_) {}
+      document.documentElement.setAttribute('data-theme', theme);
+    })();
+  </script>
   <title>束石 (Tsuka-Ishi) — ワークベンチ</title>
   <style>
 :root {
@@ -9362,6 +9594,67 @@ const String kanbanIndexHtml = r'''
   --danger: #dc2626;
   --danger-text: #f87171;
   --danger-soft: rgba(220, 38, 38, 0.16);
+  color-scheme: dark;
+  --on-accent: #ffffff;
+  --on-danger: #ffffff;
+  --on-warn: #09090b;
+  --accent-hover: #1d4ed8;
+  --danger-hover: #b91c1c;
+  --danger-border: rgba(220, 38, 38, 0.35);
+  --warn-border: rgba(217, 119, 6, 0.4);
+  --warn-border-subtle: rgba(217, 119, 6, 0.25);
+  --warn-border-strong: rgba(217, 119, 6, 0.45);
+  --warn-hover: rgba(217, 119, 6, 0.24);
+  --control-border: #71717a;
+  --control-border-hover: #a1a1aa;
+  --focus-ring: #60a5fa;
+  --shadow-sm: 0 8px 24px rgba(0, 0, 0, 0.45);
+  --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.55);
+  --shadow-lg: 0 20px 48px rgba(0, 0, 0, 0.6);
+  --backdrop: rgba(0, 0, 0, 0.65);
+}
+
+html[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f4f4f5;
+  --surface: #ffffff;
+  --surface-2: #f8f8fa;
+  --surface-3: #e4e4e7;
+  --surface-hover: rgba(0, 0, 0, 0.05);
+  --border: #d4d4d8;
+  --border-strong: #a1a1aa;
+  --text: #09090b;
+  --text-sub: #27272a;
+  --muted: #52525b;
+  --accent: #2563eb;
+  --accent-text: #1d4ed8;
+  --accent-soft: rgba(37, 99, 235, 0.12);
+  --ok: #15803d;
+  --ok-text: #166534;
+  --ok-soft: rgba(22, 163, 74, 0.14);
+  --warn: #d97706;
+  --warn-text: #92400e;
+  --warn-soft: rgba(217, 119, 6, 0.14);
+  --danger: #dc2626;
+  --danger-text: #b91c1c;
+  --danger-soft: rgba(220, 38, 38, 0.12);
+  --on-accent: #ffffff;
+  --on-danger: #ffffff;
+  --on-warn: #09090b;
+  --accent-hover: #1e40af;
+  --danger-hover: #991b1b;
+  --danger-border: rgba(185, 28, 28, 0.42);
+  --warn-border: rgba(180, 83, 9, 0.45);
+  --warn-border-subtle: rgba(180, 83, 9, 0.28);
+  --warn-border-strong: rgba(180, 83, 9, 0.52);
+  --warn-hover: rgba(217, 119, 6, 0.22);
+  --control-border: #71717a;
+  --control-border-hover: #52525b;
+  --focus-ring: #2563eb;
+  --shadow-sm: 0 8px 24px rgba(0, 0, 0, 0.12);
+  --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.16);
+  --shadow-lg: 0 20px 48px rgba(0, 0, 0, 0.22);
+  --backdrop: rgba(9, 9, 11, 0.38);
 }
 
 * {
@@ -9436,7 +9729,7 @@ button {
   font-family: inherit;
   font-size: 12px;
   border-radius: 6px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--control-border);
   background: var(--surface-2);
   color: var(--text);
 }
@@ -9458,6 +9751,16 @@ input[type="radio"] {
   cursor: pointer;
 }
 
+select:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+button:focus-visible,
+a:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
 button {
   height: 32px;
   padding: 0 12px;
@@ -9469,14 +9772,14 @@ button {
   font-weight: 500;
   color: var(--text-sub);
   background: var(--surface-2);
-  border: 1px solid var(--border);
+  border: 1px solid var(--control-border);
   white-space: nowrap;
   transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 
 button:hover:not(:disabled) {
   background: var(--surface-3);
-  border-color: var(--border-strong);
+  border-color: var(--control-border-hover);
   color: var(--text);
 }
 
@@ -9498,7 +9801,7 @@ button.subtle,
 button.ok,
 button.warn {
   background: var(--surface-2);
-  border-color: var(--border);
+  border-color: var(--control-border);
   color: var(--text-sub);
 }
 
@@ -9506,7 +9809,7 @@ button.subtle:hover:not(:disabled),
 button.ok:hover:not(:disabled),
 button.warn:hover:not(:disabled) {
   background: var(--surface-3);
-  border-color: var(--border-strong);
+  border-color: var(--control-border-hover);
   color: var(--text);
 }
 
@@ -9514,14 +9817,14 @@ button.warn:hover:not(:disabled) {
 button.primary {
   background: var(--accent);
   border-color: var(--accent);
-  color: #ffffff;
+  color: var(--on-accent);
   font-weight: 600;
 }
 
 button.primary:hover:not(:disabled) {
-  background: #1d4ed8;
-  border-color: #1d4ed8;
-  color: #ffffff;
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+  color: var(--on-accent);
 }
 
 /* Ghost & Danger-Ghost (neutral at rest, subtle red only on hover) */
@@ -9549,7 +9852,7 @@ button.danger-ghost:hover:not(:disabled),
 .card-quick-delete:hover:not(:disabled),
 .lane-clear-btn:hover:not(:disabled) {
   background: var(--danger-soft);
-  border-color: rgba(220, 38, 38, 0.35);
+  border-color: var(--danger-border);
   color: var(--danger-text);
 }
 
@@ -9557,24 +9860,24 @@ button.danger-ghost:hover:not(:disabled),
 button.danger {
   background: var(--danger);
   border-color: var(--danger);
-  color: #ffffff;
+  color: var(--on-danger);
   font-weight: 600;
 }
 
 button.danger:hover:not(:disabled) {
-  background: #b91c1c;
-  border-color: #b91c1c;
-  color: #ffffff;
+  background: var(--danger-hover);
+  border-color: var(--danger-hover);
+  color: var(--on-danger);
 }
 
 button.warn-pill {
   background: var(--warn-soft);
-  border-color: rgba(217, 119, 6, 0.4);
+  border-color: var(--warn-border);
   color: var(--warn-text);
 }
 
 button.warn-pill:hover:not(:disabled) {
-  background: rgba(217, 119, 6, 0.24);
+  background: var(--warn-hover);
   border-color: var(--warn);
   color: var(--warn-text);
 }
@@ -9708,7 +10011,7 @@ header.topbar {
 }
 
 .perm-indicator-btn:hover:not(:disabled) {
-  background: rgba(217, 119, 6, 0.24);
+  background: var(--warn-hover);
   color: var(--warn-text);
 }
 
@@ -9721,7 +10024,7 @@ header.topbar {
   padding: 0 5px;
   border-radius: 999px;
   background: var(--warn);
-  color: #ffffff;
+  color: var(--on-warn);
   font-size: 10.5px;
   font-weight: 700;
 }
@@ -9741,7 +10044,7 @@ header.topbar {
   height: 24px;
   min-height: 24px;
   background: transparent;
-  border: none;
+  border: 1px solid transparent;
   padding: 0 8px;
   font-size: 11.5px;
   color: var(--muted);
@@ -9750,11 +10053,20 @@ header.topbar {
 
 .pane-tabs button:hover:not(:disabled) {
   background: var(--surface-hover);
+  border-color: var(--control-border);
   color: var(--text);
 }
 
 .pane-tabs button.active {
   background: var(--surface-3);
+  border-color: var(--focus-ring);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.pane-tabs button.active:hover:not(:disabled) {
+  background: var(--surface-3);
+  border-color: var(--focus-ring);
   color: var(--text);
 }
 
@@ -9778,7 +10090,7 @@ header.topbar {
   border: 1px solid var(--border-strong);
   background: var(--surface-2);
   color: var(--text);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  box-shadow: var(--shadow-sm);
 }
 
 .toast-bar.visible,
@@ -9818,7 +10130,7 @@ header.topbar {
   background: var(--surface);
   border: 1px solid var(--border-strong);
   border-radius: 8px;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  box-shadow: var(--shadow-md);
   overflow: hidden;
 }
 
@@ -10216,15 +10528,16 @@ header.topbar button {
   border-radius: 6px;
 }
 
-.mode-tab:hover:not(:disabled) {
+.mode-tab:not(.active):hover:not(:disabled) {
   background: var(--surface-hover);
-  border-color: transparent;
+  border-color: var(--control-border);
   color: var(--text);
 }
 
-.mode-tab.active {
+.mode-tab.active,
+.mode-tab.active:hover:not(:disabled) {
   background: var(--surface-3);
-  border-color: var(--border-strong);
+  border-color: var(--focus-ring);
   color: var(--text);
   font-weight: 600;
 }
@@ -10600,15 +10913,16 @@ header.topbar button {
   flex-shrink: 0;
 }
 
-.rtab:hover:not(:disabled) {
+.rtab:not(.active):hover:not(:disabled) {
   background: var(--surface-hover);
-  border-color: transparent;
+  border-color: var(--control-border);
   color: var(--text);
 }
 
-.rtab.active {
+.rtab.active,
+.rtab.active:hover:not(:disabled) {
   background: var(--surface-3);
-  border-color: var(--border-strong);
+  border-color: var(--focus-ring);
   color: var(--text);
   font-weight: 600;
 }
@@ -10687,7 +11001,7 @@ header.topbar button {
   background: var(--surface-2);
   border: 1px solid var(--danger);
   color: var(--danger-text);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  box-shadow: var(--shadow-sm);
 }
 
 #kanban-lanes.kanban-lanes {
@@ -10736,7 +11050,7 @@ header.topbar button {
 .lane.lane-blocked .lane-header {
   background: var(--warn-soft);
   color: var(--warn-text);
-  border-bottom-color: rgba(217, 119, 6, 0.25);
+  border-bottom-color: var(--warn-border-subtle);
 }
 
 .lane-header-actions {
@@ -10843,7 +11157,7 @@ header.topbar button {
 .force-highlight {
   padding: 6px 8px;
   border-radius: 6px;
-  border: 1px solid rgba(217, 119, 6, 0.4);
+  border: 1px solid var(--warn-border);
   background: var(--warn-soft);
 }
 
@@ -11042,11 +11356,11 @@ header.topbar button {
   gap: 8px;
   padding: 8px 12px;
   border-radius: 6px;
-  border: 1px solid rgba(217, 119, 6, 0.45);
+  border: 1px solid var(--warn-border-strong);
   background: var(--surface-2);
   color: var(--warn-text);
   font-size: 12px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  box-shadow: var(--shadow-sm);
 }
 
 .sb-workspace {
@@ -11338,7 +11652,7 @@ header.topbar button {
 
 .file-upload-btn:hover {
   background: var(--surface-3);
-  border-color: var(--border-strong);
+  border-color: var(--control-border-hover);
   color: var(--text);
 }
 
@@ -11417,7 +11731,7 @@ dialog.wb-dialog {
   max-width: 92vw;
   max-height: 90vh;
   overflow-y: auto;
-  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.6);
+  box-shadow: var(--shadow-lg);
 }
 
 dialog.wb-dialog.wide-dialog {
@@ -11426,7 +11740,7 @@ dialog.wb-dialog.wide-dialog {
 }
 
 dialog.wb-dialog::backdrop {
-  background: rgba(0, 0, 0, 0.65);
+  background: var(--backdrop);
 }
 
 dialog.wb-dialog h3 {
@@ -11505,7 +11819,7 @@ dialog.wb-dialog.settings-dialog[open] {
   background: var(--surface-3);
   color: var(--text);
   font-weight: 600;
-  box-shadow: inset 2px 0 0 var(--accent);
+  box-shadow: inset 2px 0 0 var(--focus-ring);
 }
 
 .settings-panels {
@@ -11673,14 +11987,14 @@ dialog.wb-dialog.settings-dialog[open] {
   padding: 0 12px;
   font-size: 12px;
   border-radius: 6px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--control-border);
   background: var(--surface-2);
   color: var(--text-sub);
 }
 
 .auto-approve-btn.is-on {
   background: var(--warn-soft);
-  border-color: rgba(217, 119, 6, 0.45);
+  border-color: var(--warn-border-strong);
   color: var(--warn-text);
 }
 
@@ -11788,6 +12102,73 @@ dialog.wb-dialog.settings-dialog[open] {
 
 .dep-checkbox-item:hover {
   background: var(--surface-hover);
+}
+
+/* Appearance theme selector inside #spanel-runtime (REQ-02 / D-002) */
+.settings-subsection {
+  margin-top: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.theme-fieldset {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-2);
+}
+
+.theme-fieldset legend {
+  padding: 0 4px;
+}
+
+.theme-radio-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.theme-radio-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 4px 12px;
+  border: 1px solid var(--control-border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.theme-radio-option:hover {
+  background: var(--surface-hover);
+}
+
+.theme-radio-option:has(input[type="radio"]:checked) {
+  background: var(--surface-3);
+  border-color: var(--focus-ring);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.theme-radio-option input[type="radio"]:checked {
+  accent-color: var(--focus-ring);
+}
+
+.theme-radio-option:has(input[type="radio"]:focus-visible) {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.theme-radio-option input[type="radio"] {
+  margin: 0;
 }
   </style>
 </head>
@@ -12222,6 +12603,22 @@ dialog.wb-dialog.settings-dialog[open] {
             <div id="runtime-limits-error" class="dialog-error hidden"></div>
             <div class="card-actions dialog-footer">
               <button id="btn-save-runtime-limits" type="button" class="primary">保存</button>
+            </div>
+            <div class="settings-subsection">
+              <h4 class="settings-section-heading">外観</h4>
+              <fieldset class="theme-fieldset" aria-label="外観テーマ">
+                <legend class="muted-text">テーマ（保存操作とは無関係に即時反映）</legend>
+                <div class="theme-radio-group">
+                  <label class="theme-radio-option">
+                    <input id="theme-radio-dark" type="radio" name="theme-choice" value="dark" />
+                    <span>ダーク</span>
+                  </label>
+                  <label class="theme-radio-option">
+                    <input id="theme-radio-light" type="radio" name="theme-choice" value="light" />
+                    <span>ライト</span>
+                  </label>
+                </div>
+              </fieldset>
             </div>
           </div>
         </section>
@@ -13869,6 +14266,63 @@ function renderSafeMarkdown(containerEl, markdownSource) {
 // and Left Pane Bot Profile List ([D-3301]..[D-3307]).
 
 const VALID_SETTINGS_TABS = ['workspace', 'runtime', 'profiles', 'system'];
+const THEME_STORAGE_KEY = 'tsuka_kanban_theme';
+const VALID_THEMES = ['dark', 'light'];
+let currentTheme = 'dark';
+
+function normalizeTheme(raw) {
+  return VALID_THEMES.includes(raw) ? raw : null;
+}
+
+function readStoredTheme() {
+  try {
+    return normalizeTheme(window.localStorage.getItem(THEME_STORAGE_KEY));
+  } catch (_) {
+    return null;
+  }
+}
+
+function persistTheme(theme) {
+  try {
+    window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+function syncThemeRadios(theme) {
+  const normalized = normalizeTheme(theme) || 'dark';
+  const radios = document.querySelectorAll('input[name="theme-choice"]');
+  radios.forEach(radio => {
+    radio.checked = radio.value === normalized;
+  });
+}
+
+function applyTheme(theme) {
+  const next = normalizeTheme(theme) || 'dark';
+  currentTheme = next;
+  if (document.documentElement) {
+    document.documentElement.setAttribute('data-theme', next);
+  }
+  syncThemeRadios(next);
+  return next;
+}
+
+function setTheme(theme) {
+  const next = applyTheme(theme);
+  persistTheme(next);
+  return next;
+}
+
+function initTheme() {
+  const initial = readStoredTheme() || 'dark';
+  return applyTheme(initial);
+}
+
+function getCurrentTheme() {
+  return currentTheme;
+}
 
 function formatShortCwd(fullPath) {
   const raw = String(fullPath || '').trim();
@@ -14173,6 +14627,7 @@ async function openSettingsDialog(tabKey = 'workspace', options = {}) {
   } else if (normalized === 'runtime') {
     renderHeader();
     _syncRuntimeLimitsInputsFromState();
+    syncThemeRadios(currentTheme);
   } else if (normalized === 'profiles') {
     if (opts.personaId) {
       await selectPersona(opts.personaId);
@@ -18985,6 +19440,13 @@ function bindWorkbenchEvents() {
   // Auto-Approve Toggle & Runtime Limits Save ([D-1516], [D-3307])
   document.getElementById('auto-approve-toggle')?.addEventListener('click', toggleAutoApprovePolicy);
   document.getElementById('btn-save-runtime-limits')?.addEventListener('click', saveRuntimeLimitsDialog);
+  document.querySelectorAll('input[name="theme-choice"]').forEach(radio => {
+    radio.addEventListener('change', (ev) => {
+      if (ev.target && ev.target.checked) {
+        setTheme(ev.target.value);
+      }
+    });
+  });
 
   // Model & Reasoning Effort
   document.getElementById('session-model')?.addEventListener('change', async (ev) => {
@@ -19424,9 +19886,17 @@ window.__fmWorkbenchHelpers = {
   formatNumber,
   formatBytes,
   formatRatio,
-  openSettingsDialog
+  openSettingsDialog,
+  THEME_STORAGE_KEY,
+  readStoredTheme,
+  persistTheme,
+  applyTheme,
+  setTheme,
+  initTheme,
+  getCurrentTheme
 };
 
+initTheme();
 bindWorkbenchEvents();
 connectWs();
 refresh();

@@ -2,6 +2,63 @@
 // and Left Pane Bot Profile List ([D-3301]..[D-3307]).
 
 const VALID_SETTINGS_TABS = ['workspace', 'runtime', 'profiles', 'system'];
+const THEME_STORAGE_KEY = 'tsuka_kanban_theme';
+const VALID_THEMES = ['dark', 'light'];
+let currentTheme = 'dark';
+
+function normalizeTheme(raw) {
+  return VALID_THEMES.includes(raw) ? raw : null;
+}
+
+function readStoredTheme() {
+  try {
+    return normalizeTheme(window.localStorage.getItem(THEME_STORAGE_KEY));
+  } catch (_) {
+    return null;
+  }
+}
+
+function persistTheme(theme) {
+  try {
+    window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+function syncThemeRadios(theme) {
+  const normalized = normalizeTheme(theme) || 'dark';
+  const radios = document.querySelectorAll('input[name="theme-choice"]');
+  radios.forEach(radio => {
+    radio.checked = radio.value === normalized;
+  });
+}
+
+function applyTheme(theme) {
+  const next = normalizeTheme(theme) || 'dark';
+  currentTheme = next;
+  if (document.documentElement) {
+    document.documentElement.setAttribute('data-theme', next);
+  }
+  syncThemeRadios(next);
+  return next;
+}
+
+function setTheme(theme) {
+  const next = applyTheme(theme);
+  persistTheme(next);
+  return next;
+}
+
+function initTheme() {
+  const initial = readStoredTheme() || 'dark';
+  return applyTheme(initial);
+}
+
+function getCurrentTheme() {
+  return currentTheme;
+}
 
 function formatShortCwd(fullPath) {
   const raw = String(fullPath || '').trim();
@@ -306,6 +363,7 @@ async function openSettingsDialog(tabKey = 'workspace', options = {}) {
   } else if (normalized === 'runtime') {
     renderHeader();
     _syncRuntimeLimitsInputsFromState();
+    syncThemeRadios(currentTheme);
   } else if (normalized === 'profiles') {
     if (opts.personaId) {
       await selectPersona(opts.personaId);

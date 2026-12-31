@@ -4,6 +4,16 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="csrf-token" content="__CSRF_TOKEN__" />
+  <script>
+    (function () {
+      var theme = 'dark';
+      try {
+        var stored = window.localStorage.getItem('tsuka_kanban_theme');
+        if (stored === 'light' || stored === 'dark') theme = stored;
+      } catch (_) {}
+      document.documentElement.setAttribute('data-theme', theme);
+    })();
+  </script>
   <title>束石 (Tsuka-Ishi) — ワークベンチ</title>
   <style>
 /*__INLINE_CSS__*/
@@ -440,6 +450,22 @@
             <div id="runtime-limits-error" class="dialog-error hidden"></div>
             <div class="card-actions dialog-footer">
               <button id="btn-save-runtime-limits" type="button" class="primary">保存</button>
+            </div>
+            <div class="settings-subsection">
+              <h4 class="settings-section-heading">外観</h4>
+              <fieldset class="theme-fieldset" aria-label="外観テーマ">
+                <legend class="muted-text">テーマ（保存操作とは無関係に即時反映）</legend>
+                <div class="theme-radio-group">
+                  <label class="theme-radio-option">
+                    <input id="theme-radio-dark" type="radio" name="theme-choice" value="dark" />
+                    <span>ダーク</span>
+                  </label>
+                  <label class="theme-radio-option">
+                    <input id="theme-radio-light" type="radio" name="theme-choice" value="light" />
+                    <span>ライト</span>
+                  </label>
+                </div>
+              </fieldset>
             </div>
           </div>
         </section>
