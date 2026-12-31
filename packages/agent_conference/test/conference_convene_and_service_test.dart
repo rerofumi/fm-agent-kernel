@@ -1598,6 +1598,12 @@ void main() {
             repoLockRegistry: JjRepositoryLockRegistry(),
             bootstrapFactory: (cfg) => KernelBootstrap.create(
               cfg.copyWith(
+                envLoader: LlmEnvLoader(
+                  processEnvironment: const <String, String>{
+                    'OPENAI_API_KEY': 'sk-test-conference',
+                  },
+                  currentDirectoryPath: tempRoot.path,
+                ),
                 llmDrivers: <LlmProviderId, LlmDriver>{
                   LlmProviderId.openai: driver,
                 },

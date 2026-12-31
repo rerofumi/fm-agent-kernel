@@ -37,7 +37,7 @@ class MainlineMergeResult {
       outcome == MainlineMergeOutcomeKind.skippedEmpty;
 }
 
-/// Result of rebasing an unstarted root card workspace onto the latest committed mainline base ([D-1807]).
+/// Result of rebasing a root card workspace onto the latest committed mainline base ([D-1807], [D-001]).
 class RebaseUnstartedCardResult {
   const RebaseUnstartedCardResult({
     required this.rebased,
@@ -46,6 +46,8 @@ class RebaseUnstartedCardResult {
     required this.opId,
     this.pubspecChanged = false,
     this.skipReason,
+    this.hasConflicts = false,
+    this.conflictedFiles = const <String>[],
   });
 
   final bool rebased;
@@ -54,6 +56,8 @@ class RebaseUnstartedCardResult {
   final String opId;
   final bool pubspecChanged;
   final String? skipReason;
+  final bool hasConflicts;
+  final List<String> conflictedFiles;
 }
 
 /// Lock-free Jujutsu card mainline integration, Pattern B-1 conflict isolation,
@@ -681,13 +685,19 @@ class JjMainlineCardIntegrator {
     );
   }
 
-  /// Rebases an unstarted, clean, empty root card workspace onto the latest committed
-  /// mainline base, excluding uncommitted human WIP `H` ([D-1807]).
+  /// Rebases a root card workspace onto the latest committed mainline base,
+  /// excluding uncommitted human WIP `H` ([D-1807], [D-001]).
+  ///
+  /// When [allowNonEmpty] is `false` (default), only clean empty cards are rebased.
+  /// When [allowNonEmpty] is `true`, already-started non-empty cards are also rebased
+  /// and any Jujutsu First-Class Conflicts are preserved (never rolled back) and
+  /// reported via [RebaseUnstartedCardResult.hasConflicts] / [RebaseUnstartedCardResult.conflictedFiles].
   Future<SyscallResult<RebaseUnstartedCardResult>>
       rebaseUnstartedCardToLatestMainlineLocked({
     required String workingChangeId,
     required String currentBaseChangeId,
     required String cardWorkspaceRoot,
+    bool allowNonEmpty = false,
   }) async {
     final idErr = JjCliRunner.validateChangeId(
       workingChangeId,
@@ -711,8 +721,36 @@ class JjMainlineCardIntegrator {
 
     final trimmedWc = workingChangeId.trim();
     final wcRevset = 'change_id($trimmedWc) ~ root()';
+    final trimmedBase = currentBaseChangeId.trim();
 
-    // Snapshot card workspace before checking emptiness.
+    String? cachedLatestBase;
+    if (allowNonEmpty) {
+      final fastBaseRes =
+          await workspaceManager.resolveLatestCommittedMainlineBaseLocked(
+        ignoreWorkingCopy: false,
+      );
+      if (!fastBaseRes.ok) {
+        return SyscallResult<RebaseUnstartedCardResult>.failure(
+          fastBaseRes.error!,
+        );
+      }
+      final fastBase = fastBaseRes.value!;
+      if (fastBase == 'root()' || fastBase == trimmedBase) {
+        return SyscallResult<RebaseUnstartedCardResult>.success(
+          RebaseUnstartedCardResult(
+            rebased: false,
+            baseChangeId: trimmedBase,
+            commitId: '',
+            opId: '',
+            skipReason:
+                fastBase == 'root()' ? 'MAINLINE_AT_ROOT' : 'ALREADY_ON_LATEST',
+          ),
+        );
+      }
+      cachedLatestBase = fastBase;
+    }
+
+    // Snapshot card workspace before checking emptiness / conflicts.
     final snapRes = await cliRunner.readCurrentOpId(
       ignoreWorkingCopy: false,
       autoUpdateStale: true,
@@ -740,59 +778,78 @@ class JjMainlineCardIntegrator {
     final currentCommitId = (wcRow['commit_id'] as String?)?.trim() ?? '';
     final isEmpty = wcRow['empty'] == true;
     final hasConflict = wcRow['conflict'] == true;
-    final trimmedBase = currentBaseChangeId.trim();
 
-    if (!isEmpty || hasConflict) {
+    if (hasConflict) {
       return SyscallResult<RebaseUnstartedCardResult>.success(
         RebaseUnstartedCardResult(
           rebased: false,
           baseChangeId: trimmedBase,
           commitId: currentCommitId,
           opId: snapRes.value!,
-          skipReason: hasConflict ? 'CARD_HAS_CONFLICT' : 'CARD_NOT_EMPTY',
+          skipReason: 'CARD_HAS_CONFLICT',
         ),
       );
     }
 
-    final diffSumRes = await cliRunner.diffSummary(rev: wcRevset);
-    if (!diffSumRes.ok) {
-      return SyscallResult<RebaseUnstartedCardResult>.failure(
-        diffSumRes.error!,
-      );
-    }
-    if (diffSumRes.value!.trim().isNotEmpty) {
-      return SyscallResult<RebaseUnstartedCardResult>.success(
-        RebaseUnstartedCardResult(
-          rebased: false,
-          baseChangeId: trimmedBase,
-          commitId: currentCommitId,
-          opId: snapRes.value!,
-          skipReason: 'CARD_NOT_EMPTY',
-        ),
-      );
+    if (!allowNonEmpty) {
+      if (!isEmpty) {
+        return SyscallResult<RebaseUnstartedCardResult>.success(
+          RebaseUnstartedCardResult(
+            rebased: false,
+            baseChangeId: trimmedBase,
+            commitId: currentCommitId,
+            opId: snapRes.value!,
+            skipReason: 'CARD_NOT_EMPTY',
+          ),
+        );
+      }
+
+      final diffSumRes = await cliRunner.diffSummary(rev: wcRevset);
+      if (!diffSumRes.ok) {
+        return SyscallResult<RebaseUnstartedCardResult>.failure(
+          diffSumRes.error!,
+        );
+      }
+      if (diffSumRes.value!.trim().isNotEmpty) {
+        return SyscallResult<RebaseUnstartedCardResult>.success(
+          RebaseUnstartedCardResult(
+            rebased: false,
+            baseChangeId: trimmedBase,
+            commitId: currentCommitId,
+            opId: snapRes.value!,
+            skipReason: 'CARD_NOT_EMPTY',
+          ),
+        );
+      }
     }
 
-    final latestBaseRes =
-        await workspaceManager.resolveLatestCommittedMainlineBaseLocked(
-      ignoreWorkingCopy: false,
-    );
-    if (!latestBaseRes.ok) {
-      return SyscallResult<RebaseUnstartedCardResult>.failure(
-        latestBaseRes.error!,
+    final String latestBase;
+    if (cachedLatestBase != null) {
+      latestBase = cachedLatestBase;
+    } else {
+      final latestBaseRes =
+          await workspaceManager.resolveLatestCommittedMainlineBaseLocked(
+        ignoreWorkingCopy: false,
       );
-    }
-    final latestBase = latestBaseRes.value!;
-    if (latestBase == 'root()' || latestBase == trimmedBase) {
-      return SyscallResult<RebaseUnstartedCardResult>.success(
-        RebaseUnstartedCardResult(
-          rebased: false,
-          baseChangeId: trimmedBase,
-          commitId: currentCommitId,
-          opId: snapRes.value!,
-          skipReason:
-              latestBase == 'root()' ? 'MAINLINE_AT_ROOT' : 'ALREADY_ON_LATEST',
-        ),
-      );
+      if (!latestBaseRes.ok) {
+        return SyscallResult<RebaseUnstartedCardResult>.failure(
+          latestBaseRes.error!,
+        );
+      }
+      latestBase = latestBaseRes.value!;
+      if (latestBase == 'root()' || latestBase == trimmedBase) {
+        return SyscallResult<RebaseUnstartedCardResult>.success(
+          RebaseUnstartedCardResult(
+            rebased: false,
+            baseChangeId: trimmedBase,
+            commitId: currentCommitId,
+            opId: snapRes.value!,
+            skipReason: latestBase == 'root()'
+                ? 'MAINLINE_AT_ROOT'
+                : 'ALREADY_ON_LATEST',
+          ),
+        );
+      }
     }
 
     final fromRev = (trimmedBase.isEmpty || trimmedBase == 'root()')
@@ -827,12 +884,16 @@ class JjMainlineCardIntegrator {
       );
     }
 
-    final updatedLogRes = await cliRunner.logJson(revset: wcRevset, limit: 1);
-    final updatedCommitId =
-        (updatedLogRes.ok && updatedLogRes.value!.isNotEmpty)
-            ? ((updatedLogRes.value!.first['commit_id'] as String?)?.trim() ??
-                currentCommitId)
-            : currentCommitId;
+    final conflictRes = await cliRunner.readConflictedFiles(rev: wcRevset);
+    if (!conflictRes.ok) {
+      return SyscallResult<RebaseUnstartedCardResult>.failure(
+        conflictRes.error!,
+      );
+    }
+    final conflictInfo = conflictRes.value!;
+    final updatedCommitId = conflictInfo.commitId.trim().isNotEmpty
+        ? conflictInfo.commitId.trim()
+        : currentCommitId;
     final opRes = await cliRunner.readCurrentOpId(ignoreWorkingCopy: true);
 
     return SyscallResult<RebaseUnstartedCardResult>.success(
@@ -842,6 +903,8 @@ class JjMainlineCardIntegrator {
         commitId: updatedCommitId,
         opId: opRes.ok ? opRes.value! : snapRes.value!,
         pubspecChanged: pubspecChanged,
+        hasConflicts: conflictInfo.hasConflicts,
+        conflictedFiles: conflictInfo.conflictedFiles,
       ),
     );
   }

@@ -54,15 +54,11 @@ class BoardImplementationRunner {
       return;
     }
 
-    // Step 1.5: Rebase unstarted root cards onto the latest committed mainline base ([D-1813]).
+    // Step 1.5: Rebase root cards (including already-started non-empty cards)
+    // onto the latest committed mainline base ([D-1813], [D-001]).
     var card = initialCard;
-    if (card.parentTaskId == null &&
-        card.reworkCount == 0 &&
-        card.implementedByPersonaIds.isEmpty &&
-        !card.workspaceArchived) {
-      final catchUpRes = await ledger.catchUpUnstartedRootCardToMainline(
-        card.cardId,
-      );
+    if (card.parentTaskId == null && !card.workspaceArchived) {
+      final catchUpRes = await ledger.catchUpRootCardToMainline(card.cardId);
       if (!catchUpRes.ok) {
         await ledger.recordRunFailure(
           cardId: card.cardId,
@@ -161,12 +157,31 @@ class BoardImplementationRunner {
       return;
     }
 
-    final card = ledger.getCard(cardId);
-    if (card == null) {
+    final initialCard = ledger.getCard(cardId);
+    if (initialCard == null) {
       return;
     }
 
     final isReviewResume = resumeTarget.contextId.endsWith(':review');
+
+    var card = initialCard;
+    if (!isReviewResume &&
+        card.parentTaskId == null &&
+        !card.workspaceArchived) {
+      final catchUpRes = await ledger.catchUpRootCardToMainline(card.cardId);
+      if (!catchUpRes.ok) {
+        await ledger.recordRunFailure(
+          cardId: card.cardId,
+          personaId: resumeTarget.personaId,
+          contextId: resumeTarget.contextId,
+          error: catchUpRes.error!,
+        );
+        return;
+      }
+      if (catchUpRes.value != null) {
+        card = catchUpRes.value!;
+      }
+    }
 
     onEmitEvent(
       BoardEvent(
@@ -247,11 +262,25 @@ class BoardImplementationRunner {
     final effectiveHasEffortOverride =
         !isReviewResume && card.assignedReasoningEffort != null;
 
+    final conflictNotice = (!isReviewResume &&
+            !shouldAttachCardContext &&
+            card.hasConflicts)
+        ? KanbanPrompts.buildRebaseConflictNotice(card)
+        : '';
+
     final SyscallResult<BoardCardRunOutcome> runRes;
     if (session.isSuspended) {
-      final resumeAnswerText = shouldAttachCardContext
-          ? '${KanbanPrompts.buildCardImplementationPrompt(card: card, isExternalRepo: _isExternalRepo(card))}\n\n[Human Guidance / Resume]${effectiveAnswerText.isNotEmpty ? '\n$effectiveAnswerText' : ''}'
-          : effectiveAnswerText;
+      final String resumeAnswerText;
+      if (shouldAttachCardContext) {
+        resumeAnswerText =
+            '${KanbanPrompts.buildCardImplementationPrompt(card: card, isExternalRepo: _isExternalRepo(card))}\n\n[Human Guidance / Resume]${effectiveAnswerText.isNotEmpty ? '\n$effectiveAnswerText' : ''}';
+      } else if (conflictNotice.isNotEmpty) {
+        resumeAnswerText = effectiveAnswerText.isNotEmpty
+            ? '$conflictNotice\n\n$effectiveAnswerText'
+            : conflictNotice;
+      } else {
+        resumeAnswerText = effectiveAnswerText;
+      }
       SyscallError? dispatchErr;
       final execRes = await BoardExecutionRunner.executeCardRun(
         coordinator: coordinator,
@@ -301,9 +330,15 @@ class BoardImplementationRunner {
       if (effectiveAnswerText.isNotEmpty) {
         buf.write('\n$effectiveAnswerText');
       }
-      final userInput = shouldAttachCardContext
-          ? '${KanbanPrompts.buildCardImplementationPrompt(card: card, isExternalRepo: _isExternalRepo(card))}\n\n$buf'
-          : buf.toString();
+      final String userInput;
+      if (shouldAttachCardContext) {
+        userInput =
+            '${KanbanPrompts.buildCardImplementationPrompt(card: card, isExternalRepo: _isExternalRepo(card))}\n\n$buf';
+      } else if (conflictNotice.isNotEmpty) {
+        userInput = '$conflictNotice\n\n$buf';
+      } else {
+        userInput = buf.toString();
+      }
       runRes = await BoardExecutionRunner.runSessionPrompt(
         coordinator: coordinator,
         actorManager: actorManager,

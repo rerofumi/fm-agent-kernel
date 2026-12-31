@@ -41,6 +41,8 @@ class HostFsDriver implements FsSyscallHost {
     EnsureActiveTransactionForPcbCallback? ensureActiveTransactionForPcb,
     SyncWorkingCopySnapshotForPcbCallback? syncWorkingCopySnapshotForPcb,
     CurrentCommitIdForPcbProvider? currentCommitIdForPcbProvider,
+    IoPayloadCapper? ioCapper,
+    String? spillStateRootDir,
   })  : _ensureActiveTransaction = ensureActiveTransaction,
         _syncWorkingCopySnapshot = syncWorkingCopySnapshot,
         _currentCommitIdProvider = currentCommitIdProvider,
@@ -50,6 +52,8 @@ class HostFsDriver implements FsSyscallHost {
     _searchOps = FsSearchOps(
       namespace: namespace,
       readCurrentCommitIdSafe: _readCurrentCommitIdSafe,
+      ioCapper: ioCapper,
+      spillStateRootDir: spillStateRootDir,
     );
     _casEditor = CasFileEditor(
       namespace: namespace,
@@ -66,6 +70,8 @@ class HostFsDriver implements FsSyscallHost {
     EnsureActiveTransactionForPcbCallback? ensureActiveTransactionForPcb,
     SyncWorkingCopySnapshotForPcbCallback? syncWorkingCopySnapshotForPcb,
     CurrentCommitIdForPcbProvider? currentCommitIdForPcbProvider,
+    IoPayloadCapper? ioCapper,
+    String? spillStateRootDir,
   }) {
     return HostFsDriver(
       namespace: VfsNamespace(workspaceHostRoot: workspaceHostRoot),
@@ -75,6 +81,8 @@ class HostFsDriver implements FsSyscallHost {
       ensureActiveTransactionForPcb: ensureActiveTransactionForPcb,
       syncWorkingCopySnapshotForPcb: syncWorkingCopySnapshotForPcb,
       currentCommitIdForPcbProvider: currentCommitIdForPcbProvider,
+      ioCapper: ioCapper,
+      spillStateRootDir: spillStateRootDir,
     );
   }
 
@@ -100,6 +108,7 @@ class HostFsDriver implements FsSyscallHost {
     int? endLine,
     VfsNamespace? namespaceOverride,
     CapabilityTable? cspace,
+    String? callerSessionId,
   }) =>
       _searchOps.readLines(
         path: path,
@@ -107,6 +116,7 @@ class HostFsDriver implements FsSyscallHost {
         endLine: endLine,
         namespaceOverride: namespaceOverride,
         cspace: cspace,
+        callerSessionId: callerSessionId,
       );
 
   /// Finds files matching [pattern] under [subpath] (default `/workspace`) ([D-011], [D-012]).
@@ -134,6 +144,7 @@ class HostFsDriver implements FsSyscallHost {
     String? includeGlob,
     VfsNamespace? namespaceOverride,
     ProcessControlBlock? callerPcb,
+    String? callerSessionId,
   }) =>
       _searchOps.grep(
         pattern: pattern,
@@ -143,6 +154,7 @@ class HostFsDriver implements FsSyscallHost {
         includeGlob: includeGlob,
         namespaceOverride: namespaceOverride,
         callerPcb: callerPcb,
+        callerSessionId: callerSessionId,
       );
 
   /// Atomically replaces a unique [oldBlock] in an existing file after CAS SHA-256 verification ([D-013]).

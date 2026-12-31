@@ -9,17 +9,22 @@ import 'package:path/path.dart' as p;
 
 import '../common/utf8_text_guard.dart';
 import 'fs_glob_matcher.dart';
+import 'fs_own_session_io_spill_reader.dart';
 
 /// Read-only filesystem search and line-reading operations (`sys_read_lines`, `sys_glob`, `sys_grep`) ([D-011], [D-012], [D-1308]).
 class FsSearchOps {
   const FsSearchOps({
     required this.namespace,
     required this.readCurrentCommitIdSafe,
+    this.ioCapper,
+    this.spillStateRootDir,
   });
 
   final VfsNamespace namespace;
   final Future<String?> Function({ProcessControlBlock? callerPcb})
       readCurrentCommitIdSafe;
+  final IoPayloadCapper? ioCapper;
+  final String? spillStateRootDir;
 
   /// Reads a 1-based closed line range from a UTF-8 text file in `/workspace` or read-only `/skills` ([D-012], [D-219]).
   Future<SyscallResult<Map<String, dynamic>>> readLines({
@@ -28,6 +33,7 @@ class FsSearchOps {
     int? endLine,
     VfsNamespace? namespaceOverride,
     CapabilityTable? cspace,
+    String? callerSessionId,
   }) async {
     final effectiveNamespace = namespaceOverride ?? namespace;
     final effectiveStart = startLine ?? 1;
@@ -52,6 +58,30 @@ class FsSearchOps {
               'endLine ($effectiveRequestedEnd) must be >= startLine ($effectiveStart).',
           recoverable: true,
         ),
+      );
+    }
+
+    if (ioCapper != null &&
+        FsOwnSessionIoSpillReader.isStrictSpillVirtualPath(path)) {
+      final spillRes = await FsOwnSessionIoSpillReader.readOwnSpillFile(
+        rawVirtualPath: path,
+        effectiveNamespace: effectiveNamespace,
+        ioCapper: ioCapper!,
+        spillStateRootDir: spillStateRootDir,
+        callerSessionId: callerSessionId,
+      );
+      if (!spillRes.ok) {
+        return SyscallResult<Map<String, dynamic>>.failure(spillRes.error!);
+      }
+      final spill = spillRes.value!;
+      return _buildReadLinesSuccess(
+        virtualPath: spill.virtualPath,
+        fileSha256: spill.sha256Hex,
+        modifiedUtc: spill.modifiedUtc,
+        byteLength: spill.bytes.length,
+        decoded: spill.text,
+        effectiveStart: effectiveStart,
+        effectiveRequestedEnd: effectiveRequestedEnd,
       );
     }
 
@@ -163,6 +193,26 @@ class FsSearchOps {
       );
     }
 
+    return _buildReadLinesSuccess(
+      virtualPath: resolved.virtualPath,
+      fileSha256: fileSha256,
+      modifiedUtc: stat.modified.toUtc().toIso8601String(),
+      byteLength: bytes.length,
+      decoded: decoded,
+      effectiveStart: effectiveStart,
+      effectiveRequestedEnd: effectiveRequestedEnd,
+    );
+  }
+
+  SyscallResult<Map<String, dynamic>> _buildReadLinesSuccess({
+    required String virtualPath,
+    required String fileSha256,
+    required String modifiedUtc,
+    required int byteLength,
+    required String decoded,
+    required int effectiveStart,
+    required int effectiveRequestedEnd,
+  }) {
     final lineSpans = computeLineSpans(decoded);
     final totalLines = lineSpans.length;
 
@@ -179,10 +229,10 @@ class FsSearchOps {
     }
 
     return SyscallResult<Map<String, dynamic>>.success(<String, dynamic>{
-      'path': resolved.virtualPath,
+      'path': virtualPath,
       'sha256': fileSha256,
-      'modifiedUtc': stat.modified.toUtc().toIso8601String(),
-      'byteLength': bytes.length,
+      'modifiedUtc': modifiedUtc,
+      'byteLength': byteLength,
       'totalLines': totalLines,
       'startLine': effectiveStart,
       'endLine': clampedEnd,
@@ -290,6 +340,7 @@ class FsSearchOps {
     String? includeGlob,
     VfsNamespace? namespaceOverride,
     ProcessControlBlock? callerPcb,
+    String? callerSessionId,
   }) async {
     final effectiveNamespace = namespaceOverride ?? namespace;
     if (pattern.isEmpty) {
@@ -344,6 +395,63 @@ class FsSearchOps {
       }
       includeMatcher = compiledInclude.value!.matcher;
       includeBasenameOnly = compiledInclude.value!.basenameOnly;
+    }
+
+    if (ioCapper != null &&
+        subpath != null &&
+        FsOwnSessionIoSpillReader.isStrictSpillVirtualPath(subpath)) {
+      final spillRes = await FsOwnSessionIoSpillReader.readOwnSpillFile(
+        rawVirtualPath: subpath,
+        effectiveNamespace: effectiveNamespace,
+        ioCapper: ioCapper!,
+        spillStateRootDir: spillStateRootDir,
+        callerSessionId: callerSessionId,
+      );
+      if (!spillRes.ok) {
+        return SyscallResult<Map<String, dynamic>>.failure(spillRes.error!);
+      }
+      final spill = spillRes.value!;
+      final matches = <Map<String, dynamic>>[];
+
+      var shouldSearch = true;
+      if (includeMatcher != null) {
+        final fileName = p.posix.basename(spill.virtualPath);
+        final relWs = spill.virtualPath
+            .substring('${VfsNamespace.virtualRoot}/'.length);
+        shouldSearch = includeBasenameOnly
+            ? includeMatcher.matches(fileName)
+            : (includeMatcher.matches(fileName) ||
+                includeMatcher.matches(relWs));
+      }
+
+      if (shouldSearch) {
+        final needleLower = caseSensitive ? pattern : pattern.toLowerCase();
+        final lines = spill.text.isEmpty
+            ? const <String>[]
+            : const LineSplitter().convert(spill.text);
+        for (var i = 0; i < lines.length; i++) {
+          final lineText = lines[i];
+          final isMatch = regex != null
+              ? regex.hasMatch(lineText)
+              : (caseSensitive
+                  ? lineText.contains(pattern)
+                  : lineText.toLowerCase().contains(needleLower));
+          if (isMatch) {
+            matches.add(<String, dynamic>{
+              'path': spill.virtualPath,
+              'line': i + 1,
+              'text': lineText,
+            });
+          }
+        }
+      }
+
+      final commitId = await readCurrentCommitIdSafe(callerPcb: callerPcb);
+      return SyscallResult<Map<String, dynamic>>.success(<String, dynamic>{
+        'matches': matches,
+        'totalMatches': matches.length,
+        'commitId': ?commitId,
+      });
     }
 
     final baseResult = effectiveNamespace.resolveVirtualPath(
@@ -464,6 +572,11 @@ class FsSearchOps {
     CapabilityTable? cspace,
   }) {
     final activeNs = effectiveNamespace ?? namespace;
+    if (ioCapper != null &&
+        activeNs.isWorkspaceMounted &&
+        FsOwnSessionIoSpillReader.isStrictSpillVirtualPath(rawPath)) {
+      return null;
+    }
     final resolved = activeNs.resolveVirtualPath(
       rawPath,
       allowRoot: false,

@@ -540,6 +540,13 @@ void main() {
         providerId: LlmProviderId.openai,
       );
 
+      final visionEnvLoader = LlmEnvLoader(
+        processEnvironment: const <String, String>{
+          'OPENAI_API_KEY': 'sk-test-delphi',
+        },
+        currentDirectoryPath: visionRoot.path,
+      );
+
       final pngBase64 = base64Encode(_buildMinimalPngBytes(seed: 7));
       final res = await orchestrator.sendGroupMessage(
         cwd: vHome,
@@ -551,6 +558,7 @@ void main() {
         ],
         maxBotTurns: 6,
         customizeConfig: (base) => base.copyWith(
+          envLoader: visionEnvLoader,
           llmDrivers: <LlmProviderId, LlmDriver>{
             LlmProviderId.openai: openaiDriver,
           },
@@ -581,6 +589,7 @@ void main() {
         protocol: ConferenceProtocol.delphi,
         maxBotTurns: 4,
         customizeConfig: (base) => base.copyWith(
+          envLoader: visionEnvLoader,
           llmDrivers: <LlmProviderId, LlmDriver>{
             LlmProviderId.openai: openaiDriver,
           },

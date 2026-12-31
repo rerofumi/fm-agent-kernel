@@ -769,10 +769,43 @@ class CardMainlineIntegrationService {
     });
   }
 
+  /// Rebases a root card (including already-started / non-empty cards when [allowNonEmpty]
+  /// is `true`) onto the latest committed mainline base, preserving Jujutsu First-Class
+  /// Conflicts without rolling back or transitioning out of `in_progress`, then runs
+  /// offline `dart pub get` outside `_cardMutex` if `pubspec.*` changed ([D-1813], [D-001]).
+  Future<SyscallResult<BoardCard>> catchUpRootCardToMainline(
+    String cardId, {
+    bool allowNonEmpty = true,
+    String dartExecutable = 'dart',
+    Map<String, String>? pubGetEnvironment,
+  }) =>
+      _catchUpRootCardToMainlineInternal(
+        cardId,
+        allowNonEmpty: allowNonEmpty,
+        requireUnstarted: false,
+        dartExecutable: dartExecutable,
+        pubGetEnvironment: pubGetEnvironment,
+      );
+
   /// Rebases an unstarted root card onto the latest committed mainline base at execution
   /// start, then runs offline `dart pub get` outside `_cardMutex` if `pubspec.*` changed ([D-1813]).
   Future<SyscallResult<BoardCard>> catchUpUnstartedRootCardToMainline(
     String cardId, {
+    String dartExecutable = 'dart',
+    Map<String, String>? pubGetEnvironment,
+  }) =>
+      _catchUpRootCardToMainlineInternal(
+        cardId,
+        allowNonEmpty: false,
+        requireUnstarted: true,
+        dartExecutable: dartExecutable,
+        pubGetEnvironment: pubGetEnvironment,
+      );
+
+  Future<SyscallResult<BoardCard>> _catchUpRootCardToMainlineInternal(
+    String cardId, {
+    required bool allowNonEmpty,
+    required bool requireUnstarted,
     String dartExecutable = 'dart',
     Map<String, String>? pubGetEnvironment,
   }) async {
@@ -788,8 +821,9 @@ class CardMainlineIntegrationService {
       }
       if (card.workspaceArchived ||
           card.parentTaskId != null ||
-          card.reworkCount != 0 ||
-          card.implementedByPersonaIds.isNotEmpty ||
+          (requireUnstarted &&
+              (card.reworkCount != 0 ||
+                  card.implementedByPersonaIds.isNotEmpty)) ||
           card.workingChangeId.trim().isEmpty ||
           card.workspaceRoot.trim().isEmpty ||
           !Directory(p.join(card.workspaceRoot, '.jj')).existsSync()) {
@@ -811,6 +845,7 @@ class CardMainlineIntegrationService {
           workingChangeId: card.workingChangeId,
           currentBaseChangeId: card.baseChangeId,
           cardWorkspaceRoot: card.workspaceRoot,
+          allowNonEmpty: allowNonEmpty,
         );
       });
       if (!rebaseRes.ok) {
@@ -826,6 +861,9 @@ class CardMainlineIntegrationService {
         baseChangeId: r.baseChangeId,
         commitId: r.commitId.isNotEmpty ? r.commitId : card.commitId,
         lastSyncedOpId: r.opId.isNotEmpty ? r.opId : card.lastSyncedOpId,
+        hasConflicts: r.hasConflicts,
+        conflictedFiles:
+            r.hasConflicts ? r.conflictedFiles : const <String>[],
         updatedAtUtc: nowUtc,
       );
       final saveRes = await tx.saveCard(
@@ -842,6 +880,8 @@ class CardMainlineIntegrationService {
           details: <String, dynamic>{
             'rebasedToMainlineBase': r.baseChangeId,
             'pubspecChanged': r.pubspecChanged,
+            'hasConflicts': r.hasConflicts,
+            'conflictedFiles': r.conflictedFiles,
           },
         ),
       );

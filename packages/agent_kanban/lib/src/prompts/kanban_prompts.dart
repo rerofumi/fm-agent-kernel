@@ -6,6 +6,30 @@ import '../domain/board_card.dart';
 /// originals remain unchanged until the WP-3 purge); every method below
 /// preserves the exact signatures and wording of the source originals.
 abstract final class KanbanPrompts {
+  /// Builds a conflict-resolution notice when a card workspace contains
+  /// unresolved Jujutsu First-Class Conflicts after mainline rebase ([D-001]).
+  static String buildRebaseConflictNotice(BoardCard card) {
+    if (!card.hasConflicts) {
+      return '';
+    }
+    final buf = StringBuffer()
+      ..writeln('## Unresolved Rebase Conflicts (Action Required)')
+      ..writeln(
+        'This card workspace was rebased onto the latest mainline base and currently has unresolved Jujutsu First-Class Conflicts.',
+      );
+    if (card.conflictedFiles.isNotEmpty) {
+      buf.writeln('Conflicted files:');
+      for (final file in card.conflictedFiles) {
+        buf.writeln('- `$file`');
+      }
+    }
+    buf.writeln(
+      'Inspect and resolve all Jujutsu conflict markers (`<<<<<<<`, `%%%%%%%`, `+++++++`, `>>>>>>>`) in the workspace, '
+      'verify the build and tests pass cleanly, and then finish your turn.',
+    );
+    return buf.toString().trimRight();
+  }
+
   /// Builds the structured initial/rework prompt injected into an automated `card:<cardId>` implementation turn ([D-910]).
   static String buildCardImplementationPrompt({
     required BoardCard card,
@@ -44,6 +68,11 @@ abstract final class KanbanPrompts {
           'You may store optional non-code artifacts under `/workspace/board/cards/${card.cardId}/artifacts/`. '
           'Do NOT attempt to edit `card.md` directly (protected by kernel VFS ACL).',
         )
+        ..writeln();
+    }
+    if (card.hasConflicts) {
+      buf
+        ..writeln(buildRebaseConflictNotice(card))
         ..writeln();
     }
     if (latestReworkComment != null && latestReworkComment.trim().isNotEmpty) {

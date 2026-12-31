@@ -214,6 +214,12 @@ Run verification commands.
           contextWindowSource: _staticWindowSource(32768),
           webSearchBackend: _FakeWebSearchBackend(),
           webFetchTransport: fixtureTransport,
+          envLoader: LlmEnvLoader(
+            processEnvironment: const <String, String>{
+              'OPENROUTER_API_KEY': 'sk-test-openrouter',
+            },
+            currentDirectoryPath: repoDir.path,
+          ),
           llmDrivers: <LlmProviderId, LlmDriver>{
             LlmProviderId.localOllama: localMock,
             LlmProviderId.openRouter: openRouterMock,

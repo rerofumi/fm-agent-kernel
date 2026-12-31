@@ -10,6 +10,7 @@ abstract interface class FsSyscallHost {
     int? endLine,
     VfsNamespace? namespaceOverride,
     CapabilityTable? cspace,
+    String? callerSessionId,
   });
 
   Future<SyscallResult<Map<String, dynamic>>> glob({
@@ -27,6 +28,7 @@ abstract interface class FsSyscallHost {
     String? includeGlob,
     VfsNamespace? namespaceOverride,
     ProcessControlBlock? callerPcb,
+    String? callerSessionId,
   });
 
   Future<SyscallResult<Map<String, dynamic>>> editBlock({
@@ -98,6 +100,7 @@ final class FsSyscalls {
             endLine: r.optionalInt('endLine'),
             namespaceOverride: exec.pcb.namespace,
             cspace: exec.pcb.cspace,
+            callerSessionId: exec.context.sessionId,
           );
         }),
       ),
@@ -135,6 +138,7 @@ final class FsSyscalls {
             includeGlob: r.optionalString('includeGlob', trim: false),
             namespaceOverride: exec.pcb.namespace,
             callerPcb: exec.pcb,
+            callerSessionId: exec.context.sessionId,
           );
         }),
       ),

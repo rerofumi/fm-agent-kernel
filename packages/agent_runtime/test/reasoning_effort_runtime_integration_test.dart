@@ -898,6 +898,13 @@ void main() {
               startupReasoningEffort: 'xhigh',
               enableStage2Multiprocess: true,
               childWorkerBackend: const GreenTaskChildWorkerBackend(),
+              envLoader: LlmEnvLoader(
+                processEnvironment: const <String, String>{
+                  'OPENAI_API_KEY': 'sk-test-re',
+                  'GEMINI_API_KEY': 'sk-test-gemini',
+                },
+                currentDirectoryPath: repoDir,
+              ),
               llmDrivers: <LlmProviderId, LlmDriver>{
                 LlmProviderId.openai: openAiDriver,
                 LlmProviderId.gemini: geminiDriver,

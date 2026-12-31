@@ -100,7 +100,10 @@ void main() {
       final queue = ProviderExecutionQueue();
       final modelPolicy = ModelPolicy(
         config: ModelsConfig(),
-        envLoader: LlmEnvLoader(),
+        envLoader: LlmEnvLoader(
+          processEnvironment: const <String, String>{},
+          currentDirectoryPath: '/tmp/parent_ws',
+        ),
       );
       final execPolicy = ExecPolicyConfig();
       DateTime fakeClock() => DateTime.utc(2026, 12, 17, 12, 0, 0);

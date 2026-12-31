@@ -151,6 +151,8 @@ final class BootstrapDriverWiring {
       ensureActiveTransactionForPcb: jjDriver.ensureActiveTransactionForPcb,
       syncWorkingCopySnapshotForPcb: syncSnapshotForPcb,
       currentCommitIdForPcbProvider: jjDriver.getCurrentCommitIdForPcb,
+      ioCapper: ioCapper,
+      spillStateRootDir: stateRootDir,
     );
     final win32JobExecDriver = Win32JobExecDriver(
       namespace: namespace,

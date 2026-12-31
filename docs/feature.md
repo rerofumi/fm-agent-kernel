@@ -122,7 +122,7 @@ LLM エージェントに「自由な開発力」を与えつつ、OS カーネ�
 - **非同期自動本流マージ・コンフリクト隔離・実行依存ゲート・プラン完了確定／一括 Squash・WS 自動回収**:
   - **非同期自動本流マージ（`BoardMainlineIntegrator`）**: `done` 承認直後に `.jj/repo` 単位優先度 FIFO キューで `jj new` ベースの本流マージ・中間 `empty` 自動掃除・3 重冪等統合を実行（空変更は `skipped_empty`）。
   - **コンフリクト隔離＆再統合**: 本流競合時は本流 `@` を無傷（`hasConflicts: false`）に保ったまま `done -> conflict` または `done -> needs_input` へ分離し、解消後に `board_retry_integrate` で再統合可能。
-  - **実行依存ゲート（`dependsOnCardIds`）と最新本流追従**: 3 色 DFS 循環検査、依存先の `done` ＋本流統合完了による自動 `backlog -> ready` 昇格、未着手ルートカード実行開始時の最新確定本流への自動 `rebase` 追従（Stacked 子孫へ連鎖伝播）。
+  - **実行依存ゲート（`dependsOnCardIds`）と最新本流追従**: 3 色 DFS 循環検査、依存先の `done` ＋本流統合完了による自動 `backlog -> ready` 昇格、ルートカード実行開始・再開時（非 `:review` 再開）の最新確定本流への自動 `rebase` 追従（作業済みカードでのコンフリクト時は First-Class Conflict 保持のまま実装セッションで解消継続、Stacked 子孫へ連鎖伝播）。
   - **`Kind: acceptance` 自動クローズ（`PlanStatusMainlineFinalizer`）＆人間承認付きプラン一括 `squash`**: 完了プランの本流 `90_status.md` と `docs/plan_index.md` を自動確定し、`ApprovalGate` 承認付きの `board_plan_squash` で 1 確定コミットへ圧縮可能。
   - **6 条件 AND 自動・親連鎖 `ws-card-*` 回収**: 本流統合確認等の 6 条件充足時に `abandonChange: false` で `ws-card-*` を自動アーカイブ回収し、葉完了時は親祖先もボトムアップ連鎖回収。
 - **Ring 1 `agent_kanban` 強制の職務分掌ガード（Ring 0 `svc:*` 権限検査）と二階層実行予算**:

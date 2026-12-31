@@ -805,6 +805,19 @@ class WorkspaceTaskLedger {
         actorId: actorId,
       );
 
+  Future<SyscallResult<BoardCard>> catchUpRootCardToMainline(
+    String cardId, {
+    bool allowNonEmpty = true,
+    String dartExecutable = 'dart',
+    Map<String, String>? pubGetEnvironment,
+  }) =>
+      _mainlineIntegrationService.catchUpRootCardToMainline(
+        cardId,
+        allowNonEmpty: allowNonEmpty,
+        dartExecutable: dartExecutable,
+        pubGetEnvironment: pubGetEnvironment,
+      );
+
   Future<SyscallResult<BoardCard>> catchUpUnstartedRootCardToMainline(
     String cardId, {
     String dartExecutable = 'dart',

@@ -662,7 +662,7 @@ Future<SyscallResult<PlanSquashResult>> executePlanSquashForTest(
         isFalse,
       );
 
-      // Started card with local edits is skipped
+      // Started card with local edits is skipped when allowNonEmpty is false (default)
       File(p.join(wpStarted.workspaceRoot, 'started.txt')).writeAsStringSync('dirty\n');
       final rbStarted = await rebaseUnstartedCardForTest(driver, 
         workingChangeId: wpStarted.workingChangeId,
@@ -672,6 +672,117 @@ Future<SyscallResult<PlanSquashResult>> executePlanSquashForTest(
       expect(rbStarted.ok, isTrue);
       expect(rbStarted.value!.rebased, isFalse);
       expect(rbStarted.value!.skipReason, equals('CARD_NOT_EMPTY'));
+    });
+
+    test('rebaseUnstartedCardToLatestMainline with allowNonEmpty: true rebases non-empty card, preserves First-Class Conflict without rollback, and skips already-conflicted card ([D-001])',
+        () async {
+      final repoDir = createTempRepoDir('fm_ml_rebase_nonempty_');
+      final c0 = initColocatedRepo(repoDir.path);
+      File(p.join(repoDir.path, 'shared.txt')).writeAsStringSync('base\n');
+      runJj(repoDir.path, const <String>['commit', '-m', 'seed shared']);
+      final seedBase = logSingle(repoDir.path, '@- & ~root()', 'change_id.short(12)');
+      expect(seedBase, isNot(equals(c0)));
+
+      final driver = JjDriver.forWorkspace(repoDir.path);
+      final cleanCard = (await allocateCardWorkspaceForTest(
+        driver,
+        cardId: 'card_nonempty_clean',
+        resolvePubOffline: false,
+      ))
+          .value!;
+      final conflictCard = (await allocateCardWorkspaceForTest(
+        driver,
+        cardId: 'card_nonempty_conflict',
+        resolvePubOffline: false,
+      ))
+          .value!;
+
+      // Card 1 edits a non-conflicting file; Card 2 edits shared.txt
+      File(p.join(cleanCard.workspaceRoot, 'local.txt'))
+          .writeAsStringSync('local work\n');
+      File(p.join(conflictCard.workspaceRoot, 'shared.txt'))
+          .writeAsStringSync('card side\n');
+
+      // Advance mainline on both upstream.txt and shared.txt
+      File(p.join(repoDir.path, 'upstream.txt')).writeAsStringSync('from mainline\n');
+      File(p.join(repoDir.path, 'shared.txt')).writeAsStringSync('mainline side\n');
+      runJj(repoDir.path, const <String>['commit', '-m', 'mainline advance']);
+      final latestMain = logSingle(repoDir.path, '@- & ~root()', 'change_id.short(12)');
+
+      // 1. Clean non-empty card rebases cleanly with allowNonEmpty: true
+      final cleanRes = await driver
+          .runSerializedSession<SyscallResult<RebaseUnstartedCardResult>>((tx) {
+        final integrator = JjMainlineCardIntegrator(
+          cliRunner: tx.cliRunner,
+          workspaceManager: tx.workspaceManager,
+          workspaceHostRoot: tx.workspaceHostRoot,
+        );
+        return integrator.rebaseUnstartedCardToLatestMainlineLocked(
+          workingChangeId: cleanCard.workingChangeId,
+          currentBaseChangeId: seedBase,
+          cardWorkspaceRoot: cleanCard.workspaceRoot,
+          allowNonEmpty: true,
+        );
+      });
+      expect(cleanRes.ok, isTrue, reason: '${cleanRes.error}');
+      expect(cleanRes.value!.rebased, isTrue);
+      expect(cleanRes.value!.baseChangeId, equals(latestMain));
+      expect(cleanRes.value!.hasConflicts, isFalse);
+      expect(cleanRes.value!.conflictedFiles, isEmpty);
+      expect(
+        File(p.join(cleanCard.workspaceRoot, 'upstream.txt')).readAsStringSync(),
+        equals('from mainline\n'),
+      );
+      expect(
+        File(p.join(cleanCard.workspaceRoot, 'local.txt')).readAsStringSync(),
+        equals('local work\n'),
+      );
+
+      // 2. Conflicting non-empty card rebases and preserves First-Class Conflict without rollback
+      final confRes = await driver
+          .runSerializedSession<SyscallResult<RebaseUnstartedCardResult>>((tx) {
+        final integrator = JjMainlineCardIntegrator(
+          cliRunner: tx.cliRunner,
+          workspaceManager: tx.workspaceManager,
+          workspaceHostRoot: tx.workspaceHostRoot,
+        );
+        return integrator.rebaseUnstartedCardToLatestMainlineLocked(
+          workingChangeId: conflictCard.workingChangeId,
+          currentBaseChangeId: seedBase,
+          cardWorkspaceRoot: conflictCard.workspaceRoot,
+          allowNonEmpty: true,
+        );
+      });
+      expect(confRes.ok, isTrue, reason: '${confRes.error}');
+      expect(confRes.value!.rebased, isTrue);
+      expect(confRes.value!.baseChangeId, equals(latestMain));
+      expect(confRes.value!.hasConflicts, isTrue);
+      expect(confRes.value!.conflictedFiles, contains('/workspace/shared.txt'));
+      expect(
+        File(p.join(conflictCard.workspaceRoot, 'shared.txt')).readAsStringSync(),
+        contains('<<<<<<<'),
+      );
+
+      // 3. Already-conflicted workspace is skipped with CARD_HAS_CONFLICT even when allowNonEmpty: true
+      File(p.join(repoDir.path, 'another.txt')).writeAsStringSync('more mainline\n');
+      runJj(repoDir.path, const <String>['commit', '-m', 'mainline advance 2']);
+      final skipConfRes = await driver
+          .runSerializedSession<SyscallResult<RebaseUnstartedCardResult>>((tx) {
+        final integrator = JjMainlineCardIntegrator(
+          cliRunner: tx.cliRunner,
+          workspaceManager: tx.workspaceManager,
+          workspaceHostRoot: tx.workspaceHostRoot,
+        );
+        return integrator.rebaseUnstartedCardToLatestMainlineLocked(
+          workingChangeId: conflictCard.workingChangeId,
+          currentBaseChangeId: latestMain,
+          cardWorkspaceRoot: conflictCard.workspaceRoot,
+          allowNonEmpty: true,
+        );
+      });
+      expect(skipConfRes.ok, isTrue, reason: '${skipConfRes.error}');
+      expect(skipConfRes.value!.rebased, isFalse);
+      expect(skipConfRes.value!.skipReason, equals('CARD_HAS_CONFLICT'));
     });
 
     test('preflightPlanSquash & executePlanSquash guards, multi-parent squash, 90_status fold, stale check & diffForTask fallback ([D-1808])',
