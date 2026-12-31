@@ -91,7 +91,7 @@ The agent foundation system **Tsuka-Ishi (束石)** (`fm-agent-kernel` / FM Agen
       <strong>Sol</strong>
     </td>
     <td valign="middle">
-      Hehe, knowing you'll review it makes me feel super safe~ And in the background after a turn finishes, we even reflect and grow our own skills and memory, right? It works with <strong>7 LLM providers</strong> from local <strong>Ollama</strong> to cloud models, plus CLI, a <strong>3-pane Web Kanban Workbench</strong>, and <strong>ACP v1 clients</strong> like Zed~ Come on, Nel, let's build it and try it out~
+      Hehe, knowing you'll review it makes me feel super safe~ And in the background after a turn finishes, we even reflect and grow our own skills and memory, right? It works with <strong>8 LLM providers (plus dynamic <code>openai-compat</code> plugins)</strong> from local <strong>Ollama</strong> to cloud models, plus CLI, a <strong>3-pane Web Kanban Workbench</strong>, and <strong>ACP v1 clients</strong> like Zed~ Come on, Nel, let's build it and try it out~
     </td>
   </tr>
   <tr>
@@ -138,7 +138,7 @@ mise run build:daemon   # agent_os_daemon.exe only
 mise run build:cli      # acp_cli_client.exe only
 mise run build:kanban   # acp_kanban_app.exe only (automatically embeds Web UI assets)
 
-# Run static analysis, Web asset sync check, and all 7 package test suites
+# Run static analysis, Web asset sync check, and all 14 package test suites
 mise run check
 ```
 
@@ -152,7 +152,7 @@ Running `mise run build` produces **3 executables** in `build/`:
 
 | Executable | Description |
 | :--- | :--- |
-| **`build/agent_os_daemon.exe`** | The FM Agent OS kernel daemon (ACP v1 `stdio` server). Supports ACP v1 multimodal image input (inline base64 PNG/JPEG/WebP, pure-Dart lossless EXIF stripping, context-scoped virtual memory & `sys_mem_pagein` re-projection). Automatically launched by the CLI and Web Workbench, or usable directly from external ACP v1 clients such as Zed. |
+| **`build/agent_os_daemon.exe`** | The FM Agent OS kernel daemon (ACP v1 `stdio` server). Mounts 7 Ring 1 services (`kanban`, `shared_board`, `observer`, `growth`, `conference`, `mcp_hub`, `decision`) configurable via `--profile full\|coding\|core` (default `full`) and `--enable-service`/`--disable-service` (`--profile core` exposes 43 core syscalls only). Supports ACP v1 multimodal image input (inline base64 PNG/JPEG/WebP, pure-Dart lossless EXIF stripping, context-scoped virtual memory & `sys_mem_pagein` re-projection). Automatically launched by the CLI and Web Workbench, or usable directly from external ACP v1 clients such as Zed. |
 | **`build/acp_cli_client.exe`** | Interactive terminal REPL, deterministic batch runner, and offline `context inspect` diagnostic CLI client. Supports two modes: **Single Agent mode (Mode A)** for standard repositories and **Multi-Persona Bot mode (Mode B/C)** via Bot Home auto-detection or `--bot-home` (`--mode` override, `/use` group/1:1 switching, `/kanban`, `/board`, `/personas`, `/history`, `/workspace`, and generic `/rpc`). |
 | **`build/acp_kanban_app.exe`** | Loopback-only (`127.0.0.1`) **3-pane local Web Workbench** providing Single/Group Bot Chat, 6-column Kanban (with dedicated `Blocked`), Shared Text Boards, Profile CRUD, Growth Monitor, Logs/Processes, dynamic project/Bot-Home switching, and Dark/Light theme toggle (`Settings -> Runtime/Approval -> Appearance` / 「設定 → 実行・承認 → 外観」; default `dark`, applied immediately independent of the Save button, persisted in `localStorage` key `tsuka_kanban_theme` shared across workspaces/profiles within the same origin and not carried over across port changes; OS preference tracking, persistent topbar button, and server-side persistence are out of scope). |
 
@@ -207,7 +207,7 @@ build\acp_cli_client.exe context inspect --bot-home <bot_home_jj_repo> --cwd <ta
 - **Applying changes**: After saving `settings.json`, `FM Agent OS` appears in Zed's Agent Panel (`Ctrl+?`) without restarting. Zed automatically passes the active project directory as `cwd`.
 - **Prerequisites**: The project opened in Zed must be a Jujutsu (`.jj`) repository, and `jj` must be available in `PATH`.
 - **API keys & options**: Provide cloud LLM API keys either in `env` above, in `<target_jj_repo>/.agent_os/.env`, or as OS environment variables. For multi-persona Mode B, append `"--bot-home", "C:\\path\\to\\bot_home"` to `args`. See [docs/ref_kernel.md](./docs/ref_kernel.md) for all daemon CLI flags.
-- **Image input (ACP v1)**: `agent_os_daemon.exe` advertises `promptCapabilities.image: true` and supports inline base64 image input from ACP v1 clients such as Zed (PNG/JPEG/WebP, pure-Dart lossless EXIF stripping, context-scoped blob storage, and `sys_mem_pagein` past-image re-projection; image attachment UI in `acp_cli_client.exe` / `acp_kanban_app.exe` is not implemented).
+- **Image input (ACP v1)**: `agent_os_daemon.exe` advertises `promptCapabilities.image: true` and supports inline base64 image input from ACP v1 clients such as Zed (PNG/JPEG/WebP, pure-Dart lossless EXIF stripping, context-scoped blob storage, and `sys_mem_pagein` past-image re-projection; also supported via `/attach` in `acp_cli_client.exe` and the image attachment UI in `acp_kanban_app.exe`).
 
 ---
 
@@ -216,11 +216,11 @@ build\acp_cli_client.exe context inspect --bot-home <bot_home_jj_repo> --cwd <ta
 *(Currently written in Japanese)*
 
 - [Features (`docs/feature.md`)](./docs/feature.md) — Protection rings, `jj` parallel workspaces, multi-persona modes, autonomous growth, and Kanban features
-- [Architecture (`docs/architect.md`)](./docs/architect.md) — 7-package dependency graph, all 51 syscalls, context/cache/reasoning design, and system boundaries
+- [Architecture (`docs/architect.md`)](./docs/architect.md) — 14-package dependency graph (5 core + 7 Ring 1 services + ACP + Workbench), 43 core syscalls + Ring 1 `ServiceManifest` (65 RPCs), context/cache/reasoning design, and system boundaries
 - [Reference & Configuration (`docs/reference.md`)](./docs/reference.md) — Tool comparison, `.env` / `models.json` / `exec_policy.json` / skill setup, and audit logs
 - [`agent_os_daemon` Details (`docs/ref_kernel.md`)](./docs/ref_kernel.md) — Daemon CLI flags, ACP v1 & `_fm_agent_os/*` RPC methods, and event notifications
 - [`acp_cli_client` Details (`docs/ref_cli.md`)](./docs/ref_cli.md) — CLI flags, REPL slash commands, approval policies, and `context inspect`
-- [`acp_kanban_app` Details (`docs/ref_app.md`)](./docs/ref_app.md) — Web Workbench launch options, 3-pane UI & 5-tab workspace, dynamic workspace switching, local HTTP/WS API, and asset embedding
+- [`acp_kanban_app` Details (`docs/ref_app.md`)](./docs/ref_app.md) — Web Workbench launch options, 3-pane UI (4-tab right workspace + unified settings dialog), dynamic workspace switching, local HTTP/WS API, and asset embedding
 - [Sample Profiles (`misc/profile/README.md`)](./misc/profile/README.md) — Sample Bot persona profiles for Nel & Sol
 
 ---
